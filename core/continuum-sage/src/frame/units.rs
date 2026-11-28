@@ -22,6 +22,17 @@ pub struct Lever<U> {
     pub most: U,
     /// What remains of the work.
     pub left: U,
+    /// What a remainder smaller than `least` does: the leaf says, the parent never lowers its floor (Codex).
+    pub tail: Tail,
+}
+
+/// What a leaf does with a remainder smaller than its least.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tail {
+    /// It runs as a unit of its own: a prompt's last tokens, the last minds' rows.
+    Runs,
+    /// It waits until a least's worth is there.
+    Waits,
 }
 
 /// One unit's cost, allocating nothing: its time on the device and its scratch beside what stays resident.
@@ -53,12 +64,25 @@ pub struct Did<U> {
     pub did: U,
 }
 
-/// A draw that did more than its unit: the leaf broke the contract, and its result is not taken.
+/// A leaf broke the Units contract: its result is not taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Overdrawn {
-    pub unit: u64,
-    pub did: u64,
+pub enum Broken {
+    /// A draw did more than its unit.
+    Overdrawn { unit: u64, did: u64 },
+    /// Its lever's most is below its least: there is no unit it is correct at, a layout the leaf cannot run on.
+    Misdeclared { least: u64, most: u64 },
 }
+
+impl std::fmt::Display for Broken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Overdrawn { unit, did } => write!(f, "a draw did {did} units of a {unit}-unit grant"),
+            Self::Misdeclared { least, most } => write!(f, "a lever's most ({most}) is below its least ({least})"),
+        }
+    }
+}
+
+impl std::error::Error for Broken {}
 
 /// Long work the frame runs a unit at a time. A leaf implements `lever`, `cost` and `draw`; the parent implements
 /// `unit_within` and `run`.
@@ -74,43 +98,49 @@ pub trait Units {
     /// Put one unit of work in the frame. Never more than `unit`.
     fn draw(&mut self, unit: Self::Unit) -> Did<Self::Unit>;
 
-    /// The largest unit `grant` holds, between the leaf's least and the most it may take (and no more than is left);
-    /// `None` when even the least does not fit or nothing is left. Costs rise with the unit, so a binary search over
-    /// the leaf's own cost finds it in a few calls.
-    fn unit_within(&self, revisions: &[InputRevision], grant: Grant) -> Option<Self::Unit> {
+    /// The largest unit `grant` holds, from the leaf's floor up to the most it may take (and no more than is left).
+    /// The floor is its least; a remainder below that is its own unit only when the leaf's tail runs, so the parent
+    /// never lowers a floor the leaf did not. `Ok(None)`: nothing fits this frame, or nothing is left. Costs rise with
+    /// the unit, so a binary search over the leaf's own cost finds it; the search is inclusive, so it never overflows.
+    fn unit_within(&self, revisions: &[InputRevision], grant: Grant) -> Result<Option<Self::Unit>, Broken> {
         let lever = self.lever();
-        let top = lever.most.units().min(lever.left.units());
-        let floor = lever.least.units().min(top);
-        if top == 0 || !grant.holds(self.cost(revisions, Self::Unit::of(floor))) {
-            return None;
+        let (least, most, left) = (lever.least.units(), lever.most.units(), lever.left.units());
+        if most < least {
+            return Err(Broken::Misdeclared { least, most });
         }
-        let (mut fits, mut over) = (floor, top + 1);
-        while over - fits > 1 {
-            let mid = fits + (over - fits) / 2;
-            if grant.holds(self.cost(revisions, Self::Unit::of(mid))) {
+        if left == 0 {
+            return Ok(None);
+        }
+        let floor = match (left < least, lever.tail) {
+            (false, _) => least,
+            (true, Tail::Runs) => left,
+            (true, Tail::Waits) => return Ok(None),
+        };
+        let top = most.min(left).max(floor);
+        let holds = |units: u64| grant.holds(self.cost(revisions, Self::Unit::of(units)));
+        if !holds(floor) {
+            return Ok(None);
+        }
+        // `fits` always holds; the largest unit that holds is in [fits, top]
+        let (mut fits, mut top) = (floor, top);
+        while fits < top {
+            let mid = fits + (top - fits).div_ceil(2);
+            if holds(mid) {
                 fits = mid;
             } else {
-                over = mid;
+                top = mid - 1;
             }
         }
-        Some(Self::Unit::of(fits))
+        Ok(Some(Self::Unit::of(fits)))
     }
 
     /// One run within `grant`: the largest unit it holds, drawn, and checked. `Ok(None)`: nothing fits this frame.
-    fn run(&mut self, revisions: &[InputRevision], grant: Grant) -> Result<Option<(Self::Unit, Did<Self::Unit>)>, Overdrawn> {
-        let Some(unit) = self.unit_within(revisions, grant) else { return Ok(None) };
+    fn run(&mut self, revisions: &[InputRevision], grant: Grant) -> Result<Option<(Self::Unit, Did<Self::Unit>)>, Broken> {
+        let Some(unit) = self.unit_within(revisions, grant)? else { return Ok(None) };
         let did = self.draw(unit);
         if did.did > unit {
-            return Err(Overdrawn { unit: unit.units(), did: did.did.units() });
+            return Err(Broken::Overdrawn { unit: unit.units(), did: did.did.units() });
         }
         Ok(Some((unit, did)))
     }
 }
-
-impl std::fmt::Display for Overdrawn {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "a draw did {} units of a {}-unit grant", self.did, self.unit)
-    }
-}
-
-impl std::error::Error for Overdrawn {}
