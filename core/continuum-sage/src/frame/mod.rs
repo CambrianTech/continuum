@@ -4,13 +4,14 @@
 //! publishes its receipts in order.
 
 pub mod device;
+pub mod fit;
 pub mod leaves;
 pub mod receipt;
 pub mod units;
 
-pub use leaves::{DecodeRows, PrefillChunk};
+pub use leaves::{DecodeRow, PrefillChunk, Row, Rows};
 pub use receipt::{Entry, Kind, Receipt, FRAMES};
-pub use units::{Broken, Cost, Did, Grant, Lever, Tail, Units};
+pub use units::{Broken, Cost, Did, Grant, Level, Leveled, Lever, Offers, Tail, Units};
 
 #[cfg(test)]
 mod tests;

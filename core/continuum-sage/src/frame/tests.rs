@@ -65,3 +65,62 @@ fn a_draw_past_its_unit_is_refused() {
     let mut greedy = Free { extra: 1, ..free(Lever { least: Slots(1), most: Slots(4), left: Slots(4), tail: Tail::Runs }) };
     assert_eq!(greedy.run(&[], Grant::WHOLE), Err(Broken::Overdrawn { unit: 4, did: 5 }));
 }
+
+mod fit {
+    use std::time::Duration;
+
+    use crate::decide::{Decided, Decider, Gate, Measured, UseCase};
+    use crate::frame::fit::{self, Action, Fit, Offer, Situation, Wake};
+    use crate::place::Bytes;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// An offer at `level` taking `time` and `scratch`, losing `loss`.
+    fn offer(level: u8, time: Duration, scratch: Bytes, loss: f64) -> Offer {
+        Offer { level, unit: 64, time, scratch, loss: Measured::Value(loss) }
+    }
+
+    /// The offers at a frame with `time` left, on a device with nothing free and nothing movable (each test sets the
+    /// room it reads with struct update), with 4,000 bytes left to us.
+    fn at(offers: Vec<Offer>, time: Duration) -> Situation {
+        Situation { offers, time, room: Bytes(0), freeable: Bytes(0), moves: Measured::Value(ms(5)), ours: Bytes(4_000), revision: 7 }
+    }
+
+    fn envelope(situation: &Situation) -> (Gate<Action>, Vec<Action>) {
+        let mut admissible = Vec::new();
+        let gate = Fit::envelope(situation, &mut admissible);
+        (gate, admissible)
+    }
+
+    // what this catches: a shortfall answered "nothing fits". The finest level that fits now runs; one that fits only
+    // after moves is offered after it; a coarser one that fits now runs before a finer one that must wait on moves.
+    #[test]
+    fn what_fits_now_runs_finest_first_then_after_moves_then_a_booking() {
+        let s = Situation { room: Bytes(400), freeable: Bytes(500), ..at(vec![offer(0, ms(10), Bytes(800), 0.0), offer(1, ms(10), Bytes(300), 0.2)], ms(20)) };
+        assert_eq!(envelope(&s), (Gate::Choose, vec![Action::Run(1), Action::AfterMoves(0), Action::Book(Wake::Time)]));
+        let mut decider = Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: the baseline is registered"), fit::DECISIONS); // expect: the registry's own name
+        assert!(matches!(decider.decide(&s, &[]), Decided::Act(_, Action::Run(1))), "the baseline: least wait, then the finest level");
+    }
+
+    // what this catches (Codex, 20:27Z): a time-only shortfall booked on a placer grant that never comes. Its bytes are
+    // there; the frame's time is not, so it books on time, the next eligible frame.
+    #[test]
+    fn a_shortfall_of_time_alone_books_on_time() {
+        let s = Situation { room: Bytes(400), ..at(vec![offer(0, ms(30), Bytes(100), 0.0)], ms(20)) };
+        assert_eq!(envelope(&s), (Gate::Choose, vec![Action::Book(Wake::Time)]));
+        let short = Situation { room: Bytes(400), ..at(vec![offer(0, ms(10), Bytes(900), 0.0)], ms(20)) };
+        assert_eq!(envelope(&short), (Gate::Choose, vec![Action::Book(Wake::Bytes)]), "short of bytes it books on the placer's grant");
+    }
+
+    // what this catches (Codex): an entry ruled out because its full precision cannot fit. A coarser declared level
+    // that fits keeps it in; only when every level is above what the host leaves us is it Infeasible.
+    #[test]
+    fn infeasible_only_when_every_declared_level_is_above_what_the_host_leaves() {
+        let coarse = Situation { room: Bytes(400), ..at(vec![offer(0, ms(10), Bytes(9_000), 0.0), offer(1, ms(10), Bytes(300), 0.4)], ms(20)) };
+        assert_eq!(envelope(&coarse), (Gate::Choose, vec![Action::Run(1), Action::Book(Wake::Time)]));
+        let none = Situation { room: Bytes(400), ..at(vec![offer(0, ms(10), Bytes(9_000), 0.0), offer(1, ms(10), Bytes(5_000), 0.4)], ms(20)) };
+        assert!(matches!(envelope(&none).0, Gate::Defer(deferred) if deferred.need == 5_000.0 && deferred.have == 4_000.0), "{:?}", envelope(&none));
+    }
+}

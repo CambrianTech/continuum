@@ -21,9 +21,9 @@ pub trait Device {
     /// Its name, as a report labels it.
     fn name(&self) -> &'static str;
     fn prefill(&self, ask: Prefill) -> Duration;
-    /// One decode of `steps`, one row per mind (each her own measured step), composed into one dispatch: the weights
-    /// are read once for every row. One step alone is that step.
-    fn decode(&self, steps: &[Duration]) -> Duration;
+    /// One decode of a composed dispatch, one row per mind (each her own measured step): the weights
+    /// are read once for every row. One row alone is her step.
+    fn decode(&self, rows: Composed) -> Duration;
     /// One block of `bytes` onto the device: one DMA over the link, or nothing on unified memory.
     fn copy(&self, bytes: u64) -> Duration;
 }
@@ -54,8 +54,8 @@ impl Device for Unified {
     fn prefill(&self, ask: Prefill) -> Duration {
         self.prefill.of(ask)
     }
-    fn decode(&self, steps: &[Duration]) -> Duration {
-        self.batch.of(steps)
+    fn decode(&self, rows: Composed) -> Duration {
+        self.batch.of(rows)
     }
     /// A pointer: nothing moves (the recurrent switch went 3.16 ms to 0.01 ms when it became one, 2026-11-25).
     fn copy(&self, _: u64) -> Duration {
@@ -79,8 +79,8 @@ impl Device for Dedicated {
     fn prefill(&self, ask: Prefill) -> Duration {
         self.prefill.of(ask)
     }
-    fn decode(&self, steps: &[Duration]) -> Duration {
-        self.batch.of(steps)
+    fn decode(&self, rows: Composed) -> Duration {
+        self.batch.of(rows)
     }
     fn copy(&self, bytes: u64) -> Duration {
         Duration::from_secs_f64(bytes as f64 / self.link_bytes_per_s.max(f64::MIN_POSITIVE))
@@ -115,14 +115,30 @@ pub struct BatchRate {
 }
 
 impl BatchRate {
-    /// The time of one composed decode of `steps` (each mind's own measured step): the slowest step, times rows over
-    /// the gain at that many rows.
-    fn of(&self, steps: &[Duration]) -> Duration {
-        let Some(slowest) = steps.iter().copied().max() else { return Duration::ZERO };
-        let rows = steps.len() as f64;
+    /// The time of one composed decode: the slowest row's step, times rows over the gain at that many rows.
+    fn of(&self, composed: Composed) -> Duration {
+        if composed.rows == 0 {
+            return Duration::ZERO;
+        }
+        let rows = f64::from(composed.rows);
         let measured = f64::from(self.minds.max(2));
         let per_row = (self.speedup - 1.0) / (measured - 1.0); // gain each row past the first adds
         let gain = (1.0 + per_row * (rows - 1.0)).max(1.0);
-        slowest.mul_f64(rows / gain)
+        composed.slowest.mul_f64(rows / gain)
+    }
+}
+
+/// What a composed dispatch is priced on: how many rows, and the slowest row's own step. Any row kind folds into it,
+/// so pricing a unit allocates nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Composed {
+    pub rows: u32,
+    pub slowest: Duration,
+}
+
+impl Composed {
+    /// The rows' steps, folded.
+    pub fn of(steps: impl IntoIterator<Item = Duration>) -> Self {
+        steps.into_iter().fold(Composed::default(), |c, step| Composed { rows: c.rows.saturating_add(1), slowest: c.slowest.max(step) })
     }
 }
