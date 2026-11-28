@@ -212,7 +212,7 @@ mod fit {
         let s = moves_or_book();
         let bound = s.bound;
         let mut admissible = Vec::new();
-        let _ = Fit::envelope(&s, &mut admissible);
+        assert_eq!(Fit::envelope(&s, &mut admissible), Gate::Choose);
         let units = [fit::VALUE_UNIT, fit::LOAD_UNIT];
         let mut trained = Learner::exploring(fit::DECISIONS, units);
         let mut incumbent = Learner::new(fit::DECISIONS);
@@ -222,8 +222,8 @@ mod fit {
             let world = if matches!(action, Action::AfterMoves(_)) { outcome(0.8, 2, bound) } else { outcome(0.1, 0, bound) };
             assert!(decider.outcome(id, world).is_some(), "each decision closes");
         }
-        let _ = crate::decide::replay(decider.records(), &mut trained);
-        let _ = crate::decide::replay(decider.records(), &mut incumbent);
+        assert_eq!(crate::decide::replay(decider.records(), &mut trained).len(), 50, "every record replayed");
+        assert_eq!(crate::decide::replay(decider.records(), &mut incumbent).len(), 50, "every record replayed");
         let (mut candidate_bytes, mut incumbent_bytes) = (Vec::new(), Vec::new());
         trained.save(&mut candidate_bytes);
         incumbent.save(&mut incumbent_bytes);
