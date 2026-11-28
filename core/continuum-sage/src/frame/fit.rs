@@ -9,9 +9,10 @@
 //! long those moves take. The envelope admits only what is feasible; the order it writes is the baseline's choice.
 //! hot-path: decided per entry per frame; the situation's buffer is reused.
 
+use std::num::NonZeroU64;
 use std::time::Duration;
 
-use crate::decide::{Algorithms, Baseline, Deferred, Gate, Measured, Unknown, UseCase};
+use crate::decide::{Algorithms, Baseline, Deferred, Featured, Gate, LinearUcb, Measured, Unknown, UseCase};
 use crate::place::Bytes;
 
 /// One way to run the entry: at a declared level, the unit the frame's time holds there.
@@ -40,7 +41,9 @@ pub struct Situation {
     pub freeable: Bytes,
     pub moves: Measured<Duration>,
     /// Everything the host leaves us at `revision`: a floor above this, at every level, is `Infeasible`.
-    pub ours: Bytes,
+    pub ours: NonZeroU64,
+    /// Her wait bound (the lane's, at her urgency): what every time is read against.
+    pub bound: Duration,
     /// The capacity revision this was read at, recorded with the grant.
     pub revision: u64,
 }
@@ -69,6 +72,10 @@ pub enum Action {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Outcome {
     pub waited: Duration,
+    /// How many times it was decided again before it ran (a booking repriced, moves that did not land in time, a
+    /// capacity change under it): the first guess's mistakes, which the learner learns to make fewer of (Joel, 2026-11-28).
+    pub redecided: u32,
+    pub bound: Duration,
     pub loss: Measured<f64>,
 }
 
@@ -86,10 +93,13 @@ impl UseCase for Fit {
     /// is the entry `Infeasible` (Codex: never for full precision alone).
     fn envelope(situation: &Situation, admissible: &mut Vec<Action>) -> Gate<Action> {
         let index = |at: usize| u8::try_from(at).ok();
-        let possible = situation.offers.iter().any(|offer| offer.scratch <= situation.ours);
+        let ours = Bytes(situation.ours.get());
+        let Some(least) = situation.offers.iter().map(|offer| offer.scratch.0).min() else {
+            return Gate::Defer(Deferred { condition: "the concern declares no offer", have: 0.0, need: 0.0 });
+        };
+        let possible = situation.offers.iter().any(|offer| offer.scratch <= ours);
         if !possible {
-            let least = situation.offers.iter().map(|offer| offer.scratch.0).min().unwrap_or(0); // unwrap_or: a concern with no offers declares nothing to fit
-            return Gate::Defer(Deferred { condition: "infeasible: every level's floor above what the host leaves us", have: situation.ours.0 as f64, need: least as f64 });
+            return Gate::Defer(Deferred { condition: "infeasible: every level's floor above what the host leaves us", have: situation.ours.get() as f64, need: least as f64 });
         }
         let fits_time = |offer: &Offer| offer.time <= situation.time;
         for (at, offer) in situation.offers.iter().enumerate() {
@@ -116,11 +126,66 @@ impl UseCase for Fit {
         slot.freeable = from.freeable;
         slot.moves = from.moves;
         slot.ours = from.ours;
+        slot.bound = from.bound;
         slot.revision = from.revision;
     }
 
     fn empty() -> Situation {
-        Situation { offers: Vec::new(), time: Duration::ZERO, room: Bytes(0), freeable: Bytes(0), moves: Measured::Unmeasured, ours: Bytes(0), revision: 0 } // cold: an empty slot is built once, at the decider's construction
+        Situation { offers: Vec::new(), time: Duration::ZERO, room: Bytes(0), freeable: Bytes(0), moves: Measured::Unmeasured, ours: NonZeroU64::MIN, bound: Duration::ZERO, revision: 0 } // cold: an empty slot is built once, at the decider's construction
+    }
+}
+
+/// The learner's features of a candidate action (a booking's are the finest offer's, what it waits to run): bias; which kind it is (run, after moves, booked on time, booked on
+/// bytes); the offer's loss, its time against the frame's, its scratch against what the host leaves us; the moves'
+/// time against her bound; the device's pressure (room against ours).
+pub const FEATURES: usize = 10;
+/// The targets: minus the wait against her bound and the level's loss (maximized), and the re-decisions before it ran
+/// (a load kept at or under one: first guesses mostly right).
+pub const TARGETS: usize = 2;
+/// The value target's unit, declared for the exploring learner: one whole wait bound (or one whole unit of a level's
+/// loss), the size of a difference between two actions worth finding out.
+pub const VALUE_UNIT: f64 = 1.0;
+
+fn against(time: Duration, scale: Duration) -> f64 {
+    time.as_secs_f64() / scale.as_secs_f64().max(f64::MIN_POSITIVE)
+}
+
+fn share(part: Bytes, whole: NonZeroU64) -> f64 {
+    part.0 as f64 / whole.get() as f64
+}
+
+/// The features of an action naming no offer the situation holds. The envelope never writes one; it is named so a
+/// defect shows as itself in a trace, never priced as an offer that costs nothing.
+const UNOFFERED: [f64; FEATURES] = [f64::NAN; FEATURES];
+
+impl Featured<FEATURES, TARGETS> for Fit {
+    /// A run or after-moves names its offer; a booking waits to run the finest one, so its features are that offer's.
+    fn features(situation: &Situation, action: Action) -> [f64; FEATURES] {
+        let at = match action {
+            Action::Run(at) | Action::AfterMoves(at) => usize::from(at),
+            Action::Book(_) => 0,
+        };
+        let Some(offer) = situation.offers.get(at) else { return UNOFFERED };
+        let flag = |on: bool| f64::from(u8::from(on));
+        let loss = offer.loss.value().unwrap_or(0.0); // unwrap_or: an unmeasured level has lost nothing yet seen
+        let moves = situation.moves.value().unwrap_or(Duration::ZERO); // unwrap_or: moves not yet measured cost nothing yet seen
+        [
+            1.0,
+            flag(matches!(action, Action::Run(_))),
+            flag(matches!(action, Action::AfterMoves(_))),
+            flag(action == Action::Book(Wake::Time)),
+            flag(action == Action::Book(Wake::Bytes)),
+            loss,
+            against(offer.time, situation.time),
+            share(offer.scratch, situation.ours),
+            if matches!(action, Action::AfterMoves(_)) { against(moves, situation.bound) } else { 0.0 },
+            share(situation.room, situation.ours),
+        ]
+    }
+
+    fn measured(outcome: &Outcome) -> Option<[f64; TARGETS]> {
+        let loss = outcome.loss.value()?;
+        Some([-against(outcome.waited, outcome.bound) - loss, f64::from(outcome.redecided)])
     }
 }
 
@@ -131,7 +196,11 @@ pub const DECISIONS: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(
     None => std::num::NonZeroUsize::MIN,
 };
 
-/// The fit's algorithms by name: the baseline (the envelope's order: least wait, then the finest level).
+/// The fit's algorithms by name: the baseline (the envelope's order: least wait, then the finest level), and the stock
+/// linear UCB, and the exploring candidate (the same learner exploring at least one value unit), compared against it.
 pub fn algorithms() -> Result<Algorithms<Fit>, Unknown> {
-    Algorithms::default().register("baseline", || Box::new(Baseline)) // cold: the registry is built once, with its frame
+    Algorithms::default()
+        .register("baseline", || Box::new(Baseline))? // cold: the registry is built once, with its frame
+        .register(crate::decide::LINEAR_UCB, || Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::new(DECISIONS)))? // cold: built once
+        .register(crate::decide::LINEAR_UCB_EXPLORING, || Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::exploring(DECISIONS, VALUE_UNIT))) // cold: built once
 }
