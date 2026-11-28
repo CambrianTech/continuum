@@ -124,3 +124,43 @@ mod fit {
         assert!(matches!(envelope(&none).0, Gate::Defer(deferred) if deferred.need == 5_000.0 && deferred.have == 4_000.0), "{:?}", envelope(&none));
     }
 }
+
+mod placed {
+    use crate::frame::placed::{Placed, Standing};
+    use crate::place::{Act, AskId, Bytes, Domain, Generation, Owner, PlacerCore};
+
+    /// The frame's scratch on one device.
+    struct Scratch;
+    impl Domain for Scratch {
+        type Place = ();
+        type Quantity = Bytes;
+        const NAME: &'static str = "test-frame-scratch";
+        const ASKS: crate::dataflow::TopicName = crate::dataflow::TopicName("test/frame/asks");
+        const SHORT: crate::dataflow::TopicName = crate::dataflow::TopicName("test/frame/short");
+    }
+
+    fn entry(owner: u64) -> Placed<Scratch> {
+        Placed::new(AskId { owner: Owner(owner), seq: 1 }, Generation(1), ())
+    }
+
+    // what this catches: two entries waking together granted the same bytes, a booking that never wakes, and a
+    // floor above the device answered as a wait. The ledger is the one arbiter: the first fits and is stamped with
+    // the revision it was granted at; the second, short, waits (its booking); the first's fence lands and the second
+    // is granted at the next revision; an ask above what the place could ever give is Never, as itself.
+    #[test]
+    fn the_placer_is_the_one_arbiter_and_a_waiting_ask_is_granted_when_room_returns() {
+        let mut core = PlacerCore::<Scratch>::default();
+        core.apply(&Act::Room { place: (), capacity: Bytes(1_000), budget: Bytes(1_000) });
+        let (mut a, mut b) = (entry(1), entry(2));
+        a.ask(&mut core, Bytes(600), 1);
+        b.ask(&mut core, Bytes(600), 1);
+        assert_eq!(a.standing(&core, 1), Standing::Granted { revision: 1 });
+        assert_eq!(b.standing(&core, 1), Standing::Waiting, "the same bytes are never granted twice");
+        assert_eq!(b.room(&core).map(|room| room.bytes()), Some((Bytes(400), Bytes(1_000))));
+        a.spent(&mut core);
+        assert_eq!(b.standing(&core, 2), Standing::Granted { revision: 2 }, "the release wakes the booking");
+        let mut huge = entry(3);
+        huge.ask(&mut core, Bytes(2_000), 1);
+        assert_eq!(huge.standing(&core, 2), Standing::Never { need: Bytes(2_000), capacity: Bytes(1_000) });
+    }
+}

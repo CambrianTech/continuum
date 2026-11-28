@@ -5,6 +5,7 @@
 
 pub mod device;
 pub mod fit;
+pub mod placed;
 pub mod leaves;
 pub mod receipt;
 pub mod units;
