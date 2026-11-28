@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use crate::component::Need;
 
 use crate::frame::device::{Device, Prefill};
-use crate::dataflow::Emitter;
+use continuum_flow::dataflow::Emitter;
 use crate::frame::device::Composed;
 use crate::frame::{DecodeRow, Entry, Grant, Kind, PrefillChunk, Receipt, Rows, Units};
 use super::room::Room;
