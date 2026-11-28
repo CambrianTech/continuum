@@ -255,6 +255,65 @@ mod fit {
         assert_eq!((refusing.choose(&s, &admissible), last), (before, kept), "and changes nothing");
     }
 
+    // what this catches (Joel, 2026-11-28: "Let's see it kick ass and self improve"): a system that only gets better
+    // when someone picks its algorithm. Selection serves the incumbent with the exploring candidate beside it, every
+    // closed record teaching both:
+    // - the lock-in world: the candidate's exploration teaches the incumbent too, so the refuted guess stops for both
+    //   (the incumbent alone repeats it 100 of 100); their scores are alike, so the incumbent keeps serving;
+    // - the work changes at decision 300: the shared records keep both current, and the system follows the change.
+    #[test]
+    fn selection_keeps_the_equilibrium_and_promotes_the_learner_that_follows_the_work() {
+        use crate::decide::SELECTION;
+        let s = moves_or_book();
+        let bound = s.bound;
+        let lock_in = |action: Action| if matches!(action, Action::AfterMoves(_)) { outcome(0.8, 2, bound) } else { outcome(0.1, 0, bound) };
+        let chosen = run(SELECTION, &s, 400, lock_in);
+        let refuted = |chosen: &[Action]| chosen.iter().filter(|action| matches!(action, Action::AfterMoves(_))).count();
+        println!("lock-in: refuted guesses {} in the first 100, {} in the last 100", refuted(chosen.split_at(100).0), refuted(&chosen[300..]));
+        assert!(refuted(chosen.split_at(100).0) <= 5 && refuted(&chosen[300..]) == 0, "the mistakes stop for both");
+
+        let round = std::cell::Cell::new(0usize);
+        let mut decider = Decider::new(fit::algorithms().and_then(|a| a.create(SELECTION)).expect("test: registered"), fit::DECISIONS); // expect: the registry's own name
+        let mut chosen = Vec::new();
+        for _ in 0..900 {
+            let Decided::Act(id, action) = decider.decide(&s, &[]) else { continue };
+            round.set(round.get() + 1);
+            let right = matches!(action, Action::AfterMoves(_)) == (round.get() > 300);
+            assert!(decider.outcome(id, if right { outcome(0.1, 0, bound) } else { outcome(0.8, 2, bound) }).is_some(), "each decision closes");
+            chosen.push(right);
+        }
+        let wrong = chosen[chosen.len() - 100..].iter().filter(|right| !**right).count();
+        println!("after the change: {wrong} wrong in the last 100, no one choosing");
+        assert_eq!(wrong, 0, "the work changed and the system followed it");
+    }
+
+    // what this catches: selection that never promotes, or keeps a worse challenger. On the same records, a baseline
+    // incumbent (it does not learn: it repeats the envelope's first, the refuted guess) loses to the exploring
+    // candidate, which is promoted and then chooses every decision; with the two reversed, the baseline challenger is
+    // retired as worse and the candidate keeps serving.
+    #[test]
+    fn selection_promotes_a_better_challenger_and_retires_a_worse_one() {
+        use crate::decide::{Baseline, Policy, Selection, LINEAR_UCB_EXPLORING};
+        let s = moves_or_book();
+        let bound = s.bound;
+        let lock_in = |action: Action| if matches!(action, Action::AfterMoves(_)) { outcome(0.8, 2, bound) } else { outcome(0.1, 0, bound) };
+        let warmup = std::num::NonZeroUsize::new(fit::FEATURES).expect("test: not zero"); // expect: a constant
+        let candidate = || -> Box<dyn Policy<Fit>> { fit::algorithms().and_then(|a| a.create(LINEAR_UCB_EXPLORING)).expect("test: registered") }; // expect: the registry's own name
+        let choosers = |selection: Selection<Fit, { fit::FEATURES }, { fit::TARGETS }>| -> Vec<&'static str> {
+            let mut decider = Decider::new(Box::new(selection), fit::DECISIONS);
+            for _ in 0..200 {
+                let Decided::Act(id, action) = decider.decide(&s, &[]) else { continue };
+                assert!(decider.outcome(id, lock_in(action)).is_some(), "each decision closes");
+            }
+            decider.records().map(|record| record.policy.name).collect()
+        };
+        let promoted = choosers(Selection::new(Box::new(Baseline), candidate(), warmup, fit::DECISIONS));
+        assert_eq!(promoted.first_chunk::<2>(), Some(&["baseline", LINEAR_UCB_EXPLORING]), "they alternate");
+        assert!(promoted[100..].iter().all(|name| *name == LINEAR_UCB_EXPLORING), "the better challenger is promoted and serves alone");
+        let retired = choosers(Selection::new(candidate(), Box::new(Baseline), warmup, fit::DECISIONS));
+        assert!(retired[100..].iter().all(|name| *name == LINEAR_UCB_EXPLORING), "the worse challenger is retired; the incumbent serves alone");
+    }
+
     // what this catches (Codex): a tight load bound no action keeps. Both are decided again before they run (moves
     // three times, booking twice): nothing is feasible, so the candidate takes the lower measured load, never the
     // tried one only for being tried, and never leaves the envelope.
