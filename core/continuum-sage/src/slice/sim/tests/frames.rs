@@ -61,6 +61,7 @@ fn composing_decode_rows_raises_throughput_and_keeps_every_mind_inside_her_bound
     let four = simulate(&load(&minds, 4), Duration::from_secs(60), None);
     let gain = tokens_per_s(&four) / tokens_per_s(&one);
     println!("frame: one stream {:.1} tok/s worst wait {:?}; four streams {:.1} tok/s worst wait {:?}; {gain:.2}x", tokens_per_s(&one), one.worst(), tokens_per_s(&four), four.worst());
+    assert!(one.deferred == 0 && four.deferred == 0 && one.broken.is_empty() && four.broken.is_empty(), "every frame ran to the end: none deferred, no leaf broke");
     assert!(gain > 1.5, "four streams {:.1} tok/s against one {:.1} tok/s: {gain:.2}x", tokens_per_s(&four), tokens_per_s(&one));
     assert!(four.worst() <= one.worst(), "composed worst wait {:?} against one stream's {:?}", four.worst(), one.worst());
     assert!(four.worst().is_none_or(|w| w <= Duration::from_secs(1)), "a mind waited {:?}", four.worst());

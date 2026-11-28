@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::units::{Cost, Did, Lever, Units};
+use super::units::{Cost, Did, Lever, Tail, Units};
 use crate::dataflow::InputRevision;
 use crate::place::{Bytes, Slots, Tokens};
 use super::device::{Device, Prefill};
@@ -22,7 +22,7 @@ impl Units for PrefillChunk<'_> {
     type Unit = Tokens;
 
     fn lever(&self) -> Lever<Tokens> {
-        Lever { least: Tokens(1), most: Tokens(self.most), left: Tokens(self.fresh) }
+        Lever { least: Tokens(1), most: Tokens(self.most), left: Tokens(self.fresh), tail: Tail::Runs }
     }
 
     /// Its time at the device's rate. Its scratch is the frame's arena, which the placer sizes for the frame that
@@ -53,7 +53,7 @@ impl Units for DecodeRows<'_> {
     type Unit = Slots;
 
     fn lever(&self) -> Lever<Slots> {
-        Lever { least: Slots(1), most: Slots(self.width), left: Slots(self.steps.len() as u64) }
+        Lever { least: Slots(1), most: Slots(self.width), left: Slots(self.steps.len() as u64), tail: Tail::Runs }
     }
 
     /// Its time from the device's measured gain for composing rows; its scratch is the frame's arena (as above).

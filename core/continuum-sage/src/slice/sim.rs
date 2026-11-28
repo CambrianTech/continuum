@@ -71,6 +71,10 @@ pub struct Report<K> {
     /// The device the run was priced on.
     pub device: &'static str,
     pub switches: u64,
+    /// Frames whose lead had nothing that fit (under the whole grant, none should), and leaves that broke the Units
+    /// contract: both end the run, each counted, until the lane grants frames by budget and defers an entry instead.
+    pub deferred: u64,
+    pub broken: Vec<crate::frame::Broken>,
     /// Steps per second of lane time (stepping and switching; idle excluded).
     pub throughput: f64,
     /// Each mind's longest wait: from her turn arriving, or her last step, to her next step.
@@ -136,6 +140,8 @@ pub fn run<K: Copy + Eq + Hash + Ord + Send + Sync + 'static>(slicer: &mut Slice
         switching: Duration::ZERO,
         device: device.name(),
         switches: 0,
+        deferred: 0,
+        broken: Vec::new(),
         throughput: 0.0,
         worst_wait: HashMap::new(),
         share: HashMap::new(),
@@ -212,7 +218,11 @@ pub fn run<K: Copy + Eq + Hash + Ord + Send + Sync + 'static>(slicer: &mut Slice
         frame += 1;
         let (took, entries) = if states[i].fresh > 0 {
             let mut chunk = PrefillChunk { fresh: states[i].fresh, most: load.chunk.get(), device };
-            let Ok(Some((_, did))) = chunk.run(&[], Grant::WHOLE) else { break };
+            let did = match chunk.run(&[], Grant::WHOLE) {
+                Ok(Some((_, did))) => did,
+                Ok(None) => { report.deferred += 1; break }
+                Err(broken) => { report.broken.push(broken); break }
+            };
             let tokens = did.did.0;
             states[i].fresh = chunk.fresh;
             report.prefilled += tokens;
@@ -226,7 +236,11 @@ pub fn run<K: Copy + Eq + Hash + Ord + Send + Sync + 'static>(slicer: &mut Slice
             mates.sort_by_key(|&j| states[j].waiting_since);
             let order: Vec<usize> = std::iter::once(i).chain(mates).collect();
             let mut rows = DecodeRows { steps: order.iter().map(|&j| load.minds[j].step).collect(), width: u64::from(load.width.get()), device };
-            let Ok(Some((_, did))) = rows.run(&[], Grant::WHOLE) else { break };
+            let did = match rows.run(&[], Grant::WHOLE) {
+                Ok(Some((_, did))) => did,
+                Ok(None) => { report.deferred += 1; break }
+                Err(broken) => { report.broken.push(broken); break }
+            };
             let taken = &order[..usize::try_from(did.did.0).map_or(order.len(), |n| n.min(order.len()))]; // map_or: rows past usize are every row
             let took = device.decode(&rows.steps[..taken.len()]);
             report.decoded += taken.len() as u64;
