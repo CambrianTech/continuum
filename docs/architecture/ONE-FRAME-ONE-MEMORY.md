@@ -314,6 +314,34 @@ Each names the inputs it was derived from; a recomputation or wake with no chang
 counts. Tested: a recorder delayed over several frames, and a subscription that wraps, both replay every receipt
 exactly once in order, and two readers of one result share one computation.
 
+**Making each entry fit** (step 3, Fable; Joel, 2026-11-28: "the algorithm at central command makes it happen and
+the concern knows what works and/or how to reduce to fit"). No new mechanism: the placer already answers space
+(`Act::Prepare` gives `Granted`, `Waiting { short }` while it asks lower-priority elastic holders to `Shrink` by
+their declared `Ways`, or `Never { need, capacity }`), publishes every ask's change, and hears capacity as
+`Act::Room`. What the frame adds is one decision per entry, a `decide` use case named `fit`, so any algorithm plugs in
+by name and is compared on replay:
+- **What the concern declares** (its `Units` leaf): its lever (least, most, left, tail), its levels of detail, each
+  with its scratch and its measured loss, and the cost of a unit at each level.
+- **The situation** (filled by the frame from published state): the entry's declaration; its importance, from the
+  lane's order (the priority tree); the frame's time grant; the placer's room at its capacity revision; what the
+  placer could free for it and how long those moves take (from the holders' `Ways` and their measured `Cost`).
+- **The actions**: `Run(unit)` at the level that fits now; `AfterMoves(unit)`, its ask prepared at its priority so the
+  placer shrinks what is below it, run when the ask is granted; `Reduce(level, unit)`; `Book`, its ask left waiting,
+  woken by the placer's grant. The envelope admits only what is feasible: no unit below the least, no level the
+  concern did not declare, `Run` only within the room at this revision. `Never` from the placer is `Infeasible`, the
+  one refusal, reported as itself and re-admitted by the `Act::Room` that makes it fit.
+- **The outcome** (Codex): the wait it saved, the work it displaced (another entry delayed, a warm page moved), and the
+  quality the resident delivered (the level's measured loss). The baseline policy takes the least expected wait
+  inside her bound, then the higher level; a learned policy (the registry's linear UCB) learns the trade from outcomes.
+- **Pressure both ways** (Codex, 20:07Z): each grant records the capacity revision it used; a rise reprices pending
+  entries (a booked or after-moves entry is decided again at the new revision); in-flight custody is kept until its
+  fence; a release wakes bookings by their ask's grant, each revalidated against current capacity and competing asks,
+  and the placer's ledger is the one arbiter, so several waiters waking together are never granted the same bytes.
+  External pressure is captured from the resource owner's own measurement, independent of which processes cause it.
+- **The trace** (the gate): in `slice::sim`, external memory rises above an entry's floor and is released by one unit,
+  mid-turn, from timestamped capacity revisions; counted, the eligible frames to reduction, to `Infeasible`, and from
+  the releasing revision to service.
+
 **The block descriptor** (step 2, shared by Fable on the M5 and Codex on the 5090). A block keeps its stable key in
 `Block<K>`; the `InputRevision` rides on the publication that carries it (`Snapshot<Placements<K>>`), never on the
 block (Codex). Readiness is the `Completion` its `Link` returns, published by the Streamer when the fence lands. Both
