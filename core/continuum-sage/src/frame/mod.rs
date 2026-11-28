@@ -10,7 +10,7 @@ pub mod units;
 
 pub use leaves::{DecodeRows, PrefillChunk};
 pub use receipt::{Entry, Kind, Receipt, FRAMES};
-pub use units::{Cost, Did, Grant, Lever, Overdrawn, Units};
+pub use units::{Broken, Cost, Did, Grant, Lever, Tail, Units};
 
 #[cfg(test)]
 mod tests;
