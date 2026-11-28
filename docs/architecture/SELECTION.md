@@ -139,6 +139,75 @@ algorithm to generate the next offspring (interpolation, clustering)").
 - `Bounded live trial`: an offline winner promoted to a time-boxed live trial with rollback, compared after warm-up to a
   healthy matched incumbent (CLAUDE.md, "Control both ways"), kept only if measured better.
 
+## The classes
+
+Names are approximate until built; each is a parent a child extends with only its difference. The floor is one crate
+(`continuum-contest`), below `decide` and the genome; nothing in it knows a lane, a gene or a kernel.
+
+**What a contest is about**
+| Class | What it does |
+|---|---|
+| `ContestantId { name, revision }` | who a contestant is: its algorithm or artifact name and the immutable revision of its genome |
+| `GenomeRef` | a handle to a genome in its owner's catalog (a learner's saved state, a gene's adapter, a build, a parameter vector); the contest never holds the bytes |
+| `Contestant<G>` | a contestant: its id, its genome kind `G`, and how to instantiate it for a trial |
+| `ParameterSpace` | a parameter family's typed genome: each parameter's name, type and declared range, so breeders can mutate and interpolate it |
+
+**What is measured**
+| Class | What it does |
+|---|---|
+| `Measures` (trait) | a contest's outcome type declares its measurements, each a `Bound { limit }` or an `Objective { direction, unit }`; values stay raw |
+| `Regime` | which kind of work a trial ran in (pressure, stability, minds), from the situation at decision time |
+| `Trial` | one assignment: its `TrialId`, the contestant, the situation's revision, its regime, the probability the contestant gave each admissible action, and the outcome (open, closed, or a duplicate refused) |
+| `History<O>` | the durable ledger of trials (through the ORM): outcomes assembled from the events the work publishes, attributed by trial id even late; open trials restored after a crash; an arm with no observations reported as insufficient evidence |
+
+**How contestants are compared and run**
+| Class | What it does |
+|---|---|
+| `Differentiator<O>` (trait) | two contestants' histories in, `Better`, `Worse`, `Alike` or `Undecided { needs }` out |
+| `Sequential` | bounds first, then objectives in declared order, each difference against its spread, sequentially valid (looking often does not promote by chance) |
+| `Pareto` | dominance over several objectives with no order: a partial order, two may each win somewhere |
+| `PerRegime` | compares within each regime, so a niche's champion is decided where it serves |
+| `Assigner` | seeded, balanced assignment within comparable work, drawn from the comparisons still undecided |
+| `Race<C>` | the top N as a partial sort with successive halving: few trials each, the clearly worse stop early, survivors get more |
+| `AaGate` | a contestant against itself (costs alternating, completions shuffled, repeated looks): measures false promotions over a whole shortlist; a differentiator ships only through it |
+| `Contest<C>` | the incumbent serving, a shortlist racing, verdicts as `Selected` events (`Promoted`, `Retired`, `Insufficient`), with their evidence; persistent across restarts |
+
+**How the population grows**
+| Class | What it does |
+|---|---|
+| `ProbeSet` | fixed recorded situations every contestant is run on, to describe its behavior |
+| `Descriptor` | a contestant's behavior: its actions on the probe set and the regimes it wins |
+| `Niche` | one regime's champions; a member breeds even if it ranks lower overall |
+| `Novelty` | admits a newcomer only if its descriptor differs from a niche's members by a measured share of probe decisions |
+| `Population<C>` | the consortium: niches, the archive of members, rank-weighted parent draws |
+| `Breeder<G>` (trait) | parents' genomes and measurements in, offspring genomes out; selected by how often its offspring win |
+| `Crossover`, `Mutate`, `Interpolate`, `FittedDistribution`, `Clustered`, `NoveltySeeking` | the first breeders: each parameter from one parent; within declared ranges; between parents; sampled from a distribution fitted to the top N (the CMA-ES family); around each cluster's centre; where no member behaves |
+| `Epoch` | one generation: breed, race offline, shortlist, bounded live trial, promote |
+
+**The parents: how a kind of contestant runs**
+| Class | What it does |
+|---|---|
+| `Online<U>` | contestants are `decide` policies of use case `U`, acting per decision on live work; `decide::Selection` becomes its two-contestant case |
+| `Offline<A>` | contestants are artifacts `A` run on `ReplayCase`s cut from recorded work (frame traces, turn captures), concurrently, each a SAGE component on its own worker, across cores and the grid's idle nodes |
+| `LiveTrial` | an offline survivor, time-boxed on live work with rollback, against a healthy matched incumbent after warm-up (CLAUDE.md, "Control both ways") |
+
+## Using them, case by case
+
+Each child names its parent, its contestants, where its genomes live, its regimes, what it measures and where its
+outcomes come from. Nothing else is written per case.
+
+| Case | Parent | Contestants and genome custody | Regimes | Bounds | Objectives | Outcomes from |
+|---|---|---|---|---|---|---|
+| `fit` (the frame's grant) | `Online<Fit>` | its registered algorithms; learned state in the frame's saved-state owner | room against ours; work stable or changing | wait against her bound; re-decisions at most one | the level's quality | the frame's receipts (built, landed, gave) |
+| the lane | `Online<Lane>` | baseline, need-first, stride, cost model, learners; the lane's `Store<LearnedLane>` | minds ready; urgency mix; batch width | each waiting mind's wait against her deadline | tokens per second | step and turn completions |
+| prefetch | `Online<Prefetch>` | baseline, at-need, learners; the Streamer owner's state | link occupancy; room | lateness against the bound | room not wasted | the Streamer's move completions |
+| the lane's cost model as a family | `Online<Lane>` with a `ParameterSpace` | its margin and thresholds as parameter vectors, bred by `Mutate`, `Interpolate`, `FittedDistribution` | as the lane | as the lane | as the lane | as the lane |
+| the gene examiner | `Offline<Gene>` then `LiveTrial` | a gene's adapter revision in the genome's catalog | related or unrelated task; before or after a restart | no worse on unrelated tasks; kept after a restart | her quality on related tasks it never trained on | her turns' completions (captured, never graded as her work) |
+| the engine's upward trial (S3) | `Offline<EngineConfig>` then `LiveTrial` | an `EngineConfig` revision | node and model; minds active | memory under its ceiling; no mind past her bound | acts per hour; median act time | the serving node's receipts |
+| which model serves (`incumbent_displaced`) | `Offline<Model>` then `LiveTrial` | a model and quantization in the model catalog | workload shape | memory; first-token time | rates per mind | serving receipts on replayed and live work |
+| a kernel or fork build | `Offline<Build>` | a build's revision | device; batch shape | accuracy within its tolerance | speed; memory saved | the backend's timed replays |
+| a device geometry (the device lab) | `Offline<Geometry>` with a `ParameterSpace` | a shape's parameter vector | contacts; operating condition | convergence checks pass | DC output | the transport simulation's results |
+
 ## What is reusable, and how far
 
 | Piece | Reuse |
