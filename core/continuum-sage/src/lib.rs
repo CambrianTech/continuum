@@ -24,6 +24,7 @@ pub mod place;
 pub mod slice;
 pub mod component;
 pub mod frame;
+pub mod readiness;
 
 pub use slice::lane::{Decoding, Lane, Turn};
 pub use slice::{Next, Policy, Slicer};
