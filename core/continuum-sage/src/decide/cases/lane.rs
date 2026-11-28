@@ -28,8 +28,8 @@ pub const SLOTS: usize = Mask::BITS as usize;
 /// Where her turn stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
-    /// Tokens of her prompt still to prefill.
-    Prefill { remaining: u64 },
+    /// Tokens of her prompt still to prefill, from position `at` (how deep her next chunk starts).
+    Prefill { remaining: u64, at: u64 },
     Decode,
 }
 
@@ -57,6 +57,9 @@ pub struct Mind<K> {
     /// The fixed time a step of hers costs whatever its tokens (a prefill chunk's submit and its pass
     /// over her context), apart from `step`, her time a token; `Unmeasured` until her steps vary in size.
     pub overhead: Measured<Duration>,
+    /// What each position of depth adds to a prefill token's time, in seconds (`ChunkCost::depth`): her chunk's
+    /// tokens cost more the deeper they land. `step` is already her part a token at the chunk's start.
+    pub depth: Measured<f64>,
     /// Her prefix cache's hit rate: how much of her work reuses what is warm.
     pub prefix_hit: Measured<f64>,
 }
@@ -151,26 +154,28 @@ fn worthwhile_step<K>(mind: &Mind<K>) -> Duration {
 /// (her first step, which measures it), the whole batch. At least one token, so she always advances.
 /// The M5, 2026-11-25 19:40 to 19:50Z: prefill chunks a whole batch long left other minds 7 to 9 s
 /// without a step under a 1 s bound.
-/// Her chunk is priced as her own measured cost (`Linear`: her fixed part plus her time a token) taken at `margin`, the
-/// lane's calibrated error (`Margin::None` sizes to the prediction, as before calibration): the most tokens whose cost at
-/// the margin stays inside the room. When not one token fits beside the fixed part, one token: a step always advances
-/// her (the lane's minimum quantum).
+/// Her chunk is priced as her own measured cost taken at `margin`, the lane's calibrated error (`Margin::None` sizes to
+/// the prediction): her fixed part, her time a token, and her depth part, the time each position past the chunk's start
+/// adds (`Rising`). The most tokens whose cost at the margin stays inside the room. When not one token fits beside the
+/// fixed part, one token: a step always advances her (the lane's minimum quantum).
 pub fn step_tokens<K: PartialEq>(situation: &Situation<K>, stepped: &Mind<K>, most: std::num::NonZeroU64, margin: super::super::calibration::Margin) -> u64 {
-    use super::super::calibration::{Fits, Linear};
+    use super::super::calibration::{Fits, Rising};
     let (Some(room), Some(per_unit)) = (room(situation, Some(&stepped.mind)), stepped.step.value()) else { return most.get() };
     let fixed = stepped.overhead.value().unwrap_or(Duration::ZERO); // unwrap_or: an unmeasured fixed part is a cost not yet seen
-    match (Linear { fixed, per_unit }).within(room, margin.factor(), most) {
+    let depth = stepped.depth.value().unwrap_or(0.0); // unwrap_or: an unmeasured depth part is a cost not yet seen
+    match (Rising { fixed, per_unit, depth }).within(room, margin.factor(), most) {
         Fits::Whole(tokens) | Fits::Part(tokens) => tokens.get(),
         Fits::None => 1,
     }
 }
 
-/// Her prefill chunk's cost as a model (her fixed part plus her time a token), with no margin: what the lane's chunk
-/// calibration is taught against once the step's engine time is measured. `None` outside prefill, or when her time a
-/// token or her fixed part is not measured.
-pub fn chunk_cost<K>(stepped: &Mind<K>) -> Option<super::super::calibration::Linear<Duration>> {
+/// Her prefill chunk's cost as a model (her fixed part, her time a token and her depth part), with no margin: what the
+/// lane's chunk calibration is taught against once the step's engine time is measured, the same curve `step_tokens`
+/// sizes by. `None` outside prefill, or when her time a token or her fixed part is not measured.
+pub fn chunk_cost<K>(stepped: &Mind<K>) -> Option<super::super::calibration::Rising<Duration>> {
     let (Phase::Prefill { .. }, Measured::Value(per_unit), Measured::Value(fixed)) = (stepped.phase, stepped.step, stepped.overhead) else { return None };
-    Some(super::super::calibration::Linear { fixed, per_unit })
+    let depth = stepped.depth.value().unwrap_or(0.0); // unwrap_or: an unmeasured depth part is a cost not yet seen
+    Some(super::super::calibration::Rising { fixed, per_unit, depth })
 }
 
 /// The share of her remaining phase a decision finished: `moved` of the `left` tokens she had when

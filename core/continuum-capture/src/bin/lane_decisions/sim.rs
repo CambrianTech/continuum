@@ -24,7 +24,7 @@ type Window = RecordedWindow<Situation<PersonaId>, Action, Outcome>;
 #[derive(Debug, Clone, Copy)]
 pub struct Step {
     room: Duration,
-    cost: Linear<Duration>,
+    cost: continuum_sage::decide::Rising<Duration>,
     /// What the step took against what its cost model predicted for the tokens it moved.
     ratio: f64,
 }
@@ -70,7 +70,7 @@ pub fn run(steps: &[Step], most: u64, algorithm: &'static str, params: Calibrati
             Margin::Warm { ratio, .. } => Some(ratio),
             Margin::Cold { .. } | Margin::None => None,
         };
-        let situation = chunk::Situation { room: step.room, fixed: step.cost.fixed, per_token: step.cost.per_unit, most, calibrated };
+        let situation = chunk::Situation { room: step.room, fixed: step.cost.fixed, per_token: step.cost.per_unit, depth: step.cost.depth, most, calibrated };
         let arm = decider.policy().name;
         let Decided::Act(id, action) = decider.decide(&situation, &[]) else { continue };
         let tokens = situation.tokens(action);

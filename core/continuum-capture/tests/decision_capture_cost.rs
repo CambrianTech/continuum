@@ -70,7 +70,7 @@ fn chunk_run(sink: Option<continuum_sage::decide::capture::Sink<continuum_sage::
         Some(sink) => Decider::new(policy, chunk::DECISIONS).capturing(sink),
         None => Decider::new(policy, chunk::DECISIONS),
     };
-    let situation = chunk::Situation { room: Duration::from_millis(900), fixed: Duration::from_millis(110), per_token: Duration::from_micros(450), most: std::num::NonZeroU64::MIN.saturating_add(4_095), calibrated: Some(1.16) };
+    let situation = chunk::Situation { room: Duration::from_millis(900), fixed: Duration::from_millis(110), per_token: Duration::from_micros(450), depth: 0.0, most: std::num::NonZeroU64::MIN.saturating_add(4_095), calibrated: Some(1.16) };
     let outcome = chunk::Outcome { room: situation.room, took: Duration::from_millis(700), moved: 1_400 };
     let mut times = Vec::with_capacity(DECISIONS);
     for _ in 0..DECISIONS {

@@ -26,7 +26,7 @@ use std::time::Duration;
 use continuum_contest::assign::Seed;
 use continuum_contest::differentiator::{Sequential, Unsupported};
 
-use super::super::calibration::{CalibrationParams, Linear, Margin};
+use super::super::calibration::{CalibrationParams, Margin, Rising};
 use super::super::linear_ucb::Featured;
 use super::super::measured::Fraction;
 use super::super::policy::{Baseline, Choice, Policy, PolicyId};
@@ -49,14 +49,16 @@ pub struct Situation {
     pub room: Duration,
     pub fixed: Duration,
     pub per_token: Duration,
+    /// The time each position past the chunk's start adds (`calibration::Rising`), in seconds a token squared.
+    pub depth: f64,
     pub most: NonZeroU64,
     /// The calibrated ratio, when the calibration is warm; `None` while cold.
     pub calibrated: Option<f64>,
 }
 
 impl Situation {
-    fn cost(&self) -> Linear<Duration> {
-        Linear { fixed: self.fixed, per_unit: self.per_token }
+    fn cost(&self) -> Rising<Duration> {
+        Rising { fixed: self.fixed, per_unit: self.per_token, depth: self.depth }
     }
 
     /// The margin `action` sizes at.
@@ -123,7 +125,7 @@ impl UseCase for Chunk {
     }
 
     fn empty() -> Situation {
-        Situation { room: Duration::ZERO, fixed: Duration::ZERO, per_token: Duration::ZERO, most: NonZeroU64::MIN, calibrated: None }
+        Situation { room: Duration::ZERO, fixed: Duration::ZERO, per_token: Duration::ZERO, depth: 0.0, most: NonZeroU64::MIN, calibrated: None }
     }
 }
 
@@ -146,12 +148,12 @@ impl Featured<FEATURES, TARGETS> for Chunk {
     }
 }
 
-/// The chunk decision's fixed layout (decide::packed): its situation is five fixed numbers, its outcome three, so a
-/// captured decision is 99 bytes, its outcome 40, with nothing walked or named per record.
+/// The chunk decision's fixed layout (decide::packed): its situation is seven fixed numbers, its outcome three, so a
+/// captured decision is 107 bytes, its outcome 40, with nothing walked or named per record. Version 2 adds her depth part.
 impl super::super::packed::Packed for Chunk {
-    const VERSION: u16 = 1;
-    /// room, fixed, per token, most, the calibrated ratio and whether there is one (8 bytes each)
-    const SITUATION: usize = 6 * 8;
+    const VERSION: u16 = 2;
+    /// room, fixed, per token, depth, most, the calibrated ratio and whether there is one (8 bytes each)
+    const SITUATION: usize = 7 * 8;
     /// room, took, moved
     const OUTCOME: usize = 3 * 8;
     const POLICIES: &'static [&'static str] = &["baseline", CALIBRATED];
@@ -162,6 +164,7 @@ impl super::super::packed::Packed for Chunk {
         put_duration(out, s.room)?;
         put_duration(out, s.fixed)?;
         put_duration(out, s.per_token)?;
+        put_f64(out, s.depth);
         put_u64(out, s.most.get());
         put_f64(out, s.calibrated.unwrap_or(0.0)); // unwrap_or: the next field says whether there is one
         put_u64(out, u64::from(s.calibrated.is_some()));
@@ -184,10 +187,10 @@ impl super::super::packed::Packed for Chunk {
     }
 
     fn unpack_situation(b: &mut super::super::packed::Bytes<'_>) -> Result<Situation, super::super::packed::Unpackable> {
-        let (room, fixed, per_token) = (b.duration()?, b.duration()?, b.duration()?);
+        let (room, fixed, per_token, depth) = (b.duration()?, b.duration()?, b.duration()?, b.f64()?);
         let most = NonZeroU64::new(b.u64()?).ok_or(super::super::packed::Unpackable::Malformed)?;
         let (ratio, present) = (b.f64()?, b.u64()?);
-        Ok(Situation { room, fixed, per_token, most, calibrated: (present == 1).then_some(ratio) })
+        Ok(Situation { room, fixed, per_token, depth, most, calibrated: (present == 1).then_some(ratio) })
     }
 
     fn unpack_action(tag: u8, _payload: u64) -> Result<Action, super::super::packed::Unpackable> {
@@ -256,7 +259,7 @@ mod tests {
     use super::*;
 
     fn situation(calibrated: Option<f64>) -> Situation {
-        Situation { room: Duration::from_millis(1_000), fixed: Duration::from_millis(127), per_token: Duration::from_micros(437), most: NonZeroU64::MIN.saturating_add(4_095), calibrated }
+        Situation { room: Duration::from_millis(1_000), fixed: Duration::from_millis(127), per_token: Duration::from_micros(437), depth: 0.0, most: NonZeroU64::MIN.saturating_add(4_095), calibrated }
     }
 
     // what this catches: a race offered before the calibration can say anything (the challenger would size at a margin
