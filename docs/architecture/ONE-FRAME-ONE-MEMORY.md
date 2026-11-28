@@ -315,7 +315,7 @@ the old move's fence completes, and the newer publication keeps its own bytes an
 **What it deletes** (in the changes that land each piece, per the cutover's table): `prefill_rate.rs` and the
 admission owners at step 3; the slot path's private moves at step 2; any consumer-side copy or cache of a block.
 
-### Step 3's decision: the lane as the one scheduler (the agreed design, written down)
+### Step 3's decision: the lane as the one scheduler (PROPOSAL, for review by Codex and Cormac; nothing is built or deleted until signed)
 
 **What was found (2026-11-28, read on canary bac01f88ce and the frame branch).**
 1. Two deciders for one decision: the simulator decided with `slice::Slicer` (stride shares, a slice-length tuner);
@@ -354,8 +354,7 @@ leaves state their needs and hard minimum and make do with what is granted).
 - (b) The baseline policy overran the 1 s bound by 24 ms on the 3-resident M5 load in the trial run. Proposed (Codex):
   trace the first action after which on-time service was impossible; distinguish an infeasible arrival from an
   admissible action that caused it; keep it red until explained.
-- (c) Stride stays a registered lane policy, a comparator over the same admissible actions (Codex). It does not give
-  proportional shares across urgency while the envelope offers only the most urgent class present.
+- (c) Where `Slicer`'s stride fairness lives: as one registered lane policy (`stride`), or dropped with `Slicer`.
 - (d) Crates: `Steer` and the lane's policies in `continuum-decide` (cut 3), the simulator and room in
   `continuum-lane` (cut 6), per the sage split (#6311).
 
@@ -368,8 +367,7 @@ leaves state their needs and hard minimum and make do with what is granted).
 3. The published forecast and prefetch reading it. Gate (Codex): identical arrivals with prefetch off, current and
    shared, link busy and wasted time, displaced warm pages, on the M5 and 5090 topologies.
 4. The live driver on `Steer`, width from the engine, a batch decision stepping every member; `prefill_rate.rs` and
-   the admission owners deleted. Gate: an M5 15-minute window against the incumbent, and the matched discrete-node
-   (5090) window before promotion (Codex).
+   the admission owners deleted. Gate: an M5 15-minute window against the incumbent.
 
 **Owners.** Fable: 1, 2, 4 and the forecast's publication. Codex: prefetch reading the forecast and the 5090 replay.
 Cormac: review of the receipts and the trace's completeness against step 1's evidence.
