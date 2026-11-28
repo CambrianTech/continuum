@@ -66,6 +66,43 @@ fn a_draw_past_its_unit_is_refused() {
     assert_eq!(greedy.run(&[], Grant::WHOLE), Err(Broken::Overdrawn { unit: 4, did: 5 }));
 }
 
+// what this catches: a unit that does not fit the room answered only by waiting. A leaf whose unit costs a millisecond
+// and ten bytes a unit, in a frame of 100 ms with 300 bytes free: the base offers the 100-unit chunk the time holds and
+// the 30-unit chunk that also fits the room, the same level reduced; fit runs the reduced one now, rather than waiting.
+#[test]
+fn the_base_offers_the_unit_reduced_to_the_room_and_fit_runs_it_now() {
+    struct Chunk;
+    impl Units for Chunk {
+        type Unit = Tokens;
+        fn lever(&self) -> Lever<Tokens> {
+            Lever { least: Tokens(1), most: Tokens(1_000), left: Tokens(1_000), tail: Tail::Runs }
+        }
+        fn cost(&self, _: &[InputRevision], unit: Tokens) -> Cost {
+            Cost { time: Duration::from_millis(unit.0), scratch: Bytes(unit.0 * 10) }
+        }
+        fn draw(&mut self, unit: Tokens) -> Did<Tokens> {
+            Did { did: unit }
+        }
+    }
+    impl Offers for Chunk {}
+    let mut offers = Vec::new();
+    assert_eq!(Chunk.offers(&[], Grant { time: Duration::from_millis(100), scratch: Bytes(300) }, &mut offers), Ok(()));
+    assert_eq!(offers.iter().map(|offer| (offer.unit, offer.scratch)).collect::<Vec<_>>(), vec![(100, Bytes(1_000)), (30, Bytes(300))]);
+    let situation = crate::frame::fit::Situation {
+        offers,
+        time: Duration::from_millis(100),
+        room: Bytes(300),
+        freeable: Bytes(0),
+        moves: crate::decide::Measured::Unmeasured,
+        ours: std::num::NonZeroU64::new(4_000).expect("test: not zero"), // expect: a literal
+        bound: Duration::from_secs(1),
+        revision: 1,
+    };
+    let mut admissible = Vec::new();
+    let gate = <crate::frame::fit::Fit as crate::decide::UseCase>::envelope(&situation, &mut admissible);
+    assert_eq!((gate, admissible.first().copied()), (crate::decide::Gate::Choose, Some(crate::frame::fit::Action::Run(1))), "the reduced chunk runs now");
+}
+
 mod fit {
     use std::time::Duration;
 
