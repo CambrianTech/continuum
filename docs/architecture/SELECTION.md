@@ -208,6 +208,28 @@ outcomes come from. Nothing else is written per case.
 | a kernel or fork build | `Offline<Build>` | a build's revision | device; batch shape | accuracy within its tolerance | speed; memory saved | the backend's timed replays |
 | a device geometry (the device lab) | `Offline<Geometry>` with a `ParameterSpace` | a shape's parameter vector | contacts; operating condition | convergence checks pass | DC output | the transport simulation's results |
 
+## The grid: islands, migration, evidence that travels
+
+Joel, 2026-11-28: "Think about how many cool problems it can solve. Grid stuff too." A grid is an evolutionary
+system's natural shape: islands.
+- **Each node is an island**: its own contests on its own work and hardware, its own champions per regime. Champions
+  migrate between islands as a genome revision with its evidence (the trials that earned it), the island-model genetic
+  algorithm, which keeps a grid from converging on one node's local optimum.
+- **Evidence travels and is checked, never trusted**: a peer's champion arrives signed over airc; the receiving node
+  races it offline on its own recorded work, then in a bounded live trial. A champion on the 5090 can lose on the M5,
+  and per-regime selection keeps both answers.
+- **The grid evaluates for itself**: an offline race shards its replay cases over idle nodes, each running a share, so
+  one epoch races many contestants without bottlenecking any machine.
+
+| Grid decision | Bounds | Objectives |
+|---|---|---|
+| which node serves a mind's turn (local, or leased from a peer) | her wait bound; the peer's memory | her act time; tokens per second |
+| which route a message takes (local, relay, rendezvous) | delivered | latency |
+| which peer a job is given to | its results verify on replay | throughput |
+| whose gene she wears (hers, a peer's, a registry's) | no worse on unrelated tasks; kept after a restart | quality on related tasks |
+| where a module runs (serve here, render there) | each node's memory and devices | end-to-end latency |
+| how many copies of a page or gene the grid keeps | durable across a node's loss | memory spent |
+
 ## What is reusable, and how far
 
 | Piece | Reuse |
