@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::*;
-use crate::dataflow::InputRevision;
+use continuum_flow::dataflow::InputRevision;
 use crate::frame::device::Unified;
 use crate::place::{Bytes, Slots, Tokens};
 
@@ -339,8 +339,8 @@ mod placed {
         type Place = ();
         type Quantity = Bytes;
         const NAME: &'static str = "test-frame-scratch";
-        const ASKS: crate::dataflow::TopicName = crate::dataflow::TopicName("test/frame/asks");
-        const SHORT: crate::dataflow::TopicName = crate::dataflow::TopicName("test/frame/short");
+        const ASKS: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("test/frame/asks");
+        const SHORT: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("test/frame/short");
     }
 
     fn entry(owner: u64) -> Placed<Scratch> {

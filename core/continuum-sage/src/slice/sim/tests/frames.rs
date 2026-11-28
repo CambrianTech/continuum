@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::component::{Need, Urgency};
-use crate::dataflow::{stream, InputRevision};
+use continuum_flow::dataflow::{stream, InputRevision};
 use crate::decide::Decider;
 use crate::frame::device::Unified;
 use crate::frame::{Receipt, FRAMES};
 use crate::slice::sim::{run, MindLoad, On, Report, Workload};
-use crate::{spawn_stage, Capacity, Policy, Qos, Slicer, Stage};
+use crate::{Policy, Slicer};
+use continuum_flow::{spawn_stage, Capacity, Qos, Stage};
 
 const M5: Unified = Unified::M5_AT_64K;
 
@@ -38,7 +39,7 @@ fn load(minds: &[char], width: u32) -> Workload<char> {
     }
 }
 
-fn simulate(load: &Workload<char>, length: Duration, receipts: Option<&mut crate::dataflow::Emitter<Receipt<char>>>) -> Report<char> {
+fn simulate(load: &Workload<char>, length: Duration, receipts: Option<&mut continuum_flow::dataflow::Emitter<Receipt<char>>>) -> Report<char> {
     let mut slicer = Slicer::new(Policy { wait_bound: Duration::from_secs(1), smoothing: 0.25 });
     let mut room = load.room(NonZeroU64::MAX, Duration::from_secs(1));
     let policy = crate::decide::cases::prefetch::algorithms().and_then(|a| a.create("baseline")).expect("test: the baseline prefetch"); // expect: a registered name
@@ -74,7 +75,7 @@ fn composing_decode_rows_raises_throughput_and_keeps_every_mind_inside_her_bound
 async fn every_frames_receipts_reach_a_subscriber_once_each_in_order() {
     struct Recorder(Arc<Mutex<Vec<(InputRevision, Receipt<char>)>>>);
     impl Stage for Recorder {
-        type Input = crate::dataflow::Event<Receipt<char>>;
+        type Input = continuum_flow::dataflow::Event<Receipt<char>>;
         const QOS: Qos = Qos::Work;
         async fn handle(&mut self, event: Self::Input) {
             self.0.lock().unwrap_or_else(|e| e.into_inner()).push((event.revision, (*event.value).clone())); // test: plain data

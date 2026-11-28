@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::units::{Cost, Did, Lever, Offers, Tail, Units};
-use crate::dataflow::InputRevision;
+use continuum_flow::dataflow::InputRevision;
 use crate::place::{Bytes, Slots, Tokens};
 use super::device::{Composed, Device, Prefill};
 

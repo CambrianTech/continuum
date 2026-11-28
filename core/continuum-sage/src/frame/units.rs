@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use crate::dataflow::InputRevision;
+use continuum_flow::dataflow::InputRevision;
 use crate::place::{Bytes, Quantity};
 
 /// How a leaf's work divides, in its own quantity (rows, tokens, bytes).

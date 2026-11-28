@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use crate::dataflow::TopicName;
+use continuum_flow::dataflow::TopicName;
 
 /// The frame receipts' topic.
 pub const FRAMES: TopicName = TopicName("frame/receipts");
