@@ -357,6 +357,16 @@ by name and is compared on replay:
     `cv::Algorithm` reuse (created by name, typed parameters, learned state saved and loaded, compared on replay),
     the same registry the lane and prefetch use. Its situation is built by the base from what the classes above
     declare, so a new kind of work is a new leaf with no change to the decision or its algorithms.
+- **The fittest survives** (Joel, 2026-11-28: "the stock learner can keep the equilibrium while the complex ml finds
+  better solutions. It's a bit like an evolutionary algorithm"). The ideal is not a stable equilibrium; it depends on
+  the work, so no algorithm converges once and is done. The incumbent serves and holds the equilibrium; candidates
+  compete beside it: the registry is the population, a variant (another memory, another unit) is a mutation, the saved
+  learned state with its policy identity is the genome, replay on the decider's own records evaluates where choices
+  agree, and a bounded live trial with rollback (CLAUDE.md, "Control both ways") evaluates where they do not. A
+  candidate is promoted only when measured better than a healthy matched incumbent after warm-up, with the envelope's
+  hard bounds never relaxed; one that loses is retired. Every learner forgets at the rate the work changes, measured
+  from its own prediction error, so a world that moves re-opens what it had settled (the fit trace, 2026-11-28: a
+  learner with a fixed 4,096-decision memory never followed a flip at decision 300). The selector itself is not built.
 - **The trace** (the gate): in `slice::sim`, external memory rises above an entry's floor and is released by one unit,
   mid-turn, from timestamped capacity revisions; counted, the eligible frames to reduction, to `Infeasible`, and from
   the releasing revision to service.
