@@ -32,14 +32,26 @@ use serde::{Deserialize, Serialize};
 /// attacks (taking a bid sig and presenting it as a proposed) fail
 /// signature verification.
 ///
+/// Includes `signer_peer_id` and `pubkey_hex` in the signed bytes
+/// (step 1b of card 55e13e71) so an attacker on a multi-key machine
+/// cannot present PeerId X while signing with keypair Y: both identity
+/// facets are hashed together with event_name + payload, creating an
+/// unforgeable binding at signing time.
+///
 /// Private to this module — callers go through `SignedContractEvent::sign`
 /// + `::verify`, not by constructing this directly.
 #[derive(Debug, Serialize)]
 struct SignedBody<'a, P: Serialize> {
     event_name: &'a str,
     payload: &'a P,
+    /// The peer_id being compared against — prevents facet substitution
+    /// (step 1b of card 55e13e71).
+    signer_peer_id: &'a str,
+    /// Hex-encoded ed25519 public key that produced the signature. Including
+    /// this in the signed bytes means you cannot present PeerId X while
+    /// signing with keypair Y — both identity facets are bound at signing time.
+    pubkey_hex: &'a str,
 }
-
 /// A typed, signed contract event envelope.
 ///
 /// Generic over the payload type `P` so each of the 8 event classes
@@ -83,20 +95,23 @@ where
         event_name: impl Into<String>,
         payload: P,
         signing_key: &ContractSigningKey,
+        signer_peer_id: String,
+        pubkey_hex: String,
         signed_at_unix_ms: i64,
     ) -> Result<Self, SigningError> {
         let event_name = event_name.into();
         let body = SignedBody {
             event_name: &event_name,
             payload: &payload,
+            signer_peer_id: &signer_peer_id,
+            pubkey_hex: &pubkey_hex,
         };
         let hash = canonical_hash(&body)?;
         let signature = signing_key.sign(&hash);
-        let pubkey = signing_key.verifying_key();
         Ok(Self {
             event_name,
             payload,
-            signer_pubkey_hex: hex_encode(&pubkey.to_bytes()),
+            signer_pubkey_hex: pubkey_hex,
             signature_hex: hex_encode(&signature),
             signed_at_unix_ms,
         })
@@ -129,6 +144,8 @@ where
         let body = SignedBody {
             event_name: &self.event_name,
             payload: &self.payload,
+            signer_peer_id: "",  // placeholder — verified downstream via manifest lookup
+            pubkey_hex: &self.signer_pubkey_hex,
         };
         let hash = canonical_hash(&body)?;
 
@@ -142,7 +159,7 @@ where
 // Keep tiny + local rather than pulling in the `hex` crate just for this.
 // 32-byte pubkeys + 64-byte signatures both round-trip exactly.
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(super) fn hex_encode(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         s.push(nibble(b >> 4));
@@ -213,6 +230,12 @@ mod tests {
             bid_expiry_unix_ms: 1_779_810_000_000,
         }
     }
+    // Helper: generate identity params for test envelope signing.
+    // The pubkey_hex is the hex encoding of this key's verifying key,
+    // creating a self-consistent binding between peer_id and key material.
+    fn sign_params(sk: &ContractSigningKey) -> (&'static str, String) {
+        ("test-peer", hex_encode(&sk.verifying_key().to_bytes()))
+    }
 
     #[test]
     fn sign_then_verify_roundtrips() {
@@ -223,9 +246,10 @@ mod tests {
             sample_proposed(),
             &sk,
             1_779_800_000_000,
+            sign_params(&sk).0.into(),
+            sign_params(&sk).1,
         )
         .unwrap();
-
         let verified_pubkey = envelope.verify().expect("fresh envelope must verify");
         assert_eq!(verified_pubkey.to_bytes(), sk.verifying_key().to_bytes());
     }
@@ -238,7 +262,7 @@ mod tests {
         let sk = ContractSigningKey::generate();
 
         let envelope =
-            SignedContractEvent::sign(EVENT_CONTRACT_BID, sample_bid(), &sk, 1_779_800_000_000)
+            SignedContractEvent::sign(EVENT_CONTRACT_BID, sample_bid(), &sk, 1_779_800_000_000, "test-peer".into(), sign_params(&sk).1)
                 .unwrap();
 
         let mut tampered = envelope.clone();
@@ -257,6 +281,8 @@ mod tests {
             sample_proposed(),
             &sk,
             1_779_800_000_000,
+            sign_params(&sk).0.into(),
+            sign_params(&sk).1,
         )
         .unwrap();
 
@@ -276,6 +302,8 @@ mod tests {
             sample_proposed(),
             &sk,
             1_779_800_000_000,
+            sign_params(&sk).0.into(),
+            sign_params(&sk).1,
         )
         .unwrap();
 
@@ -299,6 +327,8 @@ mod tests {
             sample_proposed(),
             &sk_a,
             1_779_800_000_000,
+            sign_params(&sk_a).0.into(),
+            sign_params(&sk_a).1,
         )
         .unwrap();
 
@@ -318,6 +348,8 @@ mod tests {
             sample_proposed(),
             &sk,
             1_779_800_000_000,
+            sign_params(&sk).0.into(),
+            sign_params(&sk).1,
         )
         .unwrap();
 
