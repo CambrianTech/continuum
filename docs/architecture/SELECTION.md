@@ -26,6 +26,21 @@ partial copy, and each has the failure the shared owner removes:
 The grandparent owns what every contest shares; a parent owns how its kind of contestant is run; a child is a use.
 A child declares only its difference.
 
+**The differentiator: selection is a sort** (Joel, 2026-11-28: "it works via a differentiator like a sort algorithm
+in an abstract form"). A sort knows nothing of what it orders; it needs a comparator. A contest is a sort over its
+contestants whose comparator is evidence, and the one difference from an ordinary sort is that the comparator may
+answer "not yet":
+- `Differentiator<C>`: given two contestants' histories, `Better`, `Worse`, `Alike` (the evidence says no difference
+  that matters) or `Undecided { needs }` (not enough yet, and what more it needs: which contestant, how many trials).
+  The ordered-objective sequential rule is one differentiator; Pareto dominance over several objectives, a per-regime
+  comparison (the champion of each niche) and a learned ranking are others, each behind the same trait, registered by
+  name like any algorithm.
+- The contest is the sort that uses it. Two contestants (A/B) is one comparison; N (A through Z) is a sort over
+  uncertain comparisons: a tournament or merge whose pending comparisons are exactly where the next trials go, so
+  assignment follows from the sort (run what the undecided comparisons need) instead of being a separate policy.
+- A promotion is the head of the order changing; a retirement is a contestant falling below the population's floor.
+  The consortium is the same sort per niche, with novelty deciding who may enter it.
+
 **Grandparent: `Contest<C>`** (its own crate, below `decide` and the genome, so both build on it)
 - **Contestants**: each with a stable identity (name and parameters, as `PolicyId`) and a genome: its learned or
   declared state as raw bytes with that identity in the header, refused whole by any other identity.
