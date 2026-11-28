@@ -229,6 +229,15 @@ system's natural shape: islands.
 | whose gene she wears (hers, a peer's, a registry's) | no worse on unrelated tasks; kept after a restart | quality on related tasks |
 | where a module runs (serve here, render there) | each node's memory and devices | end-to-end latency |
 | how many copies of a page or gene the grid keeps | durable across a node's loss | memory spent |
+| what a lease costs, or what a node will pay for a peer's turn | delivered within her bound; the peer's memory held | work done for what was spent |
+
+**Market dynamics, learned, never set** (Joel, 2026-11-28: "The grid economics was a hard problem. This will naturally
+learn market dynamics"). No price is a constant: a price is a decision, and a pricing policy is a contestant, raced and
+migrated like any other. A peer's reputation is its trial history, signed and checked by replay on the buyer's own work,
+per regime, so a peer fast at batches and slow at first tokens is priced as each. Measured forgetting re-opens a standing
+when its results stop verifying, and exploration finds a cheap node that starts delivering. Two guards make it safe to
+learn: an identity cannot be faked (a signature binds the key that made it: airc #1701, 2026-11-28), and evidence is
+verified, never trusted, so two colluding peers still cannot make a bad result good on a third node's replay.
 
 ## What is reusable, and how far
 
