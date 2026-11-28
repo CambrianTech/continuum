@@ -53,6 +53,28 @@ its own idea of what matters, its own budget, its own pressure signal or its own
 A consumer never asks whether it may run, never holds memory it is not using, and never refuses itself. It declares;
 the frame and the placer decide; it does what it is told at its next yield.
 
+### Centralized and distributed, not a contradiction
+
+Joel, 2026-11-28: "You can't have disjoint decision making, at least without the more centralized system being aware
+of the decisions and providing handles and distribution." Like a game engine's systems: many independent components
+do most of their work alone, in their own SAGE components and algorithms, and all of them coordinate through the one
+owner of what they share.
+
+- **What is shared has one owner, which every decision about it goes through.** Memory (RAM, VRAM, unified or
+  separate, disk, and the caches on each) is the placer's; compute (GPU, CPU) is the lane's frames. A component that
+  wants either declares it and receives a handle; it never decides alone about room or time.
+- **Everything else is decided where it happens.** A component's own work (what to perceive, what to say, what to
+  learn next) is its own decision, with its own algorithms; it consults no centre.
+- **A decision is one `decide` use case, with many algorithms behind it.** Its levers and data are structs formed
+  ahead of time: a provider fills its situation from owner-published state, and every algorithm, fixed or learned,
+  plugs in by name and receives the same data. Changing a provider changes what every consumer receives, in one
+  place. A second decider for the same decision is the defect (the simulator's `slice::Slicer` beside the live
+  `decide::cases::lane`, found 2026-11-28, removed in step 3).
+- **The same shape spans the grid.** A node's placer and lane are one owner on that node; across nodes the grid is a
+  further tier of the same placement (pages placed on a peer, a frame's entry served by a peer), and the genome's genes
+  are pages that assemble, learn at their LOD and come from any repository, peer or registry, as images come from a
+  container registry. Distribution adds tiers and peers to the same decisions, never a parallel set of them.
+
 ## The four objects
 
 All four exist or are specified; this chapter adds no fifth.
