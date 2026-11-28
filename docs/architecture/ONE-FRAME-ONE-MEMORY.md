@@ -141,7 +141,17 @@ and stay grown, so a floor that fit stops fitting (Codex, on #6295). Then the la
 - **Service is bounded once it fits again.** When a `CapacityChanged` makes the floor fit, the entry is served within a
   bounded number of eligible frames, measured in the frame simulator (step 3's trace: external memory held above the
   floor, released by one unit, the frames counted until service).
-- Every other shortfall is a wait for the next frame, at a lower level of quality if the consumer has one.
+- Every other shortfall is made to fit, never answered "nothing fits" (Joel, 2026-11-28). The concern declares what
+  works: its floor, the units it can run, its levels of detail with their costs, and the event it waits on. Central
+  command (the frame, the placer, the lane's algorithms), seeing every ask at once, chooses for each entry one of:
+  - **runs**: the largest unit that fits now;
+  - **after moves**: it fits once the placer moves named movable pages (other minds' cold K/V, an unused gene slice),
+    and runs when they land;
+  - **reduced**: a smaller unit or a coarser level the concern declared (fewer prefill tokens, a lower-precision
+    slice, fewer learning rows);
+  - **booked**: it fits when a named event frees room (a page leaving, a mind finishing, `CapacityChanged`), and is
+    granted the first frame after it: a booking on an event, never a poll.
+  Only `Infeasible` above remains, and it is re-admitted by the `CapacityChanged` that makes it fit.
 
 What each consumer's floor is gets measured, not argued: a learn tile's logits and their gradient at every labelled
 row make its per-row cost larger than a prefill's (Cormac, on #6295), so "a node that can serve her can teach her"
