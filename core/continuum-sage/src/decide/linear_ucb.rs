@@ -179,16 +179,53 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for LinearUcb<
         (name == "memory").then(|| Param::Real(self.model.memory()))
     }
 
+    /// The incumbent's bytes are its model's alone (unchanged, so a lane state saved before this restores). The
+    /// candidate's begin with its identity: its name, each target's unit and its forgetting span, so a checkpoint of
+    /// the incumbent, or of the candidate under other units, is refused whole rather than loaded as its own (Codex on
+    /// 3bd37d50e3).
     fn save(&self, into: &mut Vec<u8>) {
+        if let Exploration::Units(units) = self.exploration {
+            into.extend_from_slice(EXPLORING.as_bytes());
+            for unit in units {
+                into.extend_from_slice(&unit.to_le_bytes());
+            }
+            let span = match self.model.forgetting() {
+                super::ridge::Forgetting::Measured { span, .. } => span,
+                super::ridge::Forgetting::Fixed => self.model.memory(),
+            };
+            into.extend_from_slice(&span.to_le_bytes());
+        }
         self.model.save(into);
     }
 
-    /// Empty bytes leave it unlearned; anything else is its own shape or refused whole.
+    /// Empty bytes leave it unlearned; anything else is its own shape and identity or refused whole, its state
+    /// untouched.
     fn load(&mut self, from: &[u8]) -> Result<(), Refused> {
         if from.is_empty() {
             return Ok(());
         }
-        self.model.load(from, self.name())?;
+        let refused = Refused::State { algorithm: self.name(), bytes: from.len() };
+        let (model, span) = match self.exploration {
+            Exploration::Residual => (from, None),
+            Exploration::Units(units) => {
+                let name = EXPLORING.as_bytes();
+                let header = name.len() + 8 * (M + 1);
+                if from.len() < header || &from[..name.len()] != name {
+                    return Err(refused);
+                }
+                let real = |at: usize| from.get(at..at + 8).and_then(|bytes| bytes.try_into().ok()).map(f64::from_le_bytes);
+                for (m, unit) in units.iter().enumerate() {
+                    if real(name.len() + 8 * m) != Some(*unit) {
+                        return Err(refused);
+                    }
+                }
+                (&from[header..], Some(real(name.len() + 8 * M).ok_or(refused)?))
+            }
+        };
+        self.model.load(model, self.name())?;
+        if let Some(span) = span {
+            self.model.restore_span(span);
+        }
         self.revision += 1;
         Ok(())
     }
