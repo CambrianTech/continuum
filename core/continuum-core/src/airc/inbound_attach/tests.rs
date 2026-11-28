@@ -649,41 +649,12 @@ async fn publish_transcript_event_with_header_uses_event_id_for_unknown_sender()
 // error, which ends the attach before the watermark passes the line, so the re-attach replays it.
 #[tokio::test]
 async fn a_refused_import_ends_the_attach_so_the_line_replays() {
-            use continuum_mind::chat::import_watermark::ImportedThrough;
-    use continuum_mind::chat::line_store::{Imported, LineImporter, PostedLine};
-    use continuum_mind::chat::publication::PublicationObligation;
-    // Inline mock that refuses all imports — this is what the test needs,
-    // since RecordingImporter never fails and would make the assertion moot.
-    struct RefusingStore;
-
-    #[async_trait::async_trait]
-    impl LineImporter for RefusingStore {
-        async fn import(&self, _line: PostedLine) -> Result<Imported, String> {
-            Err("import refused by store".to_string())
-        }
-        async fn recover_publications(&self, _room: RoomId) -> Result<usize, String> {
-            Ok(0)
-        }
-        async fn publication(&self, _id: Uuid) -> Result<Option<PublicationObligation>, String> {
-            Ok(None)
-        }
-        async fn watermark(&self, _room: RoomId) -> Result<Option<ImportedThrough>, String> {
-            Ok(None)
-        }
-        async fn advance_watermark(&self, _room: RoomId, _mark: ImportWatermark) -> Result<(), String> {
-            Ok(())
-        }
-        async fn migrate_watermark(&self, _room: RoomId, _mark: ImportWatermark) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
     let bus = MessageBus::new();
     let event = transcript_event(Some(Body::text("hello")), airc_core::Headers::new());
     let err = publish_transcript_event(
         &Arc::new(event),
         &bus,
-        &RefusingStore,
+        &continuum_mind::chat::line_store::RefusingImporter,
     )
     .await
     .expect_err("a refused line is an error at the seam");
