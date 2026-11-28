@@ -1,0 +1,88 @@
+# Selection: the fittest survives, everywhere we choose
+
+Joel, 2026-11-28: "the stock learner can keep the equilibrium while the complex ml finds better solutions. It's a bit
+like an evolutionary algorithm"; "you need entropy or diversity of the tested algorithms, otherwise it never finds a
+better one. Maybe it tries N different designs" (from the ballistic-rectifier search,
+[evolutionary-device-lab](https://github.com/CambrianTech/evolutionary-device-lab)); "the a-b-....z algorithms, and the
+consortium. It can solve a lot of problems. The history and its type reusable."
+
+Status: design. `decide::Selection` (#6310, 2026-11-28) is its first child and moves under it; nothing else is built.
+
+## Why one owner
+
+Whenever the system chooses between alternatives whose worth only the work can show, it needs the same five things:
+candidates with identities, matched work to run them on, outcomes attributed to the candidate that caused them, a
+calibrated verdict, and a population diverse enough to contain something better. Today three places carry their own
+partial copy, and each has the failure the shared owner removes:
+
+| Where | What it compares | Its failure, in its own words or measured |
+|---|---|---|
+| `continuum-genome/src/genome/gene_trial.rs`, `examiner/` | a trained gene, with and without, on her own turns | "the without-gene arm never filled and the gate never decided": no measurement, no verdict |
+| `continuum-engine/src/inference/planning/service_rate.rs` (`incumbent_displaced`) | a challenger model's rates against the serving one | a one-shot comparison of predicted rates: no outcome attribution, no calibration |
+| `continuum-sage/src/decide/selection.rs` | two policies of one decision, alternating | alternation can lock to alternating costs; repeated two-standard-error peeks promote by chance (Codex, 2026-11-28) |
+
+## The tree
+
+The grandparent owns what every contest shares; a parent owns how its kind of contestant is run; a child is a use.
+A child declares only its difference.
+
+**Grandparent: `Contest<C>`** (its own crate, below `decide` and the genome, so both build on it)
+- **Contestants**: each with a stable identity (name and parameters, as `PolicyId`) and a genome: its learned or
+  declared state as raw bytes with that identity in the header, refused whole by any other identity.
+- **Assignment**: who runs which piece of work. Seeded and balanced within comparable work (never a fixed alternation,
+  never by the situation alone), each assignment with its own id, reproducible from its seed.
+- **The history**: one typed ledger of trials, reused by every child: the assignment id, the situation at its decision
+  revision, the contestant, the probability it gave each admissible action (so an untried action's worth can be
+  estimated off-policy), and the outcome, assembled from the events the work publishes (the frame's receipts, a turn's
+  completion), attributed by assignment id even when late. A contest that cannot fill its history cannot decide, and
+  says so as a typed state, never a silent wait.
+- **The verdict**: objectives in order, never weighted against each other (a hard load first, then value); a
+  sequentially valid rule or comparisons at windows fixed in advance, so looking often does not promote by chance;
+  an A/A contest (a contestant against itself, costs alternating, completions shuffled) measures its false promotions
+  and gates it.
+- **Promotion and retirement** as events, each with its evidence; the incumbent serves until a verdict, and the hard
+  bounds of whatever it decides are never relaxed for a trial.
+- **Persistence**: the incumbent, the challengers, their genomes and the open trials survive a restart.
+
+**Grandparent's sibling: the consortium, `Population<C>`** (same crate): the contestants themselves, kept diverse.
+- **Niches by regime**: the work's regimes (pressure low or high, work stable or changing, few or many minds) each
+  keep their champion, so the system can be right in two different situations at once (the device lab's winner beat its
+  control in 13 of 27 conditions: there is no one champion, only champions per condition).
+- **Novelty in behavior, not parameters**: a contestant's descriptor is how it acts on a fixed probe set of recorded
+  situations and which regimes it wins; a mutant earns a slot only if it differs from the niche's members by a
+  measured share of probe decisions (the lab: position and size changes alone do not earn a slot; an 11.6% area change
+  was still a close relative).
+- **Variation**: mutation of a parameter family's values, recombination of two parents' parameters, and a share of
+  fresh designs every generation so the population never collapses onto one lineage.
+- **Parameter families first**: a heuristic with a few meaningful parameters is a small, readable genome evolution
+  searches fast; learned policies are contestants beside them, not the only path.
+
+**Parents** (how a kind of contestant runs)
+- `Online`: contestants that act per decision on the live stream (a `decide` policy): assignment per decision, outcomes
+  per decision. Children: the lane, prefetch, `fit`; any future use case.
+- `Offline`: contestants that are artifacts evaluated on recorded or replayed work (a gene, a kernel, a fork build, a
+  quantization tier, a device geometry): assignment per replay case, outcomes per case. Children: the gene examiner,
+  the engine's upward trials (CLAUDE.md speed path S3, "Control both ways"), model and kernel comparisons.
+- `Bounded live trial`: an offline winner promoted to a time-boxed live trial with rollback, compared after warm-up to a
+  healthy matched incumbent (CLAUDE.md, "Control both ways"), kept only if measured better.
+
+## What is reusable, and how far
+
+| Piece | Reuse |
+|---|---|
+| The history (typed trial ledger, event-assembled outcomes, propensities) | every contest; also any replay or audit of decisions |
+| The verdict (ordered objectives, sequential rule, A/A gate) | every contest; any "is B better than A" question with measurements |
+| Assignment (seeded, balanced, ids) | every contest; any experiment over live work |
+| Genome bytes with identity | every learned or declared state that is saved and restored |
+| The population (niches, behavior novelty, variation) | policy search, gene search, kernel and flag search, geometry search |
+
+No contest grades a citizen's normal work (CLAUDE.md, "No harness"): contestants are policies, genes and artifacts; the
+work they are measured on is the work the minds were doing anyway.
+
+## Order
+
+1. The grandparent's verdict and assignment, with the A/A gate; `decide::Selection` moves onto them.
+2. The history: outcomes from events, propensities logged; `fit` and the lane fill it.
+3. A parameter family (the lane's cost model) under selection.
+4. The consortium: niches by regime, behavior novelty, variation.
+5. The gene examiner and `incumbent_displaced` move onto the grandparent; their copies are deleted.
