@@ -145,6 +145,8 @@ pub const TARGETS: usize = 2;
 /// The value target's unit, declared for the exploring learner: one whole wait bound (or one whole unit of a level's
 /// loss), the size of a difference between two actions worth finding out.
 pub const VALUE_UNIT: f64 = 1.0;
+/// The load target's unit: one re-decision.
+pub const LOAD_UNIT: f64 = 1.0;
 
 fn against(time: Duration, scale: Duration) -> f64 {
     time.as_secs_f64() / scale.as_secs_f64().max(f64::MIN_POSITIVE)
@@ -202,5 +204,5 @@ pub fn algorithms() -> Result<Algorithms<Fit>, Unknown> {
     Algorithms::default()
         .register("baseline", || Box::new(Baseline))? // cold: the registry is built once, with its frame
         .register(crate::decide::LINEAR_UCB, || Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::new(DECISIONS)))? // cold: built once
-        .register(crate::decide::LINEAR_UCB_EXPLORING, || Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::exploring(DECISIONS, VALUE_UNIT))) // cold: built once
+        .register(crate::decide::LINEAR_UCB_EXPLORING, || Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::exploring(DECISIONS, [VALUE_UNIT, LOAD_UNIT]))) // cold: built once
 }

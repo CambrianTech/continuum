@@ -49,8 +49,9 @@ pub struct LinearUcb<U, const D: usize, const M: usize> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Exploration<const M: usize> {
     Residual,
-    /// The value target's unit, in its own measured units, declared by the use case: the least width it explores at.
-    Unit(f64),
+    /// Each target's unit, in its own measured units, declared by the use case: the value's is the least width it
+    /// explores at, and every one is the scale of what its forgetting counts as ignorance rather than change.
+    Units([f64; M]),
 }
 
 /// The name it registers under.
@@ -78,15 +79,16 @@ impl<U, const D: usize, const M: usize> LinearUcb<U, D, M> {
         Self { model: Ridge::new(memory), revision: 0, exploration: Exploration::Residual, use_case: PhantomData }
     }
 
-    /// The candidate: as [`Self::new`], its value's optimism at least `unit` (the value target's declared unit).
-    pub fn exploring(memory: NonZeroUsize, unit: f64) -> Self {
-        Self { model: Ridge::new(memory), revision: 0, exploration: Exploration::Unit(unit), use_case: PhantomData }
+    /// The candidate: as [`Self::new`], its value's optimism at least `unit` (the value target's declared unit), and
+    /// forgetting at the rate its own surprise measures, `memory` its ceiling ([`Ridge::adapting`]).
+    pub fn exploring(memory: NonZeroUsize, units: [f64; M]) -> Self {
+        Self { model: Ridge::adapting(memory, units), revision: 0, exploration: Exploration::Units(units), use_case: PhantomData }
     }
 
     fn name(&self) -> &'static str {
         match self.exploration {
             Exploration::Residual => NAME,
-            Exploration::Unit(_) => EXPLORING,
+            Exploration::Units(_) => EXPLORING,
         }
     }
 
@@ -105,7 +107,7 @@ impl<U, const D: usize, const M: usize> LinearUcb<U, D, M> {
     fn fallback(&self, estimate: &Estimate<M>) -> f64 {
         match self.exploration {
             Exploration::Residual => estimate.load,
-            Exploration::Unit(_) => estimate.mean_load,
+            Exploration::Units(_) => estimate.mean_load,
         }
     }
 
@@ -113,7 +115,7 @@ impl<U, const D: usize, const M: usize> LinearUcb<U, D, M> {
     fn value_scale(&self) -> f64 {
         match self.exploration {
             Exploration::Residual => self.scale(0),
-            Exploration::Unit(unit) => self.scale(0).max(unit),
+            Exploration::Units(units) => self.scale(0).max(units[0]),
         }
     }
 }

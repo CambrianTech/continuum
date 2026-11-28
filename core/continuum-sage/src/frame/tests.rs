@@ -178,6 +178,29 @@ mod fit {
         assert!(booked <= 5, "back on the better first guess: booked {booked} of its last 100");
     }
 
+    // what this catches (Joel, 2026-11-28: the ideal is "not a stable equilibrium but instead depend[s] on the work
+    // itself"): a grantor that converges once and cannot follow the work when it changes. For 300 decisions booking
+    // serves better; then the work changes and moves serve better: in the last 100 the candidate has followed.
+    #[test]
+    fn the_exploring_learner_follows_the_work_when_the_better_choice_changes() {
+        let s = moves_or_book();
+        let bound = s.bound;
+        let round = std::cell::Cell::new(0usize);
+        let world = |action: Action| {
+            round.set(round.get() + 1);
+            let moves_better = round.get() > 300;
+            match (matches!(action, Action::AfterMoves(_)), moves_better) {
+                (true, true) | (false, false) => outcome(0.1, 0, bound),
+                _ => outcome(0.8, 2, bound),
+            }
+        };
+        let chosen = run(crate::decide::LINEAR_UCB_EXPLORING, &s, 600, world);
+        let before = chosen[200..300].iter().filter(|action| matches!(action, Action::Book(_))).count();
+        let after = chosen[500..].iter().filter(|action| matches!(action, Action::AfterMoves(_))).count();
+        println!("booked {before} of 100 before the change; waited on moves {after} of the last 100 after it");
+        assert!(before >= 95 && after >= 95, "booked {before} of 100 before; moves {after} of the last 100 after");
+    }
+
     // what this catches (Codex): a tight load bound no action keeps. Both are decided again before they run (moves
     // three times, booking twice): nothing is feasible, so the candidate takes the lower measured load, never the
     // tried one only for being tried, and never leaves the envelope.

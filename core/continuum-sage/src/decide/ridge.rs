@@ -25,16 +25,29 @@ use super::policy::Refused;
 /// is zero, which the first observations outweigh.
 const PRIOR: f64 = 1.0;
 
+/// How fast it forgets: at the rate it was built with, or at the rate its own surprise measures.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Forgetting<const M: usize> {
+    Fixed,
+    /// Its memory is the observations since the world last surprised it (`span`), cut by each surprise and grown
+    /// by one with each observation after, up to the ceiling it was built with.
+    Measured { span: f64, units: [f64; M] },
+}
+
 /// What it learned, and what it derives from that.
 #[derive(Debug, Clone, Copy)]
 pub struct Ridge<const D: usize, const M: usize> {
     gram: [[f64; D]; D],
     moment: [[f64; D]; M],
     residual: [Ewma; M],
+    /// Each target's squared error over its last `D` observations or so: what surprise is measured against (the
+    /// long-run `residual` starts from the first errors and moves at `1/memory`, so it cannot say the learner settled).
+    recent: [Ewma; M],
     /// Derived from `gram` and `moment` after every change: the lower Cholesky factor and the weights.
     factor: [[f64; D]; D],
     weights: [[f64; D]; M],
     keep: f64,
+    forgetting: Forgetting<M>,
     smoothing: Fraction,
 }
 
@@ -56,7 +69,42 @@ impl<const D: usize, const M: usize> Ridge<D, M> {
             gram[i][i] = PRIOR;
             factor[i][i] = PRIOR.sqrt();
         }
-        Self { gram, moment: [[0.0; D]; M], residual: [Ewma::new(smoothing); M], factor, weights: [[0.0; D]; M], keep, smoothing }
+        let recent = Fraction::reciprocal(NonZeroUsize::new(D).unwrap_or(NonZeroUsize::MIN)); // unwrap_or: a learner of no features has one-observation recency
+        Self { gram, moment: [[0.0; D]; M], residual: [Ewma::new(smoothing); M], recent: [Ewma::new(recent); M], factor, weights: [[0.0; D]; M], keep, forgetting: Forgetting::Fixed, smoothing }
+    }
+
+    /// As [`Self::new`], forgetting at the rate the world changes: its memory is the observations since the world
+    /// last surprised it, `memory` its ceiling (Joel, 2026-11-28: the ideal "depend[s] on the work itself").
+    pub fn adapting(memory: NonZeroUsize, units: [f64; M]) -> Self {
+        let ridge = Self::new(memory);
+        Self { forgetting: Forgetting::Measured { span: ridge.memory(), units }, ..ridge }
+    }
+
+    /// What this observation keeps of the past, and for measured forgetting its span after it: a surprise (this miss
+    /// against what the model expected to miss by: its recent misses and its uncertainty about this input) cuts the span
+    /// to the ceiling over the surprise, never below `D`; an expected one
+    /// adds one, never past the ceiling. A learner whose recent errors are none is maximally surprised by any error.
+    fn keep_for(&mut self, x: &[f64; D], y: &[f64; M]) -> f64 {
+        let Forgetting::Measured { span, units } = self.forgetting else { return self.keep };
+        // what the model expects to miss by here: its recent misses, and its uncertainty about this input in each
+        // target's unit; a miss within that is ignorance (an input it has seen little of), not a change in the world
+        let z = forward(&self.factor, x);
+        let width = dot(&z, &z);
+        let ceiling = self.memory();
+        let surprise = (0..M)
+            .map(|m| {
+                let square = (y[m] - dot(&self.weights[m], x)).powi(2);
+                let ignorance = units[m] * units[m] * width;
+                match self.recent[m].mean().value().map(|recent| recent + ignorance) {
+                    Some(expected) if expected > 0.0 => square / expected,
+                    Some(_) if square > 0.0 => ceiling,
+                    Some(_) | None => 1.0, // as expected, or nothing yet to expect
+                }
+            })
+            .fold(1.0, f64::max);
+        let span = if surprise > 1.0 { span.min(ceiling / surprise) } else { span + 1.0 }.clamp(D as f64, ceiling);
+        self.forgetting = Forgetting::Measured { span, units };
+        1.0 - 1.0 / span
     }
 
     /// The memory it was built with, in observations.
@@ -85,18 +133,21 @@ impl<const D: usize, const M: usize> Ridge<D, M> {
         if !x.iter().chain(y.iter()).all(|value| value.is_finite()) {
             return Err(Refused::State { algorithm: "ridge", bytes: 0 });
         }
+        let keep = self.keep_for(x, y);
         let mut gram = self.gram;
         for i in 0..D {
             for j in 0..D {
                 let prior = if i == j { PRIOR } else { 0.0 };
-                gram[i][j] = self.keep * (gram[i][j] - prior) + prior + x[i] * x[j];
+                gram[i][j] = keep * (gram[i][j] - prior) + prior + x[i] * x[j];
             }
         }
         let factor = cholesky(&gram).ok_or(Refused::State { algorithm: "ridge", bytes: 0 })?;
         for m in 0..M {
-            self.residual[m].observe((y[m] - dot(&self.weights[m], x)).powi(2));
+            let square = (y[m] - dot(&self.weights[m], x)).powi(2);
+            self.residual[m].observe(square);
+            self.recent[m].observe(square);
             for i in 0..D {
-                self.moment[m][i] = self.keep * self.moment[m][i] + y[m] * x[i];
+                self.moment[m][i] = keep * self.moment[m][i] + y[m] * x[i];
             }
             self.weights[m] = backward(&factor, &forward(&factor, &self.moment[m]));
         }

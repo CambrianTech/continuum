@@ -668,7 +668,7 @@ fn the_exploring_learner_chooses_the_same_under_a_rescaled_value_unit() {
     }
     fn chosen<const C: u32>() -> Vec<u8> {
         let memory = std::num::NonZeroUsize::new(256).expect("test: not zero"); // expect: a literal
-        let mut decider = Decider::new(Box::new(LinearUcb::<Arms<C>, 3, 2>::exploring(memory, f64::from(C))), memory);
+        let mut decider = Decider::new(Box::new(LinearUcb::<Arms<C>, 3, 2>::exploring(memory, [f64::from(C), 1.0])), memory);
         let world = |arm: u8| if arm == 0 { (-0.8, 0.2) } else { (-0.1, 0.2) };
         (0..200)
             .filter_map(|_| match decider.decide(&(), &[]) {
