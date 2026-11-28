@@ -2690,6 +2690,7 @@ dependencies = [
  "continuum-context",
  "continuum-engine",
  "continuum-experience",
+ "continuum-flow",
  "continuum-genome",
  "continuum-hands",
  "continuum-kernel",
@@ -2759,6 +2760,7 @@ name = "continuum-blocks"
 version = "0.1.0"
 dependencies = [
  "continuum-base",
+ "continuum-flow",
  "continuum-host",
  "continuum-sage",
  "tempfile",
@@ -2783,6 +2785,7 @@ dependencies = [
  "airc-core",
  "continuum-base",
  "continuum-engine",
+ "continuum-flow",
  "continuum-kernel",
  "continuum-rooms",
  "continuum-sage",
@@ -2891,6 +2894,7 @@ dependencies = [
  "continuum-engine",
  "continuum-engram",
  "continuum-experience",
+ "continuum-flow",
  "continuum-genome",
  "continuum-grounding",
  "continuum-hands",
@@ -2978,6 +2982,7 @@ dependencies = [
  "continuum-embedding",
  "continuum-engine",
  "continuum-experience",
+ "continuum-flow",
  "continuum-gateway",
  "continuum-genome",
  "continuum-git",
@@ -3081,6 +3086,7 @@ dependencies = [
  "continuum-capture",
  "continuum-client",
  "continuum-engine",
+ "continuum-flow",
  "continuum-genome",
  "continuum-host",
  "continuum-kernel",
@@ -3139,6 +3145,7 @@ dependencies = [
  "continuum-blocks",
  "continuum-cli-lifecycle",
  "continuum-context",
+ "continuum-flow",
  "continuum-host",
  "continuum-kernel",
  "continuum-persona-engine",
@@ -3219,6 +3226,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "continuum-flow"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "continuum-base",
+ "futures-util",
+ "parking_lot",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "continuum-gateway"
 version = "0.1.0"
 dependencies = [
@@ -3245,6 +3265,7 @@ dependencies = [
  "candle-nn",
  "continuum-base",
  "continuum-engine",
+ "continuum-flow",
  "continuum-host",
  "continuum-kernel",
  "continuum-process",
@@ -3388,6 +3409,7 @@ dependencies = [
  "continuum-base",
  "continuum-cli-lifecycle",
  "continuum-client",
+ "continuum-flow",
  "continuum-host",
  "continuum-orm-derive",
  "continuum-sage",
@@ -3526,6 +3548,7 @@ dependencies = [
  "continuum-embedding",
  "continuum-engine",
  "continuum-experience",
+ "continuum-flow",
  "continuum-genome",
  "continuum-grounding",
  "continuum-hands",
@@ -3725,6 +3748,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "continuum-base",
+ "continuum-flow",
  "futures-util",
  "parking_lot",
  "tokio",

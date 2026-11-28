@@ -12,7 +12,7 @@
 //! Records flow through [`continuum_base::capture::CaptureSink`]: `Noop` unless someone is
 //! recording, and a replay or gate takes only a `CompleteInterval`.
 
-use continuum_sage::dataflow::OwnerId;
+use continuum_flow::dataflow::OwnerId;
 
 use super::engine_residency::EngineIncarnation;
 

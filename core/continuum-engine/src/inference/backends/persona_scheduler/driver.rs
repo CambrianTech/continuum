@@ -18,7 +18,7 @@ use uuid::Uuid;
 use super::geometry::StopsOnExit;
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::Measured;
-use continuum_sage::{Outbox, StageInput};
+use continuum_flow::{Outbox, StageInput};
 
 use super::{admission, emit, preserve, record, reuse, transition, EngineGeometry, EngineState, GenerationRequest, Incarnation, SchedulerConfig, Submission, Suspended, TokenEvent};
 use crate::inference::footprint_registry::{self, FootprintKey, ResourceType};

@@ -6,7 +6,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use continuum_sage::dataflow::TopicName;
+use continuum_flow::dataflow::TopicName;
 use continuum_sage::place::{Act, Back, Bytes, Domain, Owner};
 
 use super::{ResourceKind, ResourceLeaseLedger};

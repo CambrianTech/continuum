@@ -20,7 +20,7 @@
 use std::time::Duration;
 
 use crate::decide::Measured;
-use crate::Qos;
+use continuum_flow::Qos;
 
 /// What a way of giving back costs, measured: how long it takes, and what quality or speed it loses
 /// (in the holder's own unit, comparable across its ways). Unmeasured until it has been done once.

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use parking_lot::Mutex;
 
-use crate::dataflow::{state, stream, Emitter, Publisher, Reader, Subscribe, TopicName};
+use continuum_flow::dataflow::{state, stream, Emitter, Publisher, Reader, Subscribe, TopicName};
 
 /// Which instance of a topic: one per room, per card, per activity. [`Key::ONE`] for a topic with
 /// a single instance.

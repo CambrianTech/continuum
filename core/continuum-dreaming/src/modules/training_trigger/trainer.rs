@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 
 use continuum_sage::component::{Bus, Component, Ctx, Key, Source, Taken, Urgency, Wiring};
-use continuum_sage::dataflow::{Event, Snapshot, TopicName};
-use continuum_sage::Qos;
+use continuum_flow::dataflow::{Event, Snapshot, TopicName};
+use continuum_flow::Qos;
 
 use super::cleaner::{Seated, SEATED};
 use super::{OwnedKind, TrainingTriggerState};
@@ -163,7 +163,7 @@ impl Component for Trainer {
 mod tests {
     use super::*;
     use continuum_sage::component::{presence_key, Owner, Telemetry, TELEMETRY};
-    use continuum_sage::dataflow::OwnerId;
+    use continuum_flow::dataflow::OwnerId;
 
     /// The trainer's handled count once it reaches `at_least`: the first count at or past it, so a
     /// pass nothing asked for shows as a count past the one expected.

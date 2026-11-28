@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 
 use super::delivered::Intake;
 use super::{Bus, Component, Key};
-use crate::dataflow::{Event, Resize, Snapshot, TopicName};
+use continuum_flow::dataflow::{Event, Resize, Snapshot, TopicName};
 
 /// One declared subscription, attached once the component's intake exists.
 type Attach<I> = Box<dyn FnOnce(&Intake<I>) + Send>;

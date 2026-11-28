@@ -12,6 +12,7 @@ continuum-base = { workspace = true }
 continuum-kernel = { workspace = true }
 continuum-engine = { workspace = true }
 continuum-rooms = { workspace = true }
+continuum-flow = { workspace = true }
 continuum-sage = { workspace = true }  # the capture writer is a SAGE component on the node bus
 parking_lot.workspace = true
 tokio.workspace = true

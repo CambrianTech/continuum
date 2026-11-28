@@ -22,8 +22,8 @@ use super::core::PlacerCore;
 use super::ledger::Refusal;
 use super::quantity::Quantity;
 use crate::component::{Bus, Component, Ctx, Key, Taken, Wiring};
-use crate::dataflow::{Publisher, TopicName};
-use crate::Qos;
+use continuum_flow::dataflow::{Publisher, TopicName};
+use continuum_flow::Qos;
 
 /// What one placer places: its places, the quantity they hold, and its topics.
 pub trait Domain: Send + 'static {

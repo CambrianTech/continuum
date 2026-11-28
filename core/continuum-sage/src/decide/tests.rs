@@ -8,7 +8,7 @@ use super::*;
 /// The engine's batch the step-sizing tests hold a step to: 4,096 tokens.
 const BATCH: std::num::NonZeroU64 = std::num::NonZeroU64::MIN.saturating_add(4_095);
 use crate::component::Urgency;
-use crate::dataflow::{InputRevision, TopicName};
+use continuum_flow::dataflow::{InputRevision, TopicName};
 
 /// A use case written only in this test: nothing in `decide` knows it.
 #[derive(Debug, Clone, Copy)]

@@ -3,8 +3,8 @@
 
 use std::time::Instant;
 
-use crate::dataflow::{Event, InputRevision, Snapshot};
-use crate::StageInput;
+use continuum_flow::dataflow::{Event, InputRevision, Snapshot};
+use continuum_flow::StageInput;
 
 /// What reaches a component's worker: an input (with the frame it came from: none for an act or a
 /// timer), or the engine's request that it rest.

@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 
 use airc_core::TranscriptEvent;
 use continuum_airc_protocol::ConversationEvent;
-use continuum_sage::dataflow::{Emitter, TopicName};
+use continuum_flow::dataflow::{Emitter, TopicName};
 use continuum_sage::component::Bus;
 
 use crate::cognition::conversation::room_event::{room_work_from_event, RoomWork};

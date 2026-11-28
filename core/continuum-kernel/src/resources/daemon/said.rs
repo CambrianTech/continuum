@@ -3,7 +3,7 @@
 //! component waiting for memory watches it instead of sampling the board on its own wakes.
 
 use continuum_sage::component::{Bus, Key, Source, Taken};
-use continuum_sage::dataflow::TopicName;
+use continuum_flow::dataflow::TopicName;
 
 use super::super::lease::ResourceKind;
 use super::super::ledger::LeaseBoard;

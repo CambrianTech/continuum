@@ -6,7 +6,7 @@ use crate::cognition::conversation::Wake as Calls;
 /// so a line her inbox takes never also starts a self-turn.
 #[derive(Default)]
 pub(super) struct MindWakeState {
-    calling: Option<continuum_sage::dataflow::Reader<crate::persona::senses::Calling>>,
+    calling: Option<continuum_flow::dataflow::Reader<crate::persona::senses::Calling>>,
     perceive_recheck: Option<(tokio::time::Instant, uuid::Uuid)>,
     /// Whether she has woken for something else since an ownerless deferral was last retried:
     /// such an input is retried at her next wake of any kind, never on a clock and never twice

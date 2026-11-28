@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use continuum_base::time::EpochMs;
-use continuum_sage::dataflow::{OwnerId, Reader, TopicName};
+use continuum_flow::dataflow::{OwnerId, Reader, TopicName};
 use continuum_sage::component::{Bus, Key, Need, Owner, Taken, Teller};
 use parking_lot::RwLock;
 

@@ -39,7 +39,7 @@ pub(super) const PERCEIVE_SETTLE: std::time::Duration = std::time::Duration::fro
 /// What calls her next, from her senses' published state; pending forever until her senses
 /// start (or after they stop).
 pub(super) async fn next_calling(
-    calling: &mut Option<continuum_sage::dataflow::Reader<crate::persona::senses::Calling>>,
+    calling: &mut Option<continuum_flow::dataflow::Reader<crate::persona::senses::Calling>>,
 ) -> Option<crate::cognition::conversation::Wake> {
     match calling {
         Some(reader) => match reader.changed().await {
