@@ -12,7 +12,7 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use crate::decide::{Algorithms, Baseline, Deferred, Featured, Gate, LinearUcb, Measured, Unknown, UseCase};
+use crate::decide::{Algorithms, Baseline, Deferred, Featured, Gate, LinearUcb, Measured, Selection, Unknown, UseCase};
 use crate::place::Bytes;
 
 /// One way to run the entry: at a declared level, the unit the frame's time holds there.
@@ -198,11 +198,24 @@ pub const DECISIONS: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(
     None => std::num::NonZeroUsize::MIN,
 };
 
+/// The exploring candidate: one wait bound and one re-decision its units.
+fn exploring() -> LinearUcb<Fit, FEATURES, TARGETS> {
+    LinearUcb::exploring(DECISIONS, [VALUE_UNIT, LOAD_UNIT])
+}
+
+/// Scored decisions each before selection judges: as many as there are features, the least that determines a fit.
+const WARMUP: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(FEATURES) {
+    Some(warmup) => warmup,
+    None => std::num::NonZeroUsize::MIN,
+};
+
 /// The fit's algorithms by name: the baseline (the envelope's order: least wait, then the finest level), and the stock
-/// linear UCB, and the exploring candidate (the same learner exploring at least one value unit), compared against it.
+/// linear UCB, the exploring candidate, and selection: the incumbent serving with the candidate competing beside it,
+/// promoted only when it measures better.
 pub fn algorithms() -> Result<Algorithms<Fit>, Unknown> {
     Algorithms::default()
         .register("baseline", || Box::new(Baseline))? // cold: the registry is built once, with its frame
         .register(crate::decide::LINEAR_UCB, || Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::new(DECISIONS)))? // cold: built once
-        .register(crate::decide::LINEAR_UCB_EXPLORING, || Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::exploring(DECISIONS, [VALUE_UNIT, LOAD_UNIT]))) // cold: built once
+        .register(crate::decide::LINEAR_UCB_EXPLORING, || Box::new(exploring()))? // cold: built once
+        .register(crate::decide::SELECTION, || Box::new(Selection::<Fit, FEATURES, TARGETS>::new(Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::new(DECISIONS)), Box::new(exploring()), WARMUP, DECISIONS))) // cold: built once
 }
