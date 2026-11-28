@@ -65,6 +65,19 @@ for in our cases"). Every contest we have measures the same two kinds of thing:
   unit }`; the history keeps them raw; nothing forms a score. What is maximized is what serves the resident (her
   quality, her waits, her work done), never a proxy for it.
 
+**Many, cheaply, without bottlenecking an epoch** (Joel, 2026-11-28: "easily spawn many simplistically, choose the
+best or even top N, so if advancing genetically we're not bottlenecking too much per epoch").
+- **Spawning is cheap**: a contestant is a registry factory and genome bytes (a parameter family's values, a learner's
+  state), so a generation is N byte vectors, mutated or recombined, never N hand-built objects.
+- **Top N is a partial sort**: the differentiator orders only what decides membership of the top N, so far fewer
+  comparisons than a full order; the top N, not one winner, parent the next generation (elitism keeps them alive).
+- **Racing**: every contestant gets a few trials; one the evidence already places below the top N stops early, and the
+  survivors get more (successive halving), so an epoch's trials go where the order is still undecided, never spread
+  evenly over the hopeless.
+- **Evaluation runs where it is cheapest**: offline contestants race on recorded and replayed work, concurrently, each
+  a SAGE component on its own worker across the node's cores and the grid's idle nodes; online contestants are few at a
+  time (each takes live decisions), so they are the offline race's survivors, entered into a bounded live trial.
+
 **Grandparent: `Contest<C>`** (its own crate, below `decide` and the genome, so both build on it)
 - **Contestants**: each with a stable identity (name and parameters, as `PolicyId`) and a genome: its learned or
   declared state as raw bytes with that identity in the header, refused whole by any other identity.
