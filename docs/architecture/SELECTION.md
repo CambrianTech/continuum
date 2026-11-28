@@ -67,7 +67,7 @@ for in our cases"). Every contest we have measures the same two kinds of thing:
 
 **Many, cheaply, without bottlenecking an epoch** (Joel, 2026-11-28: "easily spawn many simplistically, choose the
 best or even top N, so if advancing genetically we're not bottlenecking too much per epoch").
-- **Spawning is cheap**: a contestant is a registry factory and genome bytes (a parameter family's values, a learner's
+- **Spawning is cheap**: a contestant is a registry factory and a genome revision (a parameter family's values, a learner's
   state), so a generation is N byte vectors, mutated or recombined, never N hand-built objects.
 - **Top N is a partial sort**: the differentiator orders only what decides membership of the top N, so far fewer
   comparisons than a full order; the top N, not one winner, parent the next generation (elitism keeps them alive).
@@ -98,7 +98,9 @@ algorithm to generate the next offspring (interpolation, clustering)").
   when it has decided, so how long a verdict takes is measured, and the ledger's retention bounds what is kept.
 
 **Grandparent: `Contest<C>`** (its own crate, below `decide` and the genome, so both build on it)
-- **Contestants**: each with a stable identity (name and parameters, as `PolicyId`) and a genome: its learned or
+- **Contestants**: each with a stable identity (name and parameters, as `PolicyId`) and an immutable revision of its
+  genome, which stays in custody of its owner's catalog (a learner's saved state, a gene's adapter, a kernel's build) and is
+  referred to by revision, never copied into the contest (Codex, 2026-11-28); a genome is its learned or
   declared state as raw bytes with that identity in the header, refused whole by any other identity.
 - **Assignment**: who runs which piece of work. Seeded and balanced within comparable work (never a fixed alternation,
   never by the situation alone), each assignment with its own id, reproducible from its seed.
@@ -152,7 +154,10 @@ work they are measured on is the work the minds were doing anyway.
 
 ## Order
 
-1. The grandparent's verdict and assignment, with the A/A gate; `decide::Selection` moves onto them.
+1. The grandparent's verdict and assignment, with the A/A gate; `decide::Selection` moves onto them. Gate (Codex): a crash
+   between assignment and outcome restores the same trial id, contestant revision, regime and propensity; a duplicate
+   outcome is accepted once; either arm without observations is insufficient evidence; A/A over the whole shortlist
+   with repeated looks measures false promotion across the search.
 2. The history: outcomes from events, propensities logged; `fit` and the lane fill it.
 3. A parameter family (the lane's cost model) under selection.
 4. The consortium: niches by regime, behavior novelty, variation.
