@@ -315,6 +315,63 @@ the old move's fence completes, and the newer publication keeps its own bytes an
 **What it deletes** (in the changes that land each piece, per the cutover's table): `prefill_rate.rs` and the
 admission owners at step 3; the slot path's private moves at step 2; any consumer-side copy or cache of a block.
 
+### Step 3's decision: the lane as the one scheduler (PROPOSAL, for review by Codex and Cormac; nothing is built or deleted until signed)
+
+**What was found (2026-11-28, read on canary bac01f88ce and the frame branch).**
+1. Two deciders for one decision: the simulator decided with `slice::Slicer` (stride shares, a slice-length tuner);
+   serving decides with `decide::cases::lane` (envelope, registered policies). Only the simulator and `slice/`'s own
+   tests use `Slicer`. A replay of "the decision code serving runs" is impossible while they differ.
+2. The simulator composed batches privately (#6310), duplicating the lane's `Action::Batch(Mask)`.
+3. Serving never offers a batch: the driver sets `batch_width: 1` (`persona_scheduler/driver/lane.rs:94`), and it
+   steps only the lead when a batch is chosen (`:258`).
+4. Prefetch forecasts need apart from the lane: the room predicts from its own away-time model while the lane
+   chooses by its policy. A trial run on the serving decider (uncommitted) priced it: on the 5090's 3-mind day,
+   prefetching switched 158 s against 118 s never prefetching, with 5% less work.
+
+**The shape** (Joel, 2026-11-28: the core is the RTOS scheduler and allocator, gets the why, sees the whole picture;
+leaves state their needs and hard minimum and make do with what is granted).
+- **Asks.** Each mind's ask is the lane's `Mind` (need, phase, remaining, step, switch cost including her cold bytes
+  from the placer, wait bound), filled by one provider per driver from state its owners publish. A hard minimum is
+  the frame leaf's `Lever::least` with `Tail`.
+- **One decider object** (`Steer`): owns `Decider<Lane<K>>` and the situation buffer; a driver fills the situation,
+  asks it, reports what the step moved and switched; it closes each decision with its outcome. The live driver and
+  the simulator both use it; no other code decides who steps.
+- **The decision is the frame's composition**: `Continue` or `Switch` gives the lead's entry (a prefill chunk or a
+  decode row); `Batch(mask)` adds the masked minds' decode rows. The width comes from its one owner, the engine's
+  bound sequence streams, never a constant.
+- **One forecast, published** (agreed with Codex 18:46Z): at each decision `Steer` publishes ranked demand at its
+  decision revision (who it expects to step, when, with what uncertainty) as a `Snapshot`. Prefetch reads it and
+  decides when to start each move against link occupancy and room, then publishes readiness the next decision reads.
+  The stateful chooser is never invoked a second time to forecast.
+- **Receipts** stay as specified above (built, landed, gave), and the trace records every causal input with its own
+  time, so a fitted workload never infers an arrival from the decision before it.
+
+**Open questions for the review.**
+- (a) Shares across urgency: serving's envelope offers only the most urgent class present (aging by the bound); the
+  simulator's `Slicer` gave proportional shares (urgent twice wanting). Measured on the trial run: urgent 47x
+  wanting, wanting inside her bound. Proposed: no change to serving's semantics in this step; report service and
+  worst wait per class under contention for Joel.
+- (b) The baseline policy overran the 1 s bound by 24 ms on the 3-resident M5 load in the trial run. Proposed (Codex):
+  trace the first action after which on-time service was impossible; distinguish an infeasible arrival from an
+  admissible action that caused it; keep it red until explained.
+- (c) Where `Slicer`'s stride fairness lives: as one registered lane policy (`stride`), or dropped with `Slicer`.
+- (d) Crates: `Steer` and the lane's policies in `continuum-decide` (cut 3), the simulator and room in
+  `continuum-lane` (cut 6), per the sage split (#6311).
+
+**Order, each a PR with its validator, each deleting what it replaces.**
+1. `Steer` and the simulator on it; the timed trace; the provider pricing cold bytes. Gate: every registered lane
+   algorithm runs the same workloads through `Steer`; decisions replay exactly from the decider's records; the
+   fitted workload matches its load; findings (a) and (b) reported, not hidden.
+2. Delete `Slicer`, `slice/control.rs`, `slice/tuner.rs`, `slice/lane.rs` (no callers outside `slice/`) and
+   `trace::replay`, the list shown to Joel first, after (c) is decided and step 1's gate holds.
+3. The published forecast and prefetch reading it. Gate (Codex): identical arrivals with prefetch off, current and
+   shared, link busy and wasted time, displaced warm pages, on the M5 and 5090 topologies.
+4. The live driver on `Steer`, width from the engine, a batch decision stepping every member; `prefill_rate.rs` and
+   the admission owners deleted. Gate: an M5 15-minute window against the incumbent.
+
+**Owners.** Fable: 1, 2, 4 and the forecast's publication. Codex: prefetch reading the forecast and the 5090 replay.
+Cormac: review of the receipts and the trace's completeness against step 1's evidence.
+
 ## Gates for the whole
 
 On the M5 (35B) and the 5090, each step's 15-minute window on real residents, at its exact head against a matched
