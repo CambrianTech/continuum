@@ -79,12 +79,21 @@ pub struct Run<const N: usize> {
     pub outcome: Option<[f64; N]>,
 }
 
-/// A trial, its attempts, and the outcome that closed it.
+/// The attempt that closed a trial, and the outcome it closed it with: one state, never two flags.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Closing<const N: usize> {
+    pub by: Attempt,
+    pub outcome: [f64; N],
+}
+
+/// A trial, its attempts, and the attempt that closed it with its outcome.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record<const N: usize> {
     pub trial: Trial,
     pub runs: Vec<Run<N>>,
-    pub outcome: Option<[f64; N]>,
+    /// The attempt whose outcome returned first, and that outcome: authoritative, carried with the record so an
+    /// island importing it counts the same outcome the origin counted (Codex on e340d2d353).
+    pub closed: Option<Closing<N>>,
 }
 
 /// A disagreement between two attempts at one trial: which closed it, which differed, and with what.
@@ -165,6 +174,13 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
                 if self.attempt(run.attempt) == Attempted::Accepted {
                     imported.attempts += 1;
                 }
+            }
+            // the closing attempt's outcome first, so this island closes the trial with the outcome the origin did;
+            // every other attempt's after it, agreed or disagreed against that one
+            let closed_by = record.closed.map(|closed| closed.by);
+            let closing = record.runs.iter().filter(|run| Some(run.attempt) == closed_by);
+            let others = record.runs.iter().filter(|run| Some(run.attempt) != closed_by);
+            for run in closing.chain(others) {
                 let Some(outcome) = run.outcome else { continue };
                 match self.returned(run.attempt, outcome) {
                     Returned::Accepted | Returned::Agreed => imported.outcomes += 1,
@@ -188,7 +204,7 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
             return Assigned::Taken;
         }
         self.index.insert(trial.id, self.records.len());
-        self.records.push(Record { trial, runs: Vec::new(), outcome: None });
+        self.records.push(Record { trial, runs: Vec::new(), closed: None });
         Assigned::Accepted
     }
 
@@ -208,13 +224,13 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
             return Returned::Duplicate;
         }
         run.outcome = Some(outcome);
-        match record.outcome {
+        match record.closed {
             None => {
-                record.outcome = Some(outcome);
+                record.closed = Some(Closing { by: attempt, outcome });
                 Returned::Accepted
             }
-            Some(closed) if closed == outcome => Returned::Agreed,
-            Some(closed) => Returned::Disagreed { closed, late: outcome },
+            Some(closed) if closed.outcome == outcome => Returned::Agreed,
+            Some(closed) => Returned::Disagreed { closed: closed.outcome, late: outcome },
         }
     }
 
@@ -231,9 +247,8 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
     /// Every trial whose attempts returned different outcomes: the attempt that closed it, and each that differed.
     pub fn disagreements(&self) -> impl Iterator<Item = Disagreement<N>> + '_ {
         self.records.iter().flat_map(|record| {
-            let first = record.runs.iter().find(|run| run.outcome.is_some() && run.outcome == record.outcome);
-            record.runs.iter().filter_map(move |run| match (first, run.outcome, record.outcome) {
-                (Some(first), Some(differed), Some(closed)) if differed != closed => Some(Disagreement { closed_by: first.attempt, closed, late: run.attempt, differed }),
+            record.runs.iter().filter_map(move |run| match (record.closed, run.outcome) {
+                (Some(closed), Some(differed)) if run.attempt != closed.by && differed != closed.outcome => Some(Disagreement { closed_by: closed.by, closed: closed.outcome, late: run.attempt, differed }),
                 _ => None,
             })
         })
@@ -244,7 +259,7 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
     /// judged, so a look's data is fixed once it is taken (a prefix of whatever had closed would change under a late
     /// completion, an extra look in disguise).
     pub fn settled(&self, contestant: ContestantId) -> impl Iterator<Item = [f64; N]> + '_ {
-        self.records.iter().filter(move |record| record.trial.contestant == contestant).map_while(|record| record.outcome)
+        self.records.iter().filter(move |record| record.trial.contestant == contestant).map_while(|record| record.closed.map(|closed| closed.outcome))
     }
 
     pub fn journal(&self) -> &J {

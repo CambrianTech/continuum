@@ -80,7 +80,7 @@ fn a_crash_restores_every_open_trial_and_attempt_exactly_and_an_outcome_is_accep
 
     let mut history = History::<Memory, 2>::recover(history.into_journal()); // the crash: only the journal survives
     let open = history.trial(id(2)).cloned();
-    assert_eq!(open.map(|record| (record.trial, record.runs.len(), record.outcome)), Some((trial(2, b), 1, None)), "restored exactly, its attempt still open");
+    assert_eq!(open.map(|record| (record.trial, record.runs.len(), record.closed)), Some((trial(2, b), 1, None)), "restored exactly, its attempt still open");
     assert_eq!(history.returned(run(id(2), 0, HOME), [0.9, 1.0]), Returned::Accepted, "its late outcome lands after the restart");
     assert_eq!(history.returned(run(id(2), 0, HOME), [0.1, 9.0]), Returned::Duplicate, "a duplicate changes nothing");
     assert_eq!(history.returned(run(id(7), 0, HOME), [0.1, 9.0]), Returned::Unknown, "nor one for a trial never assigned");
@@ -271,4 +271,38 @@ fn between_looks_the_answer_is_the_last_looks() {
     assert!((8..16).all(|n| at(n) == at(8)), "between the first and second look, the first look's answer");
     assert_eq!(at(15), Comparison::Undecided(Needs::Look { observations: 16 }));
     assert_eq!(at(16), Comparison::Better, "the difference shows at the next look, not before");
+}
+
+// what this catches (Codex on e340d2d353): an import that counts a different outcome than the origin did. The 5090's
+// attempt is registered first and the M5's retry second; the M5 returns B first (closing the trial), the 5090 returns a
+// different A later. The origin counts B. A fresh import, a re-import and a reopen of the importer's journal must all
+// agree with it: the same closing attempt, the same settled outcome, the same disagreement with both attempts.
+#[test]
+fn an_import_a_reimport_and_a_reopen_agree_with_the_origin_on_what_closed_a_trial() {
+    let a = contestant("a");
+    let (first_registered, retry) = (run(id(1), 0, HOME), run(id(1), 1, PEER));
+    let (b, late_a) = ([0.5, 3.0], [0.7, 2.0]);
+    let mut origin = History::<Memory, 2>::recover(Memory::default());
+    assert_eq!(origin.assign(trial(1, a)), Assigned::Accepted);
+    assert_eq!(origin.attempt(first_registered), Attempted::Accepted);
+    assert_eq!(origin.attempt(retry), Attempted::Accepted);
+    assert_eq!(origin.returned(retry, b), Returned::Accepted, "the M5's retry returns first and closes it");
+    assert_eq!(origin.returned(first_registered, late_a), Returned::Disagreed { closed: b, late: late_a });
+
+    let agree = |history: &History<Memory, 2>, label: &str| {
+        let record = history.trial(id(1)).cloned();
+        assert_eq!(record.as_ref().and_then(|record| record.closed).map(|closed| closed.by), Some(retry), "{label}: the same closing attempt");
+        assert_eq!(history.settled(a).collect::<Vec<_>>(), vec![b], "{label}: the same settled outcome");
+        let disagreed: Vec<_> = history.disagreements().collect();
+        assert_eq!(disagreed.len(), 1, "{label}: one disagreement");
+        assert_eq!((disagreed[0].closed_by, disagreed[0].closed, disagreed[0].late, disagreed[0].differed), (retry, b, first_registered, late_a), "{label}: with both attempts");
+    };
+    agree(&origin, "the origin");
+    let mut fresh = History::<Memory, 2>::recover(Memory::default());
+    assert_eq!(fresh.import(origin.records()), Imported { trials: 1, attempts: 2, outcomes: 2, disagreements: 1 });
+    agree(&fresh, "a fresh import");
+    assert_eq!(fresh.import(origin.records()), Imported::default(), "a re-import adds nothing");
+    agree(&fresh, "after a re-import");
+    let reopened = History::<Memory, 2>::recover(fresh.into_journal());
+    agree(&reopened, "the importer's journal reopened");
 }
