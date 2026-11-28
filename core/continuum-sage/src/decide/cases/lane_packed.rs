@@ -1,10 +1,10 @@
 //! The lane's decisions as a fixed binary layout (decide::packed; Joel, 2026-11-29: no costly encoding on the thread the
 //! GPU waits on). The lane decides at every Core step, so its log is the largest a node writes: in MessagePack about
-//! 1,350 bytes a decision, walked field by field. Here a mind is 104 fixed bytes, a situation an 8-byte head and its
-//! minds (bounded by `SLOTS`), an outcome 56 bytes; four minds come to 424.
+//! 1,350 bytes a decision, walked field by field. Here a mind is 120 fixed bytes, a situation an 8-byte head and its
+//! minds (bounded by `SLOTS`), an outcome 56 bytes; four minds come to 488.
 //!
-//! A mind: its key (16 bytes), urgency, phase, one flag byte saying which of the eight values that may be absent or not
-//! yet measured are present, five padding bytes, then ten 8-byte fields. A deadline of `Duration::MAX` in an outcome (no
+//! A mind: its key (16 bytes), urgency, phase, two flag bytes saying which of the nine values that may be absent or not
+//! yet measured are present, four padding bytes, then twelve 8-byte fields. A deadline of `Duration::MAX` in an outcome (no
 //! bounded mind waiting) is its own flag: the value it means, kept exactly.
 
 use std::fmt::Debug;
@@ -17,7 +17,7 @@ use super::super::packed::{put_duration, put_f64, put_u64, Bytes, Packed, Unpack
 use super::lane::{Action, Lane, Mind, Outcome, Phase, Situation, SLOTS};
 
 /// The bytes one mind takes.
-const MIND: usize = 24 + 10 * 8;
+const MIND: usize = 24 + 12 * 8;
 
 /// A mind's flag bits: which of its optional values are present.
 const DEADLINE: u8 = 1;
@@ -28,6 +28,8 @@ const STEP: u8 = 1 << 4;
 const SWITCH_IN: u8 = 1 << 5;
 const OVERHEAD: u8 = 1 << 6;
 const PREFIX_HIT: u8 = 1 << 7;
+/// The second flag byte's bits.
+const DEPTH: u8 = 1;
 
 fn flag<T>(measured: &Measured<T>, bit: u8) -> u8 {
     if matches!(measured, Measured::Value(_)) {
@@ -73,9 +75,9 @@ fn urgency_of(tag: u8) -> Result<Urgency, Unpackable> {
 fn pack_mind<K: Copy + Into<[u8; 16]>>(mind: &Mind<K>, out: &mut Vec<u8>) -> Result<(), Unpackable> {
     let key: [u8; 16] = mind.mind.into();
     out.extend_from_slice(&key);
-    let (phase, prefill_left) = match mind.phase {
-        Phase::Prefill { remaining } => (0u8, remaining),
-        Phase::Decode => (1, 0),
+    let (phase, prefill_left, prefill_at) = match mind.phase {
+        Phase::Prefill { remaining, at } => (0u8, remaining, at),
+        Phase::Decode => (1, 0, 0),
     };
     let flags = u8::from(mind.deadline.is_some()) * DEADLINE
         | flag(&mind.kv_bytes, KV)
@@ -85,10 +87,11 @@ fn pack_mind<K: Copy + Into<[u8; 16]>>(mind: &Mind<K>, out: &mut Vec<u8>) -> Res
         | flag(&mind.switch_in, SWITCH_IN)
         | flag(&mind.overhead, OVERHEAD)
         | flag(&mind.prefix_hit, PREFIX_HIT);
-    out.extend_from_slice(&[urgency_tag(mind.urgency), phase, flags, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&[urgency_tag(mind.urgency), phase, flags, flag(&mind.depth, DEPTH), 0, 0, 0, 0]);
     put_duration(out, mind.waited)?;
     put_duration(out, mind.deadline.unwrap_or(Duration::ZERO))?; // unwrap_or: the flag byte says whether she has one
     put_u64(out, prefill_left);
+    put_u64(out, prefill_at);
     put_u64(out, measured_u64(mind.kv_bytes));
     put_u64(out, measured_u64(mind.cold_bytes));
     put_u64(out, measured_u64(mind.remaining));
@@ -96,6 +99,7 @@ fn pack_mind<K: Copy + Into<[u8; 16]>>(mind: &Mind<K>, out: &mut Vec<u8>) -> Res
     measured_duration(out, mind.switch_in)?;
     measured_duration(out, mind.overhead)?;
     put_f64(out, mind.prefix_hit.value().unwrap_or(0.0)); // unwrap_or: the flag byte says whether it was measured
+    put_f64(out, mind.depth.value().unwrap_or(0.0)); // unwrap_or: the second flag byte says whether it was measured
     Ok(())
 }
 
@@ -104,24 +108,24 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
     for byte in &mut key {
         *byte = b.u8()?;
     }
-    let (urgency, phase, flags) = (urgency_of(b.u8()?)?, b.u8()?, b.u8()?);
-    for _ in 0..5 {
+    let (urgency, phase, flags, more) = (urgency_of(b.u8()?)?, b.u8()?, b.u8()?, b.u8()?);
+    for _ in 0..4 {
         b.u8()?;
     }
     let has = |bit: u8| flags & bit != 0;
     let waited = b.duration()?;
     let deadline = b.duration()?;
-    let prefill_left = b.u64()?;
+    let (prefill_left, prefill_at) = (b.u64()?, b.u64()?);
     let (kv, cold, remaining) = (b.u64()?, b.u64()?, b.u64()?);
     let (step, switch_in, overhead) = (b.duration()?, b.duration()?, b.duration()?);
-    let prefix_hit = b.f64()?;
+    let (prefix_hit, depth) = (b.f64()?, b.f64()?);
     Ok(Mind {
         mind: K::from(key),
         urgency,
         waited,
         deadline: has(DEADLINE).then_some(deadline),
         phase: match phase {
-            0 => Phase::Prefill { remaining: prefill_left },
+            0 => Phase::Prefill { remaining: prefill_left, at: prefill_at },
             1 => Phase::Decode,
             _ => return Err(Unpackable::Malformed),
         },
@@ -131,6 +135,7 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
         step: read_measured(has(STEP), step),
         switch_in: read_measured(has(SWITCH_IN), switch_in),
         overhead: read_measured(has(OVERHEAD), overhead),
+        depth: read_measured(more & DEPTH != 0, depth),
         prefix_hit: read_measured(has(PREFIX_HIT), prefix_hit),
     })
 }
@@ -140,7 +145,7 @@ impl<K> Packed for Lane<K>
 where
     K: Copy + Debug + PartialEq + Send + 'static + Into<[u8; 16]> + From<[u8; 16]>,
 {
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     /// A head (running present, ready count, background owed, padding, batch width) and at most SLOTS + 1 minds.
     const SITUATION: usize = 8 + (SLOTS + 1) * MIND;
     /// A flag word, tokens, engine, worst wait, worst deadline, switching, served.
@@ -250,6 +255,7 @@ mod tests {
             step: if measured { Measured::Value(Duration::from_micros(437)) } else { Measured::Unmeasured },
             switch_in: if measured { Measured::Value(Duration::from_millis(3)) } else { Measured::Unmeasured },
             overhead: if measured { Measured::Value(Duration::from_millis(127)) } else { Measured::Unmeasured },
+            depth: if measured { Measured::Value(2.4e-8) } else { Measured::Unmeasured },
             prefix_hit: if measured { Measured::Value(0.9) } else { Measured::Unmeasured },
         }
     }
@@ -261,8 +267,8 @@ mod tests {
     #[test]
     fn a_lane_decision_packs_to_its_layout_and_reads_back_as_the_lane_saw_it() {
         let situation = Situation {
-            running: Some(mind(0, Phase::Prefill { remaining: 8_924 }, true)),
-            ready: vec![mind(1, Phase::Prefill { remaining: 11_468 }, true), mind(2, Phase::Decode, false), mind(3, Phase::Decode, true)],
+            running: Some(mind(0, Phase::Prefill { remaining: 8_924, at: 40_000 }, true)),
+            ready: vec![mind(1, Phase::Prefill { remaining: 11_468, at: 0 }, true), mind(2, Phase::Decode, false), mind(3, Phase::Decode, true)],
             batch_width: 1,
             background_owed: true,
         };

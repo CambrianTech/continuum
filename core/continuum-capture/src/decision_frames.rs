@@ -696,7 +696,7 @@ mod tests {
         let frames = Arc::new(PackedFrames(DecisionFrames::new(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, hour())));
         let sink: Sink<Chunk> = Arc::clone(&frames) as Sink<Chunk>;
         let mut decider = Decider::new(chunk::algorithms().and_then(|a| a.create(chunk::CALIBRATED)).expect("test: registered"), chunk::DECISIONS).capturing(&sink); // expect: the registry's own name
-        let warm = chunk::Situation { room: Duration::from_millis(1_000), fixed: Duration::from_millis(127), per_token: Duration::from_micros(437), most: std::num::NonZeroU64::MIN.saturating_add(4_095), calibrated: Some(1.6) };
+        let warm = chunk::Situation { room: Duration::from_millis(1_000), fixed: Duration::from_millis(127), per_token: Duration::from_micros(437), depth: 0.0, most: std::num::NonZeroU64::MIN.saturating_add(4_095), calibrated: Some(1.6) };
         let (Decided::Act(a, action), Decided::Act(_, _)) = (decider.decide(&warm, &[]), decider.decide(&warm, &[])) else { panic!("warm chunks decide") };
         let outcome = chunk::Outcome { room: warm.room, took: Duration::from_millis(612), moved: warm.tokens(action) };
         assert!(decider.outcome(a, outcome).is_some());

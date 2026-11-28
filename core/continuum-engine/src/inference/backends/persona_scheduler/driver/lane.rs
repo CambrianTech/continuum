@@ -56,7 +56,7 @@ struct Open {
     background: bool,
     /// The cost model of the prefill chunk it stepped, when her costs were measured: priced on the tokens the step moved,
     /// what the chunk calibration is taught against once the step's engine time is known.
-    cost: Option<continuum_sage::decide::Linear<Duration>>,
+    cost: Option<continuum_sage::decide::Rising<Duration>>,
     /// The chunk-sizing decision its step was sized by, and the room it was sized for: closed with what the step took.
     sized: Option<(DecisionId, Duration)>,
 }
@@ -193,8 +193,9 @@ fn calibrate(chunk: &mut Calibration, predicted: f64, took: Duration) {
 /// What the lane sees of one turn's mind now: her turn's own facts, then her history's measurements.
 fn mind(turn: &Turn, history: &LaneHistory<PersonaId>) -> Mind<PersonaId> {
     let phase = match turn.phase {
-        Phase::Prefilling { pos } => lane::Phase::Prefill { remaining: turn.prompt.len().saturating_sub(pos) as u64 },
-        Phase::Waiting => lane::Phase::Prefill { remaining: turn.prompt.len() as u64 },
+        Phase::Prefilling { pos } => lane::Phase::Prefill { remaining: turn.prompt.len().saturating_sub(pos) as u64, at: pos as u64 },
+        // before she resumes, her reuse is unknown: her chunk is sized as if it started at the deepest she can be
+        Phase::Waiting => lane::Phase::Prefill { remaining: turn.prompt.len() as u64, at: turn.prompt.len() as u64 },
         Phase::Decoding { .. } => lane::Phase::Decode,
     };
     let mut mind = Mind {
@@ -209,6 +210,7 @@ fn mind(turn: &Turn, history: &LaneHistory<PersonaId>) -> Mind<PersonaId> {
         step: Measured::Unmeasured,
         switch_in: Measured::Unmeasured,
         overhead: Measured::Unmeasured,
+        depth: Measured::Unmeasured,
         prefix_hit: Measured::Unmeasured,
     };
     history.fill(&mut mind, Fraction::HALF);
@@ -309,7 +311,7 @@ impl Driver<'_, '_> {
                         Margin::Warm { ratio, .. } => Some(ratio),
                         Margin::Cold { .. } | Margin::None => None,
                     };
-                    let chunk = chunk::Situation { room, fixed: cost.fixed, per_token: cost.per_unit, most, calibrated };
+                    let chunk = chunk::Situation { room, fixed: cost.fixed, per_token: cost.per_unit, depth: cost.depth, most, calibrated };
                     match lanes.sizing.decide(&chunk, &[]) {
                         Decided::Act(decision, action) => {
                             sized = Some((decision, room));
