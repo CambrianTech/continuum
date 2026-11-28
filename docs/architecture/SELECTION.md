@@ -235,9 +235,16 @@ system's natural shape: islands.
 learn market dynamics"). No price is a constant: a price is a decision, and a pricing policy is a contestant, raced and
 migrated like any other. A peer's reputation is its trial history, signed and checked by replay on the buyer's own work,
 per regime, so a peer fast at batches and slow at first tokens is priced as each. Measured forgetting re-opens a standing
-when its results stop verifying, and exploration finds a cheap node that starts delivering. Two guards make it safe to
-learn: an identity cannot be faked (a signature binds the key that made it: airc #1701, 2026-11-28), and evidence is
-verified, never trusted, so two colluding peers still cannot make a bad result good on a third node's replay.
+when its results stop verifying, and exploration finds a cheap node that starts delivering. What each guard does, and no
+more (Codex, 2026-11-28):
+- **A signature binding authenticates the signer** (airc #1701: it binds the key that made it), never independence:
+  one operator can hold many keys, and several keys can share one physical GPU. A replica's durability and a lease's
+  capacity need a known failure domain or measured independent capacity, never a count of distinct signers.
+- **Replay verifies reproduced behavior** (a result, on the buyer's own work), never service: a lease's availability
+  and latency are known only from the buyer's own observations of it.
+- **The first pricing test** is a simulation on shadow credits: learned pricing against a fixed price and against
+  local-only, on the same arrivals, through a 5090 capacity drop and its recovery; measured, the on-time useful work,
+  expired leases, price oscillation and idle capacity.
 
 ## What is reusable, and how far
 
