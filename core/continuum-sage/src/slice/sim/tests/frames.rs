@@ -11,7 +11,7 @@ use crate::decide::Decider;
 use crate::frame::device::Unified;
 use crate::frame::{Receipt, FRAMES};
 use crate::slice::sim::{run, MindLoad, On, Report, Workload};
-use crate::{spawn_stage, Capacity, Policy, Qos, Slicer, Stage};
+use crate::{spawn_stage, Capacity, Qos, Stage};
 
 const M5: Unified = Unified::M5_AT_64K;
 
@@ -39,11 +39,11 @@ fn load(minds: &[char], width: u32) -> Workload<char> {
 }
 
 fn simulate(load: &Workload<char>, length: Duration, receipts: Option<&mut crate::dataflow::Emitter<Receipt<char>>>) -> Report<char> {
-    let mut slicer = Slicer::new(Policy { wait_bound: Duration::from_secs(1), smoothing: 0.25 });
+    let mut lane = super::super::steer();
     let mut room = load.room(NonZeroU64::MAX, Duration::from_secs(1));
     let policy = crate::decide::cases::prefetch::algorithms().and_then(|a| a.create("baseline")).expect("test: the baseline prefetch"); // expect: a registered name
     let mut prefetch = Decider::new(policy, crate::decide::cases::prefetch::DECISIONS);
-    run(&mut slicer, load, On { device: &M5, room: &mut room, prefetch: &mut prefetch, receipts }, length).0
+    run(&mut lane, load, On { device: &M5, room: &mut room, prefetch: &mut prefetch, receipts }, length).0
 }
 
 /// Decode tokens per second of lane time (decoding and switching).
@@ -82,17 +82,14 @@ async fn every_frames_receipts_reach_a_subscriber_once_each_in_order() {
     }
     let (mut emitter, subscribe) = stream::<Receipt<char>>(FRAMES);
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let (input, _worker) = spawn_stage(Recorder(Arc::clone(&seen)), Capacity::granted(NonZeroUsize::new(64).expect("test: sixty-four"))); // expect: not zero
-    let _window = subscribe.attach(&input, NonZeroUsize::new(1 << 16).expect("test: a window wider than the run")); // expect: not zero
+    let (input, worker) = spawn_stage(Recorder(Arc::clone(&seen)), Capacity::granted(NonZeroUsize::new(64).expect("test: sixty-four"))); // expect: not zero
+    let window = subscribe.attach(&input, NonZeroUsize::new(1 << 16).expect("test: a window wider than the run")); // expect: not zero
     let report = simulate(&load(&['a', 'b', 'c'], 3), Duration::from_secs(2), Some(&mut emitter));
-    drop(emitter);
+    // the run is over: every producer leaves, and the worker ends once it has handled everything it accepted, so the
+    // wait is the stage's own end, never a bounded poll
+    drop((emitter, subscribe, window, input));
+    worker.join().await.expect("test: the recorder ends"); // expect: its handler does not panic
     let expected = report.steps as usize * 2 + report.decoded as usize; // Built and Landed per frame, one Gave per row
-    for _ in 0..1_000 {
-        if seen.lock().unwrap_or_else(|e| e.into_inner()).len() >= expected { // test: plain data
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
     let seen = seen.lock().unwrap_or_else(|e| e.into_inner()).clone(); // test: plain data
     assert_eq!(seen.len(), expected, "every receipt arrived, none twice");
     for (at, (revision, _)) in seen.iter().enumerate() {

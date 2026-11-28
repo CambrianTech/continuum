@@ -3,25 +3,28 @@
 //! A workload is the minds sharing the lane: each with her need (and when it changes), her step
 //! time, how many steps a turn of hers decodes, and how long she spends off the lane between turns
 //! (tools, perception, thought: her own workers, never waiting on the lane). Write one by hand, or
-//! fit one from a live trace ([`Workload::fit`]). [`run`] drives a [`Slicer`] through it, records
-//! the run as a [`Trace`] (every input through [`Slicer::apply`], so the trace replays exactly),
+//! fit one from a live trace ([`Workload::fit`]). [`run`] drives the lane's one decider ([`Steer`], the decision code
+//! serving runs) through it, records its causal inputs as a [`Trace`],
 //! and reports what a live read reports: throughput, each mind's worst wait and share.
 
 use std::collections::HashMap;
+use std::fmt::Debug;
 use std::hash::Hash;
 use std::num::NonZeroU64;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::component::Need;
 
 use crate::frame::device::{Device, Prefill};
 use crate::dataflow::Emitter;
 use crate::frame::{DecodeRows, Entry, Grant, Kind, PrefillChunk, Receipt, Units};
-use super::room::Room;
+use super::room::{Cold, Room};
 use crate::decide::cases::prefetch::Prefetch;
-use crate::decide::Decider;
-use super::trace::{Event, Trace};
-use super::{Next, Slicer};
+use crate::decide::cases::lane::{Mind, Phase, SLOTS};
+use crate::decide::cases::lane_steer::Steer;
+use crate::decide::{Decider, Measured};
+use super::trace::{Event, Timed, Trace};
+use super::trace::Next;
 
 /// One mind's load on the lane.
 #[derive(Debug, Clone)]
@@ -75,6 +78,8 @@ pub struct Report<K> {
     /// contract: both end the run, each counted, until the lane grants frames by budget and defers an entry instead.
     pub deferred: u64,
     pub broken: Vec<crate::frame::Broken>,
+    /// Decisions the decider answered with no action (it never defers and closes each decision at the next).
+    pub undecided: u64,
     /// Steps per second of lane time (stepping and switching; idle excluded).
     pub throughput: f64,
     /// Each mind's longest wait: from her turn arriving, or her last step, to her next step.
@@ -101,16 +106,6 @@ struct State {
     waiting_since: Option<Duration>,
 }
 
-fn feed<K: Copy + Eq + Hash + Ord>(slicer: &mut Slicer<K>, trace: &mut Trace<K>, start: Instant, event: Event<K>) -> Option<Next<K>> {
-    let decided = slicer.apply(&event, start);
-    let event = match (event, &decided) {
-        (Event::Decide(at, _), Some(next)) => Event::Decide(at, *next),
-        (event, _) => event,
-    };
-    trace.events.push(event);
-    decided
-}
-
 /// What a run is priced on: the device's costs, its room for minds' KV, and the prefetch decision that says when a
 /// parked mind's move starts.
 pub struct On<'a, K> {
@@ -121,17 +116,47 @@ pub struct On<'a, K> {
     pub receipts: Option<&'a mut Emitter<Receipt<K>>>,
 }
 
-/// Drive `slicer` through `load` for `length` of simulated time: each turn prefills its prompt chunk by chunk at the
-/// device's rate, then decodes; a switch costs the lane's own plus waiting for her KV, if the room had parked her.
-pub fn run<K: Copy + Eq + Hash + Ord + Send + Sync + 'static>(slicer: &mut Slicer<K>, load: &Workload<K>, on: On<'_, K>, length: Duration) -> (Report<K>, Trace<K>) {
+/// When the provider looks, and the lane's own bind: what every mind's switch costs before her bytes.
+#[derive(Clone, Copy)]
+struct Now {
+    now: Duration,
+    switch: Duration,
+}
+
+/// One mind as the lane sees her now: the provider's half of the decision, from what the simulator owns, in the
+/// lane's own types, so every lane algorithm reads the same fields serving fills.
+fn seen<K: Copy>(load: &MindLoad<K>, state: &State, need: Need, cold: Cold, at: Now) -> Mind<K> {
+    let Now { now, switch } = at;
+    Mind {
+        mind: load.mind,
+        urgency: need.urgency,
+        waited: state.waiting_since.map_or(Duration::ZERO, |since| now.saturating_sub(since)), // map_or: a mind not waiting has waited nothing
+        deadline: need.urgency.wait_bound(),
+        phase: if state.fresh > 0 { Phase::Prefill { remaining: state.fresh } } else { Phase::Decode },
+        kv_bytes: Measured::Value(load.kv),
+        cold_bytes: Measured::Value(cold.bytes),
+        remaining: Measured::Value(state.left),
+        step: Measured::Value(load.step),
+        switch_in: Measured::Value(switch + cold.wait),
+        overhead: Measured::Unmeasured,
+        prefix_hit: Measured::Unmeasured,
+        waiting: Measured::Value(need.waiting as u64),
+    }
+}
+
+/// Drive the lane's one decider (`steer`, the decision code serving runs) through `load` for `length` of simulated
+/// time: each turn prefills its prompt chunk by chunk at the device's rate, then decodes; a switch costs the lane's
+/// own plus waiting for her KV, if the room had parked her; a batch decision composes its minds' decode rows into one
+/// frame. The causal inputs (needs, arrivals, steps, switches, fetches, completions) are recorded as a [`Trace`].
+pub fn run<K: Copy + Eq + Hash + Ord + Debug + Send + Sync + 'static>(steer: &mut Steer<K>, load: &Workload<K>, on: On<'_, K>, length: Duration) -> (Report<K>, Trace<K>) {
     let On { device, room, prefetch, mut receipts } = on;
     let mut frame = 0u64;
-    let start = Instant::now();
-    let mut trace = Trace { control: slicer.control(), events: Vec::new() };
+    let mut trace = Trace { control: steer.algorithm(), events: Vec::new() };
     let mut states: Vec<State> =
         load.minds.iter().map(|m| State { left: 0, fresh: 0, resume: m.starts, next_change: 0, waiting_since: None }).collect();
+    let mut needs: Vec<Need> = load.minds.iter().map(|m| m.need).collect();
     let mut report = Report {
-        control: slicer.control(),
+        control: steer.algorithm(),
         steps: 0,
         decoded: 0,
         prefilled: 0,
@@ -142,109 +167,147 @@ pub fn run<K: Copy + Eq + Hash + Ord + Send + Sync + 'static>(slicer: &mut Slice
         switches: 0,
         deferred: 0,
         broken: Vec::new(),
+        undecided: 0,
         throughput: 0.0,
         worst_wait: HashMap::new(),
         share: HashMap::new(),
     };
     for m in &load.minds {
-        feed(slicer, &mut trace, start, Event::Need(m.mind, m.need));
+        trace.events.push(Timed { at: Duration::ZERO, event: Event::Need(m.mind, m.need) });
     }
     let (mut now, mut busy) = (Duration::ZERO, Duration::ZERO);
     let mut stepped: HashMap<K, Duration> = HashMap::new();
+    let mut running: Option<usize> = None;
+    let mut ranked: Vec<usize> = Vec::with_capacity(load.minds.len());
+    let mut forecast = Vec::with_capacity(SLOTS);
     let copy = |bytes: u64| device.copy(bytes);
     while now < length {
-        for (m, s) in load.minds.iter().zip(states.iter_mut()) {
-            while let Some((_, need)) = m.changes.get(s.next_change).copied().filter(|(at, _)| *at <= now) {
-                feed(slicer, &mut trace, start, Event::Need(m.mind, need));
+        for (i, (m, s)) in load.minds.iter().zip(states.iter_mut()).enumerate() {
+            while let Some((changed, need)) = m.changes.get(s.next_change).copied().filter(|(at, _)| *at <= now) {
+                needs[i] = need;
+                trace.events.push(Timed { at: changed, event: Event::Need(m.mind, need) });
                 s.next_change += 1;
             }
             if s.left == 0 && s.resume <= now {
                 s.left = m.turn;
                 s.fresh = m.prompt;
-                s.waiting_since = Some(now);
-                feed(slicer, &mut trace, start, Event::Ready(m.mind));
+                s.waiting_since = Some(s.resume); // her turn arrived then, however late the lane noticed
+                trace.events.push(Timed { at: s.resume, event: Event::Ready(m.mind) });
             }
         }
-        room.tick(now, slicer.running().copied(), copy, prefetch);
-        let before = slicer.running().copied();
-        let held = match feed(slicer, &mut trace, start, Event::Decide(now, Next::Idle)) {
-            Some(Next::Switch(mind)) => {
-                if let Some(previous) = before.filter(|p| *p != mind) {
-                    report.switches += 1;
-                    room.left(previous, now);
-                }
-                // her KV is a pointer away if the room kept her or a prefetch landed her; else the lane waits on her move
-                let brought = room.bring_in(mind, now, copy, prefetch);
-                let took = load.switch + brought.waited;
-                now += took;
-                busy += took;
-                feed(slicer, &mut trace, start, Event::Switched(mind, took));
-                report.switching += took;
-                if let Some(fetched) = brought.fetched {
-                    // the driver measures her copy when it lands: the lane learns how long the slice before her must be
-                    feed(slicer, &mut trace, start, Event::Fetched(mind, fetched));
-                }
-                // the Streamer works beside the lane: the moment she is in, the one she replaced may make room for the next
-                room.tick(now, Some(mind), copy, prefetch);
-                {
-                }
-                mind
-            }
-            Some(Next::Continue) => match slicer.running() {
-                Some(mind) => *mind,
-                None => break,
-            },
-            _ => {
-                // Nobody has decoding to do: the lane idles until the next turn arrives, or a planned move falls due.
-                let resume = states.iter().filter(|s| s.left == 0).map(|s| s.resume).filter(|r| *r > now).min();
-                match resume.into_iter().chain(room.next_due(now)).min() {
-                    Some(resume) => {
-                        now = resume;
-                        continue;
-                    }
-                    None => break,
-                }
+        // a mind whose turn ended runs no longer: the room may park her
+        running = running.filter(|&i| states[i].left > 0);
+        room.tick(now, running.map(|i| load.minds[i].mind), copy, prefetch);
+        // the provider: the running mind while her turn lasts, then every other mind in a turn, the longest waiting first
+        ranked.clear();
+        ranked.extend((0..load.minds.len()).filter(|&j| Some(j) != running && states[j].left > 0 && states[j].resume <= now));
+        ranked.sort_by_key(|&j| states[j].waiting_since);
+        ranked.truncate(SLOTS);
+        {
+            let situation = steer.situation();
+            let at = Now { now, switch: load.switch };
+            situation.running = running.map(|i| seen(&load.minds[i], &states[i], needs[i], room.cold(load.minds[i].mind, now, copy), at));
+            situation.ready.clear();
+            situation.ready.extend(ranked.iter().map(|&j| seen(&load.minds[j], &states[j], needs[j], room.cold(load.minds[j].mind, now, copy), at)));
+            situation.batch_width = load.width.get();
+            situation.background_owed = false;
+        }
+        let action = steer.decide(now);
+        // the lane publishes when it expects to step each ready mind; the room moves pages against that, never its own guess
+        if let Some(action) = action {
+            steer.forecast(action, &mut forecast);
+            room.hear(now, &forecast);
+        }
+        let members: Vec<K> = match action {
+            Some(action) => steer.members(action).map(|mind| mind.mind).collect(),
+            None => {
+                report.undecided += 1;
+                Vec::new()
             }
         };
-        let Some(i) = load.minds.iter().position(|m| m.mind == held) else { break };
+        let Some(&lead) = members.first() else {
+            // Nobody has decoding to do: the lane idles until the next turn arrives, or a planned move falls due.
+            trace.events.push(Timed { at: now, event: Event::Decide(Next::Idle) });
+            let resume = states.iter().filter(|s| s.left == 0).map(|s| s.resume).filter(|r| *r > now).min();
+            match resume.into_iter().chain(room.next_due(now)).min() {
+                Some(resume) => {
+                    now = resume;
+                    continue;
+                }
+                None => break,
+            }
+        };
+        let Some(i) = load.minds.iter().position(|m| m.mind == lead) else { break };
+        if running != Some(i) {
+            trace.events.push(Timed { at: now, event: Event::Decide(Next::Switch(lead)) });
+            if let Some(previous) = running {
+                report.switches += 1;
+                room.left(load.minds[previous].mind, now);
+            }
+            // her KV is a pointer away if the room kept her or a prefetch landed her; else the lane waits on her move
+            let brought = room.bring_in(lead, now, copy, prefetch);
+            let took = load.switch + brought.waited;
+            now += took;
+            busy += took;
+            steer.switched(took);
+            trace.events.push(Timed { at: now, event: Event::Switched(lead, took) });
+            report.switching += took;
+            if let Some(fetched) = brought.fetched {
+                trace.events.push(Timed { at: now, event: Event::Fetched(lead, fetched) });
+            }
+            // the Streamer works beside the lane: the moment she is in, the one she replaced may make room for the next
+            room.tick(now, Some(lead), copy, prefetch);
+            running = Some(i);
+        } else {
+            trace.events.push(Timed { at: now, event: Event::Decide(Next::Continue) });
+        }
         if let Some(since) = states[i].waiting_since {
-            let worst = report.worst_wait.entry(held).or_default();
+            let worst = report.worst_wait.entry(lead).or_default();
             *worst = (*worst).max(now.saturating_sub(since));
         }
-        // The frame (cutover step 3): the lead's entry first, a chunk of her prompt or her decode row; her decode row
-        // composed with the other ready minds' rows, the longest waiting first, up to the streams the engine binds.
-        // Each entry's unit is the parent's choice within the frame's grant (the whole one, until the lane grants by
-        // budget), so a frame of one stream is the step it replaced.
+        // The frame (cutover step 3): the lead's entry first, a chunk of her prompt or her decode row; a batch decision's
+        // other minds' decode rows composed beside hers (minds still prefilling wait for their own frame). Each entry's
+        // unit is the parent's choice within the frame's grant (the whole one, until the lane grants by budget).
         frame += 1;
         let (took, entries) = if states[i].fresh > 0 {
             let mut chunk = PrefillChunk { fresh: states[i].fresh, most: load.chunk.get(), device };
             let did = match chunk.run(&[], Grant::WHOLE) {
                 Ok(Some((_, did))) => did,
-                Ok(None) => { report.deferred += 1; break }
-                Err(broken) => { report.broken.push(broken); break }
+                Ok(None) => {
+                    report.deferred += 1;
+                    break;
+                }
+                Err(broken) => {
+                    report.broken.push(broken);
+                    break;
+                }
             };
             let tokens = did.did.0;
             states[i].fresh = chunk.fresh;
             report.prefilled += tokens;
+            steer.moved(tokens);
             let took = device.prefill(Prefill { tokens });
             report.prefilling += took;
-            (took, vec![Entry { mind: held, kind: Kind::Prefill, unit: tokens }])
+            (took, vec![Entry { mind: lead, kind: Kind::Prefill, unit: tokens }])
         } else {
-            let mut mates: Vec<usize> = (0..load.minds.len())
-                .filter(|&j| j != i && states[j].left > 0 && states[j].fresh == 0 && states[j].resume <= now && states[j].waiting_since.is_some())
-                .collect();
-            mates.sort_by_key(|&j| states[j].waiting_since);
-            let order: Vec<usize> = std::iter::once(i).chain(mates).collect();
+            let order: Vec<usize> = members.iter().filter_map(|key| load.minds.iter().position(|m| m.mind == *key)).filter(|&j| states[j].fresh == 0).collect();
             let mut rows = DecodeRows { steps: order.iter().map(|&j| load.minds[j].step).collect(), width: u64::from(load.width.get()), device };
             let did = match rows.run(&[], Grant::WHOLE) {
                 Ok(Some((_, did))) => did,
-                Ok(None) => { report.deferred += 1; break }
-                Err(broken) => { report.broken.push(broken); break }
+                Ok(None) => {
+                    report.deferred += 1;
+                    break;
+                }
+                Err(broken) => {
+                    report.broken.push(broken);
+                    break;
+                }
             };
             let taken = &order[..usize::try_from(did.did.0).map_or(order.len(), |n| n.min(order.len()))]; // map_or: rows past usize are every row
             let took = device.decode(&rows.steps[..taken.len()]);
             report.decoded += taken.len() as u64;
             report.decoding += took;
+            steer.moved(taken.len() as u64);
             (took, taken.iter().map(|&j| Entry { mind: load.minds[j].mind, kind: Kind::Decode, unit: 1 }).collect())
         };
         publish(&mut receipts, Receipt::Built { frame, entries: entries.clone() });
@@ -266,12 +329,12 @@ pub fn run<K: Copy + Eq + Hash + Ord + Send + Sync + 'static>(slicer: &mut Slice
             }
             *stepped.entry(entry.mind).or_default() += took;
             publish(&mut receipts, Receipt::Gave { frame, mind: entry.mind, kind: entry.kind, did: entry.unit });
-            feed(slicer, &mut trace, start, Event::Stepped(entry.mind, took));
+            trace.events.push(Timed { at: now, event: Event::Stepped(entry.mind, took) });
             if s.left == 0 {
                 s.waiting_since = None;
                 s.resume = now + load.minds[j].rest;
                 room.left(entry.mind, now);
-                feed(slicer, &mut trace, start, Event::Done(entry.mind));
+                trace.events.push(Timed { at: now, event: Event::Done(entry.mind) });
             } else {
                 s.waiting_since = Some(now);
             }
@@ -313,10 +376,11 @@ impl<K: Copy + Eq + Hash + Ord> Workload<K> {
         }
         let mut order: Vec<K> = Vec::new();
         let mut seen: HashMap<K, Seen> = HashMap::new();
-        let (mut now, mut switch) = (Duration::ZERO, (Duration::ZERO, 0u32));
-        for event in &trace.events {
+        let mut switch = (Duration::ZERO, 0u32);
+        for Timed { at, event } in &trace.events {
+            let now = *at;
             match event {
-                Event::Decide(at, _) => now = *at,
+                Event::Decide(_) => {}
                 Event::Switched(_, took) => switch = (switch.0 + *took, switch.1 + 1),
                 Event::Fetched(..) => {} // a fetch is the device's cost, not the load's: a replay prices it on its own device
                 Event::Need(k, need) => {
@@ -375,19 +439,15 @@ impl<K: Copy + Eq + Hash + Ord> Workload<K> {
 #[cfg(test)]
 mod tests {
     mod frames; // the frame in the simulator (slice/sim/tests/frames.rs)
+    mod fairness; // the lane's shares and wait bounds, by stride (slice/sim/tests/fairness.rs)
     use super::*;
     use crate::frame::device::{Dedicated, Unified};
     /// The lane's own tests decode only (their minds' prompts are 0), on the M5's measured prefill.
     const M5: Unified = Unified::M5_AT_64K;
     const CHUNK: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
     use crate::component::Urgency;
-    use crate::slice::control::Fixed;
-    use crate::slice::trace::replay;
-    use crate::Policy;
+    use crate::decide::cases::lane_stride as stride;
 
-    fn policy() -> Policy {
-        Policy { wait_bound: Duration::from_secs(1), smoothing: 0.25 }
-    }
 
     /// Three residents as the M5 runs them: 20 ms steps, turns of a few hundred tokens, seconds of
     /// tool work off the lane between turns.
@@ -411,30 +471,34 @@ mod tests {
         }
     }
 
-    // what this catches: a control law that cannot be compared before it reaches a live node. Two
-    // laws on the same load, side by side: the throughput loop beats switching every step and holds
-    // the bound; a long fixed slice gets throughput by breaking the bound.
+    // what this catches: a lane algorithm that cannot be compared before it reaches a live node, or one that the
+    // simulator runs apart from serving. Every algorithm registered for the lane runs on the same load through the
+    // one decider serving uses, by name, and each keeps every mind inside her bound (the envelope's guarantee).
     #[test]
-    fn control_laws_compare_on_one_workload() {
+    fn every_lane_algorithm_runs_on_one_workload_through_the_serving_decider() {
         let load = residents();
-        let length = Duration::from_secs(300);
-        let (climb, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length });
-        let (every_step, _) = simulate(&mut Slicer::with(policy(), Box::new(Fixed(0.0))), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length });
-        let (long, _) = simulate(&mut Slicer::with(policy(), Box::new(Fixed(5.0))), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length });
-        assert!(climb.throughput > every_step.throughput * 1.3, "climb {:.1} vs every step {:.1}", climb.throughput, every_step.throughput);
-        assert!(climb.worst().is_none_or(|w| w <= Duration::from_secs(1)), "climb waited {:?}", climb.worst());
-        // The wall caps even a fixed law: the slicer, not the law, keeps the bound.
-        assert!(long.worst().is_none_or(|w| w <= Duration::from_secs(1)), "fixed 5 s waited {:?}", long.worst());
-        assert_eq!((climb.control, every_step.control), ("throughput-climb", "fixed"));
+        let names: Vec<&'static str> = crate::decide::cases::lane::algorithms::<char>().expect("test: the lane's registry").names().collect(); // expect: the registry builds
+        assert!(names.contains(&stride::NAME) && names.len() >= 4, "{names:?}");
+        for name in names {
+            let mut lane = Steer::new(name).expect("test: a registered name"); // expect: the names come from the registry
+            let (report, _) = simulate(&mut lane, &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(300) });
+            assert_eq!(report.control, name);
+            assert!(report.steps > 1_000 && report.undecided == 0, "{name}: {} steps, {} undecided", report.steps, report.undecided);
+            assert!(report.worst().is_none_or(|w| w <= Duration::from_secs(1)), "{name} waited {:?}", report.worst());
+        }
     }
 
-    // what this catches: a slicer that is not a pure function of its inputs (a hidden clock, a hash
-    // order). A recorded run replays decision for decision.
+    // what this catches: a decision that is not a pure function of what the provider published (a hidden clock, a
+    // hash order). The decider's own records replay through a fresh policy of the same algorithm, choice for choice.
     #[test]
-    fn a_trace_replays_exactly() {
-        let (_, trace) = simulate(&mut Slicer::new(policy()), &residents(), Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(120) });
-        let decisions = replay(&trace, &mut Slicer::new(policy()));
-        assert!(matches!(decisions, Ok(n) if n > 1_000), "replayed {decisions:?}");
+    fn the_lanes_decisions_replay_exactly_from_its_records() {
+        let mut lane = steer();
+        let _ = simulate(&mut lane, &residents(), Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(120) });
+        let mut fresh = crate::decide::cases::lane::algorithms::<char>().and_then(|a| a.create(stride::NAME)).expect("test: stride is registered"); // expect: the test's own name
+        let replayed = crate::decide::replay(lane.decider().records(), fresh.as_mut());
+        let chosen = replayed.iter().filter(|r| r.recorded.is_some()).count();
+        assert!(chosen > 1_000, "replayed {chosen} decisions");
+        assert!(replayed.iter().all(|r| r.recorded == r.chosen), "a replay chose differently from the record");
     }
 
     // what this catches: a live trace that cannot drive the simulator. The workload fitted from a
@@ -442,7 +506,7 @@ mod tests {
     #[test]
     fn a_trace_fits_back_into_its_workload() {
         let load = residents();
-        let (_, trace) = simulate(&mut Slicer::new(policy()), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(300) });
+        let (_, trace) = simulate(&mut steer(), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(300) });
         let fitted = Workload::fit(&trace);
         assert_eq!(fitted.switch, load.switch);
         for (want, got) in load.minds.iter().zip(&fitted.minds) {
@@ -462,15 +526,18 @@ mod tests {
         let load = day(&[('k', 175_195), ('s', 68_583)]);
         let five_090 = Dedicated::rtx_5090(25.0e9);
         let unified = Unified { prefill: five_090.prefill, batch: five_090.batch };
-        let (shared, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &unified, capacity: NonZeroU64::MAX, algorithm: "baseline", length: DAY });
-        let (both, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &five_090, capacity: room(2 * KV), algorithm: "baseline", length: DAY });
-        let (one, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &five_090, capacity: room(KV), algorithm: "baseline", length: DAY });
+        let (shared, _) = simulate(&mut steer(), &load, Day { device: &unified, capacity: NonZeroU64::MAX, algorithm: "baseline", length: DAY });
+        let (both, _) = simulate(&mut steer(), &load, Day { device: &five_090, capacity: room(2 * KV), algorithm: "baseline", length: DAY });
+        let (one, _) = simulate(&mut steer(), &load, Day { device: &five_090, capacity: room(KV), algorithm: "baseline", length: DAY });
         for (label, report) in [("unified", &shared), ("room for both", &both), ("room for one", &one)] {
             println!("{label}: prefilling {:.0} s, switching {:.2} s over {} switches", report.prefilling.as_secs_f64(), report.switching.as_secs_f64(), report.switches);
         }
         assert!(one.switches > 0 && both.switches > 0, "the minds alternate");
         assert_eq!(both.switching, shared.switching, "room for both: every switch a pointer, as on unified memory");
-        assert!(one.switching > both.switching * 10, "room for one: every switch waits on a whole copy");
+        // a switch's price, not the day's total: the lane now sees a parked mind's copy and switches less when it costs more
+        // (2026-11-28: 207 switches at 397 ms against 764 at 26 ms)
+        let each = |r: &Report<char>| u32::try_from(r.switches).ok().filter(|n| *n > 0).map_or(Duration::ZERO, |n| r.switching / n); // map_or: a day without switches priced none
+        assert!(each(&one) > each(&both) * 10, "room for one: every switch waits on a whole copy ({:?} vs {:?})", each(&one), each(&both));
     }
 
     // what this catches: a prefetch decision that only steps one way, or a learner that never beats the rules it
@@ -481,7 +548,7 @@ mod tests {
     fn a_learned_prefetch_hides_copies_a_fixed_rule_pays() {
         let load = day(&[('k', 175_195), ('s', 68_583), ('a', 32_000)]);
         let five_090 = Dedicated::rtx_5090(25.0e9);
-        let run_with = |algorithm| simulate(&mut Slicer::new(policy()), &load, Day { device: &five_090, capacity: room(2 * KV), algorithm, length: DAY }).0;
+        let run_with = |algorithm| simulate(&mut steer(), &load, Day { device: &five_090, capacity: room(2 * KV), algorithm, length: DAY }).0;
         let (at_need, eager, learned) = (run_with("at-need"), run_with("baseline"), run_with("linear-ucb"));
         for (label, report) in [("at-need", &at_need), ("baseline", &eager), ("linear-ucb", &learned)] {
             println!("{label}: switching {:.2} s over {} switches, work {} tokens", report.switching.as_secs_f64(), report.switches, report.prefilled + report.decoded);
@@ -532,15 +599,21 @@ pub(crate) fn room(bytes: u64) -> NonZeroU64 {
     NonZeroU64::new(bytes).expect("test: a room of some bytes") // expect: the test's own sizes
 }
 
-/// Run `slicer` through `load` for one `day`.
+/// The lane deciding by stride, the algorithm these tests were written for.
 #[cfg(test)]
-pub(crate) fn simulate(slicer: &mut Slicer<char>, load: &Workload<char>, day: Day<'_>) -> (Report<char>, Trace<char>) {
+pub(crate) fn steer() -> Steer<char> {
+    Steer::new(crate::decide::cases::lane_stride::NAME).expect("test: stride is registered") // expect: the test's own name
+}
+
+/// Run the lane through `load` for one `day`.
+#[cfg(test)]
+pub(crate) fn simulate(steer: &mut Steer<char>, load: &Workload<char>, day: Day<'_>) -> (Report<char>, Trace<char>) {
     let Day { device, capacity, algorithm, length } = day;
     let bound = Duration::from_secs(1);
     let mut room = load.room(capacity, bound);
     let policy = crate::decide::cases::prefetch::algorithms().and_then(|a| a.create(algorithm)).expect("test: a registered prefetch algorithm"); // expect: the test's own names
     let mut prefetch = Decider::new(policy, crate::decide::cases::prefetch::DECISIONS);
-    run(slicer, load, On { device, room: &mut room, prefetch: &mut prefetch, receipts: None }, length)
+    run(steer, load, On { device, room: &mut room, prefetch: &mut prefetch, receipts: None }, length)
 }
 
 /// One receipt onto the run's stream, when it has one.

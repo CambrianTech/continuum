@@ -59,6 +59,8 @@ pub struct Mind<K> {
     pub overhead: Measured<Duration>,
     /// Her prefix cache's hit rate: how much of her work reuses what is warm.
     pub prefix_hit: Measured<f64>,
+    /// Inputs waiting in her intake, from her published need (`Need::waiting`): each one more is her share again.
+    pub waiting: Measured<u64>,
 }
 
 impl<K> Mind<K> {
@@ -308,6 +310,7 @@ pub fn algorithms<K: Copy + Debug + PartialEq + Send + 'static>() -> Result<supe
     super::super::Algorithms::default()
         .register("baseline", || Box::new(super::super::Baseline))? // cold: the registry is built once, when the lane is
         .register("need-first", || Box::new(NeedFirst))? // cold: the registry is built once, when the lane is
+        .register(super::lane_stride::NAME, || Box::new(super::lane_stride::Stride::<K>::new()))? // cold: the registry is built once, when the lane is
         .register("cost-model", || Box::new(super::lane_cost::CostModel::default()))? // cold: the registry is built once, when the lane is
         .register(super::super::linear_ucb::NAME, || Box::new(super::super::LinearUcb::<Lane<K>, FEATURES, TARGETS>::new(DECISIONS))) // cold: the registry is built once, when the lane is
 }

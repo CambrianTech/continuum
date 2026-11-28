@@ -142,6 +142,7 @@ fn mind(id: u8, waited_ms: u64) -> Mind<u8> {
         switch_in: Measured::Value(Duration::from_micros(10)),
         overhead: Measured::Unmeasured,
         prefix_hit: Measured::Unmeasured,
+        waiting: Measured::Unmeasured,
     }
 }
 
@@ -260,7 +261,7 @@ fn need_first_switches_to_a_more_urgent_mind_and_otherwise_continues() {
 #[test]
 fn lane_algorithms_are_created_by_name_with_typed_params_and_saved_state() {
     let registry = lane::algorithms::<u8>().expect("test: distinct names register"); // expect: the test's own precondition
-    assert_eq!(registry.names().collect::<Vec<_>>(), vec!["baseline", "need-first", "cost-model", "linear-ucb"]);
+    assert_eq!(registry.names().collect::<Vec<_>>(), vec!["baseline", "need-first", "stride", "cost-model", "linear-ucb"]);
     assert!(matches!(registry.create("no-such-algorithm"), Err(Unknown { use_case: "lane", name: "no-such-algorithm" })));
     assert!(lane::algorithms::<u8>().and_then(|r| r.register("cost-model", || Box::new(Baseline))).is_err(), "a name means one algorithm");
 
@@ -444,6 +445,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
             switch_in: Measured::Value(switch),
             overhead: if prompt > 0 { Measured::Value(chunk_fixed) } else { Measured::Unmeasured },
             prefix_hit: Measured::Unmeasured,
+            waiting: Measured::Unmeasured,
         }),
         State::Thinking(_) => None,
     };
