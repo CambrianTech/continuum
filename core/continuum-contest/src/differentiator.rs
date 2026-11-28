@@ -48,18 +48,46 @@ pub trait Differentiator<O: Measures<N>, const N: usize> {
 pub struct Sequential {
     /// The chance, over every look and measurement, of calling a difference that is not there: its false-promotion
     /// budget, declared by the contest (the A/A gate measures that it is kept).
-    pub alpha: f64,
+    alpha: f64,
     /// The first look's observations each; look `k` is at `warmup * 2^k`.
-    pub warmup: u64,
+    warmup: u64,
     /// The last look's observations each: no difference there is `Alike`.
-    pub window: u64,
+    window: u64,
+}
+
+/// A sequential rule it cannot calibrate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Unsupported {
+    /// A first look under two observations each has no spread to judge against: one unequal pair would always be a
+    /// verdict (Codex on 7ef45870c9).
+    Warmup { asked: u64 },
+    /// A budget outside (0, 1).
+    Alpha { asked: f64 },
+    /// A window before the first look.
+    Window { warmup: u64, window: u64 },
 }
 
 impl Sequential {
-    /// The looks: `warmup`, doubling, up to and including the first at or past `window`.
-    fn looks(&self) -> impl Iterator<Item = u64> + '_ {
-        let warmup = self.warmup.max(1);
-        std::iter::successors(Some(warmup), move |look| (*look < self.window).then(|| look.saturating_mul(2)))
+    /// The least first look: two observations each, the fewest a spread is estimated from.
+    pub const LEAST_WARMUP: u64 = 2;
+
+    pub fn new(alpha: f64, warmup: u64, window: u64) -> Result<Self, Unsupported> {
+        if warmup < Self::LEAST_WARMUP {
+            return Err(Unsupported::Warmup { asked: warmup });
+        }
+        if !(alpha > 0.0 && alpha < 1.0) {
+            return Err(Unsupported::Alpha { asked: alpha });
+        }
+        if window < warmup {
+            return Err(Unsupported::Window { warmup, window });
+        }
+        Ok(Self { alpha, warmup, window })
+    }
+
+    /// The looks, in order: `warmup`, doubling, up to and including the first at or past `window`. A caller whose
+    /// settled outcomes jump past several looks at once evaluates each it crossed.
+    pub fn looks(&self) -> impl Iterator<Item = u64> + '_ {
+        std::iter::successors(Some(self.warmup), move |look| (*look < self.window).then(|| look.saturating_mul(2)))
     }
 
     /// The last look `held` observations each reach: its index and size.
@@ -110,7 +138,7 @@ impl<O: Measures<N>, const N: usize> Differentiator<O, N> for Sequential {
         }
         let held = a.len().min(b.len()) as u64;
         let Some((k, look)) = self.reached(held) else {
-            return Comparison::Undecided(Needs::Look { observations: self.warmup.max(1) });
+            return Comparison::Undecided(Needs::Look { observations: self.warmup });
         };
         // exactly the first `look` of each, so a comparison asked again before the next look is the same comparison
         let first = look as usize;

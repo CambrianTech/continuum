@@ -75,7 +75,7 @@ fn a_crash_restores_every_open_trial_exactly_and_an_outcome_is_accepted_once() {
 // what this catches (Codex): a verdict from an arm with no observations.
 #[test]
 fn an_arm_without_observations_is_insufficient_evidence_never_a_verdict() {
-    let rule = Sequential { alpha: 0.05, warmup: 4, window: 64 };
+    let rule = Sequential::new(0.05, 4, 64).expect("test: a supported rule"); // expect: the test's own constants
     let some = vec![[0.5, 1.0]; 8];
     assert_eq!(<Sequential as Differentiator<Served, 2>>::compare(&rule, &[], &some), Comparison::Undecided(Needs::Observations { of: Side::A }));
     assert_eq!(<Sequential as Differentiator<Served, 2>>::compare(&rule, &some, &[]), Comparison::Undecided(Needs::Observations { of: Side::B }));
@@ -104,57 +104,69 @@ fn assignment_is_balanced_in_every_block_and_reproducible_from_its_seed() {
     assert!(orders.len() > 8, "not a fixed alternation: {} distinct block orders", orders.len());
 }
 
-// what this catches (Codex): a differentiator that promotes by chance when asked often. Four identical contestants
-// race 400 times (costs alternating by trial, completions shuffled, every pair compared after every outcome); the
-// family-wise rate of any false promotion stays within its budget (alpha, plus three binomial standard errors of the
-// 400 runs). Asked between looks, the answer is the answer at the last look.
+// what this catches (Codex on 7ef45870c9): a differentiator that promotes by chance when asked often, judged on data a
+// late completion can still change. Four identical contestants race 400 times: costs alternate by trial; trials queue
+// eight deep and close in random order, so a later trial of an arm often closes before an earlier one (counted, and
+// asserted to happen); the history's settled prefix never crosses an open trial; every look a jump in settled outcomes
+// crosses is evaluated, for every pair. The family-wise rate of any false promotion stays within its budget (alpha,
+// plus three binomial standard errors of the 400 runs).
 #[test]
 fn an_a_a_race_over_a_whole_shortlist_keeps_its_false_promotion_budget() {
     let four = [contestant("a"), contestant("b"), contestant("c"), contestant("d")];
     let pairs: Vec<(usize, usize)> = (0..4).flat_map(|i| (i + 1..4).map(move |j| (i, j))).collect();
     let alpha = 0.05;
-    let rule = Sequential { alpha: alpha / pairs.len() as f64, warmup: 16, window: 512 };
+    let rule = Sequential::new(alpha / pairs.len() as f64, 16, 512).expect("test: a supported rule"); // expect: the test's own constants
+    let looks: Vec<u64> = rule.looks().collect();
+    let depth = 8;
     let runs: u32 = 400;
-    let mut false_promotions = 0;
+    let (mut false_promotions, mut inversions, mut evaluated) = (0, 0u64, 0u64);
     let mut noise = Seed::new(2026);
     for run in 0..runs {
         let mut history = History::<Memory, 2>::recover(Memory::default());
         let mut assigner = Assigner::new(&four, Seed::new(u64::from(run)), TrialId(1));
-        let mut pending = Vec::new();
-        // each contestant's trials in assignment order, and its settled prefix as it advances (what the history's
-        // `settled` gives, kept incrementally so the race compares at every look without re-reading the history)
+        let mut pending: Vec<(TrialId, usize, [f64; 2])> = Vec::new();
         let mut order: [Vec<TrialId>; 4] = Default::default();
         let mut closed = std::collections::HashMap::new();
         let mut settled: [Vec<[f64; 2]>; 4] = Default::default();
+        let mut judged = vec![0usize; pairs.len()]; // looks already evaluated, per pair
         let mut promoted = false;
-        for _ in 0..(512 * 4 + 64) {
-            let Some((id, who)) = assigner.assign() else { break };
-            assert_eq!(history.assign(Trial { id, contestant: who, situation: id.0, regime: Regime(0), propensity: 1.0 }), Assigned::Accepted);
-            let Some(arm) = four.iter().position(|c| *c == who) else { break };
-            order[arm].push(id);
-            let cost = if id.0 % 2 == 0 { 0.5 } else { -0.5 }; // alternating cheap and expensive work
-            pending.push((id, [0.6 + 0.3 * normal(&mut noise), 1.0 + cost + normal(&mut noise)]));
-            // completions arrive shuffled: a random pending trial closes
+        let mut assigned = 0;
+        while !promoted && (assigned < 512 * 4 + 64 || !pending.is_empty()) {
+            if assigned < 512 * 4 + 64 {
+                let Some((id, who)) = assigner.assign() else { break };
+                assert_eq!(history.assign(Trial { id, contestant: who, situation: id.0, regime: Regime(0), propensity: 1.0 }), Assigned::Accepted);
+                let Some(arm) = four.iter().position(|c| *c == who) else { break };
+                order[arm].push(id);
+                let cost = if id.0 % 2 == 0 { 0.5 } else { -0.5 }; // alternating cheap and expensive work
+                pending.push((id, arm, [0.6 + 0.3 * normal(&mut noise), 1.0 + cost + normal(&mut noise)]));
+                assigned += 1;
+                if pending.len() < depth {
+                    continue; // queue up before anything closes
+                }
+            }
             let Some(waiting) = std::num::NonZeroUsize::new(pending.len()) else { break };
-            let at = noise.below(waiting);
-            let (done, outcome) = pending.swap_remove(at);
+            let (done, arm, outcome) = pending.swap_remove(noise.below(waiting));
+            if pending.iter().any(|(other, other_arm, _)| *other_arm == arm && *other < done) {
+                inversions += 1; // a later trial of this arm closed while an earlier one is still open
+            }
             assert_eq!(history.close(done, outcome), Closed::Accepted);
             closed.insert(done, outcome);
-            for arm in 0..4 {
-                while let Some(next) = order[arm].get(settled[arm].len()).and_then(|id| closed.get(id)) {
-                    settled[arm].push(*next);
-                }
+            while let Some(next) = order[arm].get(settled[arm].len()).and_then(|id| closed.get(id)) {
+                settled[arm].push(*next);
             }
-            // a pair is judged when its shorter settled side reaches a look; between looks the answer cannot change
-            for &(i, j) in &pairs {
+            if let Some(gap) = order[arm].get(settled[arm].len()) {
+                assert!(!closed.contains_key(gap), "settled stops at the first open trial");
+            }
+            for (p, &(i, j)) in pairs.iter().enumerate() {
                 let held = settled[i].len().min(settled[j].len()) as u64;
-                let at_look = held >= rule.warmup && held.is_power_of_two() && (held / rule.warmup).is_power_of_two();
-                if at_look && matches!(<Sequential as Differentiator<Served, 2>>::compare(&rule, &settled[i], &settled[j]), Comparison::Better | Comparison::Worse) {
-                    promoted = true;
+                // every look this jump crossed, in order, each on exactly its own prefix
+                while let Some(&look) = looks.get(judged[p]).filter(|look| **look <= held) {
+                    judged[p] += 1;
+                    evaluated += 1;
+                    let take = look as usize;
+                    let verdict = <Sequential as Differentiator<Served, 2>>::compare(&rule, settled[i].split_at(take).0, settled[j].split_at(take).0);
+                    promoted |= matches!(verdict, Comparison::Better | Comparison::Worse);
                 }
-            }
-            if promoted {
-                break;
             }
         }
         for arm in 0..4 {
@@ -164,15 +176,27 @@ fn an_a_a_race_over_a_whole_shortlist_keeps_its_false_promotion_budget() {
     }
     let rate = false_promotions as f64 / f64::from(runs);
     let allowed = alpha + 3.0 * (alpha * (1.0 - alpha) / f64::from(runs)).sqrt();
-    println!("A/A: {false_promotions} of {runs} races promoted by chance ({rate:.3}, budget {alpha}, allowed {allowed:.3})");
+    println!("A/A: {false_promotions} of {runs} races promoted by chance ({rate:.3}, budget {alpha}, allowed {allowed:.3}); {inversions} completions out of order; {evaluated} looks evaluated");
+    assert!(inversions > u64::from(runs) * 100, "completions really were out of order: {inversions}");
     assert!(rate <= allowed, "false promotion rate {rate:.3} over {allowed:.3}");
+}
+
+// what this catches (Codex on 7ef45870c9): a first look too small to have a spread, where one unequal pair is always a
+// verdict. The rule refuses it, and a budget or window it cannot calibrate.
+#[test]
+fn a_sequential_rule_refuses_what_it_cannot_calibrate() {
+    use super::differentiator::Unsupported;
+    assert_eq!(Sequential::new(0.05, 1, 64), Err(Unsupported::Warmup { asked: 1 }));
+    assert_eq!(Sequential::new(0.0, 16, 64), Err(Unsupported::Alpha { asked: 0.0 }));
+    assert_eq!(Sequential::new(0.05, 16, 8), Err(Unsupported::Window { warmup: 16, window: 8 }));
+    assert!(Sequential::new(0.05, Sequential::LEAST_WARMUP, 64).is_ok());
 }
 
 // what this catches: a differentiator whose answer moves between looks (asking often becomes looking often). Between
 // two looks the answer is the last look's, however many outcomes arrive; it changes only at the next look.
 #[test]
 fn between_looks_the_answer_is_the_last_looks() {
-    let rule = Sequential { alpha: 0.05, warmup: 8, window: 64 };
+    let rule = Sequential::new(0.05, 8, 64).expect("test: a supported rule"); // expect: the test's own constants
     let a: Vec<[f64; 2]> = (0..40).map(|i| [0.5, 1.0 + f64::from(i % 3)]).collect();
     let b: Vec<[f64; 2]> = (0..40).map(|i| [0.5, 1.0 + f64::from(i % 3) + if i >= 8 { 5.0 } else { 0.0 }]).collect();
     let at = |n: usize| <Sequential as Differentiator<Served, 2>>::compare(&rule, a.split_at(n).0, b.split_at(n).0);
