@@ -649,7 +649,7 @@ async fn publish_transcript_event_with_header_uses_event_id_for_unknown_sender()
 // error, which ends the attach before the watermark passes the line, so the re-attach replays it.
 #[tokio::test]
 async fn a_refused_import_ends_the_attach_so_the_line_replays() {
-    use super::LineImporter;
+        use continuum_mind::chat::line_store::{Imported, ImportedThrough, LineImporter, PostedLine, PublicationObligation};
     // Inline mock that refuses all imports — this is what the test needs,
     // since RecordingImporter never fails and would make the assertion moot.
     struct RefusingStore;
