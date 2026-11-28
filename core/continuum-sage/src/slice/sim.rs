@@ -16,7 +16,8 @@ use crate::component::Need;
 
 use crate::frame::device::{Device, Prefill};
 use crate::dataflow::Emitter;
-use crate::frame::{DecodeRows, Entry, Grant, Kind, PrefillChunk, Receipt, Units};
+use crate::frame::device::Composed;
+use crate::frame::{DecodeRow, Entry, Grant, Kind, PrefillChunk, Receipt, Rows, Units};
 use super::room::Room;
 use crate::decide::cases::prefetch::Prefetch;
 use crate::decide::Decider;
@@ -235,14 +236,14 @@ pub fn run<K: Copy + Eq + Hash + Ord + Send + Sync + 'static>(slicer: &mut Slice
                 .collect();
             mates.sort_by_key(|&j| states[j].waiting_since);
             let order: Vec<usize> = std::iter::once(i).chain(mates).collect();
-            let mut rows = DecodeRows { steps: order.iter().map(|&j| load.minds[j].step).collect(), width: u64::from(load.width.get()), device };
+            let mut rows = Rows { rows: order.iter().map(|&j| DecodeRow { step: load.minds[j].step }).collect(), width: u64::from(load.width.get()), device };
             let did = match rows.run(&[], Grant::WHOLE) {
                 Ok(Some((_, did))) => did,
                 Ok(None) => { report.deferred += 1; break }
                 Err(broken) => { report.broken.push(broken); break }
             };
             let taken = &order[..usize::try_from(did.did.0).map_or(order.len(), |n| n.min(order.len()))]; // map_or: rows past usize are every row
-            let took = device.decode(&rows.steps[..taken.len()]);
+            let took = device.decode(Composed::of(rows.rows[..taken.len()].iter().map(|row| row.step)));
             report.decoded += taken.len() as u64;
             report.decoding += took;
             (took, taken.iter().map(|&j| Entry { mind: load.minds[j].mind, kind: Kind::Decode, unit: 1 }).collect())

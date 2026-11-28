@@ -103,35 +103,8 @@ pub trait Units {
     /// never lowers a floor the leaf did not. `Ok(None)`: nothing fits this frame, or nothing is left. Costs rise with
     /// the unit, so a binary search over the leaf's own cost finds it; the search is inclusive, so it never overflows.
     fn unit_within(&self, revisions: &[InputRevision], grant: Grant) -> Result<Option<Self::Unit>, Broken> {
-        let lever = self.lever();
-        let (least, most, left) = (lever.least.units(), lever.most.units(), lever.left.units());
-        if most < least {
-            return Err(Broken::Misdeclared { least, most });
-        }
-        if left == 0 {
-            return Ok(None);
-        }
-        let floor = match (left < least, lever.tail) {
-            (false, _) => least,
-            (true, Tail::Runs) => left,
-            (true, Tail::Waits) => return Ok(None),
-        };
-        let top = most.min(left).max(floor);
-        let holds = |units: u64| grant.holds(self.cost(revisions, Self::Unit::of(units)));
-        if !holds(floor) {
-            return Ok(None);
-        }
-        // `fits` always holds; the largest unit that holds is in [fits, top]
-        let (mut fits, mut top) = (floor, top);
-        while fits < top {
-            let mid = fits + (top - fits).div_ceil(2);
-            if holds(mid) {
-                fits = mid;
-            } else {
-                top = mid - 1;
-            }
-        }
-        Ok(Some(Self::Unit::of(fits)))
+        let Some(span) = Reach::of(self.lever())? else { return Ok(None) };
+        Ok(span.largest(|units| grant.holds(self.cost(revisions, Self::Unit::of(units)))).map(Self::Unit::of))
     }
 
     /// One run within `grant`: the largest unit it holds, drawn, and checked. `Ok(None)`: nothing fits this frame.
@@ -142,5 +115,105 @@ pub trait Units {
             return Err(Broken::Overdrawn { unit: unit.units(), did: did.did.units() });
         }
         Ok(Some((unit, did)))
+    }
+}
+
+/// The units a lever allows now, from its floor (its least, or a remainder below it when its tail runs) to the most it
+/// may take of what is left: the one place a lever is read, so every parent searches the same range.
+#[derive(Debug, Clone, Copy)]
+struct Reach {
+    floor: u64,
+    top: u64,
+}
+
+impl Reach {
+    /// `None` when nothing is left or the remainder waits for a least's worth.
+    fn of<U: Quantity>(lever: Lever<U>) -> Result<Option<Reach>, Broken> {
+        let (least, most, left) = (lever.least.units(), lever.most.units(), lever.left.units());
+        if most < least {
+            return Err(Broken::Misdeclared { least, most });
+        }
+        let floor = match (left, left < least, lever.tail) {
+            (0, _, _) => return Ok(None),
+            (_, false, _) => least,
+            (_, true, Tail::Runs) => left,
+            (_, true, Tail::Waits) => return Ok(None),
+        };
+        Ok(Some(Reach { floor, top: most.min(left).max(floor) }))
+    }
+
+    /// The largest unit that `holds`, or `None` when even the floor does not. Costs rise with the unit, so a binary
+    /// search; inclusive, so it reaches the top of the quantity without overflow.
+    fn largest(self, holds: impl Fn(u64) -> bool) -> Option<u64> {
+        if !holds(self.floor) {
+            return None;
+        }
+        // `fits` always holds; the largest unit that holds is in [fits, top]
+        let (mut fits, mut top) = (self.floor, self.top);
+        while fits < top {
+            let mid = fits + (top - fits).div_ceil(2);
+            if holds(mid) {
+                fits = mid;
+            } else {
+                top = mid - 1;
+            }
+        }
+        Some(fits)
+    }
+}
+
+/// The unit a frame's `time` holds (scratch aside: the placer prices bytes, the frame time) and its cost; the floor
+/// itself when even it does not fit the time, so `fit` books it on time. `None` when nothing is left or the floor waits.
+fn timed<U: Quantity>(revisions: &[InputRevision], lever: Lever<U>, time: Duration, cost: impl Fn(&[InputRevision], U) -> Cost) -> Result<Option<(U, Cost)>, Broken> {
+    let Some(span) = Reach::of(lever)? else { return Ok(None) };
+    let units = span.largest(|units| cost(revisions, U::of(units)).time <= time).unwrap_or(span.floor); // unwrap_or: the floor over the time is offered as itself, and fit books it on time
+    Ok(Some((U::of(units), cost(revisions, U::of(units)))))
+}
+
+/// The base's one offer (`fit`): every `Units` entry is one level, its finest, losing nothing.
+pub trait Offers: Units {
+    /// Fill `into` (cleared) with this entry's offers at `time`, finest level first.
+    fn offers(&self, revisions: &[InputRevision], time: Duration, into: &mut Vec<super::fit::Offer>) -> Result<(), Broken> {
+        into.clear();
+        if let Some((unit, cost)) = timed(revisions, self.lever(), time, |revisions, unit| self.cost(revisions, unit))? {
+            into.push(super::fit::Offer { level: 0, unit: unit.units(), time: cost.time, scratch: cost.scratch, loss: crate::decide::Measured::Value(0.0) });
+        }
+        Ok(())
+    }
+}
+
+/// A level of detail a concern declares: what it gives up there, measured in its own unit (0 at its finest).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Level {
+    pub loss: crate::decide::Measured<f64>,
+}
+
+/// The intermediate for work with levels of detail (a gene slice's precision, a lesson's rows, a context's summary
+/// depth): a leaf adds only its levels and what a unit costs and does at each; the parent expands the offers over
+/// them. Level 0 is the finest; `Units::cost` and `Units::draw` are level 0's.
+pub trait Leveled: Units {
+    fn levels(&self) -> &[Level];
+    fn cost_at(&self, revisions: &[InputRevision], level: u8, unit: Self::Unit) -> Cost;
+    fn draw_at(&mut self, level: u8, unit: Self::Unit) -> Did<Self::Unit>;
+
+    /// Every declared level's offer at `time`, finest first.
+    fn leveled_offers(&self, revisions: &[InputRevision], time: Duration, into: &mut Vec<super::fit::Offer>) -> Result<(), Broken> {
+        into.clear();
+        for (at, level) in self.levels().iter().enumerate() {
+            let Ok(index) = u8::try_from(at) else { break }; // a level past 255 cannot be named by an offer
+            if let Some((unit, cost)) = timed(revisions, self.lever(), time, |revisions, unit| self.cost_at(revisions, index, unit))? {
+                into.push(super::fit::Offer { level: index, unit: unit.units(), time: cost.time, scratch: cost.scratch, loss: level.loss });
+            }
+        }
+        Ok(())
+    }
+
+    /// Draw `unit` at `level`, checked like the base's run: never more than its unit.
+    fn run_at(&mut self, level: u8, unit: Self::Unit) -> Result<Did<Self::Unit>, Broken> {
+        let did = self.draw_at(level, unit);
+        if did.did > unit {
+            return Err(Broken::Overdrawn { unit: unit.units(), did: did.did.units() });
+        }
+        Ok(did)
     }
 }

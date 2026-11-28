@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use super::units::{Cost, Did, Lever, Tail, Units};
+use super::units::{Cost, Did, Lever, Offers, Tail, Units};
 use crate::dataflow::InputRevision;
 use crate::place::{Bytes, Slots, Tokens};
-use super::device::{Device, Prefill};
+use super::device::{Composed, Device, Prefill};
 
 /// A chunk of one mind's prompt: her fresh tokens, prefilled at the device's measured rate. Its unit is tokens, up to
 /// the engine's chunk; the whole prompt is a unit of `fresh`, never a mode.
@@ -38,27 +38,48 @@ impl Units for PrefillChunk<'_> {
     }
 }
 
-/// One decode row for each of several minds, composed into one dispatch: the weights are read once for every row.
-/// Its unit is rows (one per mind), up to the streams the engine binds; the minds are in the order the frame takes
-/// them (the lead first, then the longest waiting), so a unit of `n` is the first `n` of them.
-pub struct DecodeRows<'d> {
-    /// Each ready mind's own measured step, in the order the frame takes them.
-    pub steps: Vec<Duration>,
+/// One kind of row a dispatch composes: its own step, and how a composed dispatch of such rows is priced on the device.
+/// A leaf of [`Rows`] declares only this.
+pub trait Row {
+    fn step(&self) -> Duration;
+    fn priced(device: &dyn Device, composed: Composed) -> Duration;
+}
+
+/// One mind's decode row: her own measured step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecodeRow {
+    pub step: Duration,
+}
+
+impl Row for DecodeRow {
+    fn step(&self) -> Duration {
+        self.step
+    }
+    fn priced(device: &dyn Device, composed: Composed) -> Duration {
+        device.decode(composed)
+    }
+}
+
+/// The intermediate for work made of independent rows composed into one dispatch, the weights read once for every
+/// row: decode rows (one per mind) now, labelled rows at step 4. Its unit is rows, up to the streams the engine binds;
+/// the rows are in the order the frame takes them (the lead first), so a unit of `n` is the first `n` of them.
+pub struct Rows<'d, R> {
+    pub rows: Vec<R>,
     /// The most rows one dispatch holds: the streams the engine binds.
     pub width: u64,
     pub device: &'d dyn Device,
 }
 
-impl Units for DecodeRows<'_> {
+impl<R: Row> Units for Rows<'_, R> {
     type Unit = Slots;
 
     fn lever(&self) -> Lever<Slots> {
-        Lever { least: Slots(1), most: Slots(self.width), left: Slots(self.steps.len() as u64), tail: Tail::Runs }
+        Lever { least: Slots(1), most: Slots(self.width), left: Slots(self.rows.len() as u64), tail: Tail::Runs }
     }
 
-    /// Its time from the device's measured gain for composing rows; its scratch is the frame's arena (as above).
+    /// The composed dispatch's time from the row kind's pricing; its scratch is the frame's arena (as above).
     fn cost(&self, _: &[InputRevision], unit: Slots) -> Cost {
-        Cost { time: self.device.decode(self.first(unit)), scratch: Bytes(0) }
+        Cost { time: R::priced(self.device, Composed::of(self.first(unit).iter().map(Row::step))), scratch: Bytes(0) }
     }
 
     fn draw(&mut self, unit: Slots) -> Did<Slots> {
@@ -66,10 +87,13 @@ impl Units for DecodeRows<'_> {
     }
 }
 
-impl DecodeRows<'_> {
-    /// The steps of the first `unit` minds (every one there is, when the unit is past them).
-    fn first(&self, unit: Slots) -> &[Duration] {
-        let rows = self.steps.len().min(usize::try_from(unit.0).map_or(self.steps.len(), |rows| rows)); // map_or: a unit past usize is past every row
-        &self.steps[..rows]
+impl<R> Rows<'_, R> {
+    /// The first `unit` rows (every one there is, when the unit is past them).
+    pub fn first(&self, unit: Slots) -> &[R] {
+        let rows = self.rows.len().min(usize::try_from(unit.0).map_or(self.rows.len(), |rows| rows)); // map_or: a unit past usize is past every row
+        &self.rows[..rows]
     }
 }
+
+impl Offers for PrefillChunk<'_> {}
+impl<R: Row> Offers for Rows<'_, R> {}
