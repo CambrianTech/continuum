@@ -66,6 +66,13 @@ fn every_attach_asks_for_the_cursor_heartbeat_it_persists() {
     );
 }
 
+
+/// Extracts HEADER_CONTINUUM_EVENT_ID from a transcript event's headers.
+fn claimed_message(event: &TranscriptEvent) -> Option<Uuid> {
+    use continuum_kernel::routing::airc_realtime_wire::HEADER_CONTINUUM_EVENT_ID;
+    let header_value = event.headers.get(HEADER_CONTINUUM_EVENT_ID)?;
+    Uuid::parse_str(header_value.as_str()).ok()
+}
 fn transcript_event(body: Option<Body>, headers: airc_core::Headers) -> TranscriptEvent {
     TranscriptEvent {
         event_id: EventId::from_u128(1),
@@ -431,7 +438,9 @@ async fn a_refused_import_ends_the_attach_so_the_line_replays() {
     let err = publish_transcript_event(
         &Arc::new(event),
         &bus,
+        &continuum_mind::chat::line_store::RecordingImporter::default(),
     )
+    .await
     .expect_err("a refused line is an error at the seam");
     assert!(
         err.contains("re-attaching to replay it"),
