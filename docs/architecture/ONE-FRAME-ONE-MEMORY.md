@@ -353,7 +353,9 @@ by name and is compared on replay:
     the actions (`Granted` to run, `Waiting` with shrinks to after-moves, a waiting ask to a booking, `Never` to
     `Infeasible`), records the capacity revision, and keeps custody to the fence. Written once; no leaf talks to the
     placer.
-  - `fit`, the use case, generic over the entry: its situation is built by the base from what the classes above
+  - `fit`, the use case, generic over the entry, its algorithms in the existing `decide::Algorithms` registry: OpenCV's
+    `cv::Algorithm` reuse (created by name, typed parameters, learned state saved and loaded, compared on replay),
+    the same registry the lane and prefetch use. Its situation is built by the base from what the classes above
     declare, so a new kind of work is a new leaf with no change to the decision or its algorithms.
 - **The trace** (the gate): in `slice::sim`, external memory rises above an entry's floor and is released by one unit,
   mid-turn, from timestamped capacity revisions; counted, the eligible frames to reduction, to `Infeasible`, and from
