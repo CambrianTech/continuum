@@ -38,16 +38,56 @@ pub trait Featured<const D: usize, const M: usize>: UseCase {
 pub struct LinearUcb<U, const D: usize, const M: usize> {
     model: Ridge<D, M>,
     revision: u64,
+    exploration: Exploration<M>,
     use_case: PhantomData<fn() -> U>,
+}
+
+/// How its value's optimism is scaled. The incumbent's is the residual alone; the candidate also explores in the
+/// value's declared unit, so a deterministic world (residual zero) still tries what it has not tried (Joel,
+/// 2026-11-28: the grantor learns to make fewer first-guess mistakes). Loads stay priced by the residual alone in
+/// both, so raising the value's optimism never makes an unseen action look infeasible (Codex).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Exploration<const M: usize> {
+    Residual,
+    /// The value target's unit, in its own measured units, declared by the use case: the least width it explores at.
+    Unit(f64),
 }
 
 /// The name it registers under.
 pub const NAME: &str = "linear-ucb";
+/// The candidate's name: the same learner exploring at least in its value's declared unit.
+pub const EXPLORING: &str = "linear-ucb-explore";
+
+/// One admissible action as the learner priced it: what `choose` picks from, and what a trace records (Codex: means,
+/// widths and admissibility per action).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Estimate<const M: usize> {
+    pub mean: [f64; M],
+    pub width: f64,
+    /// Optimistic value, pessimistic load, and the load's mean.
+    pub value: f64,
+    pub load: f64,
+    pub mean_load: f64,
+    /// Every load's pessimistic prediction at or under one.
+    pub feasible: bool,
+}
 
 impl<U, const D: usize, const M: usize> LinearUcb<U, D, M> {
-    /// It remembers about `memory` outcomes (each older one weighs `1/e` less per `memory`).
+    /// The incumbent. It remembers about `memory` outcomes (each older one weighs `1/e` less per `memory`).
     pub fn new(memory: NonZeroUsize) -> Self {
-        Self { model: Ridge::new(memory), revision: 0, use_case: PhantomData }
+        Self { model: Ridge::new(memory), revision: 0, exploration: Exploration::Residual, use_case: PhantomData }
+    }
+
+    /// The candidate: as [`Self::new`], its value's optimism at least `unit` (the value target's declared unit).
+    pub fn exploring(memory: NonZeroUsize, unit: f64) -> Self {
+        Self { model: Ridge::new(memory), revision: 0, exploration: Exploration::Unit(unit), use_case: PhantomData }
+    }
+
+    fn name(&self) -> &'static str {
+        match self.exploration {
+            Exploration::Residual => NAME,
+            Exploration::Unit(_) => EXPLORING,
+        }
     }
 
     fn scale(&self, target: usize) -> f64 {
@@ -57,30 +97,65 @@ impl<U, const D: usize, const M: usize> LinearUcb<U, D, M> {
             Measured::Unmeasured => 0.0,
         }
     }
+
+    /// What the fallback ranks by when no action is known to keep its loads: the incumbent, the pessimistic load; the
+    /// candidate, the load's mean, so an action is never ruled out only for being untried (its width is ignorance,
+    /// not load), which is how a refuted first guess is escaped (the fit lock-in trace, 2026-11-28: booking's mean load
+    /// 0.87, pessimistic 3.36 from its untried width, against the tried guess's 2.26).
+    fn fallback(&self, estimate: &Estimate<M>) -> f64 {
+        match self.exploration {
+            Exploration::Residual => estimate.load,
+            Exploration::Unit(_) => estimate.mean_load,
+        }
+    }
+
+    /// The value's optimism scale: the residual, or for the candidate at least its declared unit.
+    fn value_scale(&self) -> f64 {
+        match self.exploration {
+            Exploration::Residual => self.scale(0),
+            Exploration::Unit(unit) => self.scale(0).max(unit),
+        }
+    }
+}
+
+impl<U: Featured<D, M>, const D: usize, const M: usize> LinearUcb<U, D, M> {
+    /// One action priced: the one computation both `choose` and a trace read.
+    fn estimate(&self, situation: &U::Situation, action: U::Action) -> Estimate<M> {
+        let predicted = self.model.predict(&U::features(situation, action));
+        let load = (1..M).map(|m| predicted.mean[m] + self.scale(m) * predicted.width).fold(f64::NEG_INFINITY, f64::max);
+        let mean_load = (1..M).map(|m| predicted.mean[m]).fold(f64::NEG_INFINITY, f64::max);
+        let value = predicted.mean[0] + self.value_scale() * predicted.width;
+        Estimate { mean: predicted.mean, width: predicted.width, value, load, mean_load, feasible: load <= 1.0 }
+    }
+
+    /// Every admissible action priced, in order, into `into` (cleared): what a trace records.
+    pub fn estimates(&self, situation: &U::Situation, admissible: &[U::Action], into: &mut Vec<Estimate<M>>) {
+        into.clear();
+        into.extend(admissible.iter().map(|action| self.estimate(situation, *action)));
+    }
 }
 
 impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for LinearUcb<U, D, M> {
     fn id(&self) -> PolicyId {
-        PolicyId { name: NAME, parameters: self.revision }
+        PolicyId { name: self.name(), parameters: self.revision }
     }
 
+    /// The feasible action of highest optimistic value; with none feasible, the one of lowest pessimistic load.
     fn choose(&mut self, situation: &U::Situation, admissible: &[U::Action]) -> Choice {
-        // (index, optimistic value, mean value) of the best feasible; (index, pessimistic load, mean) of the safest
-        let mut best: Option<(usize, f64, f64)> = None;
-        let mut safest: Option<(usize, f64, f64)> = None;
+        // (index, the estimate) of the best feasible, and of the safest
+        let mut best: Option<(usize, Estimate<M>)> = None;
+        let mut safest: Option<(usize, Estimate<M>)> = None;
         for (index, action) in admissible.iter().enumerate() {
-            let predicted = self.model.predict(&U::features(situation, *action));
-            let load = (1..M).map(|m| predicted.mean[m] + self.scale(m) * predicted.width).fold(f64::NEG_INFINITY, f64::max);
-            let value = predicted.mean[0] + self.scale(0) * predicted.width;
-            if load <= 1.0 && best.is_none_or(|(_, top, _)| value > top) {
-                best = Some((index, value, predicted.mean[0]));
+            let estimate = self.estimate(situation, *action);
+            if estimate.feasible && best.is_none_or(|(_, top)| estimate.value > top.value) {
+                best = Some((index, estimate));
             }
-            if safest.is_none_or(|(_, low, _)| load < low) {
-                safest = Some((index, load, predicted.mean[0]));
+            if safest.is_none_or(|(_, low)| self.fallback(&estimate) < self.fallback(&low)) {
+                safest = Some((index, estimate));
             }
         }
         match best.or(safest) {
-            Some((index, _, expected)) => Choice { index, expected: Some(expected) },
+            Some((index, estimate)) => Choice { index, expected: Some(estimate.mean[0]) },
             None => Choice { index: 0, expected: None },
         }
     }
@@ -111,7 +186,7 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for LinearUcb<
         if from.is_empty() {
             return Ok(());
         }
-        self.model.load(from, NAME)?;
+        self.model.load(from, self.name())?;
         self.revision += 1;
         Ok(())
     }

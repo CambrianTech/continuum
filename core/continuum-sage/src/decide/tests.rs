@@ -638,3 +638,49 @@ fn a_prefill_chunk_pays_its_fixed_part_and_is_never_too_small_to_be_worth_it() {
     let tight = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 980)], batch_width: 1, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&tight).0, Gate::Forced(lane::Action::Switch(0)), "20 ms of room cannot buy a chunk worth its 12 ms: the waiter goes first");
 }
+
+// what this catches (Codex, 2026-11-28): an exploring learner whose choices depend on the units its value is measured
+// in. The same two arms, one value measured as is and one a hundred times larger with its declared unit a hundred
+// times larger, choose the same arms in the same order.
+#[test]
+fn the_exploring_learner_chooses_the_same_under_a_rescaled_value_unit() {
+    #[derive(Debug, Clone, Copy)]
+    struct Arms<const C: u32>;
+    impl<const C: u32> UseCase for Arms<C> {
+        type Situation = ();
+        type Action = u8;
+        type Outcome = (f64, f64);
+        const NAME: &'static str = "arms";
+        fn envelope(_: &(), admissible: &mut Vec<u8>) -> Gate<u8> {
+            admissible.extend([0, 1]);
+            Gate::Choose
+        }
+        fn retain(_: &mut (), _: &()) {}
+        fn empty() {}
+    }
+    impl<const C: u32> Featured<3, 2> for Arms<C> {
+        fn features(_: &(), arm: u8) -> [f64; 3] {
+            [1.0, f64::from(u8::from(arm == 0)), f64::from(u8::from(arm == 1))]
+        }
+        fn measured(&(value, load): &(f64, f64)) -> Option<[f64; 2]> {
+            Some([value * f64::from(C), load])
+        }
+    }
+    fn chosen<const C: u32>() -> Vec<u8> {
+        let memory = std::num::NonZeroUsize::new(256).expect("test: not zero"); // expect: a literal
+        let mut decider = Decider::new(Box::new(LinearUcb::<Arms<C>, 3, 2>::exploring(memory, f64::from(C))), memory);
+        let world = |arm: u8| if arm == 0 { (-0.8, 0.2) } else { (-0.1, 0.2) };
+        (0..200)
+            .filter_map(|_| match decider.decide(&(), &[]) {
+                Decided::Act(id, arm) => {
+                    assert!(decider.outcome(id, world(arm)).is_some(), "each decision closes");
+                    Some(arm)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    let (plain, scaled) = (chosen::<1>(), chosen::<100>());
+    assert_eq!(plain, scaled, "the same choices whatever the value's units");
+    assert!(plain[100..].iter().filter(|&&arm| arm == 1).count() >= 95, "and the better arm is found");
+}

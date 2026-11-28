@@ -31,7 +31,7 @@ mod use_case;
 pub use capacity::{Capacity, Lease, Price, Rate};
 pub use measured::{Ewma, Fraction, LineFit, Measured, Window};
 pub use algorithms::{Algorithms, Factory, Unknown};
-pub use linear_ucb::{Featured, LinearUcb};
+pub use linear_ucb::{Estimate, Exploration, Featured, LinearUcb, EXPLORING as LINEAR_UCB_EXPLORING, NAME as LINEAR_UCB};
 pub use ridge::{Predicted, Ridge};
 pub use policy::{Baseline, Choice, Param, Policy, PolicyId, Refused};
 pub use record::{DecisionId, Decided, Decider, Record, Verdict};

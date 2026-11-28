@@ -70,7 +70,7 @@ mod fit {
     use std::time::Duration;
 
     use crate::decide::{Decided, Decider, Gate, Measured, UseCase};
-    use crate::frame::fit::{self, Action, Fit, Offer, Situation, Wake};
+    use crate::frame::fit::{self, Action, Fit, Offer, Outcome, Situation, Wake};
     use crate::place::Bytes;
 
     fn ms(n: u64) -> Duration {
@@ -85,7 +85,7 @@ mod fit {
     /// The offers at a frame with `time` left, on a device with nothing free and nothing movable (each test sets the
     /// room it reads with struct update), with 4,000 bytes left to us.
     fn at(offers: Vec<Offer>, time: Duration) -> Situation {
-        Situation { offers, time, room: Bytes(0), freeable: Bytes(0), moves: Measured::Value(ms(5)), ours: Bytes(4_000), revision: 7 }
+        Situation { offers, time, room: Bytes(0), freeable: Bytes(0), moves: Measured::Value(ms(5)), ours: std::num::NonZeroU64::new(4_000).expect("test: not zero"), bound: Duration::from_secs(1), revision: 7 } // expect: a literal
     }
 
     fn envelope(situation: &Situation) -> (Gate<Action>, Vec<Action>) {
@@ -122,6 +122,74 @@ mod fit {
         assert_eq!(envelope(&coarse), (Gate::Choose, vec![Action::Run(1), Action::Book(Wake::Time)]));
         let none = Situation { room: Bytes(400), ..at(vec![offer(0, ms(10), Bytes(9_000), 0.0), offer(1, ms(10), Bytes(5_000), 0.4)], ms(20)) };
         assert!(matches!(envelope(&none).0, Gate::Defer(deferred) if deferred.need == 5_000.0 && deferred.have == 4_000.0), "{:?}", envelope(&none));
+    }
+
+    /// `rounds` decisions on `s` by the algorithm registered as `name`, each closed with what `world` says its action
+    /// came to: the actions chosen, in order.
+    fn run(name: &'static str, s: &Situation, rounds: usize, world: impl Fn(Action) -> Outcome) -> Vec<Action> {
+        let mut decider = Decider::new(fit::algorithms().and_then(|a| a.create(name)).expect("test: a registered algorithm"), fit::DECISIONS); // expect: the registry's own names
+        let mut chosen = Vec::with_capacity(rounds);
+        for _ in 0..rounds {
+            let Decided::Act(id, action) = decider.decide(s, &[]) else { continue };
+            assert!(decider.outcome(id, world(action)).is_some(), "each decision closes");
+            chosen.push(action);
+        }
+        chosen
+    }
+
+    fn outcome(waited: f64, redecided: u32, bound: Duration) -> Outcome {
+        Outcome { waited: bound.mul_f64(waited), loss: Measured::Value(0.0), redecided, bound }
+    }
+
+    /// The situation whose envelope offers waiting on moves first, then booking on time.
+    fn moves_or_book() -> Situation {
+        let s = Situation { room: Bytes(400), freeable: Bytes(500), ..at(vec![offer(0, ms(10), Bytes(800), 0.0)], ms(20)) };
+        assert_eq!(envelope(&s), (Gate::Choose, vec![Action::AfterMoves(0), Action::Book(Wake::Time)]));
+        s
+    }
+
+    // what this catches (Joel, 2026-11-28: "the grantor then should start to learn to make less mistakes at first
+    // guess"; Codex's lock-in case): a grantor that repeats a first guess its outcomes keep refuting. Waiting for moves
+    // never lands in time (decided twice more, 0.8 of her bound); booking on time serves first time (0.1). The baseline
+    // and the incumbent learner (its optimism is its residual, zero in a world this exact) guess moves every time;
+    // the exploring candidate tries booking and keeps it.
+    #[test]
+    fn the_exploring_learner_abandons_a_refuted_first_guess_where_the_incumbent_locks_in() {
+        let s = moves_or_book();
+        let bound = s.bound;
+        let world = |action: Action| if matches!(action, Action::AfterMoves(_)) { outcome(0.8, 2, bound) } else { outcome(0.1, 0, bound) };
+        let mistakes = |chosen: &[Action]| chosen.iter().filter(|action| matches!(action, Action::AfterMoves(_))).count();
+        assert_eq!(mistakes(&run("baseline", &s, 400, world)[300..]), 100, "the baseline repeats its first guess");
+        assert_eq!(mistakes(&run(crate::decide::LINEAR_UCB, &s, 400, world)[300..]), 100, "the incumbent locks in");
+        let candidate = run(crate::decide::LINEAR_UCB_EXPLORING, &s, 400, world);
+        assert!(mistakes(&candidate[300..]) <= 5, "the candidate abandons it: {} of its last 100", mistakes(&candidate[300..]));
+    }
+
+    // what this catches (Codex): exploration that abandons a good first guess for an untried action that is truly
+    // worse. Here moves serve well (0.1 of her bound, first time) and booking badly (0.9): the candidate may try
+    // booking, finds it worse, and comes back.
+    #[test]
+    fn the_exploring_learner_returns_from_a_truly_worse_untried_action() {
+        let s = moves_or_book();
+        let bound = s.bound;
+        let world = |action: Action| if matches!(action, Action::AfterMoves(_)) { outcome(0.1, 0, bound) } else { outcome(0.9, 0, bound) };
+        let chosen = run(crate::decide::LINEAR_UCB_EXPLORING, &s, 400, world);
+        let booked = chosen[300..].iter().filter(|action| matches!(action, Action::Book(_))).count();
+        assert!(booked <= 5, "back on the better first guess: booked {booked} of its last 100");
+    }
+
+    // what this catches (Codex): a tight load bound no action keeps. Both are decided again before they run (moves
+    // three times, booking twice): nothing is feasible, so the candidate takes the lower measured load, never the
+    // tried one only for being tried, and never leaves the envelope.
+    #[test]
+    fn under_a_load_no_action_keeps_the_candidate_takes_the_lower_measured_one() {
+        let s = moves_or_book();
+        let bound = s.bound;
+        let world = |action: Action| if matches!(action, Action::AfterMoves(_)) { outcome(0.1, 3, bound) } else { outcome(0.1, 2, bound) };
+        let chosen = run(crate::decide::LINEAR_UCB_EXPLORING, &s, 400, world);
+        assert!(chosen.iter().all(|action| matches!(action, Action::AfterMoves(0) | Action::Book(Wake::Time))), "only what the envelope offered");
+        let booked = chosen[300..].iter().filter(|action| matches!(action, Action::Book(_))).count();
+        assert!(booked >= 95, "the lower load: booked {booked} of its last 100");
     }
 }
 
