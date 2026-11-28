@@ -41,6 +41,30 @@ answer "not yet":
 - A promotion is the head of the order changing; a retirement is a contestant falling below the population's floor.
   The consortium is the same sort per niche, with novelty deciding who may enter it.
 
+**What is measured: no score, nothing normalized by hand** (Joel, 2026-11-28: "Normalized? Score? What is it being used
+for in our cases"). Every contest we have measures the same two kinds of thing:
+
+| Contest | Bounds: kept or broken | Objectives: what it maximizes |
+|---|---|---|
+| `fit` | wait against her wait bound; re-decisions at most one | the level's quality |
+| the lane | each waiting mind's wait against her deadline | tokens per second |
+| prefetch | lateness against the bound | room not wasted |
+| the gene examiner | no worse on unrelated tasks; kept after a restart | her quality on related tasks it never trained on |
+| the engine's upward trial | memory under its ceiling; no mind past her bound | acts per hour; median act time |
+| a kernel or quantization | accuracy within its tolerance | speed; memory saved |
+
+- **A bound is a measurement against a limit the system already declares** (the wait bound, the memory ceiling, a
+  tolerance): its ratio at or under one is kept. It is normalized by its own limit, never by a chosen scale.
+- **An objective stays in its physical unit and is never combined with another into a score**: tokens per second and
+  quality do not add, and a weight between them is a guess. The differentiator compares two contestants on the same
+  measurement within one contest, so a value is only ever compared with itself. Bounds first; then objectives in their
+  declared order, or Pareto dominance where there is no order.
+- **Significance normalizes itself**: a difference is judged against its own measured spread (the difference over its
+  standard error, unit-free), which is why a learner's choices are the same under a hundredfold rescale of its value.
+- So an outcome is a set of named, typed measurements, each declared a `Bound { limit }` or an `Objective { direction,
+  unit }`; the history keeps them raw; nothing forms a score. What is maximized is what serves the resident (her
+  quality, her waits, her work done), never a proxy for it.
+
 **Grandparent: `Contest<C>`** (its own crate, below `decide` and the genome, so both build on it)
 - **Contestants**: each with a stable identity (name and parameters, as `PolicyId`) and a genome: its learned or
   declared state as raw bytes with that identity in the header, refused whole by any other identity.
