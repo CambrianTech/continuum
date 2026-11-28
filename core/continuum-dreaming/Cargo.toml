@@ -24,6 +24,7 @@ continuum-academy = { workspace = true }
 continuum-genome = { workspace = true }
 continuum-engine = { workspace = true }
 continuum-kernel = { workspace = true }
+continuum-flow = { workspace = true }
 continuum-sage = { workspace = true }  # the trainer and the engine-train cleaner are SAGE components
 continuum-base = { workspace = true }
 continuum-host = { workspace = true }

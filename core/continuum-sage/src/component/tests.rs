@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::*;
-use crate::dataflow::{Event, OwnerId, Publisher, RunId, Snapshot, StageIncarnation, TopicName};
+use continuum_flow::dataflow::{Event, OwnerId, Publisher, RunId, Snapshot, StageIncarnation, TopicName};
 use uuid::Uuid;
 
 const NUMBERS: TopicName = TopicName("test/numbers");
@@ -256,8 +256,8 @@ async fn every_input_is_measured_and_the_switch_adds_only_a_probe_line() {
     let mut telemetry = bus.reader::<Telemetry>(TELEMETRY, presence_key("alarm"));
     let (rang, mut rings) = tokio::sync::mpsc::unbounded_channel();
     let alarm = start(Alarm { rang }, &bus, OwnerId(Uuid::from_u128(6)), 1);
-    let by = || crate::dataflow::Provenance { by: RunId { incarnation: StageIncarnation { stage: StageId::named("test"), owner: OwnerId(Uuid::from_u128(6)), epoch: 1 }, seq: 1 }, from: Vec::new() };
-    let handled = |telemetry: &crate::dataflow::Reader<Telemetry>| telemetry.latest().map(|t| t.value.handled);
+    let by = || continuum_flow::dataflow::Provenance { by: RunId { incarnation: StageIncarnation { stage: StageId::named("test"), owner: OwnerId(Uuid::from_u128(6)), epoch: 1 }, seq: 1 }, from: Vec::new() };
+    let handled = |telemetry: &continuum_flow::dataflow::Reader<Telemetry>| telemetry.latest().map(|t| t.value.handled);
     assert!(alarm.tell(AlarmIn::Ring("unwatched")).await);
     assert_eq!(rings.recv().await, Some("unwatched"));
     while handled(&telemetry) != Some(1) {
@@ -313,7 +313,7 @@ async fn work_handed_off_comes_back_as_an_input_while_the_part_keeps_hearing() {
 #[cfg(feature = "stress-tests")]
 mod stress {
     use super::*;
-    use crate::{spawn_stage, Capacity, Stage};
+    use continuum_flow::{spawn_stage, Capacity, Stage};
 
     const INPUTS: u64 = 200_000;
 

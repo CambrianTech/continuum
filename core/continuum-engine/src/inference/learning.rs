@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use continuum_persona_engine::persona::PersonaId;
-use continuum_sage::dataflow::TopicName;
+use continuum_flow::dataflow::TopicName;
 use crate::resources::ResourceKind;
 // The seam's own vocabulary: a caller names the guards and the optimizer through it, never through llama.
 pub use llama::{BufferType, MemoryRole, MemoryRow, Optimizer, OptimizerLease, ReplyAdmission, Slot};
@@ -267,8 +267,8 @@ pub trait LearnPort: Send + Sync {
 
 /// The node bus's one emitter for [`LEARNING_SAID`], claimed here once per process (a scheduler may
 /// be spawned again; this is the stream's producer). `None` when another producer holds it.
-fn said_emitter() -> Option<&'static parking_lot::Mutex<continuum_sage::dataflow::Emitter<Said>>> {
-    static SAID: std::sync::OnceLock<Option<parking_lot::Mutex<continuum_sage::dataflow::Emitter<Said>>>> = std::sync::OnceLock::new();
+fn said_emitter() -> Option<&'static parking_lot::Mutex<continuum_flow::dataflow::Emitter<Said>>> {
+    static SAID: std::sync::OnceLock<Option<parking_lot::Mutex<continuum_flow::dataflow::Emitter<Said>>>> = std::sync::OnceLock::new();
     SAID.get_or_init(|| continuum_sage::component::node().emitter::<Said>(LEARNING_SAID).ok().map(parking_lot::Mutex::new)).as_ref()
 }
 

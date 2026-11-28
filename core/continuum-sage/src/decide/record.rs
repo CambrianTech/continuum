@@ -8,7 +8,7 @@
 
 use std::num::NonZeroUsize;
 
-use crate::dataflow::InputRevision;
+use continuum_flow::dataflow::InputRevision;
 
 use super::policy::{Policy, PolicyId};
 use super::use_case::{Deferred, Gate, UseCase, Violation};

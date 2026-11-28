@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use continuum_sage::component::{Component, Ctx, Key, Wiring};
-use continuum_sage::dataflow::{Publisher, Snapshot, TopicName};
-use continuum_sage::Qos;
+use continuum_flow::dataflow::{Publisher, Snapshot, TopicName};
+use continuum_flow::Qos;
 
 use crate::link::{Link, Transfer};
 use crate::{Block, Placement};
@@ -206,7 +206,7 @@ mod tests {
     use crate::link::{Completion, LinkRefusal};
     use crate::{Region, TierKind};
     use continuum_sage::component::{start, Bus, Running};
-    use continuum_sage::dataflow::{OwnerId, Provenance, Publisher, Reader, RunId, StageId, StageIncarnation};
+    use continuum_flow::dataflow::{OwnerId, Provenance, Publisher, Reader, RunId, StageId, StageIncarnation};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use airc_core::{PeerId, TranscriptEvent};
 use continuum_airc_protocol::ConversationEvent;
-use continuum_sage::dataflow::{Event, InputRevision, Reader, TopicName};
+use continuum_flow::dataflow::{Event, InputRevision, Reader, TopicName};
 
 use tokio::sync::oneshot;
 use uuid::Uuid;

@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 use continuum_sage::component::{Bus, Component, Ctx, Wiring};
-use continuum_sage::dataflow::{Event, TopicName};
-use continuum_sage::Qos;
+use continuum_flow::dataflow::{Event, TopicName};
+use continuum_flow::Qos;
 use uuid::Uuid;
 
 use crate::capture_log::{self, CaptureRecord, Entry, OpenLogs};
@@ -174,7 +174,7 @@ impl Delivery {
 }
 
 /// The node bus's one emitter on [`CAPTURE`], claimed on first use; every sink emits through it.
-static EMITTER: std::sync::OnceLock<Option<parking_lot::Mutex<continuum_sage::dataflow::Emitter<CaptureRecord>>>> = std::sync::OnceLock::new();
+static EMITTER: std::sync::OnceLock<Option<parking_lot::Mutex<continuum_flow::dataflow::Emitter<CaptureRecord>>>> = std::sync::OnceLock::new();
 
 /// Say `record` on the node bus; never waits on the disk (the lock covers a queue insert only).
 fn emit(record: CaptureRecord) {
@@ -206,7 +206,7 @@ pub fn start_node(class: ClassWriter) {
         let gone_when = Arc::downgrade(&alive);
         let writer = CaptureWriter::new(class, bus, alive);
         let base = writer.sizing.window;
-        let running = continuum_sage::component::start(writer, bus, continuum_sage::dataflow::OwnerId(Uuid::nil()), 0);
+        let running = continuum_sage::component::start(writer, bus, continuum_flow::dataflow::OwnerId(Uuid::nil()), 0);
         // Calls reserve their records in this window before delivering any (capture_room).
         match running.take_window(CAPTURE) {
             Some(window) => {

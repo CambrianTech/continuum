@@ -5,8 +5,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::{Delivered, Key, Component};
-use crate::dataflow::{Emitter, InputRevision, Provenance, Publisher, RunId, TopicName};
-use crate::StageInput;
+use continuum_flow::dataflow::{Emitter, InputRevision, Provenance, Publisher, RunId, TopicName};
+use continuum_flow::StageInput;
 
 /// The component's own input, filled once its worker exists (before any input is handled).
 pub(super) struct InputSlot<I>(Arc<OnceLock<StageInput<Delivered<I>>>>);
@@ -37,7 +37,7 @@ pub struct Ctx<P: Component> {
     from: Option<InputRevision>,
     myself: InputSlot<P::Input>,
     /// Its pending deadlines on the node's clock; dropping one cancels it.
-    timers: HashMap<Key, crate::clock::Alarm>,
+    timers: HashMap<Key, continuum_flow::clock::Alarm>,
     /// How much it wants to act, in its own judgment; published by the engine after each input.
     urgency: super::Urgency,
     /// Its subscription windows by topic, to resize live.
@@ -98,7 +98,7 @@ impl<P: Component> Ctx<P> {
     pub fn after(&mut self, key: Key, after: Duration, input: P::Input) {
         self.cancel(key);
         let Some(myself) = self.myself.0.get().cloned() else { return };
-        let alarm = crate::clock::at(tokio::time::Instant::now() + after, move || {
+        let alarm = continuum_flow::clock::at(tokio::time::Instant::now() + after, move || {
             tokio::spawn(async move {
                 if myself.send(Delivered::act(input)).await.is_err() {
                     continuum_base::probe!(class = "sage.component.timer_after_stop", component = P::NAME, "a component stopped before its timer fell due");

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use continuum_base::capture::{At, CaptureId, CompleteInterval};
-use continuum_sage::dataflow::OwnerId;
+use continuum_flow::dataflow::OwnerId;
 
 use super::{EngineIncarnation, SequenceChange, SequenceId, StepId, WorkloadEvent};
 

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::dataflow::{InputRevision, TopicName};
+use continuum_flow::dataflow::{InputRevision, TopicName};
 
 /// How closely a component is watched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use airc_core::{PeerId, TranscriptEvent};
 use continuum_base::time::EpochMs;
-use continuum_sage::dataflow::{Event, Publisher};
+use continuum_flow::dataflow::{Event, Publisher};
 use continuum_sage::component::{Ctx, Key, Component, Wiring};
-use continuum_sage::Qos;
+use continuum_flow::Qos;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 

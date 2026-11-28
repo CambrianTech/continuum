@@ -60,6 +60,7 @@ continuum-base = { workspace = true }
 continuum-host = { workspace = true }
 continuum-saved-state = { workspace = true } # main names the build every saved value records
 continuum-kernel = { workspace = true }
+continuum-flow = { workspace = true }
 continuum-sage = { workspace = true } # the node's Owner: its parts start at boot and stop with the core
 continuum-perception = { workspace = true }
 continuum-sentinel = { workspace = true }

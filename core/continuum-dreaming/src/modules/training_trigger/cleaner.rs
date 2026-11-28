@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use continuum_sage::component::{Component, Ctx, Key, Urgency, Wiring};
-use continuum_sage::dataflow::{Event, Snapshot, TopicName};
-use continuum_sage::Qos;
+use continuum_flow::dataflow::{Event, Snapshot, TopicName};
+use continuum_flow::Qos;
 
 use continuum_kernel::system_resources::disk_pressure::DiskPressureLevel;
 use continuum_kernel::system_resources::disk_relief::{Volumes, DISK};
@@ -336,7 +336,7 @@ mod tests {
     #[tokio::test]
     async fn a_settled_shadow_goes_whichever_of_settlement_and_seated_arrives_first() {
         use continuum_sage::component::{presence_key, Bus, Owner, Telemetry, TELEMETRY};
-        use continuum_sage::dataflow::{OwnerId, Provenance, RunId, StageId, StageIncarnation};
+        use continuum_flow::dataflow::{OwnerId, Provenance, RunId, StageId, StageIncarnation};
 
         let dir = tempfile::tempdir().expect("test: dir");
         let train = dir.path().join("engine-train");

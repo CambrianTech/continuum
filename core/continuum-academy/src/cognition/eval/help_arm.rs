@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use continuum_sage::component::{Component, Ctx, Running, Wiring};
-use continuum_sage::dataflow::{Event, OwnerId};
-use continuum_sage::Qos;
+use continuum_flow::dataflow::{Event, OwnerId};
+use continuum_flow::Qos;
 use uuid::Uuid;
 
 use crate::cognition::room::feed::{self, Arrival, Fed};
