@@ -219,7 +219,10 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for LinearUcb<
                         return Err(refused);
                     }
                 }
-                (&from[header..], Some(real(name.len() + 8 * M).ok_or(refused)?))
+                // a span outside its contract (not finite, under the floor, past the ceiling) is a corrupted checkpoint:
+                // refused before the model is touched
+                let span = real(name.len() + 8 * M).filter(|span| span.is_finite() && (D as f64..=self.model.memory()).contains(span)).ok_or(refused)?;
+                (&from[header..], Some(span))
             }
         };
         self.model.load(model, self.name())?;

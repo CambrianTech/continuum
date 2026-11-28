@@ -242,7 +242,17 @@ mod fit {
         assert!(incumbent.load(&candidate_bytes).is_err(), "nor is the candidate's checkpoint the incumbent's");
         let mut after = Vec::new();
         refusing.save(&mut after);
-        assert_eq!((refusing.choose(&s, &admissible), after), (before, kept), "a refused restore leaves its choices and state as they were");
+        assert_eq!((refusing.choose(&s, &admissible), after), (before, kept.clone()), "a refused restore leaves its choices and state as they were");
+        // a corrupted span (NaN, or past the ceiling) with otherwise valid model bytes is refused, nothing changed
+        let span_at = crate::decide::LINEAR_UCB_EXPLORING.len() + 8 * fit::TARGETS;
+        for corrupt in [f64::NAN, f64::INFINITY, 1.0e12] {
+            let mut bytes = candidate_bytes.clone();
+            bytes[span_at..span_at + 8].copy_from_slice(&corrupt.to_le_bytes());
+            assert!(refusing.load(&bytes).is_err(), "a span of {corrupt} is refused");
+        }
+        let mut last = Vec::new();
+        refusing.save(&mut last);
+        assert_eq!((refusing.choose(&s, &admissible), last), (before, kept), "and changes nothing");
     }
 
     // what this catches (Codex): a tight load bound no action keeps. Both are decided again before they run (moves
