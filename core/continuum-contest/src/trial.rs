@@ -8,9 +8,28 @@ pub struct ContestantId {
     pub revision: u64,
 }
 
-/// A trial's id: unique within its contest, issued by the assigner, the key every late outcome is attributed by.
+/// The node that assigned a trial: an island of the grid (SELECTION.md, "The grid"). Ids are unique across the grid, so a
+/// champion's trials imported back home count once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TrialId(pub u64);
+pub struct Island(pub u64);
+
+/// A trial's id: its island and its sequence there, the key every late outcome and every imported record is matched by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TrialId {
+    pub island: Island,
+    pub seq: u64,
+}
+
+/// One execution of a trial (Codex, 2026-11-28: a lease expires mid-replay, the case is retried on another node, the
+/// first result arrives late): one logical trial, every attempt kept, each with the node and hardware it ran on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Attempt {
+    pub trial: TrialId,
+    /// Its sequence among the trial's attempts.
+    pub seq: u32,
+    pub node: Island,
+    pub hardware: Regime,
+}
 
 /// Which kind of work a trial ran in, as its contest's regimes are numbered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

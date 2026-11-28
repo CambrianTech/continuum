@@ -1,8 +1,8 @@
 use super::assign::{Assigner, Seed};
 use super::differentiator::{Comparison, Differentiator, Needs, Sequential, Side};
-use super::history::{Assigned, Closed, Entry, History, Journal};
+use super::history::{Assigned, Attempted, Entry, History, Imported, Journal, Returned};
 use super::measure::{Direction, Kind, Measure, Measures};
-use super::trial::{ContestantId, Regime, Trial, TrialId};
+use super::trial::{Attempt, ContestantId, Island, Regime, Trial, TrialId};
 
 /// The tests' journal: its entries in memory, surviving the history that wrote them (the crash).
 #[derive(Default)]
@@ -38,9 +38,23 @@ fn contestant(name: &'static str) -> ContestantId {
     ContestantId { name, revision: 1 }
 }
 
-fn trial(id: u64, of: ContestantId) -> Trial {
-    Trial { id: TrialId(id), contestant: of, situation: 10 + id, regime: Regime(3), propensity: 0.5 }
+/// Trial `seq` on the home island.
+fn id(seq: u64) -> TrialId {
+    TrialId { island: HOME, seq }
 }
+
+const HOME: Island = Island(1);
+const PEER: Island = Island(2);
+
+fn trial(seq: u64, of: ContestantId) -> Trial {
+    Trial { id: id(seq), contestant: of, situation: 10 + seq, regime: Regime(3), propensity: 0.5 }
+}
+
+/// The `seq`th attempt at trial `trial`, run on `node` (its hardware numbered as its island).
+fn run(trial: TrialId, seq: u32, node: Island) -> Attempt {
+    Attempt { trial, seq, node, hardware: Regime(node.0 as u32) }
+}
+
 
 /// A standard normal draw (Box-Muller over the seed).
 fn normal(seed: &mut Seed) -> f64 {
@@ -49,27 +63,80 @@ fn normal(seed: &mut Seed) -> f64 {
     (-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * v).cos()
 }
 
-// what this catches (Codex, 2026-11-28): a crash between a trial's assignment and its outcome losing the trial, or
-// restoring it with another id, contestant revision, regime or propensity; and a duplicate or stray outcome counted.
+// what this catches (Codex, 2026-11-28): a crash between a trial's assignment and its outcome losing the trial or its
+// attempt, or restoring them with another id, contestant revision, regime or propensity; and a duplicate or stray
+// outcome counted.
 #[test]
-fn a_crash_restores_every_open_trial_exactly_and_an_outcome_is_accepted_once() {
+fn a_crash_restores_every_open_trial_and_attempt_exactly_and_an_outcome_is_accepted_once() {
     let (a, b) = (contestant("a"), contestant("b"));
     let mut history = History::<Memory, 2>::recover(Memory::default());
     assert_eq!(history.assign(trial(1, a)), Assigned::Accepted);
     assert_eq!(history.assign(trial(2, b)), Assigned::Accepted);
     assert_eq!(history.assign(trial(2, a)), Assigned::Taken, "ids are unique");
-    assert_eq!(history.close(TrialId(1), [0.4, 2.0]), Closed::Accepted);
+    assert_eq!(history.attempt(run(id(1), 0, HOME)), Attempted::Accepted);
+    assert_eq!(history.attempt(run(id(2), 0, HOME)), Attempted::Accepted);
+    assert_eq!(history.attempt(run(id(9), 0, HOME)), Attempted::Unknown, "no attempt at a trial never assigned");
+    assert_eq!(history.returned(run(id(1), 0, HOME), [0.4, 2.0]), Returned::Accepted);
 
-    let history_after = History::<Memory, 2>::recover(history.into_journal()); // the crash: only the journal survives
-    let open = history_after.trial(TrialId(2)).copied();
-    assert_eq!(open.map(|record| (record.trial, record.outcome)), Some((trial(2, b), None)), "restored exactly, still open");
-    let mut history = history_after;
-    assert_eq!(history.close(TrialId(2), [0.9, 1.0]), Closed::Accepted, "its late outcome lands after the restart");
-    assert_eq!(history.close(TrialId(2), [0.1, 9.0]), Closed::Duplicate, "a duplicate changes nothing");
-    assert_eq!(history.close(TrialId(7), [0.1, 9.0]), Closed::Unknown, "nor does one for a trial never assigned");
-    assert_eq!(history.trial(TrialId(2)).and_then(|record| record.outcome), Some([0.9, 1.0]));
+    let mut history = History::<Memory, 2>::recover(history.into_journal()); // the crash: only the journal survives
+    let open = history.trial(id(2)).cloned();
+    assert_eq!(open.map(|record| (record.trial, record.runs.len(), record.outcome)), Some((trial(2, b), 1, None)), "restored exactly, its attempt still open");
+    assert_eq!(history.returned(run(id(2), 0, HOME), [0.9, 1.0]), Returned::Accepted, "its late outcome lands after the restart");
+    assert_eq!(history.returned(run(id(2), 0, HOME), [0.1, 9.0]), Returned::Duplicate, "a duplicate changes nothing");
+    assert_eq!(history.returned(run(id(7), 0, HOME), [0.1, 9.0]), Returned::Unknown, "nor one for a trial never assigned");
     let replayed = History::<Memory, 2>::recover(history.into_journal());
     assert_eq!(replayed.settled(b).collect::<Vec<_>>(), vec![[0.9, 1.0]], "and a second restart replays the same");
+}
+
+// what this catches (Codex's grid case, 2026-11-28): a lease expiring mid-replay double-counted, or its late result
+// lost. The 5090 (home) starts a case; its lease expires and the M5 (peer) retries it and returns first; the 5090's
+// result arrives late. One assigned trial, two attempts on two kinds of hardware, counted once; an equal late result
+// agrees, a different one is surfaced with both nodes and both outcomes.
+#[test]
+fn a_retried_case_is_one_trial_with_both_attempts_and_a_late_disagreement_is_surfaced() {
+    let a = contestant("a");
+    let mut history = History::<Memory, 2>::recover(Memory::default());
+    for seq in [1, 2] {
+        assert_eq!(history.assign(trial(seq, a)), Assigned::Accepted);
+        assert_eq!(history.attempt(run(id(seq), 0, HOME)), Attempted::Accepted, "the 5090 starts it");
+        assert_eq!(history.attempt(run(id(seq), 1, PEER)), Attempted::Accepted, "its lease expires; the M5 retries it");
+        assert_eq!(history.returned(run(id(seq), 1, PEER), [0.5, 3.0]), Returned::Accepted, "the retry closes the trial");
+    }
+    assert_eq!(history.returned(run(id(1), 0, HOME), [0.5, 3.0]), Returned::Agreed, "the late first result agrees");
+    assert_eq!(history.returned(run(id(2), 0, HOME), [0.7, 2.0]), Returned::Disagreed { closed: [0.5, 3.0], late: [0.7, 2.0] });
+    assert_eq!(history.settled(a).collect::<Vec<_>>(), vec![[0.5, 3.0], [0.5, 3.0]], "each trial counted once, by the attempt that closed it");
+    let surfaced: Vec<_> = history.disagreements().collect();
+    assert_eq!(surfaced.len(), 1);
+    assert_eq!((surfaced[0].closed_by, surfaced[0].late), (run(id(2), 1, PEER), run(id(2), 0, HOME)), "both attempts, both nodes and hardware");
+    assert_eq!(history.trial(id(2)).map(|record| record.runs.len()), Some(2), "both attempts kept");
+}
+
+// what this catches (Codex): a champion's evidence counted twice when it migrates away and back. The home island's
+// trials go to a peer, which adds its own; the peer's records come home: the home trials are not counted again, the
+// peer's are added, and an attempt the peer ran at a home trial joins it.
+#[test]
+fn evidence_that_migrates_home_counts_once() {
+    let a = contestant("a");
+    let mut home = History::<Memory, 2>::recover(Memory::default());
+    for seq in [1, 2] {
+        assert_eq!(home.assign(trial(seq, a)), Assigned::Accepted);
+        assert_eq!(home.attempt(run(id(seq), 0, HOME)), Attempted::Accepted);
+        assert_eq!(home.returned(run(id(seq), 0, HOME), [0.4, 1.0 + seq as f64]), Returned::Accepted);
+    }
+    let mut peer = History::<Memory, 2>::recover(Memory::default());
+    assert_eq!(peer.import(home.records()), Imported { trials: 2, attempts: 2, outcomes: 2, disagreements: 0 });
+    let theirs = TrialId { island: PEER, seq: 1 };
+    assert_eq!(peer.assign(Trial { id: theirs, ..trial(1, a) }), Assigned::Accepted);
+    assert_eq!(peer.attempt(run(theirs, 0, PEER)), Attempted::Accepted);
+    assert_eq!(peer.returned(run(theirs, 0, PEER), [0.6, 4.0]), Returned::Accepted);
+    assert_eq!(peer.attempt(run(id(1), 1, PEER)), Attempted::Accepted, "the peer re-ran a home trial");
+    assert_eq!(peer.returned(run(id(1), 1, PEER), [0.4, 2.0]), Returned::Agreed);
+
+    let back = home.import(peer.records());
+    assert_eq!(back, Imported { trials: 1, attempts: 2, outcomes: 2, disagreements: 0 }, "only what the peer added comes home: its own trial, and its re-run of a home trial");
+    assert_eq!(home.records().len(), 3, "the home trials are not counted again");
+    assert_eq!(home.trial(id(1)).map(|record| record.runs.len()), Some(2), "the peer's re-run joins its trial");
+    assert_eq!(home.import(peer.records()), Imported::default(), "importing again adds nothing");
 }
 
 // what this catches (Codex): a verdict from an arm with no observations.
@@ -88,7 +155,7 @@ fn an_arm_without_observations_is_insufficient_evidence_never_a_verdict() {
 fn assignment_is_balanced_in_every_block_and_reproducible_from_its_seed() {
     let four = vec![contestant("a"), contestant("b"), contestant("c"), contestant("d")];
     let draw = |seed: u64| {
-        let mut assigner = Assigner::new(&four, Seed::new(seed), TrialId(1));
+        let mut assigner = Assigner::new(&four, Seed::new(seed), id(1));
         (0..400).filter_map(|_| assigner.assign()).collect::<Vec<_>>()
     };
     let drawn = draw(7);
@@ -97,7 +164,7 @@ fn assignment_is_balanced_in_every_block_and_reproducible_from_its_seed() {
         names.sort_unstable();
         assert_eq!(names, ["a", "b", "c", "d"], "each contestant once per block");
     }
-    assert!(drawn.iter().map(|(id, _)| id.0).eq(1..=400), "each trial its own id, in order");
+    assert!(drawn.iter().map(|(id, _)| id.seq).eq(1..=400) && drawn.iter().all(|(id, _)| id.island == HOME), "each trial its own id on its island, in order");
     assert_eq!(drawn, draw(7), "reproducible from its seed");
     assert_ne!(drawn, draw(8), "another seed, another order");
     let orders: std::collections::BTreeSet<Vec<&str>> = drawn.chunks(4).map(|block| block.iter().map(|(_, who)| who.name).collect()).collect();
@@ -121,9 +188,9 @@ fn an_a_a_race_over_a_whole_shortlist_keeps_its_false_promotion_budget() {
     let runs: u32 = 400;
     let (mut false_promotions, mut inversions, mut evaluated) = (0, 0u64, 0u64);
     let mut noise = Seed::new(2026);
-    for run in 0..runs {
+    for race in 0..runs {
         let mut history = History::<Memory, 2>::recover(Memory::default());
-        let mut assigner = Assigner::new(&four, Seed::new(u64::from(run)), TrialId(1));
+        let mut assigner = Assigner::new(&four, Seed::new(u64::from(race)), id(1));
         let mut pending: Vec<(TrialId, usize, [f64; 2])> = Vec::new();
         let mut order: [Vec<TrialId>; 4] = Default::default();
         let mut closed = std::collections::HashMap::new();
@@ -134,10 +201,11 @@ fn an_a_a_race_over_a_whole_shortlist_keeps_its_false_promotion_budget() {
         while !promoted && (assigned < 512 * 4 + 64 || !pending.is_empty()) {
             if assigned < 512 * 4 + 64 {
                 let Some((id, who)) = assigner.assign() else { break };
-                assert_eq!(history.assign(Trial { id, contestant: who, situation: id.0, regime: Regime(0), propensity: 1.0 }), Assigned::Accepted);
+                assert_eq!(history.assign(Trial { id, contestant: who, situation: id.seq, regime: Regime(0), propensity: 1.0 }), Assigned::Accepted);
+                assert_eq!(history.attempt(run(id, 0, HOME)), Attempted::Accepted);
                 let Some(arm) = four.iter().position(|c| *c == who) else { break };
                 order[arm].push(id);
-                let cost = if id.0 % 2 == 0 { 0.5 } else { -0.5 }; // alternating cheap and expensive work
+                let cost = if id.seq % 2 == 0 { 0.5 } else { -0.5 }; // alternating cheap and expensive work
                 pending.push((id, arm, [0.6 + 0.3 * normal(&mut noise), 1.0 + cost + normal(&mut noise)]));
                 assigned += 1;
                 if pending.len() < depth {
@@ -149,7 +217,7 @@ fn an_a_a_race_over_a_whole_shortlist_keeps_its_false_promotion_budget() {
             if pending.iter().any(|(other, other_arm, _)| *other_arm == arm && *other < done) {
                 inversions += 1; // a later trial of this arm closed while an earlier one is still open
             }
-            assert_eq!(history.close(done, outcome), Closed::Accepted);
+            assert_eq!(history.returned(run(done, 0, HOME), outcome), Returned::Accepted);
             closed.insert(done, outcome);
             while let Some(next) = order[arm].get(settled[arm].len()).and_then(|id| closed.get(id)) {
                 settled[arm].push(*next);
