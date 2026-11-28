@@ -70,6 +70,14 @@ owner of what they share.
   plugs in by name and receives the same data. Changing a provider changes what every consumer receives, in one
   place. A second decider for the same decision is the defect (the simulator's `slice::Slicer` beside the live
   `decide::cases::lane`, found 2026-11-28, removed in step 3).
+- **The core is the RTOS scheduler and allocator; it gets the why and sees the whole picture** (Joel, 2026-11-28).
+  It knows a good deal of detail about every ask and decides with sophisticated algorithms over all of them at once.
+  A leaf states what it needs and why: its hard ask (the least it is correct at, which is never split, like a car
+  never delivered without its engine: `Lever::least` with `Tail`, a `Resident`'s requirements), what more would
+  help (up to `Lever::most`), when it will use it, and what depends on it. It is given what is available when it is
+  available, and makes do: it compresses (the context codec's flex), takes a coarser LOD (a gene slice, fewer
+  learning rows), or waits longer for more. An ask without its why is a defect: the prefetch forecast made apart
+  from the lane's reasons cost the 5090's simulated day more switching than never prefetching (2026-11-28).
 - **The same shape spans the grid.** A node's placer and lane are one owner on that node; across nodes the grid is a
   further tier of the same placement (pages placed on a peer, a frame's entry served by a peer), and the genome's genes
   are pages that assemble, learn at their LOD and come from any repository, peer or registry, as images come from a
