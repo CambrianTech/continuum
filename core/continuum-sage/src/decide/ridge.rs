@@ -112,10 +112,10 @@ impl<const D: usize, const M: usize> Ridge<D, M> {
         self.forgetting
     }
 
-    /// A measured learner's span as saved, back within its floor and ceiling; a fixed one has none to restore.
+    /// A measured learner's span as saved (its owner checked it is within the floor and ceiling); a fixed one has none.
     pub fn restore_span(&mut self, saved: f64) {
         if let Forgetting::Measured { units, .. } = self.forgetting {
-            self.forgetting = Forgetting::Measured { span: saved.clamp(D as f64, self.memory()), units };
+            self.forgetting = Forgetting::Measured { span: saved, units };
         }
     }
 
