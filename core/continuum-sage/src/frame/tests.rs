@@ -201,6 +201,50 @@ mod fit {
         assert!(before >= 95 && after >= 95, "booked {before} of 100 before; moves {after} of the last 100 after");
     }
 
+    // what this catches (Codex on 3bd37d50e3): a checkpoint loaded as its own by a learner it does not belong to. The
+    // candidate trained on the lock-in world saves its identity with its state: it restores into a fresh candidate of
+    // the same units (choices identical); the incumbent's same-shaped model bytes, and the candidate's own under other
+    // units, are refused whole, and the refused learner's choices and state are what they were.
+    #[test]
+    fn a_learners_checkpoint_restores_only_into_its_own_identity_and_a_refusal_changes_nothing() {
+        use crate::decide::{LinearUcb, Policy};
+        type Learner = LinearUcb<Fit, { fit::FEATURES }, { fit::TARGETS }>;
+        let s = moves_or_book();
+        let bound = s.bound;
+        let mut admissible = Vec::new();
+        let _ = Fit::envelope(&s, &mut admissible);
+        let units = [fit::VALUE_UNIT, fit::LOAD_UNIT];
+        let mut trained = Learner::exploring(fit::DECISIONS, units);
+        let mut incumbent = Learner::new(fit::DECISIONS);
+        let mut decider = Decider::new(Box::new(Learner::exploring(fit::DECISIONS, units)), fit::DECISIONS);
+        for _ in 0..50 {
+            let Decided::Act(id, action) = decider.decide(&s, &[]) else { continue };
+            let world = if matches!(action, Action::AfterMoves(_)) { outcome(0.8, 2, bound) } else { outcome(0.1, 0, bound) };
+            assert!(decider.outcome(id, world).is_some(), "each decision closes");
+        }
+        let _ = crate::decide::replay(decider.records(), &mut trained);
+        let _ = crate::decide::replay(decider.records(), &mut incumbent);
+        let (mut candidate_bytes, mut incumbent_bytes) = (Vec::new(), Vec::new());
+        trained.save(&mut candidate_bytes);
+        incumbent.save(&mut incumbent_bytes);
+
+        let mut restored = Learner::exploring(fit::DECISIONS, units);
+        assert_eq!(restored.load(&candidate_bytes), Ok(()));
+        assert_eq!(restored.choose(&s, &admissible), trained.choose(&s, &admissible), "restored, it chooses as it did");
+
+        let mut refusing = Learner::exploring(fit::DECISIONS, units);
+        assert_eq!(refusing.load(&candidate_bytes), Ok(()));
+        let (before, mut kept) = (refusing.choose(&s, &admissible), Vec::new());
+        refusing.save(&mut kept);
+        assert!(refusing.load(&incumbent_bytes).is_err(), "the incumbent's model bytes are not the candidate's");
+        let mut other_units = Learner::exploring(fit::DECISIONS, [fit::VALUE_UNIT * 2.0, fit::LOAD_UNIT]);
+        assert!(other_units.load(&candidate_bytes).is_err(), "the candidate under other units is another learner");
+        assert!(incumbent.load(&candidate_bytes).is_err(), "nor is the candidate's checkpoint the incumbent's");
+        let mut after = Vec::new();
+        refusing.save(&mut after);
+        assert_eq!((refusing.choose(&s, &admissible), after), (before, kept), "a refused restore leaves its choices and state as they were");
+    }
+
     // what this catches (Codex): a tight load bound no action keeps. Both are decided again before they run (moves
     // three times, booking twice): nothing is feasible, so the candidate takes the lower measured load, never the
     // tried one only for being tried, and never leaves the envelope.

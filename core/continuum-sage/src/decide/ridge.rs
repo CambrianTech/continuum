@@ -107,6 +107,18 @@ impl<const D: usize, const M: usize> Ridge<D, M> {
         1.0 - 1.0 / span
     }
 
+    /// How it forgets now: the measured span is learned state, saved with its owner's identity.
+    pub fn forgetting(&self) -> Forgetting<M> {
+        self.forgetting
+    }
+
+    /// A measured learner's span as saved, back within its floor and ceiling; a fixed one has none to restore.
+    pub fn restore_span(&mut self, saved: f64) {
+        if let Forgetting::Measured { units, .. } = self.forgetting {
+            self.forgetting = Forgetting::Measured { span: saved.clamp(D as f64, self.memory()), units };
+        }
+    }
+
     /// The memory it was built with, in observations.
     pub fn memory(&self) -> f64 {
         1.0 / (1.0 - self.keep)
