@@ -162,23 +162,51 @@ impl Reach {
     }
 }
 
-/// The unit a frame's `time` holds (scratch aside: the placer prices bytes, the frame time) and its cost; the floor
-/// itself when even it does not fit the time, so `fit` books it on time. `None` when nothing is left or the floor waits.
-fn timed<U: Quantity>(revisions: &[InputRevision], lever: Lever<U>, time: Duration, cost: impl Fn(&[InputRevision], U) -> Cost) -> Result<Option<(U, Cost)>, Broken> {
-    let Some(span) = Reach::of(lever)? else { return Ok(None) };
-    let units = span.largest(|units| cost(revisions, U::of(units)).time <= time).unwrap_or(span.floor); // unwrap_or: the floor over the time is offered as itself, and fit books it on time
-    Ok(Some((U::of(units), cost(revisions, U::of(units)))))
+/// One level's offers within a frame's `time` and the `room` free now, pushed onto `into`: the largest unit the time
+/// holds (its scratch for the placer to find: the floor itself when even it is over the time, so `fit` books it on
+/// time), and, when that unit's scratch is more than the room, the largest unit that fits both, the same level reduced
+/// to fit (a smaller prefill chunk, fewer rows). Nothing when nothing is left or the floor waits.
+fn level_offers<U: Quantity>(sizing: Sizing<U>, revisions: &[InputRevision], cost: impl Fn(&[InputRevision], U) -> Cost, into: &mut Vec<super::fit::Offer>) -> Result<(), Broken> {
+    let Sizing { at, lever, within } = sizing;
+    let Some(reach) = Reach::of(lever)? else { return Ok(()) };
+    let offer = |units: u64| {
+        let cost = cost(revisions, U::of(units));
+        super::fit::Offer { level: at.level, unit: units, time: cost.time, scratch: cost.scratch, loss: at.loss }
+    };
+    let timed = reach.largest(|units| cost(revisions, U::of(units)).time <= within.time).unwrap_or(reach.floor); // unwrap_or: the floor over the time is offered as itself, and fit books it on time
+    let whole = offer(timed);
+    let over_room = whole.scratch > within.scratch;
+    into.push(whole);
+    if over_room {
+        if let Some(fits) = reach.largest(|units| within.holds(cost(revisions, U::of(units)))).filter(|fits| *fits < timed) {
+            into.push(offer(fits));
+        }
+    }
+    Ok(())
 }
 
-/// The base's one offer (`fit`): every `Units` entry is one level, its finest, losing nothing.
+/// What one level is sized against: which level it is, its lever, and the frame's grant.
+#[derive(Debug, Clone, Copy)]
+struct Sizing<U> {
+    at: LevelAt,
+    lever: Lever<U>,
+    within: Grant,
+}
+
+/// Which level an offer is at, and what that level gives up.
+#[derive(Debug, Clone, Copy)]
+struct LevelAt {
+    level: u8,
+    loss: crate::decide::Measured<f64>,
+}
+
+/// The base's offers (`fit`): every `Units` entry is one level, its finest, losing nothing; its unit as the frame's
+/// time holds it, and reduced to the room when that unit does not fit it.
 pub trait Offers: Units {
-    /// Fill `into` (cleared) with this entry's offers at `time`, finest level first.
-    fn offers(&self, revisions: &[InputRevision], time: Duration, into: &mut Vec<super::fit::Offer>) -> Result<(), Broken> {
+    /// Fill `into` (cleared) with this entry's offers within `within` (the frame's time, the room free now).
+    fn offers(&self, revisions: &[InputRevision], within: Grant, into: &mut Vec<super::fit::Offer>) -> Result<(), Broken> {
         into.clear();
-        if let Some((unit, cost)) = timed(revisions, self.lever(), time, |revisions, unit| self.cost(revisions, unit))? {
-            into.push(super::fit::Offer { level: 0, unit: unit.units(), time: cost.time, scratch: cost.scratch, loss: crate::decide::Measured::Value(0.0) });
-        }
-        Ok(())
+        level_offers(Sizing { at: LevelAt { level: 0, loss: crate::decide::Measured::Value(0.0) }, lever: self.lever(), within }, revisions, |revisions, unit| self.cost(revisions, unit), into)
     }
 }
 
@@ -196,14 +224,12 @@ pub trait Leveled: Units {
     fn cost_at(&self, revisions: &[InputRevision], level: u8, unit: Self::Unit) -> Cost;
     fn draw_at(&mut self, level: u8, unit: Self::Unit) -> Did<Self::Unit>;
 
-    /// Every declared level's offer at `time`, finest first.
-    fn leveled_offers(&self, revisions: &[InputRevision], time: Duration, into: &mut Vec<super::fit::Offer>) -> Result<(), Broken> {
+    /// Every declared level's offers within `within`, finest first, each reduced to the room as the base's are.
+    fn leveled_offers(&self, revisions: &[InputRevision], within: Grant, into: &mut Vec<super::fit::Offer>) -> Result<(), Broken> {
         into.clear();
         for (at, level) in self.levels().iter().enumerate() {
             let Ok(index) = u8::try_from(at) else { break }; // a level past 255 cannot be named by an offer
-            if let Some((unit, cost)) = timed(revisions, self.lever(), time, |revisions, unit| self.cost_at(revisions, index, unit))? {
-                into.push(super::fit::Offer { level: index, unit: unit.units(), time: cost.time, scratch: cost.scratch, loss: level.loss });
-            }
+            level_offers(Sizing { at: LevelAt { level: index, loss: level.loss }, lever: self.lever(), within }, revisions, |revisions, unit| self.cost_at(revisions, index, unit), into)?;
         }
         Ok(())
     }
