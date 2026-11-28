@@ -126,8 +126,8 @@ mod fit {
 }
 
 mod placed {
-    use crate::frame::placed::{Placed, Standing};
-    use crate::place::{Act, AskId, Bytes, Domain, Generation, Owner, PlacerCore};
+    use crate::frame::placed::{Arbiter, Placed, Standing};
+    use crate::place::{Act, AskId, Bytes, Domain, Generation, Need, Owner};
 
     /// The frame's scratch on one device.
     struct Scratch;
@@ -143,24 +143,54 @@ mod placed {
         Placed::new(AskId { owner: Owner(owner), seq: 1 }, Generation(1), ())
     }
 
-    // what this catches: two entries waking together granted the same bytes, a booking that never wakes, and a
-    // floor above the device answered as a wait. The ledger is the one arbiter: the first fits and is stamped with
-    // the revision it was granted at; the second, short, waits (its booking); the first's fence lands and the second
-    // is granted at the next revision; an ask above what the place could ever give is Never, as itself.
+    fn device(bytes: u64) -> Arbiter<Scratch> {
+        let mut arbiter = Arbiter::default();
+        arbiter.capacity((), Bytes(bytes), Bytes(bytes));
+        arbiter
+    }
+
+    // what this catches: two entries granted the same bytes, a booking that never wakes, a floor above the device
+    // answered as a wait, and a grant reported at the revision it was read instead of the one it happened at (Codex on
+    // bd08ea140a). The ledger is the one arbiter: the first fits at revision 1; the second, short, waits; the room grows
+    // at revision 2 and the second is granted there; read again after revision 3, it still says 2.
     #[test]
-    fn the_placer_is_the_one_arbiter_and_a_waiting_ask_is_granted_when_room_returns() {
-        let mut core = PlacerCore::<Scratch>::default();
-        core.apply(&Act::Room { place: (), capacity: Bytes(1_000), budget: Bytes(1_000) });
+    fn a_grant_keeps_the_revision_it_happened_at_and_the_ledger_never_grants_bytes_twice() {
+        let mut arbiter = device(1_000);
         let (mut a, mut b) = (entry(1), entry(2));
-        a.ask(&mut core, Bytes(600), 1);
-        b.ask(&mut core, Bytes(600), 1);
-        assert_eq!(a.standing(&core, 1), Standing::Granted { revision: 1 });
-        assert_eq!(b.standing(&core, 1), Standing::Waiting, "the same bytes are never granted twice");
-        assert_eq!(b.room(&core).map(|room| room.bytes()), Some((Bytes(400), Bytes(1_000))));
-        a.spent(&mut core);
-        assert_eq!(b.standing(&core, 2), Standing::Granted { revision: 2 }, "the release wakes the booking");
+        a.ask(&mut arbiter, Bytes(600), 1);
+        b.ask(&mut arbiter, Bytes(600), 1);
+        assert_eq!(a.standing(&arbiter), Some(Standing::Granted { revision: 1 }));
+        assert_eq!(b.standing(&arbiter), Some(Standing::Waiting), "the same bytes are never granted twice");
+        assert_eq!(b.room(&arbiter).map(|room| room.bytes()), Some((Bytes(400), Bytes(1_000))));
+        arbiter.capacity((), Bytes(1_200), Bytes(1_200));
+        assert_eq!(b.standing(&arbiter), Some(Standing::Granted { revision: 2 }), "granted by the capacity change, at its revision");
+        arbiter.capacity((), Bytes(1_300), Bytes(1_300));
+        assert_eq!(b.standing(&arbiter), Some(Standing::Granted { revision: 2 }), "read later, the grant keeps its revision");
+        a.spent(&mut arbiter);
+        assert_eq!(a.standing(&arbiter), None, "spent and forgotten, once");
         let mut huge = entry(3);
-        huge.ask(&mut core, Bytes(2_000), 1);
-        assert_eq!(huge.standing(&core, 2), Standing::Never { need: Bytes(2_000), capacity: Bytes(1_000) });
+        huge.ask(&mut arbiter, Bytes(2_000), 1);
+        assert_eq!(huge.standing(&arbiter), Some(Standing::Never { need: Bytes(2_000), capacity: Bytes(1_300) }));
+    }
+
+    // what this catches (Codex on bd08ea140a): a waiting entry the lane escalates with the same bytes keeping its old
+    // priority. A holding commits 800 of 1,000, elastic down to 200 at priority 5; an entry wanting 600 waits at
+    // priority 1 and outranks nothing; raised to 9 with the same bytes, its ask stands (custody kept) and the law asks
+    // the holding to shrink for it.
+    #[test]
+    fn a_waiting_entry_raised_with_the_same_bytes_takes_its_new_priority() {
+        let mut arbiter = device(1_000);
+        let holder = AskId { owner: Owner(7), seq: 1 };
+        arbiter.act(&Act::Prepare { ask: holder, generation: Generation(1), needs: vec![Need { place: (), amount: Bytes(800) }] });
+        assert!(arbiter.consume(holder, (), Bytes(800)), "the holder spends what it was granted");
+        arbiter.act(&Act::Commit(holder));
+        arbiter.act(&Act::Elastic { ask: holder, place: (), floor: Bytes(200), priority: 5 });
+        let mut entry = entry(1);
+        entry.ask(&mut arbiter, Bytes(600), 1);
+        assert_eq!(entry.standing(&arbiter), Some(Standing::Waiting));
+        assert_eq!(arbiter.standing(holder), Some(Standing::Granted { revision: 1 }), "priority 1 outranks no holding");
+        entry.ask(&mut arbiter, Bytes(600), 9);
+        assert_eq!(entry.standing(&arbiter), Some(Standing::Waiting), "the same ask, still waiting: nothing unwound");
+        assert!(matches!(arbiter.standing(holder), Some(Standing::AskedToShrink { revision: 1, to }) if to.0 <= 400), "{:?}", arbiter.standing(holder));
     }
 }
