@@ -429,25 +429,6 @@ async fn a_room_line_is_imported_with_its_header_before_it_is_projected() {
     assert_eq!(imported[0].text, "@Aiko the build is green");
 }
 
-// what this catches: a line the store refused being acknowledged anyway. The seam must return an
-// error, which ends the attach before the watermark passes the line, so the re-attach replays it.
-#[tokio::test]
-async fn a_refused_import_ends_the_attach_so_the_line_replays() {
-    let bus = MessageBus::new();
-    let event = transcript_event(Some(Body::text("hello")), airc_core::Headers::new());
-    let err = publish_transcript_event(
-        &Arc::new(event),
-        &bus,
-        &continuum_mind::chat::line_store::RecordingImporter::default(),
-    )
-    .await
-    .expect_err("a refused line is an error at the seam");
-    assert!(
-        err.contains("re-attaching to replay it"),
-        "the error says what happens next: {err}"
-    );
-}
-
 // what this catches: the attach watermark living anywhere but the store that holds the lines it
 // vouches for (it was a hand-written JSON file), or a store that cannot answer being read as "never
 // attached" (which would replay a whole first attach instead of retrying): the cursor round-trips
@@ -664,3 +645,48 @@ async fn publish_transcript_event_with_header_uses_event_id_for_unknown_sender()
 
 // Mirror end-to-end for the real fix path: a KNOWN operator/agent sender publishes through
 // publish_as_sender (setting HEADER_CONTINUUM_EVENT_ID), the loopback comes back through
+// what this catches: a line the store refused being acknowledged anyway. The seam must return an
+// error, which ends the attach before the watermark passes the line, so the re-attach replays it.
+#[tokio::test]
+async fn a_refused_import_ends_the_attach_so_the_line_replays() {
+    use super::LineImporter;
+    // Inline mock that refuses all imports — this is what the test needs,
+    // since RecordingImporter never fails and would make the assertion moot.
+    struct RefusingStore;
+
+    #[async_trait::async_trait]
+    impl LineImporter for RefusingStore {
+        async fn import(&self, _line: PostedLine) -> Result<Imported, String> {
+            Err("import refused by store".to_string())
+        }
+        async fn recover_publications(&self, _room: RoomId) -> Result<usize, String> {
+            Ok(0)
+        }
+        async fn publication(&self, _id: Uuid) -> Result<Option<PublicationObligation>, String> {
+            Ok(None)
+        }
+        async fn watermark(&self, _room: RoomId) -> Result<Option<ImportedThrough>, String> {
+            Ok(None)
+        }
+        async fn advance_watermark(&self, _room: RoomId, _mark: ImportWatermark) -> Result<(), String> {
+            Ok(())
+        }
+        async fn migrate_watermark(&self, _room: RoomId, _mark: ImportWatermark) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let bus = MessageBus::new();
+    let event = transcript_event(Some(Body::text("hello")), airc_core::Headers::new());
+    let err = publish_transcript_event(
+        &Arc::new(event),
+        &bus,
+        &RefusingStore,
+    )
+    .await
+    .expect_err("a refused line is an error at the seam");
+    assert!(
+        err.contains("re-attaching to replay it"),
+        "the error says what happens next: {err}"
+    );
+}
