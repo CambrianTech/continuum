@@ -78,6 +78,25 @@ best or even top N, so if advancing genetically we're not bottlenecking too much
   a SAGE component on its own worker across the node's cores and the grid's idle nodes; online contestants are few at a
   time (each takes live decisions), so they are the offline race's survivors, entered into a bounded live trial.
 
+**Breeding is an algorithm too, and the population breeds** (Joel, 2026-11-28: "use the population to generate the next
+offspring so a slightly worse model isn't killed off so soon"; "you could choose crossing over but you could also do any
+algorithm to generate the next offspring (interpolation, clustering)").
+- **Parents are drawn from the whole population**, weighted by rank (tournament or rank-proportional), never the elite
+  alone: a design second-best now is often one change from best, and a population that breeds only its winners loses
+  its diversity. A niche's champion breeds even when it ranks lower overall.
+- **`Breeder<G>`**, registered by name like any algorithm: N parents' genomes with their measurements in, offspring
+  genomes out. Crossover (each parameter from one parent); mutation (within a parameter's declared range);
+  interpolation (between parents in the parameter space); a distribution fitted to the top N and sampled (the CMA-ES
+  family) or clusters with offspring around each centre, so each line keeps its own; novelty-seeking (where no member
+  behaves). Each declares the genome kind it handles: interpolation means something for a parameter family with typed
+  ranges, never for a learned model's raw state.
+- **Breeders are selected as well**: the share of the next generation each breeder makes follows how often its
+  offspring win.
+- **The history window is the verdict's, not a constant.** Today a learner's record and memory ceiling are 4,096
+  decisions (`fit`; the lane's 8,192 is about 3.5 minutes at its 26 ms step): right for a learner tracking the work,
+  too short for a generation. A contest's history is its own durable ledger across restarts; the sequential rule stops
+  when it has decided, so how long a verdict takes is measured, and the ledger's retention bounds what is kept.
+
 **Grandparent: `Contest<C>`** (its own crate, below `decide` and the genome, so both build on it)
 - **Contestants**: each with a stable identity (name and parameters, as `PolicyId`) and a genome: its learned or
   declared state as raw bytes with that identity in the header, refused whole by any other identity.
