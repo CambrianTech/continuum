@@ -338,6 +338,23 @@ by name and is compared on replay:
   fence; a release wakes bookings by their ask's grant, each revalidated against current capacity and competing asks,
   and the placer's ledger is the one arbiter, so several waiters waking together are never granted the same bytes.
   External pressure is captured from the resource owner's own measurement, independent of which processes cause it.
+- **Base and intermediate classes carry it, so a leaf declares only its difference** (Joel, 2026-11-28: "use base
+  and even intermediate classes so as to reduce burden and reuse"):
+  - `Units`, the base (#6310): a leaf gives `lever`, `cost`, `draw`; the parent gives the unit within a grant, the
+    checked run, and now the entry's `fit` options at its one level. Every entry is a `Units`.
+  - `Leveled: Units`, the intermediate for work with levels of detail: a leaf adds only `levels()` (each level's
+    scratch and measured loss); the parent expands the options over levels and draws at the chosen one. A gene
+    slice's precision, a lesson's row count, a context's summary depth are its leaves.
+  - `Rows<R>`, the intermediate for work made of independent rows composed into one dispatch: one struct over a row
+    kind `R` that gives a row's cost; the parent composes, takes the first `n`, prices the composed dispatch on the
+    device. Decode rows are `Rows<DecodeRow>`; step 4's labelled rows are `Rows<LabelledRow>`.
+  - `Span`, the intermediate for contiguous token work: a prefill chunk now, a context re-render later.
+  - `Placed<E>`, one wrapper that makes any entry's scratch a placer ask: it prepares, maps the placer's status to
+    the actions (`Granted` to run, `Waiting` with shrinks to after-moves, a waiting ask to a booking, `Never` to
+    `Infeasible`), records the capacity revision, and keeps custody to the fence. Written once; no leaf talks to the
+    placer.
+  - `fit`, the use case, generic over the entry: its situation is built by the base from what the classes above
+    declare, so a new kind of work is a new leaf with no change to the decision or its algorithms.
 - **The trace** (the gate): in `slice::sim`, external memory rises above an entry's floor and is released by one unit,
   mid-turn, from timestamped capacity revisions; counted, the eligible frames to reduction, to `Infeasible`, and from
   the releasing revision to service.
