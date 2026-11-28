@@ -32,8 +32,6 @@ pub mod frame;
 
 pub use outbox::Outbox;
 pub use qos::Qos;
-pub use slice::lane::{Decoding, Lane, Turn};
-pub use slice::{Next, Policy, Slicer};
 pub use stage::{spawn_stage, Capacity, Overflow, PushError, Stage, StageInput, StageWorker, Stopped};
 
 #[cfg(test)]

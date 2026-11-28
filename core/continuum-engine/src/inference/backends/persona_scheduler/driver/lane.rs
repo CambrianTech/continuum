@@ -176,6 +176,7 @@ fn mind(turn: &Turn, history: &LaneHistory<PersonaId>) -> Mind<PersonaId> {
         switch_in: Measured::Unmeasured,
         overhead: Measured::Unmeasured,
         prefix_hit: Measured::Unmeasured,
+        waiting: Measured::Unmeasured,
     };
     history.fill(&mut mind, Fraction::HALF);
     mind
