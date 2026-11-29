@@ -37,13 +37,16 @@ pub(super) fn register_pressure_broker(
     // Capture generations have a writer on the node bus and an owner under disk pressure: closed ones go oldest first, never the one
     // a live capture log appends to (card 699578cb). A class that cannot be resolved is said, never
     // silently left without retention.
-    match continuum_capture::capture::prompt_class() {
-        Ok(class) => {
-            pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::new(&class)));
-            continuum_capture::capture_writer::start_node(class);
+    // ... and the decision logs are their own class, weighed and relieved as their own resource (Joel, 2026-11-29), so
+    // relief (largest pool first) reaches them only after the bulkier prompt captures on the same volume.
+    match (continuum_capture::capture::prompt_class(), continuum_capture::capture::decision_class()) {
+        (Ok(prompts), Ok(decisions)) => {
+            pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::new(&prompts)));
+            pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::new(&decisions)));
+            continuum_capture::capture_writer::start_node(continuum_capture::capture_writer::Classes { prompts, decisions });
         }
-        Err(error) => continuum_base::probe!(class = "boot.captures_pool_unregistered", error = %error,
-            "the captures disk class did not resolve: capture generations have no retention owner this run"),
+        (Err(error), _) | (_, Err(error)) => continuum_base::probe!(class = "boot.captures_pool_unregistered", error = %error,
+            "a captures disk class did not resolve: captures have no writer or retention owner this run"),
     }
     runtime.register(pressure_broker);
     // InferenceCoordinatorModule — stands up the multi-persona-one-model

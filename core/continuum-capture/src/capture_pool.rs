@@ -93,7 +93,7 @@ impl ResourcePool for CapturesPool {
     }
 
     fn tier_name(&self) -> &str {
-        "captures"
+        self.class.class()
     }
 
     /// No budget of its own: relief asks it by its volume's pressure.
