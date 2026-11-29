@@ -107,6 +107,7 @@ fn summarize(window: &Window, all: bool) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let all = std::env::args().any(|arg| arg == "--all");
+    let pricing = std::env::args().any(|arg| arg == "--model");
     let class = continuum_capture::capture::prompt_class_offline()?;
     let recording = read::<Situation<PersonaId>, Action, Outcome>(&class, LANE_OWNER)?;
     for session in &recording.sessions {
@@ -119,9 +120,77 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 summarize(&open, all);
             }
         }
+        if pricing {
+            let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
+            let all_windows: Vec<&Window> = session.windows.iter().chain(open.iter()).collect();
+            model(&all_windows);
+            continue;
+        }
         for window in &session.windows {
             summarize(window, all);
         }
     }
     Ok(())
+}
+
+/// The step a decision took, and the mind it stepped: Continue steps the running mind, Switch(slot) the ready mind in
+/// that slot; a batch or idle has no one mind's step to price.
+fn stepped<'s>(issue: &'s RecordedIssue<Situation<PersonaId>, Action>) -> Option<&'s Mind<PersonaId>> {
+    let action = match &issue.verdict {
+        RecordedVerdict::Chosen { action, .. } | RecordedVerdict::Forced(action) | RecordedVerdict::Refused { action, .. } => *action,
+        RecordedVerdict::Deferred(_) | RecordedVerdict::Vacant => return None,
+    };
+    match action {
+        Action::Continue => issue.situation.running.as_ref(),
+        Action::Switch(slot) => issue.situation.ready.get(usize::from(slot)),
+        Action::Batch(_) | Action::Idle => None,
+    }
+}
+
+/// How well the lane's step model (fixed part + tokens x time a token, as the stepped mind's record held them at issue)
+/// predicted each prefill step's engine time, by her KV depth: the error a chunk sized to a bound must leave room for.
+pub fn model(windows: &[&Window]) {
+    // (depth bucket of 100 MB, or none when unmeasured; actual / predicted)
+    let mut ratios: Vec<(Option<u64>, f64)> = Vec::new();
+    let mut skipped = [0u64; 4]; // [prefill unpriced, not prefill, depth unmeasured, fixed part unmeasured]
+    for window in windows {
+        for (_, standing) in at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff()) {
+            let Standing::Terminal(issue, outcome) = standing else { continue };
+            let Some(mind) = stepped(issue) else { continue };
+            let (continuum_sage::decide::cases::lane::Phase::Prefill { .. }, Measured::Value(per_token), Measured::Value(tokens)) = (mind.phase, mind.step, outcome.tokens) else {
+                skipped[usize::from(!matches!(mind.phase, continuum_sage::decide::cases::lane::Phase::Prefill { .. }))] += 1;
+                continue;
+            };
+            let depth = match mind.kv_bytes {
+                Measured::Value(kv) => Some(kv / 100_000_000),
+                Measured::Unmeasured => {
+                    skipped[2] += 1;
+                    None
+                }
+            };
+            if tokens < 16 {
+                continue; // a step this short is all fixed cost
+            }
+            let Measured::Value(fixed) = mind.overhead else {
+                skipped[3] += 1;
+                continue;
+            };
+            let predicted = fixed + per_token.mul_f64(tokens as f64);
+            if predicted.is_zero() {
+                continue;
+            }
+            ratios.push((depth, outcome.engine.saturating_sub(outcome.switching).as_secs_f64() / predicted.as_secs_f64())); // a switch's time is not the step's
+        }
+    }
+    println!("prefill steps of 16+ tokens priced at issue, actual / predicted engine time, by KV depth (skipped: {} prefill unpriced, {} not prefill, {} with no measured fixed part; {} with depth unmeasured, bucketed apart):", skipped[0], skipped[1], skipped[3], skipped[2]);
+    let mut buckets: Vec<Option<u64>> = ratios.iter().map(|(b, _)| *b).collect();
+    buckets.sort_unstable();
+    buckets.dedup();
+    for bucket in buckets {
+        let mut r: Vec<f64> = ratios.iter().filter(|(b, _)| *b == bucket).map(|(_, r)| *r).collect();
+        r.sort_by(f64::total_cmp);
+        let q = |p: f64| r[((r.len() as f64 * p) as usize).min(r.len() - 1)];
+        let depth = bucket.map_or("unmeasured".to_owned(), |b| format!("{}-{} MB", b * 100, b * 100 + 100));
+        println!("  KV {depth:>12}: {:>4} steps, ratio p50 {:.2} p90 {:.2} p95 {:.2} max {:.2}", r.len(), q(0.5), q(0.9), q(0.95), r[r.len() - 1]);
+    }
 }
