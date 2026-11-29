@@ -1,0 +1,253 @@
+# Mind parts: the mind built from SAGE parts
+
+Design, before code (card e2e28eda). Owner: Fable, with the owner of each part. Builds on
+[SAGE.md](SAGE.md) (the substrate), [THE-WHOLE-MIND.md](THE-WHOLE-MIND.md) (what a mind is) and
+[PRIVACY-OF-THOUGHT.md](PRIVACY-OF-THOUGHT.md) (what may leave her). Review: Codex (the engine, the
+grid, the export to airc), Cormac (memory, learning, the genome).
+
+[Runtime architecture](../README.md#runtime-architecture)
+
+**Contents**
+
+- [1. Why](#1-why)
+- [2. What exists](#2-what-exists)
+- [3. The tree](#3-the-tree)
+- [4. The MindPart contract](#4-the-mindpart-contract)
+- [5. Her state has one owner](#5-her-state-has-one-owner)
+- [6. Every topic is an export: one event, two transports](#6-every-topic-is-an-export-one-event-two-transports)
+- [7. The parts](#7-the-parts)
+- [8. Her act without inline retries](#8-her-act-without-inline-retries)
+- [9. Validators](#9-validators)
+- [10. The order, and what each step deletes](#10-the-order-and-what-each-step-deletes)
+
+## 1. Why
+
+On the M5, 2026-11-29, one afternoon:
+
+- **A restart re-prefilled whole contexts.** Benchy resumed holding 75,459 tokens. Her next prompt shared all of them, yet reused 0 and re-prefilled 131,083: her gene signature had changed between turns. The composer set her genes, while the engine and the faculty each held their own copy of what her cache was computed under.
+- **A failed embedding ran every gene at 1.0.** The embedder's 40 MiB lease was refused, the composer read the empty vector as a perception, and it invalidated every mind's cache, twice.
+- **A mind looped inside her act.** Atlas: 18 of 19 turns ended with no text, each retried by a sentinel inlined in the deliberation faculty, each appending ~500 tokens to her view and teaching her measured need down to 14. Aiko repeated the same thought and `work/release` once a minute.
+- **Dreams stored nothing and took the Core.** 124 passes, 0 lessons, 399 of 454 engine turns.
+
+Each was fixed where it lived (#6323, #6324, #6325, #6326). They lived where they did because a mind's state and decisions are spread across functions, regions and caches that call one another. This design ends that. Every part of her is a SAGE part on her bus. Her state has one owner. Everything she does is a published event, readable by any part, tool, system process, the desktop, and other nodes.
+
+## 2. What exists
+
+| What | Where | Use in this design |
+|---|---|---|
+| `Component`: `Input`, `NAME`, `QOS`, `wire`, `handle`, `rest`; engine-owned `Presence` and `Need` | `continuum-sage/src/component` | the root of the tree |
+| `PersonaUnit`: her five parts (`blocks`, `tokens`, `genome`, `learning`, `decode`) as one value; `Lifecycle` (`suspend` → `Preservation`) and `Footprint` derived over the parts by `persona_parts!` | `continuum-persona-engine/src/persona` (#6130, #6274) | the one owner of her state (§5) |
+| `Senses`, `Digest`, the room `Thread` | `continuum-mind/src/persona/senses/{worker,digest}.rs`, `continuum-cognition/src/cognition/room/thread/part.rs` | the first parts; each implements `Component` directly today |
+| `Faculty`: bids into a workspace, called inline every turn | `continuum-cognition/src/cognition/workspace/cause.rs:689` | replaced by parts (§8) |
+| `GenomeSlot`, applied set plus pending set, adopted at her view's start | `continuum-cognition` (#6326, merged 20:22Z) | the genome part's first state |
+| Three event systems: SAGE `Bus` (in-process only); kernel events plus `AircEventTransport` (JSON request/ack/deliver); Positron `ViewState` envelopes | sage; `continuum-kernel/src/routing/airc_event_transport.rs`; `continuum-positron` | one event, two transports (§6) |
+
+## 3. The tree
+
+Each level declares only what differs from its parent. A parent does its shared work once.
+
+```
+Component                       SAGE: worker, intake, subscriptions, presence, need, rest
+└── MindPart                    on her bus as her, rests and wakes with her, suspends with her unit,
+    │                           every topic declares its reach (§4, §6)
+    ├── Sense                   hears the world outside her, says perceptions
+    │   ├── Senses, RoomThread, Digest            (exist)
+    │   ├── Hearing, Sight                        (media in: STT, vision)
+    │   └── ToolResult                            (her hands' results as perceptions)
+    ├── Detector                hears perceptions or her own events, says change facts
+    │   ├── Surprise            prediction error against what she expected
+    │   ├── Repetition          the same act, thought or line again (Aiko's loop)
+    │   ├── EmptyAct            acts that said nothing (Atlas's loop)
+    │   ├── Drift               her view growing faster than what was appended
+    │   └── Addressed           someone named her, or waits on her
+    ├── Appraiser               hears perceptions and facts, says weights
+    │   ├── Amygdala            salience: what matters and how much
+    │   ├── Curiosity           novelty worth following
+    │   └── Critic              is her own output right (review before it lands)
+    ├── Keeper                  owns a durable slice of her and says its state
+    │   ├── View                her context epoch: append-only, collapse only at a start
+    │   ├── Hippocampus         her engrams: index, recall, which experiences to learn
+    │   ├── Genome              her gene weights as state, changed only at her view's start
+    │   ├── WorldModel          beliefs with confidence and provenance
+    │   ├── Agenda              the cards and obligations she holds
+    │   └── SelfModel           identity, role, what she can do
+    ├── Actor                   asks the Core or the world to do something, says outcomes
+    │   ├── Deliberation        her act on the big model
+    │   ├── Glance              a short call on her warm prefix: does this change what I am doing
+    │   ├── Voice               first words while the deep act runs; speech out
+    │   └── Hands               tools as tasks with handles; their landing wakes her
+    ├── Learner                 changes her from what she lived
+    │   ├── InWork              her replies learned in place between steps
+    │   ├── Dreams              consolidation and synthetic recombination while she rests
+    │   └── Association         what she perceives activates what it resembles, in the background
+    └── Settle                  the one part that decides her next step from the others' state (§8)
+```
+
+Awareness is no longer a separate holder. It is the set of facts the Detectors publish, which any part reads. Her need is the fold of every part's need, and the lane shares the Core by it, as today.
+
+## 4. The MindPart contract
+
+`MindPart` is the intermediate parent SAGE.md lists as proposed. A part declares:
+
+- `NAME`, `QOS`: as for any `Component`.
+- `hears`: topics on her bus, the node's bus, or a peer's topic named the same way (§6).
+- `says`: the topics it publishes, each with its `Reach`.
+- `handle`: compare against what it knows (`Known`), work only on what is new, publish, set its need.
+- `holds`: which slice of her `PersonaUnit` it reads or writes, if any (§5). A part holds no copy of her state.
+
+The parent gives it, once for every part:
+
+- **Her identity on her bus.** It is started with her `PersonaId` and `Epoch`; every frame it says is stamped with them. The engine's provenance does the rest.
+- **Rest and wake with her.** When she rests (parked, swapped out, the node stopping), every part's `rest` runs. Her next input wakes them. No part keeps a worker or a cache warm for a mind that is not here.
+- **Suspend with her unit.** A part that holds a slice of her state takes part in her `Lifecycle::suspend`, so a restart is one suspend of the whole tree and one resume. That is the same path a swap takes, so a restart preserves exactly what a swap preserves.
+- **Need folds into hers.** A part's `Urgency` folds into her need through `Need::max`.
+- **Export by reach.** Every topic it says is reachable as far as its `Reach` allows (§6), with no extra code in the part.
+
+**Parts run in parallel and never hold her back.** Each part keeps its own sliding window or cache of the state it needs, built from what it hears (`Known`), and works on its own worker at its own cadence. No part calls another or waits for one: her act reads the newest frame each part has published, and a part that is slow is only behind, never in the way. This is why a part is cheap to add and why a slow one (a recall, an embed, a dream) cannot stall the Core.
+
+## 5. Her state has one owner
+
+`PersonaUnit` owns her execution state: KV blocks, token history and its checkpoints, genome basis, learning pass, decode tenure. Today three other places keep their own copy of part of it:
+
+| Copy | Where | Becomes |
+|---|---|---|
+| Her view epoch and its basis | the deliberation faculty (`prompt/epoch.rs`) | the `View` keeper's state, derived from her unit's `tokens`; the faculty reads it |
+| Her gene set and scales | `GenomeSlot` and the composer | the `Genome` keeper's state; her unit's `genome` is what her blocks hold, and the keeper proposes the next one, adopted at her view's start |
+| What a turn starts from | `reuse.rs` choosing against kept checkpoints | unchanged in place, but it reads only her unit |
+
+The rule: what her blocks were computed under (tokens and basis) lives in her unit only. A part that wants her next genes or her next view proposes them. The unit changes them only at one point, her view's start, where the change and its single re-prefill are the same decision (#6326 is the first instance).
+
+**Propose any time; adopt in the step that starts her view.** The Genome keeper publishes `mind/genes/proposed` asynchronously, whenever its inputs move. Adoption is not a reaction to a published start: if it were, the frame would land after the start's prefill was sent, and the change would cost a second prefill. Adoption is a synchronous step of her unit, inside the act that starts her view, before that act's request is built (`fit_view` adopts in the same step, as #6326 does). The same holds for any part that proposes a change to her unit (Cormac on #6327).
+
+**An engine step pins her unit until it completes.** While a step of hers is outstanding on the Core, her unit's incarnation, applied basis and token history are pinned to that step. A cancel, a swap or a late completion never writes a replacement unit: the completion is applied to the unit it was started from, or discarded with a typed outcome if that unit has moved on (Codex on #6327).
+
+A swap and a restart both move her unit whole. Its timing (bytes, milliseconds, tier) is one probe at the paging mover ([UNIFIED-PAGING.md](UNIFIED-PAGING.md)).
+
+## 6. Every topic is an export: one event, two transports
+
+A part publishes once. The same event reaches any part in her process, her tools, system processes, the desktop and
+other nodes. Public is the default; only her private thoughts are kept in.
+
+```rust
+pub enum Reach {
+    /// Her own parts only, never routed off her bus. Sealed when stored (PRIVACY-OF-THOUGHT §4).
+    Her,
+    /// Anyone this node's trust admits: her tools, the lane, the health line, the desktop.
+    Public,
+    /// The members of a room she is acting in, checked against live membership.
+    Room(RoomId),
+    /// Peers whose airc trust reaches this level.
+    Grid(TrustLevel),
+}
+```
+
+**Two transports, one topic.** airc is the bus between processes and machines: one owner daemon per machine
+account, every client a session over IPC, the daemon the single client of the grid transports, envelopes with an
+opaque payload (AIRC-EVENT-SERVER.md, in the airc repo). Inside the core a SAGE `State` read is a pointer read.
+Sending every part's every frame through the daemon would add an IPC hop, an encode and, for durable classes, a
+write to each frame between two parts in the same process. So:
+
+1. **Inside her process, parts meet on the SAGE bus**: a frame is handed by pointer, nothing encoded.
+2. **The same topic is an airc channel**, with the same name, key and frame number. When a subscriber outside the
+   process exists (the desktop, a tool, a dashboard, another node), the topic's own publisher encodes each frame once,
+   as versioned binary, and hands it to the owner daemon. A `State` goes as `EphemeralLatest` (latest-wins, no
+   store); a `Stream` event goes as `Durable`. With no outside subscriber nothing is encoded.
+3. **No central bridge.** Each topic exports on its publisher's own worker, so no single component serializes the
+   node's events.
+
+This is an inference from airc's documented targets (in-process sub-millisecond, IPC low milliseconds), not a
+measurement: the bus validator (§9) measures a SAGE `State` handoff against the same frame through the owner daemon
+(airc's `fanout_bench.rs`), and the split above stands only if the numbers say so.
+
+**What a subscription keeps from `AircEventTransport` (Codex on #6327).** Its callers move to this path, so it keeps
+that transport's guarantees, typed:
+- **A subscription is bound** to its publisher and subscriber; a refusal (unknown topic, reach not met, membership
+  revoked) and an unsubscribe are typed acknowledgements, never strings.
+- **A slow reader is bounded**: it is marked lagged and resumes from its cursor (airc-bus's lag flag and cursor
+  engine); it never stalls the publisher or other readers.
+- **Stream identity survives a restart**: a frame's position is (topic, key, epoch, counter), so a reader after a
+  restart knows whether it missed frames, and recovers a gap from the cursor.
+- **Snapshot and delta are different topics.** A `State` topic carries the whole value, so its newest frame is a
+  snapshot. A delta stream is paired with the snapshot it applies to, and a new reader starts from that snapshot
+  and the cursor after it, never from the latest delta alone.
+- **Reach is checked on the snapshot and on every frame**, for tools and Positron alike, and a membership revoked on
+  an open stream closes it.
+
+**Privacy holds by construction.** A `Reach::Her` topic has no airc channel at all. What leaves her leaves because a
+part she owns published it at a wider reach.
+
+This retires `AircEventTransport` and its JSON request and acknowledgement, and Positron's per-view envelopes, each in
+the change that moves its last caller.
+
+## 7. The parts
+
+| Part | Family | Hears | Says (reach) | Owner | Now |
+|---|---|---|---|---|---|
+| Senses | Sense | the node feed, her rooms | `mind/perceived` (Her): each perception with its one embedding, or a typed embed failure (one embedder lease serves Hippocampus, Genome and Association) | Fable | component |
+| RoomThread | Sense | the node feed | `mind/thread` (Room) | Fable | component |
+| Digest | Sense | her awareness strip | `mind/digest` (Her) | Fable | component |
+| ToolResult | Sense | her hands' handles | `mind/tool_result` (Room) | Fable | inline in settle |
+| Hearing, Sight | Sense | call media | `mind/heard`, `mind/seen` (Room) | BigMama | adapters |
+| Surprise | Detector | perceptions, `mind/expected` | `mind/surprise` (Her) | Fable | `SurpriseTally`, inline |
+| Repetition | Detector | `mind/acted`, `mind/said` | `mind/fact/repeating` (Public) | Fable | `own_repetition` fact, inline |
+| EmptyAct | Detector | `mind/acted` | `mind/fact/empty_acts` (Public) | Fable | sentinel retries, inline |
+| Drift | Detector | `mind/view`, `engine/turn` | `mind/fact/view_drift` (Public) | Fable | none |
+| Addressed | Detector | perceptions | `mind/fact/addressed` (Her) | Fable | directedness, inline |
+| Amygdala | Appraiser | perceptions, facts | `mind/salience` (Her) | Fable | salience, inline |
+| Curiosity | Appraiser | `mind/surprise`, recall | `mind/curious` (Her) | Fable | none |
+| Critic | Appraiser | `mind/draft` | `mind/critique` (Her) | Fable | none |
+| View | Keeper | perceptions, `mind/acted`, her unit's tokens | `mind/view` (Her), `mind/view/stats` (Public) | Fable | the faculty's epoch |
+| Hippocampus | Keeper | perceptions, `mind/acted` | `mind/recalled` (Her) | Cormac | stage run |
+| Genome | Keeper | `mind/perceived`, `mind/recalled`, `mind/salience` | `mind/genes/proposed` (Public); adopted by her unit at her view's start (§5), never by a subscriber | Cormac | `GenomeSlot` plus composer |
+| WorldModel | Keeper | facts, tool results | `mind/beliefs` (Her) | Fable | none |
+| Agenda | Keeper | the board, her claims | `mind/agenda` (Room) | Fable | claim renewals, inline |
+| SelfModel | Keeper | her identity, her genome | `mind/self` (Grid) | Fable | identity card |
+| Deliberation | Actor | `mind/settle/act` | `mind/acted`, `mind/said` (Room), `mind/thought` (Her) | Fable | the `Faculty` cycle |
+| Glance | Actor | `mind/fact/addressed`, `mind/salience` | `mind/glanced` (Her) | Fable | none |
+| Voice | Actor | `mind/said`, `mind/glanced` | `mind/speech` (Room) | BigMama | TTS adapters |
+| Hands | Actor | `mind/acted` calls | `mind/task` (Room), handles | Fable | tool executor, blocking |
+| InWork | Learner | a stage of the lane (learning between decode steps), never a bus listener that launches a job; its memory a carve from the engine's own claim | `mind/learned` (Her): what she learned; `mind/learned/stats` (Public): counts, timing | Cormac | `Job::Learn` |
+| Dreams | Learner | her rest, `mind/recalled` | `mind/lesson` (Her): what she distilled; `mind/lesson/stats` (Public): counts, timing | Cormac | `BrainRegion` |
+| Association | Learner | perceptions | `mind/associated` (Her) | Cormac | none |
+| Settle | Settle | every fact, her agenda, `mind/acted` | `mind/settle/act`, `mind/settle/rest` (Public) | Fable | `act_observe::settle`, inline |
+
+The engine publishes on the node's bus, for every part, tool and dashboard to read: `engine/turn` (sent, reused, fresh tokens, start kind, duration) and `engine/swap` (bytes, milliseconds, tier, direction). Both are `Public`. These are today's probes, promoted to topics.
+
+## 8. Her act without inline retries
+
+Today the deliberation faculty decides inline what an empty or cut act means. It sends a sentinel, and the next generation retries. A run of empty acts is invisible to everything but the log.
+
+As parts:
+
+1. **Deliberation** runs one act when Settle asks and publishes what happened: `mind/acted` with its typed outcome (answered, called, think-only, cut, empty), never a retry of its own.
+2. **EmptyAct** and **Repetition** hear `mind/acted` and publish facts: three empty acts in a row, the same call five times.
+3. **Settle** hears the facts, her agenda and her salience, and chooses: act again with what she now knows, glance, rest, or say that she is stuck to the room she is in. A run of empty acts is something she perceives and acts on, never a loop the substrate hides.
+4. An answerless act never appends to her **View** as if it were an act (#6325's rule, at the keeper). Her view grows only by what she perceived and did.
+
+## 9. Validators
+
+Each part lands with a replay validator built from recorded sessions; today's M5 archive (`~/.continuum/archive/m5-evidence-2026-11-29/`) is the first corpus.
+
+| Part | Validator, on recorded sessions |
+|---|---|
+| Her unit through a restart and a swap | fresh tokens equal appended tokens; every swap timed; Benchy's turn reuses 75,459 |
+| Genome | a failed embedding mid-epoch: her signature unchanged until her view's start |
+| EmptyAct, Repetition, Settle | Atlas's 19 turns and Aiko's repeated release: the loop ends in a different act within three |
+| View | her view grows only by perceived and acted tokens; no growth on an empty act |
+| Dreams | lessons published per pass (#6323's live gate: 5 of 5 against 0 of 124) |
+| InWork | a learning step's memory is a carve from the engine's claim, never a separate ask: none of the 5090's 19 training seats refused at `available=0` (2026-11-29 20:10Z) |
+| The bus | a SAGE `State` handoff against the same frame through the owner daemon (airc's `fanout_bench.rs`), per part per frame: the two-transport split stands only on these numbers |
+| Subscriptions | disconnect and reconnect while frames drop (resumes from the cursor, no gap unreported); two publishers of the same topic and key (refused, typed); a room membership revoked on an open stream (closed); a new reader of a delta stream starts from its snapshot; tools and Positron pass the same reach check on the snapshot and on every frame; a `Reach::Her` topic has no channel off her bus |
+
+The same numbers go on the node's hourly health line: fresh against appended, swap time, act loops, tokens per second.
+
+## 10. The order, and what each step deletes
+
+1. **`MindPart` and `Reach`, then re-parent `Senses`, `RoomThread` and `Digest`.** No behaviour change, proven by their existing tests. Deletes nothing yet; the parent is proven by three instances.
+2. **Her unit as the one owner, with timed swaps.** The `View` keeper reads her unit's tokens; an outstanding step pins her unit (§5). Deletes the faculty's private epoch basis (Fable) and the composer's private copy of her held basis (Cormac and Fable: the edit is in his code).
+3. **Detectors, Settle and Deliberation as parts.** Deletes the sentinel retries in `contribute.rs` (`THINK_ONLY_SENTINEL` and its siblings) and the inline settle loop.
+4. **Export, local first:** `engine/turn` and `engine/swap` to the health line and `events/watch`; then the desktop; then the grid over airc, each topic on its own publisher (§6), after the bus measurement. Deletes `AircEventTransport` and Positron's per-view envelopes as their last callers move.
+5. **Genome (Cormac) and Dreams (Cormac) as parts.** Deletes the per-turn `compose()` call in `turn_cycle.rs` and the dream consolidation `BrainRegion`.
+6. **The new parts:** Glance, Voice, Curiosity, Critic, WorldModel, Association. Each is one more subscription; nothing existing is edited.
+
+What stays as it is: the lane (THE-LANE-ON-SAGE.md) and the paging mover (UNIFIED-PAGING.md). Parts publish their need and their unit's size, and the lane and the mover read those.
