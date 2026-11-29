@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
-use continuum_persona_engine::residency::TierRefusal;
+use continuum_persona_engine::residency::{Execute, TierRefusal};
 use llama::{LoraAdapter, SeqGenesRefusal};
 
 use super::{refused, Genes, Stream, UnifiedTier};

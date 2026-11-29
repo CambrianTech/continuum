@@ -72,6 +72,6 @@ pub(super) struct Spent {
 pub(super) enum Advanced {
     Continues,
     /// She answered: what her `TokenEvent::Done` will say.
-    Done { tokens_generated: usize, end: super::TurnEnd },
+    Done { tokens_generated: usize, end: super::super::TurnEnd },
 }
 

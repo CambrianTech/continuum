@@ -76,7 +76,7 @@ impl Driver<'_, '_> {
         let reused = self.engine.tier().graphs_reused().saturating_sub(reused_before);
         for &(at, token, ..) in going {
             if let Some(her) = self.engine.bound_mut(turns[at].id) {
-                her.parts_mut().tokens.held.push(token);
+                her.parts_mut().tokens.push(token);
             }
         }
         let landing = Instant::now();

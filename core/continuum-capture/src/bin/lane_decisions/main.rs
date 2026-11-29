@@ -36,7 +36,7 @@ fn measured(m: Measured<Duration>) -> String {
 fn mind(role: &str, m: &Mind<PersonaId>) -> String {
     let deadline = m.deadline.map_or("bg".to_owned(), ms);
     let phase = match m.phase {
-        continuum_sage::decide::cases::lane::Phase::Prefill { remaining } => format!("prefill {remaining}"),
+        continuum_sage::decide::cases::lane::Phase::Prefill { remaining, at } => format!("prefill {remaining} at {at}"),
         continuum_sage::decide::cases::lane::Phase::Decode => "decode".to_owned(),
     };
     let id = m.mind.0.to_string();
