@@ -219,6 +219,12 @@ impl Component for Thread {
     }
 }
 
+/// Her thread is a Sense: each room's thread reaches that room's members; the line it hands on stays hers.
+impl continuum_sage::mind::MindPart for Thread {
+    const FAMILY: continuum_sage::mind::Family = continuum_sage::mind::Family::Sense;
+    const SAYS: &'static [continuum_sage::mind::Says] = &[continuum_sage::mind::Says::room(THREAD), continuum_sage::mind::Says::her(THREADED)];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
