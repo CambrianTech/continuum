@@ -276,6 +276,15 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
 4. **The fact in her view.** What the teacher text said becomes a perception the View keeper appends (§8,
    point 4): she reads "three acts in a row said nothing" as part of what she perceives, in the bytes she was sent.
 
+5. **Hands: a tool call is a task with a handle** (Joel, 2026-11-29: "Prevents the horrible loops and lockups via
+   better encapsulation of tool calls"). Today a call runs inline in her act, so a call that blocks holds her whole
+   turn: Atlas's `work/state` on a card-id prefix hung 2 min 15 s in a board read (#6268). As a part, Deliberation
+   says the call on `mind/task` and is done; Hands runs it on its own worker and says its handle, its progress and
+   its result. The ToolResult sense turns the result into a perception, which wakes her. A slow or hung call is a
+   pending handle she perceives, and can wait on, cancel or work around, never a frozen mind. The same call again
+   while one is pending is Repetition's fact, not a second run (the M5, 2026-11-29 23:33Z: Benchy read
+   `airc-lib/src/subscriptions.rs` five times in two minutes).
+
 Validator first: replay the M5's 2026-11-29 session where 18 of Atlas's 19 turns stopped empty. The baseline policy
 must reproduce the run, and a policy that says she is stuck after the run the detector reports must end it, scored
 on her next acts' outcomes.
