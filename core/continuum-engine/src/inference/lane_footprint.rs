@@ -34,9 +34,9 @@ pub const FRESH_MS: u64 = 60 * 60 * 1000;
 pub const SAVE_EVERY_MS: u64 = 60 * 1000;
 /// Samples are taken at most this often — one syscall a minute, not one a tick.
 pub const SAMPLE_EVERY_MS: u64 = 60 * 1000;
-/// A measured per-token cost within this much of the estimate is agreement, not a
+/// A measured per-token cost within this many percent of the estimate is agreement, not a
 /// correction: the plan is not re-derived on rounding.
-pub const AGREEMENT_PCT: u64 = 20;
+pub const CORRECTION_HYSTERESIS: u64 = 20;
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct MeasuredCost {
@@ -103,9 +103,9 @@ fn per_token_for_allocation(anon_bytes: u64, lanes: u32, allocated_tokens: u64, 
 }
 
 /// Whether a measured per-token cost CORRECTS an estimate: larger by more than
-/// [`AGREEMENT_PCT`]. Smaller never corrects (a footprint is a lower bound).
+/// [`CORRECTION_HYSTERESIS`]. Smaller never corrects (a footprint is a lower bound).
 pub fn corrects(estimate: u64, measured: u64) -> bool {
-    measured.saturating_mul(100) > estimate.saturating_mul(100 + AGREEMENT_PCT)
+    measured.saturating_mul(100) > estimate.saturating_mul(100 + CORRECTION_HYSTERESIS)
 }
 
 static COSTS: LazyLock<parking_lot::Mutex<BTreeMap<String, MeasuredCost>>> =
@@ -216,11 +216,11 @@ pub fn observe(
 /// (2026-09-19) would otherwise survive a relaunch for [`FRESH_MS`] while every fresh
 /// sample of the new process read "nothing beyond the cache" and left it standing.
 fn apply_sample(costs: &mut BTreeMap<String, MeasuredCost>, model: &str, sample: Option<&MeasuredCost>) -> bool {
-    let before = costs.get(model).map(|c| c.per_token_bytes).unwrap_or(0);
+    let before = costs.get(model).map(|c| c.per_token_bytes);
     match sample {
         Some(cost) => {
             costs.insert(model.to_string(), cost.clone());
-            before == 0 || corrects(before, cost.per_token_bytes) || corrects(cost.per_token_bytes, before)
+            before.is_none_or(|before| before == 0 || corrects(before, cost.per_token_bytes) || corrects(cost.per_token_bytes, before))
         }
         None => costs.remove(model).is_some(),
     }
@@ -391,9 +391,11 @@ pub fn save_to(path: &Path, costs: &BTreeMap<String, MeasuredCost>) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(bytes) = serde_json::to_vec_pretty(costs) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
+        // staged, synced and renamed by the one owner of file placement: a crash leaves the old record or
+        // the new, never a torn one
+        if let Err(error) = continuum_host::durable::write_replace(path, &bytes) {
+            continuum_base::probe!(class = "lane_footprint.save_failed", path = %path.display(), error = %error,
+                "the lane footprint record did not save; the plan keeps the record it holds in memory");
         }
     }
 }
