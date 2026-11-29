@@ -447,14 +447,21 @@ impl ResourceLeaseLedger {
 
     /// Record a consumer's freshly-polled footprint, replacing its prior one
     /// wholesale — each poll is a complete restatement of what it holds, not an
-    /// accumulation. An empty footprint clears the consumer (it holds nothing
-    /// measurable now). The daemon calls this every tick from its background poll
+    /// accumulation. An empty footprint is a measured zero (it holds nothing
+    /// measurable now), kept with its instant. The daemon calls this every tick from its background poll
     /// of [`ResourceConsumer::footprint`], with the instant that successful read began. Pure bookkeeping —
     /// no I/O, no clock; the daemon owns the polling, the ledger stores the latest truth and when it was read.
-    pub fn set_measured(&mut self, consumer_id: &str, footprints: Vec<ConsumerFootprint>, read_at: super::observed::Observed) {
+    /// Returns whether it was accepted: a read that began before the one this holder holds is stale (a daemon
+    /// poll read outside the lock, landing after a `ResidencyGuard` published under it; Codex on #6322) and
+    /// changes nothing. A read at the same instant replaces it.
+    pub fn set_measured(&mut self, consumer_id: &str, footprints: Vec<ConsumerFootprint>, read_at: super::observed::Observed) -> bool {
+        if self.measured.get(consumer_id).is_some_and(|held| held.read_at > read_at) {
+            return false;
+        }
         // an empty read is a measured zero, read now: it keeps its entry and instant like any other
         self.measured.insert(consumer_id.to_string(), FootprintRead { footprints, read_at });
         self.tell();
+        true
     }
 
     /// When `consumer_id`'s footprint was last successfully read; `None` when it never has been.

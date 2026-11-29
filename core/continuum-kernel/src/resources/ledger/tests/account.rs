@@ -95,6 +95,21 @@ fn a_holder_is_unread_until_read_and_its_reading_keeps_its_instant_through_misse
     assert_eq!(holder(&l).measured.map(|reading| reading.read_at), Some(obs(5)), "a missed poll never re-dates the reading");
 }
 
+// what this catches (Codex on #6322 at 53334d91f): a daemon poll that read 100 bytes at t1 outside the
+// governor lock, ingested after a ResidencyGuard published 120 at t2 under it, restoring the older bytes
+// and instant.
+#[test]
+fn a_footprint_read_that_began_before_the_held_one_is_refused() {
+    let mut l = ResourceLeaseLedger::new();
+    l.set_capacity(ResourceKind::Vram, 10_000);
+    let foot = |bytes| vec![ConsumerFootprint { kind: ResourceKind::Vram, bytes, detail: "kv".into() }];
+    assert!(l.set_measured("serving", foot(120), obs(2)), "the guard's publish at t2 lands first");
+    assert!(!l.set_measured("serving", foot(100), obs(1)), "the poll begun at t1 lands late and is refused");
+    assert_eq!((l.measured_by("serving", ResourceKind::Vram), l.measured_at("serving")), (120, Some(obs(2))), "the newer bytes and instant survive");
+    assert!(l.set_measured("serving", foot(130), obs(3)), "a later read replaces it");
+    assert_eq!((l.measured_by("serving", ResourceKind::Vram), l.measured_at("serving")), (130, Some(obs(3))));
+}
+
 // what this catches: the account probe flooding (a steady or jittering account reported every tick), or
 // missing a real move (Fable on the design: one octave of hysteresis from the last REPORTED value).
 #[test]
