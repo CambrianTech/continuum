@@ -432,22 +432,6 @@ fn scan_decisions<S, A, O>(class: &ClassWriter, owner: Uuid, mut decode: impl Fn
     }
 }
 
-/// `owner`'s decision log under `class` in MessagePack frames ([`DecisionFrames`]), as each session's recorded windows.
-pub fn read<S: DeserializeOwned, A: DeserializeOwned, O: DeserializeOwned>(class: &ClassWriter, owner: Uuid) -> Result<Recording<S, A, O>, ReadError> {
-    scan_decisions(class, owner, |frame| match frame.kind {
-        FrameKind::DecisionIssued => {
-            let stamp: Stamp = frame.header()?;
-            Ok((stamp.session, stamp.at, RecordedEvent::Issued(body(&frame.runs)?)))
-        }
-        FrameKind::DecisionTerminal => {
-            let stamp: Stamp = frame.header()?;
-            let (run, decision, outcome): (u64, u64, O) = body(&frame.runs)?;
-            Ok((stamp.session, stamp.at, RecordedEvent::Terminal { run, decision, outcome }))
-        }
-        kind => Err(FrameError::UnknownKind(kind as u8)),
-    })
-}
-
 /// A verdict as read back from a packed record.
 fn recorded<A>(verdict: continuum_sage::decide::Verdict<A>) -> RecordedVerdict<A> {
     use continuum_sage::decide::Verdict;
@@ -460,35 +444,68 @@ fn recorded<A>(verdict: continuum_sage::decide::Verdict<A>) -> RecordedVerdict<A
     }
 }
 
-/// `owner`'s decision log under `class` in `U`'s fixed layout ([`PackedFrames`]), as each session's recorded windows. A
-/// frame of another layout version is refused, never misread.
-pub fn read_packed<U: continuum_sage::decide::packed::Packed>(class: &ClassWriter, owner: Uuid) -> Result<Recording<U::Situation, U::Action, U::Outcome>, ReadError> {
-    use continuum_sage::decide::packed::{unpack_issue, unpack_terminal};
-    scan_decisions(class, owner, |frame| {
-        let (version, session, at) = packed_stamp(frame.header_bytes())?;
-        if version != U::VERSION {
-            return Err(FrameError::Layout { found: version, expected: U::VERSION });
+/// A MessagePack decision frame ([`DecisionFrames`]) read back.
+fn messagepack_event<S: DeserializeOwned, A: DeserializeOwned, O: DeserializeOwned>(frame: &crate::frame::FrameRef<'_>) -> Result<Decoded<S, A, O>, FrameError> {
+    match frame.kind {
+        FrameKind::DecisionIssued => {
+            let stamp: Stamp = frame.header()?;
+            Ok((stamp.session, stamp.at, RecordedEvent::Issued(body(&frame.runs)?)))
         }
-        let bytes = frame.runs.first().copied().ok_or(FrameError::Short { needed: 1, available: 0 })?;
-        let event = match frame.kind {
-            FrameKind::PackedIssued => {
-                let issue = unpack_issue::<U>(bytes).map_err(FrameError::Unpack)?;
-                RecordedEvent::Issued(RecordedIssue {
-                    run: issue.run.0,
-                    decision: issue.id.0,
-                    situation: issue.situation,
-                    verdict: recorded(issue.verdict),
-                    policy: RecordedPolicy { name: issue.policy.name.to_owned(), parameters: issue.policy.parameters },
-                    read: Vec::new(),
-                })
-            }
-            FrameKind::PackedTerminal => {
-                let (run, id, outcome) = unpack_terminal::<U>(bytes).map_err(FrameError::Unpack)?;
-                RecordedEvent::Terminal { run: run.0, decision: id.0, outcome }
-            }
-            kind => return Err(FrameError::UnknownKind(kind as u8)),
-        };
-        Ok((session, at, event))
+        FrameKind::DecisionTerminal => {
+            let stamp: Stamp = frame.header()?;
+            let (run, decision, outcome): (u64, u64, O) = body(&frame.runs)?;
+            Ok((stamp.session, stamp.at, RecordedEvent::Terminal { run, decision, outcome }))
+        }
+        kind => Err(FrameError::UnknownKind(kind as u8)),
+    }
+}
+
+/// A packed decision frame ([`PackedFrames`]) of `U` read back; a frame of another layout version is refused.
+fn packed_event<U: continuum_sage::decide::packed::Packed>(frame: &crate::frame::FrameRef<'_>) -> Result<Decoded<U::Situation, U::Action, U::Outcome>, FrameError> {
+    use continuum_sage::decide::packed::{unpack_issue, unpack_terminal};
+    if !matches!(frame.kind, FrameKind::PackedIssued | FrameKind::PackedTerminal) {
+        return Err(FrameError::UnknownKind(frame.kind as u8));
+    }
+    let (version, session, at) = packed_stamp(frame.header_bytes())?;
+    if version != U::VERSION {
+        return Err(FrameError::Layout { found: version, expected: U::VERSION });
+    }
+    let bytes = frame.runs.first().copied().ok_or(FrameError::Short { needed: 1, available: 0 })?;
+    let event = if frame.kind == FrameKind::PackedIssued {
+        let issue = unpack_issue::<U>(bytes).map_err(FrameError::Unpack)?;
+        RecordedEvent::Issued(RecordedIssue {
+            run: issue.run.0,
+            decision: issue.id.0,
+            situation: issue.situation,
+            verdict: recorded(issue.verdict),
+            policy: RecordedPolicy { name: issue.policy.name.to_owned(), parameters: issue.policy.parameters },
+            read: Vec::new(),
+        })
+    } else {
+        let (run, id, outcome) = unpack_terminal::<U>(bytes).map_err(FrameError::Unpack)?;
+        RecordedEvent::Terminal { run: run.0, decision: id.0, outcome }
+    };
+    Ok((session, at, event))
+}
+
+/// `owner`'s decision log under `class` in MessagePack frames ([`DecisionFrames`]), as each session's recorded windows;
+/// a packed frame is refused, never misread.
+pub fn read<S: DeserializeOwned, A: DeserializeOwned, O: DeserializeOwned>(class: &ClassWriter, owner: Uuid) -> Result<Recording<S, A, O>, ReadError> {
+    scan_decisions(class, owner, messagepack_event)
+}
+
+/// `owner`'s decision log of `U` under `class`, each frame read by its own kind: a log spans builds, so frames packed in
+/// `U`'s fixed layout ([`PackedFrames`]) and MessagePack frames from before it was packed are both read.
+pub fn read_packed<U>(class: &ClassWriter, owner: Uuid) -> Result<Recording<U::Situation, U::Action, U::Outcome>, ReadError>
+where
+    U: continuum_sage::decide::packed::Packed,
+    U::Situation: DeserializeOwned,
+    U::Action: DeserializeOwned,
+    U::Outcome: DeserializeOwned,
+{
+    scan_decisions(class, owner, |frame| match frame.kind {
+        FrameKind::PackedIssued | FrameKind::PackedTerminal => packed_event::<U>(frame),
+        _ => messagepack_event(frame),
     })
 }
 
