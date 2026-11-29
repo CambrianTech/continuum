@@ -31,16 +31,9 @@ impl PersonaAircRuntime {
         if let Some(legacy) =
             crate::identity::citizen_path::legacy_home_path(continuum_root, kind.identity_kind(), &agent_name)
         {
-            if tokio::fs::try_exists(&legacy).await.unwrap_or(false) { // unwrap_or: a legacy path that cannot be read is not a layout to move; her new home's own reads report the error
-                let new_parent = home
-                    .parent()
-                    .map(|p| p.to_path_buf())
-                    .unwrap_or_else(|| home.clone()); // unwrap_or_else: a home at the filesystem root is its own parent
-                return Err(PersonaAircRuntimeError::LegacyLayoutDetected {
-                    legacy,
-                    new: home.clone(),
-                    new_parent,
-                });
+            let exists = tokio::fs::try_exists(&legacy).await.map_err(|e| PersonaAircRuntimeError::LegacyUnreadable(legacy.clone(), e))?;
+            if exists {
+                return Err(PersonaAircRuntimeError::LegacyLayoutDetected { legacy, new: home.clone() });
             }
         }
 
@@ -212,10 +205,8 @@ impl PersonaAircRuntime {
         // (citizens/personas/<name>/seed.json vs …/<name>/airc/). WARN-and-continue:
         // a card that didn't publish leaves her anonymous-but-functional, so fall
         // back to the name-floor publish so she is at least NAMED.
-        let seed_path = home
-            .parent()
-            .map(|p| p.join("seed.json"))
-            .unwrap_or_else(|| home.join("seed.json")); // unwrap_or_else: a home at the filesystem root holds her seed itself
+        // her seed sits beside her airc home: `<root>/citizens/personas/<name>/seed.json`
+        let seed_path = home.with_file_name("seed.json");
         match crate::persona::seed::read_seed(&seed_path).await {
             Ok(seed) => {
                 let identity = persona_identity_card(&seed.card(), kind_label);
@@ -452,9 +443,7 @@ impl PersonaAircRuntime {
                                     class = "persona.claim.renewal_skipped_idle",
                                     persona_id = %hb_persona,
                                     agent_name = %hb_name,
-                                    idle = %idle
-                                        .map(|ms| ms.to_string())
-                                        .unwrap_or_else(|| "never-thought".to_string()), // unwrap_or_else: no thought recorded is said as such
+                                    idle_ms = ?idle,
                                     ttl_ms = crate::cognition::card_facts::DEFAULT_CLAIM_TTL_MS,
                                     "no cognition within one lease-length — renewals \
                                      DENIED from here until she thinks again; holds \

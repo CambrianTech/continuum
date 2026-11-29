@@ -28,7 +28,14 @@ impl Drop for AbortOnDrop {
 /// code defines.
 pub(super) fn resumed_availability_ttl_ms(claims: &[&airc_lib::WorkCard], now_ms: u64) -> u64 {
     let presence = airc_lib::agent_heartbeat::PRESENCE_TTL.as_secs().saturating_mul(1_000);
-    claims.iter().map(|claim| claim.claim_expires_at_ms.map_or(presence, |expires| expires.saturating_sub(now_ms))).max().unwrap_or(presence) // map_or / unwrap_or: a lease-less claim, or none, holds for her presence
+    let lasts = |claim: &&airc_lib::WorkCard| match claim.claim_expires_at_ms {
+        Some(expires) => expires.saturating_sub(now_ms),
+        None => presence,
+    };
+    match claims.iter().map(lasts).max() {
+        Some(ttl) => ttl,
+        None => presence,
+    }
 }
 
 /// Errors that can occur during persona airc-runtime bootstrap.
@@ -43,15 +50,16 @@ pub enum PersonaAircRuntimeError {
         "legacy persona home detected at {legacy:?} — Slice 4 of #142 moved \
          personas under `citizens/personas/<name>/airc/`. To migrate this \
          persona's identity AND keep its peer_id stable, run:\n\
-         \n  mkdir -p {new_parent:?} && mv {legacy:?} {new:?}\n\n\
+         \n  mkdir -p \"$(dirname {new:?})\" && mv {legacy:?} {new:?}\n\n\
          Then re-run. Per [[no-fallbacks-ever]] the substrate refuses to \
          silently use the legacy path."
     )]
     LegacyLayoutDetected {
         legacy: PathBuf,
         new: PathBuf,
-        new_parent: PathBuf,
     },
+    #[error("could not read whether a legacy persona home exists at {0}: {1}")]
+    LegacyUnreadable(PathBuf, std::io::Error),
     #[error("failed to create persona airc home {0}: {1}")]
     HomeCreate(PathBuf, std::io::Error),
     #[error("airc-lib attach_as failed for persona {agent_name:?} at {home:?}: {source}")]

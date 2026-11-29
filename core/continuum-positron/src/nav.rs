@@ -82,9 +82,9 @@ pub struct NavTab {
     pub title: String,
     /// What kind of thing this tab points at — drives icon + route.
     pub kind: NavTargetKind,
-    /// Unread count since `last_read` for this tab's room (0 for non-room
-    /// tabs, or a fully-read room). Derived at projection, not stored twice.
-    pub unread: u32,
+    /// Unread count since `last_read` for this tab's room: `None` where none is counted (not a room, or no
+    /// digest staged for it yet), never a 0 standing for unknown. Derived at projection, not stored twice.
+    pub unread: Option<u32>,
     /// The activity **purpose** of what this tab opens (`"chat"`, `"foundry"`,
     /// …) — the recipe-defined nature resolved through the room-purpose seam
     /// ([[room-purpose-is-per-recipe-not-an-enum]]). A renderer draws it as the
@@ -95,17 +95,15 @@ pub struct NavTab {
     pub purpose: String,
     /// The PARENT activity's ref, when this activity nests under another —
     /// a solve room under its benchmark run room, a design review under its
-    /// project (#2632: the rail is a tree, not a list). Empty = top-level.
+    /// project (#2632: the rail is a tree, not a list). `None` = top-level.
     /// Renderers group children under their parent; the raw ref stays a
     /// tooltip/copy affordance, never the reading line.
-    #[serde(default)]
-    pub parent_ref: String,
+    pub parent_ref: Option<String>,
     /// Humanized label for the reading line (`django-10914 · Atlas`) when the
-    /// raw title is a substrate identifier. Empty = use `title` as-is.
+    /// raw title is a substrate identifier. `None` = use `title` as-is.
     /// Display labels humanize; URIs address; UUIDs identify — three jobs,
     /// never conflated (Joel, 2026-08-30).
-    #[serde(default)]
-    pub display_label: String,
+    pub display_label: Option<String>,
     /// Whether the citizen has this activity OPEN — selected it at least once
     /// (`nav/select`) and not closed it (`nav/close`) — as opposed to merely
     /// present in the room set. The rail lists the SET; the tab strip renders
@@ -214,15 +212,15 @@ mod tests {
             id: "room-a".into(),
             title: "General".into(),
             kind: NavTargetKind::Room,
-            unread: 3,
+            unread: Some(3),
             purpose: "chat".into(),
-            parent_ref: String::new(),
-            display_label: String::new(),
+            parent_ref: None,
+            display_label: None,
             opened: true,
         });
         nav.last_read.insert("room-a".into(), 1_700_000_000_000);
         nav.current_tab = Some("room-a".into());
-        assert_eq!(nav.open_tabs[0].unread, 3);
+        assert_eq!(nav.open_tabs[0].unread, Some(3));
         assert_eq!(nav.last_read.get("room-a"), Some(&1_700_000_000_000));
         assert_eq!(nav.current_tab.as_deref(), Some("room-a"));
     }
