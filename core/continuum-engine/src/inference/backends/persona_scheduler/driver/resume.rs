@@ -1,0 +1,51 @@
+//! Where a mind's prefill starts once she is bound (`reuse::choose`): what she holds when the prompt extends it, her
+//! checkpoint when it keeps her view and changes what follows, else zero for her probe row's reason. Its own file:
+//! driver.rs was at the 1,000-line limit (CLAUDE.md rule 1), so a change here moves it out rather than growing it.
+
+use super::{basis, divergence, reuse, reuse_for, Driver, Turn, TurnError};
+
+impl Driver<'_, '_> {
+    /// Where her prefill starts once bound (`reuse::choose`): what she holds when the prompt extends it, her
+    /// checkpoint when it keeps her view and changes what follows, else zero for her probe row's reason.
+    pub(super) fn resume(&mut self, turn: &mut Turn) -> Result<usize, TurnError> {
+        let basis = turn.basis.clone();
+        let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
+        let reuse::Decision { shared, action: decided } = reuse_for(her, &turn.prompt, &basis);
+        // her context matched and her genes did not: her blocks were computed under another phenotype, so what matched
+        // is prefilled again (the M5, 2026-11-29 05:15Z: 75,919 tokens, 137 s, after a restart reweighted Atlas)
+        let held = her.parts().tokens.held.len();
+        if shared > 0 && her.parts().genome != basis {
+            continuum_base::probe!(class = "persona.engine.basis_changed", persona = %turn.id.0, matched = shared as u64, held = held as u64, prompt = turn.prompt.len() as u64,
+                held_basis = ?her.parts().genome, turn_basis = ?basis, "her context matched under other genes: what matched is prefilled again");
+        }
+        turn.spent.shared_prefix_tokens = shared;
+        divergence::probe(self.model, turn.id, &her.parts().tokens.held, &turn.prompt, shared);
+        // Prefill crosses this matching prefix again: checkpoint there, for the next turn's use.
+        let can_learn = match decided {
+            reuse::Reuse::Rewind { from } => shared > from,
+            reuse::Reuse::Restart(reuse::Miss::Diverged | reuse::Miss::NoCheckpoint) => shared > 0,
+            _ => false,
+        };
+        if can_learn && her.parts().genome == basis && turn.boundaries.view.is_some_and(|view| shared < view) {
+            turn.boundaries.learned = Some(shared);
+        }
+        let (from, start) = match decided {
+            reuse::Reuse::Append { from } => (from, "append"),
+            reuse::Reuse::Rewind { from } => match self.rewind_to_checkpoint(from) {
+                Ok(()) => (from, "rewind"),
+                Err(error) => {
+                    continuum_base::probe!(class = "persona.engine.rewind_failed", persona = %turn.id.0, checkpoint_end = from as u64,
+                        shared_tokens = shared as u64, error = %error, "native rewind failed; turn must prefill");
+                    (0, "rewind_refused")
+                }
+            },
+            reuse::Reuse::Restart(miss) => (0, miss.reason()),
+        };
+        let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
+        her.parts_mut().tokens.cut(from);
+        her.parts_mut().genome = basis.applied(if turn.one_off { basis::Holder::OneOff } else { basis::Holder::Resident(turn.id.0) });
+        turn.spent.reused = from;
+        turn.spent.start = start;
+        Ok(from)
+    }
+}
