@@ -284,11 +284,14 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
    pending handle she perceives, and can wait on, cancel or work around, never a frozen mind. The same call again
    while one is pending is Repetition's fact, not a second run. Hands is one reusable SAGE component (a `MindPart`,
    Actor family), never a hand-spawned tokio task (Joel: "each tool call can run in its own thread" and "Not tokio,
-   reusable sage component"). It hears `mind/task` and runs each call through `Ctx::off`, SAGE's way to run blocking
-   work (a process, file IO, a network read) off every worker and take its result back as an ordinary input. So
-   independent calls run in parallel, the component keeps hearing while they run, and each landing is an input it says
-   on `mind/task/result` keyed by its handle. The call's worker, presence, need, provenance and stop are SAGE's, as
-   for every part. Calls on one resource (writes to her checkout) are ordered by that resource's owner, never by her
+   reusable sage component"). It hears `mind/task` and starts each call as its own component, a `Call`, on her `Mind`
+   owner for the call's life (Joel: "That way you can get all the events and whatever your spawned call gives and add
+   sophistication and isolation"). A `Call` runs its blocking work (a process, file IO, a network read) through
+   `Ctx::off`, SAGE's way to run it off every worker and take what comes back as ordinary inputs, so independent
+   calls run in parallel and none holds a worker. What the call gives as it runs (a build's lines, partial results)
+   it says on `mind/task/progress` by handle, and its landing on `mind/task/result`; Settle and Repetition hear them
+   as they happen. Each call has SAGE's presence, need and telemetry, so her profiler shows where each call's time
+   goes. A call that panics or hangs is contained in its own component, and stopping it is cancelling it. Calls on one resource (writes to her checkout) are ordered by that resource's owner, never by her
    mind (SHARED-RESOURCES.md). (The M5, 2026-11-29 23:33Z: Benchy read
    `airc-lib/src/subscriptions.rs` five times in two minutes).
 
