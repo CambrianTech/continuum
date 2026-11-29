@@ -3762,6 +3762,7 @@ dependencies = [
  "continuum-flow",
  "futures-util",
  "parking_lot",
+ "serde",
  "tokio",
  "tracing",
  "uuid",
