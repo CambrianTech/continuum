@@ -291,7 +291,17 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
    calls run in parallel and none holds a worker. What the call gives as it runs (a build's lines, partial results)
    it says on `mind/task/progress` by handle, and its landing on `mind/task/result`; Settle and Repetition hear them
    as they happen. Each call has SAGE's presence, need and telemetry, so her profiler shows where each call's time
-   goes. A call that panics or hangs is contained in its own component, and stopping it is cancelling it. Calls on one resource (writes to her checkout) are ordered by that resource's owner, never by her
+   goes. A call that panics or hangs is contained in its own component, and stopping it is cancelling it.
+
+   **What a call says, typed, and how a tool is added** (Joel: "you'd want these to emit errors or hangs, etc. and
+   easy to extend"). Every call says one lifecycle, `CallEvent<P, R>`: `Started`, `Progress(P)`, `Landed(R)`,
+   `Failed(CallError)` (a typed refusal or fault, never a string), `Stalled { quiet_for }`. A hang is a fact the
+   call reports, never a timeout that kills it: each verb keeps a measured ring of its durations and of the gaps
+   between its progress, and a call quiet well past that history says `Stalled`, which Settle hears and decides on
+   (wait, cancel, work around). `Call` is a parent with required methods: a tool declares only its difference, a
+   params struct in, a result struct out, its progress type and its `run`. The parent does the lifecycle, the
+   events, the measured stall, the isolation and the SAGE wiring once for every tool, so a new tool is one small
+   implementation and nothing else changes. Calls on one resource (writes to her checkout) are ordered by that resource's owner, never by her
    mind (SHARED-RESOURCES.md). (The M5, 2026-11-29 23:33Z: Benchy read
    `airc-lib/src/subscriptions.rs` five times in two minutes).
 
