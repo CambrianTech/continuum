@@ -242,7 +242,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             }
         }
     };
-    let lane = match lane::Lanes::new(config.lane_algorithm) {
+    let lane = match lane::Lanes::new(config.lane_algorithm, &config.lane_capture) {
         Ok(lane) => lane,
         Err(unknown) => {
             let refused = StartError::Lane(unknown);

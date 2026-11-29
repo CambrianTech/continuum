@@ -18,7 +18,7 @@
 //! synchronous today), and paging cold minds out of RAM.
 
 mod driver;
-/// Where the node's lane decisions are captured, attached once by the node's capture owner.
+/// Where a lane's decisions are captured, passed in by the engine's owner.
 pub mod lane_capture;
 mod emit;
 mod gene;
@@ -252,6 +252,8 @@ pub struct SchedulerConfig {
     pub type_v: KvCacheType,
     /// The lane algorithm's registered name (driver/lane.rs).
     pub lane_algorithm: &'static str,
+    /// Where the lane's decisions are captured.
+    pub lane_capture: lane_capture::LaneCapture,
 }
 
 /// What reaches the driver thread, in order: a turn, or the stop's suspend.

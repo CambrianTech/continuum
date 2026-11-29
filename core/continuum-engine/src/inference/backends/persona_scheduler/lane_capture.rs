@@ -1,28 +1,49 @@
-//! Where the node's lane decisions are captured (docs/architecture/SELECTION.md; Joel, 2026-11-29: "iterate on real
-//! runs"). The durable sink is `continuum-capture`'s, which depends on this crate, so the engine cannot build it: the
-//! node's owner of capture (the core, at start, beside the capture writer) attaches it here once, as the plain capture
-//! sink `continuum-sage` defines, and every lane built afterwards captures its decisions through it. With none attached
-//! the lane captures nothing and pays nothing.
-
-use std::sync::OnceLock;
+//! Where a lane's decisions are captured (docs/architecture/SELECTION.md; Joel, 2026-11-29: "iterate on real runs").
+//! The durable sink is `continuum-capture`'s, which depends on this crate, so the engine cannot build it: the engine's
+//! owner passes it in at construction (`InProcessEngine::new`), and it travels with the launch, the backend's config and
+//! the scheduler's to the lane, which captures through it (Codex on c79ed4ffaf: explicit, never a node-wide global).
+//! `LaneCapture::none()` captures nothing and costs nothing.
 
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::capture::Sink;
 use continuum_sage::decide::cases::lane::Lane;
 
-static ATTACHED: OnceLock<Sink<Lane<PersonaId>>> = OnceLock::new();
+/// A lane's decision capture, attached or not.
+#[derive(Clone, Default)]
+pub struct LaneCapture(Option<Sink<Lane<PersonaId>>>);
 
-/// A second attach: the node's lane capture is attached once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the node's lane capture is attached already")]
-pub struct Attached;
+impl LaneCapture {
+    /// Capture through `sink`.
+    pub fn to(sink: Sink<Lane<PersonaId>>) -> Self {
+        Self(Some(sink))
+    }
 
-/// Attach the node's lane decision capture; a second attach is refused and changes nothing.
-pub fn attach(sink: Sink<Lane<PersonaId>>) -> Result<(), Attached> {
-    ATTACHED.set(sink).map_err(|_| Attached)
+    /// Capture nothing.
+    pub fn none() -> Self {
+        Self(None)
+    }
+
+    /// The sink, if one is attached.
+    pub fn sink(&self) -> Option<&Sink<Lane<PersonaId>>> {
+        self.0.as_ref()
+    }
 }
 
-/// The attached capture, if any.
-pub(super) fn attached() -> Option<Sink<Lane<PersonaId>>> {
-    ATTACHED.get().cloned()
+impl std::fmt::Debug for LaneCapture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "LaneCapture(attached)" } else { "LaneCapture(none)" })
+    }
 }
+
+/// Two captures are the same when they are the same sink (or both none): a launch's identity, never the sink's state.
+impl PartialEq for LaneCapture {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(ours), Some(theirs)) => std::sync::Arc::ptr_eq(ours, theirs),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for LaneCapture {}

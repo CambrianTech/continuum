@@ -1,23 +1,29 @@
 //! A decider's decisions as frames in its own capture log (docs/architecture/SELECTION.md; Codex, 2026-11-29:
 //! continuum-capture owns the durable decision record; issuance and completion are recorded at their boundaries, under
-//! one decision id; readers share a typed descriptor of the recorded interval).
+//! one decision key; readers share a typed descriptor of the recorded interval).
 //!
-//! - [`DecisionFrames`] is the decider's capture sink (`continuum_sage::decide::capture::Sink`): each `Issued` and
-//!   `Terminal` event is a frame (a MessagePack header, the bulk as byte runs) delivered through the capture writer,
-//!   its slot reserved first so it cannot be displaced. [`DecisionFrames::seal`] closes a recorded window with a window
-//!   frame: its bounds on the capture's clock and how many events it lost.
-//! - [`read`] scans the log, across its generations (a rotation is a new generation), into [`RecordedWindow`]s: the
-//!   events between two seals. A window is replayable only when nothing in it was lost; events after the last seal are
-//!   unsealed (no boundary) and never replayable.
-//! - A recorded event is a `Boundary`, so `continuum_sage::decide::capture::at_cutoff` replays a recorded window exactly
-//!   as it replays live events: one rule.
+//! - [`DecisionFrames`] is a decider's `DecisionSink`: each issue and each outcome is a frame (a MessagePack header, the
+//!   body as one byte run) delivered through the capture writer. It writes straight from the decider's borrowed record:
+//!   static names are written as the borrowed strings they are, the revisions read as the record's own slice; nothing is
+//!   copied or converted to be written (Joel, 2026-11-29). Its place in the writer's window is reserved before anything
+//!   is encoded, and a refused place is counted against the window holding the event.
+//! - One writer orders a sink's frames: the roll to a new window, the reservation, the encoding and the delivery happen
+//!   under one lock, so no event lands on the wrong side of a seal (Codex on c79ed4ffaf).
+//! - Every frame's header names the sink's session (a process's sink) and its time on that session's clock; a decision's
+//!   key within the session is its decider's run and its id, so a rebuilt decider and a restarted process never
+//!   collide (Codex on c79ed4ffaf).
+//! - [`read`] scans the log, across its generations (a rotation is a new generation), into each session's sealed
+//!   [`RecordedWindow`]s and its unsealed tail. A window is replayable only when it lost nothing and every event in it
+//!   lies inside its bounds (a seal that was itself lost merges two windows; this refuses the merge).
+//! - A recorded event is a `Boundary`, so `continuum_sage::decide::capture::at_cutoff` replays a recorded window by the
+//!   one rule.
 
 use std::time::{Duration, Instant};
 
-use continuum_base::capture::{At, CaptureSink};
+use continuum_base::capture::At;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
-use continuum_sage::decide::capture::{Boundary, DecisionEvent, Side};
-use continuum_sage::decide::{DecisionId, UseCase, Verdict};
+use continuum_sage::decide::capture::{Boundary, DecisionSink, Key, Run, Side};
+use continuum_sage::decide::{DecisionId, Record, UseCase};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -25,54 +31,80 @@ use crate::capture_log::{self, CaptureRecord, LogError};
 use crate::capture_writer::Delivery;
 use crate::frame::{FrameError, FrameKind};
 
-/// A verdict as recorded: the hot type's static strings held as owned ones.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The lane's decision log's owner: one fixed id, so its log is found across restarts.
+pub const LANE_OWNER: Uuid = Uuid::from_u128(0x6c61_6e65_2d64_6563_6973_696f_6e73_0001); // "lane-decisions" + 1, fixed
+
+/// A recorded window's length: the plan's measurement window (CLAUDE.md, rule 3: exact 15-minute windows).
+pub const WINDOW: std::num::NonZeroU64 = std::num::NonZeroU64::MIN.saturating_add(899); // 900 s
+
+/// An issue as written: borrowed from the decider's record.
+#[derive(Serialize)]
+struct IssueOut<'r, S, V, P, R> {
+    run: u64,
+    decision: u64,
+    situation: &'r S,
+    verdict: &'r V,
+    policy: &'r P,
+    read: &'r [R],
+}
+
+/// Why a decision was deferred, as read back.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RecordedDeferred {
+    pub condition: String,
+    pub have: f64,
+    pub need: f64,
+}
+
+/// A verdict as read back (written as `continuum_sage::decide::Verdict` is: same variants, same order).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub enum RecordedVerdict<A> {
     Vacant,
     Forced(A),
     Chosen { action: A, expected: Option<f64> },
     Refused { action: A, index: usize },
-    Deferred { condition: String, have: f64, need: f64 },
+    Deferred(RecordedDeferred),
 }
 
-impl<A: Copy> RecordedVerdict<A> {
-    fn of(verdict: Verdict<A>) -> Self {
-        match verdict {
-            Verdict::Vacant => Self::Vacant,
-            Verdict::Forced(action) => Self::Forced(action),
-            Verdict::Chosen { action, expected } => Self::Chosen { action, expected },
-            Verdict::Refused { action, index } => Self::Refused { action, index },
-            Verdict::Deferred(why) => Self::Deferred { condition: why.condition.to_owned(), have: why.have, need: why.need },
-        }
-    }
+/// The chooser as read back (written as `PolicyId`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RecordedPolicy {
+    pub name: String,
+    pub parameters: u64,
 }
 
-/// An issued decision as recorded.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// An input the decision read, as read back (written as `InputRevision`: its topic's name and the revision).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RecordedRead {
+    pub topic: String,
+    pub through: u64,
+}
+
+/// An issued decision as read back.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct RecordedIssue<S, A> {
+    pub run: u64,
     pub decision: u64,
     pub situation: S,
     pub verdict: RecordedVerdict<A>,
-    pub policy: String,
-    pub parameters: u64,
-    /// Each input the decision read, at its revision.
-    pub read: Vec<(String, u64)>,
+    pub policy: RecordedPolicy,
+    pub read: Vec<RecordedRead>,
 }
 
 /// One recorded boundary of one decision.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RecordedEvent<S, A, O> {
     Issued(RecordedIssue<S, A>),
-    Terminal { decision: u64, outcome: O },
+    Terminal { run: u64, decision: u64, outcome: O },
 }
 
 impl<S, A, O> Boundary for RecordedEvent<S, A, O> {
     type Issue = RecordedIssue<S, A>;
     type Outcome = O;
-    fn decision(&self) -> DecisionId {
+    fn key(&self) -> Key {
         match self {
-            Self::Issued(issue) => DecisionId(issue.decision),
-            Self::Terminal { decision, .. } => DecisionId(*decision),
+            Self::Issued(issue) => Key { run: Run(issue.run), id: DecisionId(issue.decision) },
+            Self::Terminal { run, decision, .. } => Key { run: Run(*run), id: DecisionId(*decision) },
         }
     }
     fn boundary(&self) -> Side<'_, RecordedIssue<S, A>, O> {
@@ -83,43 +115,44 @@ impl<S, A, O> Boundary for RecordedEvent<S, A, O> {
     }
 }
 
-/// A decision frame's header: when the event happened on the capture's clock, since it began.
+/// A decision frame's header: the session that wrote it and when the event happened on its clock.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct Stamp {
+    session: u64,
     at: Duration,
 }
 
-/// A window frame: the recorded window's index, its bounds on the capture's clock and the events it lost.
+/// A window frame: its session, its index there, its bounds on that session's clock and the events it lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowHead {
+    pub session: u64,
     pub index: u64,
     pub from: Duration,
     pub to: Duration,
     pub dropped: u64,
 }
 
-/// The window being recorded.
+/// The window being recorded, and the runs handed out.
 #[derive(Debug, Clone, Copy)]
 struct Open {
     index: u64,
     from: Duration,
     dropped: u64,
+    runs: u64,
 }
 
-/// The lane's decision log's owner: one fixed id, so its log is found across restarts.
-pub const LANE_OWNER: Uuid = Uuid::from_u128(0x6c61_6e65_2d64_6563_6973_696f_6e73_0001); // "lane-decisions" + 1, fixed
-
-/// A recorded window's length: the plan's measurement window (CLAUDE.md, rule 3: exact 15-minute windows).
-pub const WINDOW: std::num::NonZeroU64 = std::num::NonZeroU64::MIN.saturating_add(899); // 900 s
-
-/// A decider's capture sink that writes frames to its owner's decision log, in windows of a fixed length on its clock:
+/// A decider's sink that writes frames to its owner's decision log, in windows of a fixed length on its clock:
 /// the first event past a window's end seals it at that end, so every sealed window is exactly one length long (the
 /// plan's measurement rule: exact 15-minute windows), with no timer.
 pub struct DecisionFrames {
     delivery: Delivery,
     owner: Uuid,
+    session: u64,
     origin: Instant,
     window: std::num::NonZeroU64,
+    /// Its clock: `Instant::now`, or a test's.
+    now: fn() -> Instant,
+    /// The one writer: held from the roll through the delivery, so frames reach the log in the order they happened.
     open: parking_lot::Mutex<Open>,
 }
 
@@ -127,42 +160,48 @@ fn since(origin: Instant, happened: Instant) -> Duration {
     happened.saturating_duration_since(origin)
 }
 
+/// A frame's encoded header and body, written into the record's own buffers.
+type Encoded = Result<(Vec<u8>, Vec<u8>), rmp_serde::encode::Error>;
+
 impl DecisionFrames {
-    /// A sink delivering to `owner`'s decision log in windows of `window` seconds, its clock beginning now.
+    /// A sink delivering to `owner`'s decision log in windows of `window` seconds: a new session, its clock beginning now.
     pub fn new(delivery: Delivery, owner: Uuid, window: std::num::NonZeroU64) -> Self {
-        Self { delivery, owner, origin: Instant::now(), window, open: parking_lot::Mutex::new(Open { index: 0, from: Duration::ZERO, dropped: 0 }) }
+        Self::clocked(delivery, owner, window, Instant::now)
     }
 
-    fn deliver(&self, kind: FrameKind, header: Vec<u8>, runs: Vec<std::sync::Arc<[u8]>>) {
-        let record = CaptureRecord { owner: self.owner, kind, header, runs, captured_at_ms: 0 };
-        match self.delivery.reserve::<1>() {
-            Ok([slot]) => self.delivery.deliver(record, slot),
-            Err(_) => self.open.lock().dropped += 1, // no room in the writer's window: lost, and counted against this window
-        }
+    /// The same on clock `now` (a test's); its session begins at `now()`.
+    fn clocked(delivery: Delivery, owner: Uuid, window: std::num::NonZeroU64, now: fn() -> Instant) -> Self {
+        let session = Uuid::new_v4().as_u64_pair().0;
+        Self { delivery, owner, session, origin: now(), window, now, open: parking_lot::Mutex::new(Open { index: 0, from: Duration::ZERO, dropped: 0, runs: 0 }) }
     }
 
-    fn event(&self, happened: Instant, kind: FrameKind, body: Result<Vec<u8>, rmp_serde::encode::Error>) {
-        let at = since(self.origin, happened);
-        self.roll(at);
-        match (rmp_serde::to_vec(&Stamp { at }), body) {
-            (Ok(header), Ok(body)) => self.deliver(kind, header, vec![body.into()]),
-            _ => self.open.lock().dropped += 1, // an event that did not encode is lost, and counted against its window
+    /// Write one frame now: stamp it, roll, reserve, then encode, then deliver, all under the one writer, so the log's
+    /// order is the order events happened, whoever produced them.
+    fn write(&self, kind: FrameKind, encode: impl FnOnce(Stamp) -> Encoded) {
+        let mut open = self.open.lock();
+        let at = since(self.origin, (self.now)());
+        self.roll(&mut open, at);
+        let Ok([slot]) = self.delivery.reserve::<1>() else {
+            open.dropped += 1; // no room in the writer's window: lost, counted against the window holding the event
+            return;
+        };
+        match encode(Stamp { session: self.session, at }) {
+            Ok((header, body)) => self.delivery.deliver(CaptureRecord { owner: self.owner, kind, header, runs: vec![body.into()], captured_at_ms: 0 }, slot),
+            Err(_) => open.dropped += 1, // did not encode: lost, and counted; the unspent slot frees its place
         }
     }
 
     /// An event at `at` past the open window's end seals it at that end; the next window is the one holding `at`
     /// (windows with no events in a quiet stretch are not written: nothing happened in them).
-    fn roll(&self, at: Duration) {
+    fn roll(&self, open: &mut Open, at: Duration) {
         let length = Duration::from_secs(self.window.get());
-        let mut open = self.open.lock();
         let end = open.from + length;
         if at < end {
             return;
         }
         let into = Duration::from_nanos((at.as_nanos() % length.as_nanos()) as u64); // cold: once a window; under one window's nanoseconds
-        let head = WindowHead { index: open.index, from: open.from, to: end, dropped: open.dropped };
-        *open = Open { index: open.index + 1, from: at - into, dropped: 0 };
-        drop(open);
+        let head = WindowHead { session: self.session, index: open.index, from: open.from, to: end, dropped: open.dropped };
+        *open = Open { index: open.index + 1, from: at - into, dropped: 0, runs: open.runs };
         self.write_seal(head);
     }
 
@@ -171,55 +210,51 @@ impl DecisionFrames {
     pub fn seal(&self, now: Instant) {
         let to = since(self.origin, now);
         let mut open = self.open.lock();
-        let head = WindowHead { index: open.index, from: open.from, to, dropped: open.dropped };
-        *open = Open { index: open.index + 1, from: to, dropped: 0 };
-        drop(open);
+        let head = WindowHead { session: self.session, index: open.index, from: open.from, to, dropped: open.dropped };
+        *open = Open { index: open.index + 1, from: to, dropped: 0, runs: open.runs };
         self.write_seal(head);
     }
 
+    /// Write a window frame; called with the writer held. A seal that cannot be written leaves its window to merge with
+    /// the next, which the reader refuses (an event outside the merged window's bounds).
     fn write_seal(&self, head: WindowHead) {
+        let Ok([slot]) = self.delivery.reserve::<1>() else {
+            continuum_base::probe!(class = "capture.decision.window_unsealed", owner = %self.owner, index = head.index, "a recorded window's seal had no room");
+            return;
+        };
         match rmp_serde::to_vec(&head) {
-            Ok(header) => self.deliver(FrameKind::DecisionWindow, header, Vec::new()),
-            Err(_) => {
-                // a window frame that did not encode leaves its window unsealed: never replayable, as it must be
-                continuum_base::probe!(class = "capture.decision.window_unsealed", owner = %self.owner, index = head.index, "a recorded window's seal did not encode");
-            }
+            Ok(header) => self.delivery.deliver(CaptureRecord { owner: self.owner, kind: FrameKind::DecisionWindow, header, runs: Vec::new(), captured_at_ms: 0 }, slot),
+            Err(_) => continuum_base::probe!(class = "capture.decision.window_unsealed", owner = %self.owner, index = head.index, "a recorded window's seal did not encode"),
         }
     }
 }
 
-impl<U> CaptureSink<DecisionEvent<U>> for DecisionFrames
+impl<U> DecisionSink<U> for DecisionFrames
 where
     U: UseCase,
     U::Situation: Serialize,
     U::Action: Serialize,
     U::Outcome: Serialize,
 {
-    fn record(&self, happened: Instant, event: DecisionEvent<U>) {
-        match event {
-            DecisionEvent::Issued(issue) => {
-                let recorded = RecordedIssue {
-                    decision: issue.id.0,
-                    situation: issue.situation,
-                    verdict: RecordedVerdict::of(issue.verdict),
-                    policy: issue.policy.name.to_owned(),
-                    parameters: issue.policy.parameters,
-                    read: issue.read.iter().map(|read| (read.topic.0.to_owned(), read.through)).collect(),
-                };
-                self.event(happened, FrameKind::DecisionIssued, rmp_serde::to_vec(&recorded));
-            }
-            DecisionEvent::Terminal { id, outcome } => {
-                self.event(happened, FrameKind::DecisionTerminal, rmp_serde::to_vec(&(id.0, outcome)));
-            }
-        }
+    fn begin(&self) -> Run {
+        let mut open = self.open.lock();
+        open.runs += 1;
+        Run(open.runs - 1)
     }
 
-    fn missed(&self, count: u64) {
-        self.open.lock().dropped += count;
+    fn issued(&self, run: Run, record: &Record<U>) {
+        self.write(FrameKind::DecisionIssued, |stamp| {
+            let issue = IssueOut { run: run.0, decision: record.id.0, situation: &record.situation, verdict: &record.verdict, policy: &record.policy, read: &record.read };
+            Ok((rmp_serde::to_vec(&stamp)?, rmp_serde::to_vec(&issue)?))
+        });
+    }
+
+    fn terminal(&self, run: Run, id: DecisionId, outcome: &U::Outcome) {
+        self.write(FrameKind::DecisionTerminal, |stamp| Ok((rmp_serde::to_vec(&stamp)?, rmp_serde::to_vec(&(run.0, id.0, outcome))?)));
     }
 }
 
-/// The events between two seals: the typed descriptor of one recorded interval.
+/// The events between two seals of one session: the typed descriptor of one recorded interval.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedWindow<S, A, O> {
     pub head: WindowHead,
@@ -227,9 +262,11 @@ pub struct RecordedWindow<S, A, O> {
 }
 
 impl<S, A, O> RecordedWindow<S, A, O> {
-    /// Replayable only when nothing in it was lost.
+    /// Replayable only when it lost nothing and every event lies inside its bounds (an event before them means the
+    /// seal before this one was lost, and two windows merged).
     pub fn replayable(&self) -> bool {
-        self.head.dropped == 0
+        let (from, to) = (At::from_origin(self.head.from), At::from_origin(self.head.to));
+        self.head.dropped == 0 && self.events.iter().all(|(at, _)| *at >= from && *at <= to)
     }
 
     /// Its cutoff: the moment it was sealed.
@@ -238,12 +275,19 @@ impl<S, A, O> RecordedWindow<S, A, O> {
     }
 }
 
-/// A decision log read back: its sealed windows in order, and the events after the last seal (no boundary: never
-/// replayable).
+/// One session's recording: its sealed windows in order, and the events after its last seal (no boundary: never
+/// replayable; a session that ended without sealing leaves them here, never in the next session's windows).
 #[derive(Debug, Clone, PartialEq)]
-pub struct Recording<S, A, O> {
+pub struct Session<S, A, O> {
+    pub id: u64,
     pub windows: Vec<RecordedWindow<S, A, O>>,
     pub unsealed: Vec<(At, RecordedEvent<S, A, O>)>,
+}
+
+/// A decision log read back: every session, in the order it first wrote.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recording<S, A, O> {
+    pub sessions: Vec<Session<S, A, O>>,
 }
 
 /// Why a decision log could not be read.
@@ -260,9 +304,22 @@ fn body<T: DeserializeOwned>(runs: &[&[u8]]) -> Result<T, FrameError> {
     Ok(rmp_serde::from_slice(bytes)?)
 }
 
-/// `owner`'s decision log under `class`, every generation, as recorded windows.
+impl<S, A, O> Recording<S, A, O> {
+    fn session(&mut self, id: u64) -> &mut Session<S, A, O> {
+        let at = match self.sessions.iter().position(|session| session.id == id) {
+            Some(at) => at,
+            None => {
+                self.sessions.push(Session { id, windows: Vec::new(), unsealed: Vec::new() });
+                self.sessions.len() - 1
+            }
+        };
+        &mut self.sessions[at]
+    }
+}
+
+/// `owner`'s decision log under `class`, every generation, as each session's recorded windows.
 pub fn read<S: DeserializeOwned, A: DeserializeOwned, O: DeserializeOwned>(class: &ClassWriter, owner: Uuid) -> Result<Recording<S, A, O>, ReadError> {
-    let mut recording = Recording { windows: Vec::new(), unsealed: Vec::new() };
+    let mut recording = Recording { sessions: Vec::new() };
     let mut failed: Option<FrameError> = None;
     capture_log::scan(&class.owned_by(owner), |_, frame| {
         if failed.is_some() {
@@ -272,17 +329,19 @@ pub fn read<S: DeserializeOwned, A: DeserializeOwned, O: DeserializeOwned>(class
             match frame.kind {
                 FrameKind::DecisionIssued => {
                     let stamp: Stamp = frame.header()?;
-                    recording.unsealed.push((At::from_origin(stamp.at), RecordedEvent::Issued(body(&frame.runs)?)));
+                    let event = RecordedEvent::Issued(body(&frame.runs)?);
+                    recording.session(stamp.session).unsealed.push((At::from_origin(stamp.at), event));
                 }
                 FrameKind::DecisionTerminal => {
                     let stamp: Stamp = frame.header()?;
-                    let (decision, outcome): (u64, O) = body(&frame.runs)?;
-                    recording.unsealed.push((At::from_origin(stamp.at), RecordedEvent::Terminal { decision, outcome }));
+                    let (run, decision, outcome): (u64, u64, O) = body(&frame.runs)?;
+                    recording.session(stamp.session).unsealed.push((At::from_origin(stamp.at), RecordedEvent::Terminal { run, decision, outcome }));
                 }
                 FrameKind::DecisionWindow => {
                     let head: WindowHead = frame.header()?;
-                    let events = std::mem::take(&mut recording.unsealed);
-                    recording.windows.push(RecordedWindow { head, events });
+                    let session = recording.session(head.session);
+                    let events = std::mem::take(&mut session.unsealed);
+                    session.windows.push(RecordedWindow { head, events });
                 }
                 kind @ (FrameKind::Submitted | FrameKind::Terminal | FrameKind::Incomplete) => return Err(FrameError::UnknownKind(kind as u8)),
             }
@@ -299,11 +358,23 @@ pub fn read<S: DeserializeOwned, A: DeserializeOwned, O: DeserializeOwned>(class
 }
 
 #[cfg(test)]
+impl DecisionFrames {
+    /// An event lost now, as a refused reservation would lose it: counted against the window holding it.
+    fn lose(&self) {
+        let mut open = self.open.lock();
+        let at = since(self.origin, (self.now)());
+        self.roll(&mut open, at);
+        open.dropped += 1;
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, OnceLock};
     use std::time::{Duration, Instant};
 
-    use continuum_sage::decide::capture::{at_cutoff, Sink, Standing};
+    use continuum_sage::decide::capture::{at_cutoff, Key, Run, Sink, Standing};
     use continuum_sage::decide::{DecisionId, Decided, Decider, Measured};
     use continuum_sage::frame::fit::{self, Action, Fit, Offer, Outcome, Situation};
     use continuum_sage::place::Bytes;
@@ -311,6 +382,7 @@ mod tests {
     use super::*;
 
     type Window = RecordedWindow<Situation, Action, Outcome>;
+    type Read = Recording<Situation, Action, Outcome>;
 
     fn situation() -> Situation {
         let offer = Offer { level: 0, unit: 64, time: Duration::from_millis(10), scratch: Bytes(800), loss: Measured::Value(0.0) };
@@ -321,25 +393,30 @@ mod tests {
         Outcome { waited: Duration::from_millis(100), loss, redecided: 0, bound: Duration::from_secs(1) }
     }
 
-    // what this catches: a window sealed by a timer or by whoever calls next, so windows differ in length and a
-    // comparison of two windows compares unequal spans; or a quiet stretch that writes empty windows. Events at 10 s,
-    // 70 s and 250 s with 60 s windows: the second event seals [0, 60) exactly at 60, the third seals [60, 120) at 120
-    // and opens [240, 300); the quiet [120, 240) writes nothing.
-    #[test]
-    fn windows_seal_at_exact_boundaries_on_the_first_event_past_them() {
-        let dir = tempfile::tempdir().expect("test: dir"); // expect: a temp dir
-        let class = crate::capture::fixture_class(dir.path());
-        let owner = Uuid::new_v4();
-        let frames = DecisionFrames::new(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, std::num::NonZeroU64::new(60).expect("test: not zero")); // expect: a literal
-        let terminal = |decision| DecisionEvent::<Fit>::Terminal { id: DecisionId(decision), outcome: served(Measured::Value(0.0)) };
-        for (decision, seconds) in [(1, 10), (2, 70), (3, 250)] {
-            frames.record(frames.origin + Duration::from_secs(seconds), terminal(decision));
-        }
-        let recording = read::<Situation, Action, Outcome>(&class, owner).expect("test: the log reads back"); // expect: the test wrote it
-        let bounds: Vec<(u64, Duration, Duration)> = recording.windows.iter().map(|w| (w.head.index, w.head.from, w.head.to)).collect();
-        assert_eq!(bounds, vec![(0, Duration::ZERO, Duration::from_secs(60)), (1, Duration::from_secs(60), Duration::from_secs(120))]);
-        assert_eq!(recording.windows.iter().map(|w| w.events.len()).collect::<Vec<_>>(), vec![1, 1]);
-        assert_eq!(recording.unsealed.len(), 1, "the event at 250 s is in the open [240, 300) window");
+    fn decider(sink: Sink<Fit>) -> Decider<Fit> {
+        Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(sink) // expect: the registry's own name
+    }
+
+    fn hour() -> std::num::NonZeroU64 {
+        std::num::NonZeroU64::new(3_600).expect("test: not zero") // expect: a literal; no window ends during a test on the wall clock
+    }
+
+    fn at(window: &Window) -> Vec<(Key, Standing<'_, RecordedIssue<Situation, Action>, Outcome>)> {
+        at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff())
+    }
+
+    /// The test clock: a fixed base plus what a test advanced it by (one test drives it).
+    static ADVANCED: AtomicU64 = AtomicU64::new(0);
+    fn test_now() -> Instant {
+        static BASE: OnceLock<Instant> = OnceLock::new();
+        *BASE.get_or_init(Instant::now) + Duration::from_secs(ADVANCED.load(Ordering::SeqCst))
+    }
+
+    /// A clock that advances 1 ms at every reading (the concurrency test's own).
+    static TICKS: AtomicU64 = AtomicU64::new(0);
+    fn ticking_now() -> Instant {
+        static BASE: OnceLock<Instant> = OnceLock::new();
+        *BASE.get_or_init(Instant::now) + Duration::from_millis(TICKS.fetch_add(1, Ordering::SeqCst))
     }
 
     // what this catches (Codex, 2026-11-29): a durable decision capture that loses a decision still running at a
@@ -353,9 +430,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("test: dir"); // expect: a temp dir
         let class = crate::capture::fixture_class(dir.path());
         let owner = Uuid::new_v4();
-        let frames = Arc::new(DecisionFrames::new(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, std::num::NonZeroU64::new(3_600).expect("test: not zero"))); // expect: a literal; an hour: no window ends during the test
-        let sink: Sink<Fit> = Arc::clone(&frames) as Sink<Fit>;
-        let mut decider = Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(sink); // expect: the registry's own name
+        let frames = Arc::new(DecisionFrames::new(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, hour()));
+        let mut decider = decider(Arc::clone(&frames) as Sink<Fit>);
         let s = situation();
         let (Decided::Act(a, _), Decided::Act(b, _)) = (decider.decide(&s, &[]), decider.decide(&s, &[])) else { return };
         assert!(decider.outcome(b, served(Measured::Unmeasured)).is_some());
@@ -364,25 +440,111 @@ mod tests {
         assert!(crate::capture_log::roll_open() >= 1, "the log rotates to a new generation mid-recording");
         frames.seal(Instant::now());
         let Decided::Act(c, _) = decider.decide(&s, &[]) else { return };
-        <DecisionFrames as CaptureSink<DecisionEvent<Fit>>>::missed(&frames, 1);
+        frames.lose();
         assert!(decider.outcome(c, served(Measured::Value(0.0))).is_some());
         frames.seal(Instant::now());
         let Decided::Act(_, _) = decider.decide(&s, &[]) else { return };
 
-        let recording = read::<Situation, Action, Outcome>(&class, owner).expect("test: the log reads back"); // expect: the test wrote it
-        let windows: &[Window] = &recording.windows;
+        let recording: Read = read(&class, owner).expect("test: the log reads back"); // expect: the test wrote it
+        let [session] = recording.sessions.as_slice() else { panic!("one sink, one session: {}", recording.sessions.len()) };
+        let windows = &session.windows;
         assert_eq!(windows.len(), 3, "three sealed windows, across the rotation");
-        fn at(window: &Window) -> Vec<(continuum_sage::decide::DecisionId, Standing<'_, RecordedIssue<Situation, Action>, Outcome>)> {
-            at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff())
-        }
-
         let first = at(&windows[0]);
         assert!(windows[0].replayable());
-        assert!(matches!(first.as_slice(), [(ia, Standing::Pending(_)), (ib, Standing::Terminal(_, outcome))] if *ia == a && *ib == b && outcome.loss == Measured::Unmeasured), "A pending, B terminal-unmeasured: {first:?}");
+        let (ka, kb) = (Key { run: Run(0), id: a }, Key { run: Run(0), id: b });
+        assert!(matches!(first.as_slice(), [(ia, Standing::Pending(_)), (ib, Standing::Terminal(_, outcome))] if *ia == ka && *ib == kb && outcome.loss == Measured::Unmeasured), "A pending, B terminal-unmeasured: {first:?}");
         let second = at(&windows[1]);
         assert!(windows[1].replayable());
-        assert!(matches!(second.as_slice(), [(ia, Standing::CarriedIn(_))] if *ia == a), "the second window carries A in: {second:?}");
+        assert!(matches!(second.as_slice(), [(ia, Standing::CarriedIn(_))] if *ia == ka), "the second window carries A in: {second:?}");
         assert!(!windows[2].replayable(), "a window that lost an event is not replayable");
-        assert_eq!(recording.unsealed.len(), 1, "an event after the last seal has no boundary: unsealed");
+        assert_eq!(session.unsealed.len(), 1, "an event after the last seal has no boundary: unsealed");
+        let Some((_, RecordedEvent::Issued(issue))) = windows[0].events.first() else { panic!("A's issue first") };
+        assert_eq!((issue.policy.name.as_str(), issue.situation.revision), ("baseline", 7), "the issue reads back as it was written: {issue:?}");
+    }
+
+    // what this catches: a window sealed by a timer or by whoever calls next, so windows differ in length and a
+    // comparison of two windows compares unequal spans; or a quiet stretch that writes empty windows. Events at 10 s,
+    // 70 s and 250 s with 60 s windows: the second event seals [0, 60) exactly at 60, the third seals [60, 120) at 120
+    // and opens [240, 300); the quiet [120, 240) writes nothing.
+    #[test]
+    fn windows_seal_at_exact_boundaries_on_the_first_event_past_them() {
+        let dir = tempfile::tempdir().expect("test: dir"); // expect: a temp dir
+        let class = crate::capture::fixture_class(dir.path());
+        let owner = Uuid::new_v4();
+        ADVANCED.store(0, Ordering::SeqCst);
+        let frames = DecisionFrames::clocked(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, std::num::NonZeroU64::new(60).expect("test: not zero"), test_now); // expect: a literal
+        let run = DecisionSink::<Fit>::begin(&frames);
+        for (decision, seconds) in [(1, 10), (2, 70), (3, 250)] {
+            ADVANCED.store(seconds, Ordering::SeqCst);
+            DecisionSink::<Fit>::terminal(&frames, run, DecisionId(decision), &served(Measured::Value(0.0)));
+        }
+        let recording: Read = read(&class, owner).expect("test: the log reads back"); // expect: the test wrote it
+        let [session] = recording.sessions.as_slice() else { panic!("one session") };
+        let bounds: Vec<(u64, Duration, Duration)> = session.windows.iter().map(|w| (w.head.index, w.head.from, w.head.to)).collect();
+        assert_eq!(bounds, vec![(0, Duration::ZERO, Duration::from_secs(60)), (1, Duration::from_secs(60), Duration::from_secs(120))]);
+        assert_eq!(session.windows.iter().map(|w| w.events.len()).collect::<Vec<_>>(), vec![1, 1]);
+        assert_eq!(session.unsealed.len(), 1, "the event at 250 s is in the open [240, 300) window");
+    }
+
+    // what this catches (Codex on c79ed4ffaf): a process restart (a new sink) or a rebuilt decider whose ids start again
+    // colliding with the decisions before it under one owner, or a session that ended unsealed leaking its tail into the
+    // next session's first window. Session 1 issues decision 0 of run 0 and ends unsealed; session 2 issues decision 0
+    // of run 0 and of a rebuilt decider's run 1, then seals.
+    #[test]
+    fn a_restarted_session_and_a_rebuilt_decider_never_collide_with_the_decisions_before_them() {
+        let dir = tempfile::tempdir().expect("test: dir"); // expect: a temp dir
+        let class = crate::capture::fixture_class(dir.path());
+        let owner = Uuid::new_v4();
+        let s = situation();
+        let before = Arc::new(DecisionFrames::new(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, hour()));
+        let Decided::Act(first, _) = decider(Arc::clone(&before) as Sink<Fit>).decide(&s, &[]) else { return };
+        drop(before); // the process ends without a seal
+        let after = Arc::new(DecisionFrames::new(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, hour()));
+        let Decided::Act(again, _) = decider(Arc::clone(&after) as Sink<Fit>).decide(&s, &[]) else { return };
+        let Decided::Act(rebuilt, _) = decider(Arc::clone(&after) as Sink<Fit>).decide(&s, &[]) else { return };
+        assert_eq!((first, again, rebuilt), (DecisionId(0), DecisionId(0), DecisionId(0)), "every decider's ids start at zero");
+        after.seal(Instant::now());
+
+        let recording: Read = read(&class, owner).expect("test: the log reads back"); // expect: the test wrote it
+        let [ended, current] = recording.sessions.as_slice() else { panic!("two sessions: {}", recording.sessions.len()) };
+        assert_ne!(ended.id, current.id);
+        assert_eq!((ended.windows.len(), ended.unsealed.len()), (0, 1), "the ended session's tail stays its own, unsealed");
+        let [window] = current.windows.as_slice() else { panic!("one window in the current session") };
+        let keys: Vec<Key> = at(window).into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, vec![Key { run: Run(0), id: DecisionId(0) }, Key { run: Run(1), id: DecisionId(0) }], "two deciders, two keys");
+    }
+
+    // what this catches (Codex on c79ed4ffaf): concurrent producers across a window boundary writing an event stamped
+    // before the boundary after the seal, so a sealed window claims to be complete and is not. Four producers write
+    // outcomes on a clock that advances 1 ms at every stamp, so they cross 1 s boundaries whatever the interleaving:
+    // every window read back holds only events inside its bounds and
+    // the log's events are in time order.
+    #[test]
+    fn concurrent_producers_across_a_boundary_write_every_event_inside_its_window() {
+        let dir = tempfile::tempdir().expect("test: dir"); // expect: a temp dir
+        let class = crate::capture::fixture_class(dir.path());
+        let owner = Uuid::new_v4();
+        let frames = Arc::new(DecisionFrames::clocked(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, std::num::NonZeroU64::MIN, ticking_now));
+        let producers: Vec<_> = (0..4)
+            .map(|_| {
+                let frames = Arc::clone(&frames);
+                std::thread::spawn(move || {
+                    let run = DecisionSink::<Fit>::begin(frames.as_ref());
+                    for decision in 0..500 {
+                        DecisionSink::<Fit>::terminal(frames.as_ref(), run, DecisionId(decision), &served(Measured::Value(0.0)));
+                    }
+                })
+            })
+            .collect();
+        for producer in producers {
+            producer.join().expect("test: a producer finished"); // expect: producers do not panic
+        }
+        let recording: Read = read(&class, owner).expect("test: the log reads back"); // expect: the test wrote it
+        let [session] = recording.sessions.as_slice() else { panic!("one session") };
+        assert!(session.windows.len() >= 1, "2,000 stamps at 1 ms each cross a 1 s boundary");
+        assert_eq!(session.windows.iter().map(|w| w.events.len()).sum::<usize>() + session.unsealed.len(), 2_000, "every event written");
+        assert!(session.windows.iter().all(RecordedWindow::replayable), "every sealed window holds only its own events");
+        let times: Vec<At> = session.windows.iter().flat_map(|w| w.events.iter().map(|(at, _)| *at)).chain(session.unsealed.iter().map(|(at, _)| *at)).collect();
+        assert!(times.windows(2).all(|pair| pair[0] <= pair[1]), "the log is in time order");
     }
 }
