@@ -2939,6 +2939,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "continuum-contest"
+version = "0.1.0"
+
+[[package]]
 name = "continuum-context"
 version = "0.1.0"
 dependencies = [
