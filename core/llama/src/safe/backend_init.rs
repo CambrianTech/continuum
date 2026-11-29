@@ -413,10 +413,32 @@ pub enum ContextQuoteError {
     BufferAccounting,
 }
 
+/// Which of a GGUF's weights a load brings in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Weights {
+    /// Every weight, allocated: a model to run.
+    Allocated,
+    /// The graph without weight buffers: a planner that only quotes sizes.
+    Unallocated,
+    /// The vocabulary alone (a test reads a vocab file; nothing runs).
+    #[cfg(test)]
+    None,
+}
+
+impl Weights {
+    fn vocab_only(self) -> bool {
+        match self {
+            Self::Allocated | Self::Unallocated => false,
+            #[cfg(test)]
+            Self::None => true,
+        }
+    }
+}
+
 impl PooledContextPlanner {
     pub fn open(path: &Path, n_gpu_layers: i32) -> Result<Self, ModelLoadError> {
         let params = ModelParams { n_gpu_layers, use_mmap: false };
-        Model::load_impl(path, params, true).map(Self)
+        Model::load_impl(path, params, Weights::Unallocated).map(Self)
     }
 
     pub fn quote(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
@@ -440,17 +462,26 @@ impl Model {
 
     /// Load a GGUF model from disk.
     pub fn load(path: impl AsRef<Path>, params: ModelParams) -> Result<Self, String> {
-        Self::load_impl(path.as_ref(), params, false).map_err(String::from)
+        Self::load_impl(path.as_ref(), params, Weights::Allocated).map_err(String::from)
     }
 
-    fn load_impl(path: &Path, params: ModelParams, no_alloc: bool) -> Result<Self, ModelLoadError> {
+    /// Load only a GGUF's vocabulary (a vocab file such as the fork's `ggml-vocab-*.gguf`, or any
+    /// model with its weights left on disk): tokenizing and rendering pieces, nothing to run.
+    #[cfg(test)]
+    pub(super) fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
+        let params = ModelParams { n_gpu_layers: 0, use_mmap: true };
+        Self::load_impl(path.as_ref(), params, Weights::None)
+    }
+
+    fn load_impl(path: &Path, params: ModelParams, weights: Weights) -> Result<Self, ModelLoadError> {
         backend_init();
 
         let c_path = CString::new(path.to_string_lossy().as_bytes())?;
 
         let mut ffi_params = unsafe { sys::llama_model_default_params() };
         ffi_params.n_gpu_layers = params.n_gpu_layers;
-        ffi_params.no_alloc = no_alloc;
+        ffi_params.no_alloc = weights == Weights::Unallocated;
+        ffi_params.vocab_only = weights.vocab_only();
         // Upstream 2026-07 replaced `use_mmap: bool` with the load_mode enum
         // (NONE/MMAP/MLOCK/DIRECT_IO — DIRECT_IO is the future NVMe cold-expert read path).
         ffi_params.load_mode = if params.use_mmap {
