@@ -119,7 +119,7 @@
         };
         assert!(gpu_verdict(&cuda, &old_driver)
             .unwrap_err()
-            .contains("update the NVIDIA driver"));
+            .to_string().contains("update the NVIDIA driver"));
         // the same major is not enough: PTX from nvcc 12.9 does not JIT on a 12.4 driver
         let older_minor = NodeGpu {
             driver_cuda: Some((12, 4)),
@@ -127,7 +127,7 @@
         };
         assert!(gpu_verdict(&cuda, &older_minor)
             .unwrap_err()
-            .contains("supports CUDA 12.4"));
+            .to_string().contains("supports CUDA 12.4"));
         let same = NodeGpu {
             driver_cuda: Some((12, 9)),
             ..the_5090.clone()
@@ -139,7 +139,7 @@
         };
         assert!(gpu_verdict(&cuda, &old_gpu)
             .unwrap_err()
-            .contains("a GPU at 75"));
+            .to_string().contains("a GPU at 75"));
         assert!(
             gpu_verdict(&cuda, &NodeGpu::default()).is_err(),
             "unreadable is refused"

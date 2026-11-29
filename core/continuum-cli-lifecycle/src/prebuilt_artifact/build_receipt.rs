@@ -46,7 +46,7 @@ impl BuildReceipt {
         serde_json::from_str(&report).map(Some).map_err(BuildReceiptError::InvalidFailure)
     }
 
-    pub fn classify_deployment_failure(&self, original: String) -> PublishedCoreError {
+    pub fn classify_deployment_failure(&self, original: impl std::fmt::Display) -> PublishedCoreError {
         match self.deployment_failure() {
             Ok(Some(failure)) => failure,
             Ok(None) => PublishedCoreError::OperationalBlocked(format!("{original}; installer failure classification receipt is empty; no build failure charged")),
