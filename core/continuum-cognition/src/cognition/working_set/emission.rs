@@ -70,7 +70,7 @@ pub enum EmissionStop {
     /// down, and a run of them shrank her output room to its floor (the M5, 2026-11-29 18:25Z:
     /// 18 of Atlas's 19 turns stopped after 2-70 tokens with no text, and her measured need fell
     /// to reasoning 13 + answer 1). The peak takes it verbatim, as for the cuts above.
-    Unanswered,
+    Unanswered { at_think_budget: bool },
 }
 
 impl EmissionStop {
@@ -83,7 +83,7 @@ impl EmissionStop {
     pub fn classify(hit_cap: bool, answered: bool) -> Self {
         match (hit_cap, answered) {
             (false, true) => Self::Landed,
-            (false, false) => Self::Unanswered,
+            (false, false) => Self::Unanswered { at_think_budget: false },
             (true, false) => Self::CutMidThought,
             (true, true) => Self::CutMidAnswer,
         }
@@ -100,6 +100,11 @@ impl EmissionStop {
         allowance: u32,
     ) -> Self {
         match reasoning_budget {
+            // A think that reached its budget and then said nothing is no evidence of her need
+            // either way (Codex on #6325: as ThinkBudgetHit its reasoning entered the cut ring).
+            Some(budget) if !hit_cap && budget > 0 && reasoning_tokens >= budget && !answered => {
+                Self::Unanswered { at_think_budget: true }
+            }
             Some(budget) if !hit_cap && budget > 0 && reasoning_tokens >= budget => {
                 Self::ThinkBudgetHit { allowance }
             }
@@ -117,8 +122,9 @@ impl EmissionStop {
             Self::CutMidThought => Stop::CutThink,
             Self::ThinkBudgetHit { .. } => Stop::ThinkBudget,
             Self::Landed if answered => Stop::Landed,
-            Self::Landed | Self::Unanswered if reasoned => Stop::ThinkEnded,
-            Self::Landed | Self::Unanswered => Stop::Empty,
+            Self::Unanswered { at_think_budget: true } => Stop::ThinkBudget,
+            Self::Landed | Self::Unanswered { .. } if reasoned => Stop::ThinkEnded,
+            Self::Landed | Self::Unanswered { .. } => Stop::Empty,
         }
     }
 }

@@ -307,7 +307,7 @@
         // what this catches (the M5, 2026-11-29 18:25Z): 18 of Atlas's 19 turns stopped on their
         // own after 2-70 tokens with no text; classified Landed, each pushed answer 0 into her need
         // ring, and her measured need fell to reasoning 13 + answer 1.
-        assert_eq!(EmissionStop::classify(false, false), EmissionStop::Unanswered);
+        assert_eq!(EmissionStop::classify(false, false), EmissionStop::Unanswered { at_think_budget: false });
         let reg = WorkingSetRegistry::default();
         for t in 0..4u64 {
             reg.record_emission_in_memory(p(12), 1_400, 1_000, EmissionStop::Landed, t);
@@ -359,7 +359,7 @@
             (7_000, ChannelSample::AtLeast { at_least: 6_000 }, 1_000)
         );
         // Classification is by channel; only a cap hit is a cut.
-        assert_eq!(EmissionStop::classify(false, false), EmissionStop::Unanswered);
+        assert_eq!(EmissionStop::classify(false, false), EmissionStop::Unanswered { at_think_budget: false });
         assert_eq!(EmissionStop::classify(false, true), EmissionStop::Landed);
         assert_eq!(EmissionStop::classify(true, false), EmissionStop::CutMidThought);
         assert_eq!(EmissionStop::classify(true, true), EmissionStop::CutMidAnswer);
@@ -596,8 +596,8 @@ fn every_completed_generation_maps_to_exactly_one_counted_stop() {
     let cases = [
         (false, true, true, 0, EmissionStop::Landed, Stop::Landed),
         (false, true, false, 0, EmissionStop::Landed, Stop::Landed),
-        (false, false, true, 0, EmissionStop::Unanswered, Stop::ThinkEnded),
-        (false, false, false, 0, EmissionStop::Unanswered, Stop::Empty),
+        (false, false, true, 0, EmissionStop::Unanswered { at_think_budget: false }, Stop::ThinkEnded),
+        (false, false, false, 0, EmissionStop::Unanswered { at_think_budget: false }, Stop::Empty),
         (true, true, true, 0, EmissionStop::CutMidAnswer, Stop::CutAnswer),
         (true, true, false, 0, EmissionStop::CutMidAnswer, Stop::CutAnswer),
         (true, false, true, 0, EmissionStop::CutMidThought, Stop::CutThink),
@@ -847,6 +847,40 @@ fn uncut_acts_bring_the_room_back_down_after_a_cut() {
     }
     let need = reg.need_of(p(6)).expect("measured");
     assert_eq!((need.answer_at_least, need.act_room()), (None, 600), "the bound aged out: her landed room again");
+}
+
+// what this catches (Codex on #6325 at 845bf5128): a turn whose think reached its budget and then
+// stopped with no text and no call was a ThinkBudgetHit, and its reasoning entered the cut ring,
+// moving her need. Read through ResponseEmission::of and recorded, it leaves both her exact and
+// censored histories unchanged, and the hour line still counts a budget hit. An answered budget hit
+// and a genuine Length cut keep their classes.
+#[test]
+fn an_answerless_budget_hit_moves_neither_need_history() {
+    use crate::ai::types::FinishReason;
+    use crate::cognition::llm_deliberation_faculty::test_support::make_response;
+    let reg = WorkingSetRegistry::default();
+    for t in 0..4u64 {
+        reg.record_emission_in_memory(p(13), 300, 200, EmissionStop::Landed, t);
+    }
+    let before = reg.emission_of(p(13)).expect("recorded");
+    let mut silent = make_response(FinishReason::Stop, "", None);
+    silent.usage.output_tokens = 64;
+    silent.reasoning = Some("weighing it".into());
+    let read = ResponseEmission::of(&silent, Some(64), 128);
+    assert_eq!(read.stop, EmissionStop::Unanswered { at_think_budget: true });
+    assert_eq!(read.stop.counted(read.answered, read.reasoned), continuum_vitals::health_ledger::Stop::ThinkBudget);
+    reg.record_emission_in_memory(p(13), 64, read.reasoning_tokens, read.stop, 10);
+    let after = reg.emission_of(p(13)).expect("recorded");
+    assert_eq!((after.need_turns, after.cut_count), (before.need_turns, before.cut_count), "neither the exact nor the censored history took it");
+    assert_eq!((after.reasoning_samples, after.cut_samples), (before.reasoning_samples, before.cut_samples));
+    let mut answered = make_response(FinishReason::Stop, "done", None);
+    answered.usage.output_tokens = 70;
+    answered.reasoning = Some("weighing it ".repeat(10)); // ~67 of 70 tokens by bytes: at the budget
+    assert!(matches!(ResponseEmission::of(&answered, Some(64), 128).stop, EmissionStop::ThinkBudgetHit { .. }), "an answered budget hit is still one");
+    let mut cut = make_response(FinishReason::Length, "", None);
+    cut.usage.output_tokens = 128;
+    cut.reasoning = Some("weighing it".into());
+    assert_eq!(ResponseEmission::of(&cut, Some(64), 128).stop, EmissionStop::CutMidThought, "a genuine Length cut is still a cut");
 }
 
 // what this catches: a cut inside an open tool call read as a cut THOUGHT (no text, so "nothing was
