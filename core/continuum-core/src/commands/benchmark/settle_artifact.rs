@@ -78,7 +78,7 @@ impl ActionCommand for BenchmarkSettle {
 
         // Count files changed.
         let files_changed = if patch.is_empty() { 0 } else {
-            patch.matches("diff --git").max(1).unwrap_or(1) as u32
+            patch.matches("diff --git").count().max(1) as u32
         };
 
         // Resolve base commit from git.
