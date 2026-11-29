@@ -327,10 +327,13 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
      activities' call updates come forward in her view, so a long build in one room never crowds the room she is
      talking in, and it is there the moment she turns to it.
    - *Her calls schedule the Core* (Joel: "Also helps you schedule/prioritize swapping behavior for need and their
-     own interrupts. The mind this way is far more capable especially as we have many of them"). While she waits on
-     a call her need folds down to content, so the lane swaps her out and serves a mind who can act (a pointer swap:
-     microseconds on unified memory, `engine/swap`). A landing, a failure or a stall is her interrupt: it raises her
-     need at the urgency Settle gives it. The verb's measured duration says when her call is likely to land, so the
+     own interrupts. The mind this way is far more capable especially as we have many of them"). A pending call asks
+     nothing of the Core, so waiting on it lowers her priority and never parks her (Joel: "She's not swapped out
+     forever just lower priority otherwise a hang hangs her and she isn't available for other thoughts or whatever
+     else she needs"). Her need is the fold of all her parts and activities, so her other conversations, thoughts and
+     work keep their own urgency, and the lane serves her on those as on any mind's; between them it serves whoever can
+     act (a pointer swap: microseconds on unified memory, `engine/swap`). A landing, a failure or a stall is her
+     interrupt: it raises her need at the urgency Settle gives it. The verb's measured duration says when her call is likely to land, so the
      `prefetch` decide case can stage her KV just ahead of it and she resumes warm. With many minds the Core stays on
      whoever can act, never idle under someone waiting on a build.
    mind (SHARED-RESOURCES.md). (The M5, 2026-11-29 23:33Z: Benchy read
