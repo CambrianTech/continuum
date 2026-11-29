@@ -301,7 +301,14 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
    (wait, cancel, work around). `Call` is a parent with required methods: a tool declares only its difference, a
    params struct in, a result struct out, its progress type and its `run`. The parent does the lifecycle, the
    events, the measured stall, the isolation and the SAGE wiring once for every tool, so a new tool is one small
-   implementation and nothing else changes. Calls on one resource (writes to her checkout) are ordered by that resource's owner, never by her
+   implementation and nothing else changes.
+
+   **The same call across the grid and p2p** (Joel: "works well for our distributed commands/tools same thing
+   across grid and p2p"). A call's events are a topic with a reach (§6): by pointer on her bus in-process, over airc
+   when it runs on another node. A call that runs elsewhere is the same `Call` parent with one adapter, its
+   transport (`grid/send` today), and her mind hears the same `CallEvent` lifecycle either way; its `Stalled` is
+   measured against that verb's history on that path, network included. The grid's commands (`Commands.execute`
+   on any node) become `Call` leaves, so a command and a tool are one thing to her, wherever they run. Calls on one resource (writes to her checkout) are ordered by that resource's owner, never by her
    mind (SHARED-RESOURCES.md). (The M5, 2026-11-29 23:33Z: Benchy read
    `airc-lib/src/subscriptions.rs` five times in two minutes).
 
