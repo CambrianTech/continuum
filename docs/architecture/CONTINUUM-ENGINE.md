@@ -556,6 +556,41 @@ recorded separately. Generated boundary tokens are kept exactly (including a can
 generation's accepted prefix), and private reasoning is not published merely because the
 backend retains its token identity.
 
+### A new epoch is built behind the one serving (the back buffer)
+
+**Proposed (Joel, 2026-11-29: "the graphics engine approach").** A basis change still begins a new epoch with one
+full re-prefill, but nobody waits for it: the new epoch is built behind the one serving, as a renderer fills its back
+buffer, and swapped in whole.
+
+**Why.** The M5, 2026-11-29: Atlas resumed after a restart holding 70,938 tokens, her next prompt matched all of them,
+and her phenotype's scales had moved (`code/owner` 0.136 to 0.174), so her whole prompt, 75,919 tokens, re-prefilled in
+the front of her turn: 137 s of Core, about 11% of a 28-minute session, cut into 656 chunks around the other minds'
+bounds. Mid-session reweights do the same (`start="genes_changed"`: 0 of 10,948 tokens reused at 05:34Z).
+`persona.engine.basis_changed` measures each one: tokens matched, held and prompted, and both bases.
+
+- **Front and back.** Her front buffer is her blocks under the basis serving now; her turns keep running on it,
+  appending as always. A reweight opens her back buffer: a second block set, claimed from the one memory authority at the
+  floor of her context's size (a claim, never a pool of its own; no room, and the reweight waits for room, never
+  forced).
+- **Filled in the background class.** The lane steps the back buffer as background work: when no bounded mind waits, in
+  her tool calls, in idle Core. It is preempted at every step like any work, and never carries a bounded turn past its
+  bound. It is filled to the front's frontier; what the front appends meanwhile is appended to the back too, under the
+  new basis.
+- **Swapped whole, at an act boundary.** When the back covers her frontier, her next act runs on it: the swap is the
+  blocks' handle (a pointer on unified memory; nothing moves), the front is released. A turn never runs on blocks
+  computed under two bases.
+- **Cancelled cheaply.** A basis that moves again before the swap releases the back buffer and opens another; a mind
+  that leaves releases it. What was filled is lost, never served.
+- **Restart keeps the phenotype.** A stop preserves the basis with the blocks, and resuming never reweights by itself;
+  only the composer's decision does (Cormac: the composer hands the engine the new basis as a request rather than
+  changing the next turn's genes).
+- **Decided, and learned.** Whether a reweight is worth a back buffer is a decision: its cost is measured (her frontier
+  in tokens times her prefill rate, from her own record), its gain the composer's change in weight. A small change can
+  wait for a boundary she would re-prefill at anyway.
+
+**Measured by:** per reweight, front-of-turn prefill (from about 137 s to near zero), the back buffer's fill time and
+memory held, swaps against cancellations; and over a window, `lane_decisions --speed`'s prefill share of the Core.
+
 ### Small windows
 
 The same contract holds on a phone and a large GPU: the view is bounded by the measured
