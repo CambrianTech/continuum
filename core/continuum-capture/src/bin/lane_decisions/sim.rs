@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::capture::{at_cutoff, Standing};
-use continuum_sage::decide::cases::chunk::{self, Chunk};
+use continuum_sage::decide::cases::chunk;
 use continuum_sage::decide::cases::lane::{self, Action, Outcome, Situation};
 use continuum_sage::decide::{Calibration, CalibrationParams, Decided, Decider, Linear, Margin, Measured};
 
