@@ -125,20 +125,40 @@ fn edges(signature: &GeneSignature, need: &Need<'_>) -> Option<(f32, f32)> {
     Some((floor, 1.0 - LEAVE_DISTANCE_RATIO * (1.0 - floor)))
 }
 
+/// What she runs now, by gene path: the scales her held blocks were computed under, as the engine
+/// says them (`applied_basis`). Empty: nothing held, or the base alone.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Held(BTreeMap<String, f64>);
+
+impl FromIterator<(String, f64)> for Held {
+    fn from_iter<I: IntoIterator<Item = (String, f64)>>(genes: I) -> Self {
+        Self(genes.into_iter().collect())
+    }
+}
+
+impl Held {
+    /// What `persona`'s blocks hold, as the engine last said it. A mind it has not said (cold here)
+    /// holds nothing, so her scales are computed fresh: there is no context of hers to keep.
+    pub fn of(persona: Uuid) -> Self {
+        match crate::inference::applied_basis::of(persona) {
+            crate::inference::applied_basis::Applied::Observed(basis) => {
+                basis.genes.into_iter().map(|gene| (gene.path.to_string_lossy().into_owned(), f64::from(gene.scale))).collect()
+            }
+            crate::inference::applied_basis::Applied::Unobserved => Self::default(),
+        }
+    }
+}
+
 /// PURE: the phenotype for a turn, given her candidate genes, the turn's perception, how many
-/// genes the engine holds (`capacity`), and what she ran last turn (`previous`, with scales).
+/// genes the engine holds (`capacity`), and what her blocks hold (`held`, with scales).
 /// See the module docs for the rule.
 pub fn select(
     need: Option<&Need<'_>>,
     candidates: &[Candidate<'_>],
     capacity: usize,
-    previous: &[ActiveAdapterRequest],
+    held: &Held,
 ) -> Selection {
-    let was: BTreeMap<&str, f64> = previous
-        .iter()
-        .filter(|g| g.scale != 0.0)
-        .map(|g| (g.path.as_str(), g.scale))
-        .collect();
+    let was: BTreeMap<&str, f64> = held.0.iter().filter(|(_, scale)| **scale != 0.0).map(|(path, scale)| (path.as_str(), *scale)).collect();
     let routes: Vec<Route> = candidates.iter().map(|c| route(c, need, was.contains_key(c.gene.path.as_str()))).collect();
 
     // The routed genes in the set: inside (or held by hysteresis), heaviest `capacity` of them.
@@ -275,11 +295,11 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Phenotype> {
         vector,
         unrelated_null: *null,
     });
-    let previous = residency.previous(persona);
+    let held = Held::of(persona);
     // Capacity: every gene she may run. Each is loaded in the engine (her trial loaded it), and
     // one in host RAM pages back in on demand; the residency owner keeps her current ones on the
     // device and pages the cold ones out under the one device budget.
-    let selection = select(need.as_ref(), &candidates, candidates.len(), &previous);
+    let selection = select(need.as_ref(), &candidates, candidates.len(), &held);
     probe_selection(persona, &selection, pending);
     residency.record_turn(persona, &selection.phenotype, now_ms);
     residency.schedule_reconcile();

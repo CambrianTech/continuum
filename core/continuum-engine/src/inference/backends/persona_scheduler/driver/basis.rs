@@ -80,3 +80,13 @@ impl Basis {
         Ok(genes)
     }
 }
+
+impl Basis {
+    /// This basis, said as what `persona`'s blocks hold now (`applied_basis`, card 81af5ae5): the
+    /// composer holds her scales against it, so a restart keeps them.
+    pub(super) fn applied(self, persona: uuid::Uuid) -> Self {
+        let genes = self.sources.iter().map(|gene| crate::inference::applied_basis::AppliedGene { path: gene.path.clone(), scale: gene.scale }).collect();
+        crate::inference::applied_basis::say(persona, crate::inference::applied_basis::AppliedBasis { genes });
+        self
+    }
+}
