@@ -199,9 +199,12 @@ impl DecisionFrames {
         if at < end {
             return;
         }
-        let into = Duration::from_nanos((at.as_nanos() % length.as_nanos()) as u64); // cold: once a window; under one window's nanoseconds
+        // whole windows since the open one began, anchored to its start (an early seal moves the grid; never the origin's)
+        let windows = (at - open.from).as_nanos() / length.as_nanos(); // cold: once a window
+        let next = open.from + Duration::from_nanos((windows * length.as_nanos()) as u64); // at most `at - from`, itself a Duration's nanoseconds
+        debug_assert!(next <= at && at < next + length);
         let head = WindowHead { session: self.session, index: open.index, from: open.from, to: end, dropped: open.dropped };
-        *open = Open { index: open.index + 1, from: at - into, dropped: 0, runs: open.runs };
+        *open = Open { index: open.index + 1, from: next, dropped: 0, runs: open.runs };
         self.write_seal(head);
     }
 
@@ -262,11 +265,12 @@ pub struct RecordedWindow<S, A, O> {
 }
 
 impl<S, A, O> RecordedWindow<S, A, O> {
-    /// Replayable only when it lost nothing and every event lies inside its bounds (an event before them means the
+    /// Replayable only when it lost nothing and every event lies inside its half-open bounds `[from, to)` (an event at `to`
+    /// belongs to the next window; one before `from` means the
     /// seal before this one was lost, and two windows merged).
     pub fn replayable(&self) -> bool {
         let (from, to) = (At::from_origin(self.head.from), At::from_origin(self.head.to));
-        self.head.dropped == 0 && self.events.iter().all(|(at, _)| *at >= from && *at <= to)
+        self.head.dropped == 0 && self.events.iter().all(|(at, _)| *at >= from && *at < to)
     }
 
     /// Its cutoff: the moment it was sealed.
@@ -484,6 +488,43 @@ mod tests {
         assert_eq!(bounds, vec![(0, Duration::ZERO, Duration::from_secs(60)), (1, Duration::from_secs(60), Duration::from_secs(120))]);
         assert_eq!(session.windows.iter().map(|w| w.events.len()).collect::<Vec<_>>(), vec![1, 1]);
         assert_eq!(session.unsealed.len(), 1, "the event at 250 s is in the open [240, 300) window");
+    }
+
+    // what this catches (Codex on 274ba90072): a roll after an early seal placed on the origin's grid instead of the open
+    // window's, so the next window overlaps the one just sealed; and an event exactly at a window's end read as inside
+    // it. 900 s windows: an event at 50 s, an early seal at 100 s, an event at 1,000 s (exactly the open window's end)
+    // and one at 1,950 s. Sealed: [0, 100) early, [100, 1,000) with nothing in it, [1,000, 1,900) holding the event at
+    // 1,000 s; the event at 1,950 s is in the open [1,900, 2,800). Every window disjoint and half-open.
+    #[test]
+    fn a_roll_after_an_early_seal_keeps_windows_disjoint_and_half_open() {
+        static AT: AtomicU64 = AtomicU64::new(0);
+        fn clock() -> Instant {
+            static BASE: OnceLock<Instant> = OnceLock::new();
+            *BASE.get_or_init(Instant::now) + Duration::from_secs(AT.load(Ordering::SeqCst))
+        }
+        let dir = tempfile::tempdir().expect("test: dir"); // expect: a temp dir
+        let class = crate::capture::fixture_class(dir.path());
+        let owner = Uuid::new_v4();
+        let frames = DecisionFrames::clocked(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, WINDOW, clock);
+        let run = DecisionSink::<Fit>::begin(&frames);
+        let mut event = |seconds: u64, decision: u64| {
+            AT.store(seconds, Ordering::SeqCst);
+            DecisionSink::<Fit>::terminal(&frames, run, DecisionId(decision), &served(Measured::Value(0.0)));
+        };
+        event(50, 0);
+        AT.store(100, Ordering::SeqCst);
+        frames.seal(clock());
+        event(1_000, 1);
+        event(1_950, 2);
+        let recording: Read = read(&class, owner).expect("test: the log reads back"); // expect: the test wrote it
+        let [session] = recording.sessions.as_slice() else { panic!("one session") };
+        let secs = |d: Duration| d.as_secs();
+        let bounds: Vec<(u64, u64, usize)> = session.windows.iter().map(|w| (secs(w.head.from), secs(w.head.to), w.events.len())).collect();
+        assert_eq!(bounds, vec![(0, 100, 1), (100, 1_000, 0), (1_000, 1_900, 1)], "disjoint, anchored to the early seal");
+        assert!(session.windows.iter().all(RecordedWindow::replayable));
+        assert_eq!(session.unsealed.len(), 1, "1,950 s is in the open [1,900, 2,800)");
+        let at_end = RecordedWindow { head: session.windows[1].head, events: session.windows[2].events.clone() };
+        assert!(!at_end.replayable(), "an event at a window's end is the next window's, never this one's");
     }
 
     // what this catches (Codex on c79ed4ffaf): a process restart (a new sink) or a rebuilt decider whose ids start again

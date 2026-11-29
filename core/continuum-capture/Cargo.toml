@@ -24,6 +24,7 @@ tracing.workspace = true
 ts-rs.workspace = true
 uuid.workspace = true
 airc-core.workspace = true  # ThreadRef names a served request's room events by airc's own typed ids
+continuum-persona-engine.workspace = true # the lane's key, read back by the decision log reader (src/bin/lane_decisions.rs)
 
 [features]
 test-fixtures = ["continuum-kernel/test-fixtures"]
@@ -33,4 +34,3 @@ stress-tests = []
 [dev-dependencies]
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }
 tempfile = { workspace = true }
-continuum-persona-engine = { workspace = true } # the lane's key in the capture cost validator
