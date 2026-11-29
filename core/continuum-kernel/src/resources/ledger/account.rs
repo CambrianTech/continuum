@@ -50,10 +50,19 @@ pub struct HolderAccount {
     pub consumer_id: String,
     /// What the core places for it.
     pub placed: u64,
-    /// What it declared it holds, as of the daemon's last footprint poll (every tick, so never older than one).
-    pub measured: u64,
-    /// `measured - placed`.
-    pub drift: i64,
+    /// What it last declared it holds and when that read began; `None` when it has never been read (a holder
+    /// leased before its first poll), never a measured zero (Codex on #6322 at d44d4ccb9).
+    pub measured: Option<HolderReading>,
+    /// `measured - placed`, only from a known measurement.
+    pub drift: Option<i64>,
+}
+
+/// A holder's last successful footprint read. A read missed since (a quarantined consumer, a panicking
+/// footprint) keeps this instant, so the reading's age advances and is never re-dated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HolderReading {
+    pub bytes: u64,
+    pub read_at: Observed,
 }
 
 impl ResourceLeaseLedger {
@@ -100,8 +109,12 @@ impl ResourceLeaseLedger {
         ids.into_iter()
             .map(|id| {
                 let placed = kinds.iter().map(|kind| self.granted_to(id, *kind)).fold(0u64, u64::saturating_add);
-                let measured = kinds.iter().map(|kind| self.measured_by(id, *kind)).fold(0u64, u64::saturating_add);
-                HolderAccount { consumer_id: id.to_owned(), placed, measured, drift: signed(measured) - signed(placed) }
+                let measured = self.measured_at(id).map(|read_at| HolderReading {
+                    bytes: kinds.iter().map(|kind| self.measured_by(id, *kind)).fold(0u64, u64::saturating_add),
+                    read_at,
+                });
+                let drift = measured.map(|reading| signed(reading.bytes) - signed(placed));
+                HolderAccount { consumer_id: id.to_owned(), placed, measured, drift }
             })
             .collect()
     }
@@ -113,7 +126,8 @@ impl ResourceLeaseLedger {
 /// 2026-07-14), and no byte constant decides it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountShape {
-    holders: Vec<String>,
+    /// Each holder and whether its footprint has been read: a holder becoming measured is an event.
+    holders: Vec<(String, bool)>,
     physical_measured: bool,
     ours_measured: bool,
     contradicted: bool,
@@ -143,7 +157,7 @@ impl PlaceAccount {
     pub fn shape(&self) -> AccountShape {
         let unowned = self.unowned.unwrap_or(0); // unwrap_or: an unmeasured unowned is carried by ours_measured, not by a value
         AccountShape {
-            holders: self.holders.iter().map(|holder| holder.consumer_id.clone()).collect(),
+            holders: self.holders.iter().map(|holder| (holder.consumer_id.clone(), holder.measured.is_some())).collect(),
             physical_measured: self.physical != Reading::Unavailable,
             ours_measured: self.ours != Reading::Unavailable,
             contradicted: matches!(self.external, External::OursExceedsPhysical { .. }),

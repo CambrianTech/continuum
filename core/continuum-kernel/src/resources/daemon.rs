@@ -558,6 +558,9 @@ impl ResourceDaemon {
         // panicking one is isolated per-consumer so a single broken consumer can
         // never abort the whole reconcile tick. On panic we skip that consumer
         // (preserving its last-good measurement) rather than wiping it.
+        // the instant this poll began: every footprint read in it carries it, and a consumer it misses keeps
+        // its last read's instant, so that reading's age advances
+        let read_at = crate::resources::Observed::now();
         let measured: Vec<(String, Vec<ConsumerFootprint>)> = live
             .iter()
             .filter_map(|(id, c)| {
@@ -589,7 +592,7 @@ impl ResourceDaemon {
             // residency. Surfaces per-consumer on the board (the WHO); the physical
             // total above is what drives `available`.
             for (id, fps) in measured {
-                g.set_measured(&id, fps);
+                g.set_measured(&id, fps, read_at);
             }
 
             // Per-kind contention for the arbiter: committed / ceiling, clamped to
@@ -626,7 +629,8 @@ impl ResourceDaemon {
                     continue;
                 }
                 last.insert(account.place, shape);
-                let drifting = account.holders.iter().filter(|holder| holder.drift != 0).count();
+                let drifting = account.holders.iter().filter(|holder| holder.drift.is_some_and(|drift| drift != 0)).count();
+                let unread = account.holders.iter().filter(|holder| holder.measured.is_none()).count();
                 continuum_base::probe!(
                     class = "resources.account",
                     place = account.place.label(),
@@ -637,6 +641,7 @@ impl ResourceDaemon {
                     unowned = ?account.unowned,
                     holders = account.holders.len() as u64,
                     drifting = drifting as u64,
+                    unread = unread as u64,
                     "a place's account changed: what this process holds beyond what the core places"
                 );
             }
@@ -948,7 +953,7 @@ pub struct ResidencyGuard<const N: usize> {
 impl<const N: usize> ResidencyGuard<N> {
     fn adjust(&self, change: fn(u64, u64) -> u64) {
         let mut governor = self.daemon.governor.lock();
-        governor.adjust_residency(self.consumer, &self.pools, change);
+        governor.adjust_residency(self.consumer, &self.pools, change, crate::resources::Observed::now());
         self.daemon.publish_locked(&governor);
     }
 }

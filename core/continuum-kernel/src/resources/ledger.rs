@@ -156,6 +156,11 @@ pub struct ResourceLeaseLedger {
     /// does — see below); a consumer's self-declared bytes reach `available` only
     /// insofar as the hardware monitor also sees them resident.
     measured: BTreeMap<String, Vec<ConsumerFootprint>>,
+    /// When each consumer's footprint was last successfully read (the instant that poll began). Kept across
+    /// polls that miss it (a quarantined consumer, a panicking footprint), so its age advances and is never
+    /// re-dated; absent until a first successful read, so "never sampled" is not a measured zero (Codex on
+    /// #6322 at d44d4ccb9).
+    measured_at: BTreeMap<String, super::observed::Observed>,
     /// Bytes of each kind physically resident RIGHT NOW across *everyone* —
     /// `total − free` as the hardware monitor reports it, fed by the daemon every
     /// tick from [`CapacitySource::used_bytes`](super::capacity::CapacitySource).
@@ -449,15 +454,22 @@ impl ResourceLeaseLedger {
     /// wholesale — each poll is a complete restatement of what it holds, not an
     /// accumulation. An empty footprint clears the consumer (it holds nothing
     /// measurable now). The daemon calls this every tick from its background poll
-    /// of [`ResourceConsumer::footprint`]. Pure bookkeeping — no I/O, no clock;
-    /// the daemon owns the polling, the ledger only stores the latest truth.
-    pub fn set_measured(&mut self, consumer_id: &str, footprints: Vec<ConsumerFootprint>) {
+    /// of [`ResourceConsumer::footprint`], with the instant that successful read began. Pure bookkeeping —
+    /// no I/O, no clock; the daemon owns the polling, the ledger stores the latest truth and when it was read.
+    pub fn set_measured(&mut self, consumer_id: &str, footprints: Vec<ConsumerFootprint>, read_at: super::observed::Observed) {
         if footprints.is_empty() {
             self.measured.remove(consumer_id);
         } else {
             self.measured.insert(consumer_id.to_string(), footprints);
         }
+        // an empty read is a measured zero, read now: it keeps its instant like any other
+        self.measured_at.insert(consumer_id.to_string(), read_at);
         self.tell();
+    }
+
+    /// When `consumer_id`'s footprint was last successfully read; `None` when it never has been.
+    pub fn measured_at(&self, consumer_id: &str) -> Option<super::observed::Observed> {
+        self.measured_at.get(consumer_id).copied()
     }
 
     /// Total self-declared residency of a kind across every measured consumer —
@@ -889,7 +901,7 @@ fn bytes_of(answer: Option<Bytes>) -> u64 {
 }
 
 mod account;
-pub use account::{AccountShape, External, HolderAccount, PlaceAccount};
+pub use account::{AccountShape, External, HolderAccount, HolderReading, PlaceAccount};
 mod asks;
 mod held;
 use held::Held;
