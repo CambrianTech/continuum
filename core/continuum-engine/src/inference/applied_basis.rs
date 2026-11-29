@@ -106,6 +106,10 @@ pub fn of(persona: Uuid) -> Applied {
 mod tests {
     use super::*;
 
+    fn one_gene(path: &str, scale: f32) -> AppliedBasis {
+        AppliedBasis { genes: vec![AppliedGene { path: PathBuf::from(path), scale }] }
+    }
+
     // what this catches (card 81af5ae5; Codex on the design): a mind the engine never spoke of read as one
     // that runs the base alone, or a later saying lost behind an earlier one.
     #[test]
@@ -114,9 +118,8 @@ mod tests {
         assert_eq!(of(persona), Applied::Unobserved, "nothing said yet");
         say(persona, AppliedBasis::default());
         assert_eq!(of(persona), Applied::Observed(AppliedBasis::default()), "said: the base alone");
-        let gene = AppliedGene { path: PathBuf::from("/genes/code-owner.gguf"), scale: 0.1735131 };
-        say(persona, AppliedBasis { genes: vec![gene.clone()] });
-        assert_eq!(of(persona), Applied::Observed(AppliedBasis { genes: vec![gene] }), "the newest saying");
+        say(persona, one_gene("/genes/code-owner.gguf", 0.1735131));
+        assert_eq!(of(persona), Applied::Observed(one_gene("/genes/code-owner.gguf", 0.1735131)), "the newest saying");
     }
 
     // what this catches (Codex on the design): a driver that starts again without resuming a mind, whose
@@ -124,11 +127,10 @@ mod tests {
     #[test]
     fn a_driver_start_leaves_a_mind_it_did_not_resume_unobserved() {
         let (resumed, dropped) = (Uuid::new_v4(), Uuid::new_v4());
-        let basis = AppliedBasis { genes: vec![AppliedGene { path: PathBuf::from("/genes/speech.gguf"), scale: 0.0629 }] };
-        say(resumed, basis.clone());
-        say(dropped, basis.clone());
+        say(resumed, one_gene("/genes/speech.gguf", 0.0629));
+        say(dropped, one_gene("/genes/speech.gguf", 0.0629));
         begin(&[resumed]);
-        assert_eq!(of(resumed), Applied::Observed(basis), "resumed: her basis stands");
+        assert_eq!(of(resumed), Applied::Observed(one_gene("/genes/speech.gguf", 0.0629)), "resumed: her basis stands");
         assert_eq!(of(dropped), Applied::Unobserved, "not resumed: she holds no blocks here");
     }
 }
