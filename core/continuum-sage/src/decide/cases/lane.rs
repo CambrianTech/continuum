@@ -26,7 +26,7 @@ pub type Mask = u64;
 pub const SLOTS: usize = Mask::BITS as usize;
 
 /// Where her turn stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     /// Tokens of her prompt still to prefill.
     Prefill { remaining: u64 },
@@ -35,7 +35,7 @@ pub enum Phase {
 
 /// One mind as a lane policy sees her: what the algorithm might need, each from its owner, each
 /// explicit when not yet measured. A learned policy may read more; these are the start.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Mind<K> {
     pub mind: K,
     pub urgency: Urgency,
@@ -76,7 +76,7 @@ impl<K> Mind<K> {
 }
 
 /// The Core at a step boundary: who holds it, and who is ready.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Situation<K> {
     pub running: Option<Mind<K>>,
     pub ready: Vec<Mind<K>>,
@@ -88,7 +88,7 @@ pub struct Situation<K> {
 }
 
 /// The lane's actions: slots and masks, never owned keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     Continue,
     Switch(Slot),
@@ -98,7 +98,7 @@ pub enum Action {
 }
 
 /// What a decision window measured.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Outcome {
     pub tokens: Measured<u64>,
     pub engine: Duration,
