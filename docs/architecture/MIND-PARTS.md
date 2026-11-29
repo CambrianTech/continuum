@@ -250,6 +250,36 @@ her work. The outcome is the system's service to her, as for the lane ([[no-harn
 work). A part's first policy is the baseline it replaces (today's inline rule), so landing a part changes no
 behaviour until a learned policy beats it in replay.
 
+## 8b. Step 3 on today's code
+
+Today one function holds the whole loop: `act_observe/settle/settle_to_outcome.rs` (852 lines), driven by
+`drive_to_settle` (callers in mind, academy and cognition). An act that said nothing becomes a pseudo tool call
+(`THINK_ONLY_SENTINEL`, `CUT_AT_LIMIT_SENTINEL`, `NAMELESS_ARGS_SENTINEL` in `tool_executor/command_executor.rs`),
+whose "teacher" text is fed back as a tool result, and the loop grants another generation. So a run of empty acts
+is a loop the substrate hides, never something she perceives. Step 3 replaces it with four objects:
+
+1. **`ActOutcome`**, one typed classification of an act, from the two that exist today: `EmissionStop`
+   (`working_set/emission.rs`: landed, cut in the think or the answer, think budget, unanswered) and the
+   loop's `SettleStep` (spoke, acted, would act, refused for capacity, deferred). Variants: `Answered`,
+   `Called { verb, landed }`, `ThinkOnly`, `Cut { in: Think | Answer }`, `Nameless`, `Refused(Refusal)`.
+   Deliberation says it on `mind/acted` (Public) and never retries on its own. The three sentinels and their
+   teacher arm are deleted.
+2. **`EmptyAct`** and **`Repetition`**, Detector parts. Each keeps a ring of her recent outcomes (its `Known`)
+   and says a fact when a run starts and when it ends: `mind/fact/empty_acts { run }`,
+   `mind/fact/repeating { verb, run }`. The run length that makes a fact is a decide policy, not a constant;
+   its baseline is today's.
+3. **Settle**, a decide use case (`cases::settle`, §8a). Situation: the facts, her budget left, whether she is
+   addressed, her salience. Actions: act, act with the fact rendered in her view, rest, say she is stuck to the
+   room she is in. Envelope: an exhausted budget rests; a refusal for capacity waits on its owner's event,
+   never a timer. Baseline policy: today's loop. Outcome: the next act's `ActOutcome` (did it land a call or an
+   answer) and its cost.
+4. **The fact in her view.** What the teacher text said becomes a perception the View keeper appends (§8,
+   point 4): she reads "three acts in a row said nothing" as part of what she perceives, in the bytes she was sent.
+
+Validator first: replay the M5's 2026-11-29 session where 18 of Atlas's 19 turns stopped empty. The baseline policy
+must reproduce the run, and a policy that says she is stuck after the run the detector reports must end it, scored
+on her next acts' outcomes.
+
 ## 9. Validators
 
 Each part lands with a replay validator built from recorded sessions; today's M5 archive (`~/.continuum/archive/m5-evidence-2026-11-29/`) is the first corpus.
