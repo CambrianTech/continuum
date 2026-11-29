@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
-use continuum_persona_engine::residency::{Completion, Direction, Execute, Fence, FenceTag, Native, Tier, TierRefusal};
+use continuum_persona_engine::residency::{By, Completion, Direction, Execute, Fence, FenceTag, Native, Tier, TierRefusal};
 use llama::{Batch, BindRefusal, ChatRefusal, Context, LoraAdapter, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal, Pos, TurnSampler};
 
 mod kv_home;
@@ -45,15 +45,22 @@ impl Stream {
 
 /// A move this tier performed: the fork's copies are synchronous, so it has landed when it exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Landed(FenceTag);
+pub struct Landed {
+    tag: FenceTag,
+    by: By,
+}
 
 impl Fence for Landed {
     fn tag(&self) -> FenceTag {
-        self.0
+        self.tag
     }
 
     fn complete(&self) -> bool {
         true
+    }
+
+    fn by(&self) -> By {
+        self.by
     }
 }
 
@@ -358,7 +365,9 @@ impl Tier for UnifiedTier<'_, '_> {
             Direction::In => self.move_in(mind, blocks)?,
             Direction::Out => self.move_out(mind, blocks)?,
         }
-        Ok(Landed(FenceTag { mind, direction }))
+        // her mapped file is the stream's view, so no byte moves; with no storage of her own her rows are copied
+        let by = if blocks.memory.held() { By::Pointer } else { By::Copy };
+        Ok(Landed { tag: FenceTag { mind, direction }, by })
     }
 }
 

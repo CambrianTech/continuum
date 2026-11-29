@@ -37,6 +37,8 @@
 #[cfg(test)]
 mod tests;
 mod batch;
+mod moves;
+pub use moves::Swapped;
 pub use batch::BatchError;
 
 use crate::persona::{MindId, PersonaId};
@@ -102,6 +104,8 @@ pub struct PersonaEngine<U, T: Execute> {
     tier: T,
     /// The active mind's last submitted step, until a handoff after it landed.
     decoding: Option<T::Done>,
+    /// Every transfer since its owner last took them (`Self::take_swaps`).
+    moves: moves::Moves,
 }
 
 impl<U, T> PersonaEngine<U, T>
@@ -110,7 +114,12 @@ where
     T: Execute,
 {
     pub fn new(tier: T) -> Self {
-        Self { roles: Roles::default(), tier, decoding: None }
+        Self { roles: Roles::default(), tier, decoding: None, moves: moves::Moves::default() }
+    }
+
+    /// The transfers since the last call, oldest first: each move's direction, how it moved and how long it took.
+    pub fn take_swaps(&mut self) -> impl Iterator<Item = Swapped> + '_ {
+        self.moves.take()
     }
 
     /// The mind decoding now.
@@ -209,7 +218,7 @@ where
             return Err(Refused { reason: reason.into(), returned: unit });
         }
         let mind = unit.mind();
-        let fence = match self.tier.begin(mind, unit.blocks_mut(), Direction::In) {
+        let fence = match self.moves.begin(&mut self.tier, mind, unit.blocks_mut(), Direction::In) {
             Ok(fence) => fence,
             Err(refusal) => return Err(Refused { reason: refusal.into(), returned: unit }),
         };
@@ -259,8 +268,8 @@ where
         let tier_name = self.tier.name();
         let Some((tag, unit)) = self.roles.awaiting_copy_out_mut() else { return Ok(()) };
         let fence = self
-            .tier
-            .begin(tag.mind, unit.blocks_mut(), Direction::Out)
+            .moves
+            .begin(&mut self.tier, tag.mind, unit.blocks_mut(), Direction::Out)
             .map_err(|refusal| HandoffError::CopyOut { previous: tag.mind.persona, refusal })?;
         // The tag came from the pipeline itself, so the fence it carries is the one it expects.
         self.roles.begin_retire(fence).map_err(|refused| HandoffError::CopyOut {

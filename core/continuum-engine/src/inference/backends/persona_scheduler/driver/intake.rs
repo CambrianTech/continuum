@@ -101,6 +101,7 @@ impl Driver<'_, '_> {
         // the M5's first suspend, 2026-11-19 03:57Z)
         runtime::logger("persona-scheduler").info(&format!("the stop preserved {preserved} minds; not preserved: {retained:?}"));
         self.store = Some(store);
+        self.record_swaps(); // a stop moves every mind out: those moves are swaps too
         Suspension { preserved, retained }
     }
 

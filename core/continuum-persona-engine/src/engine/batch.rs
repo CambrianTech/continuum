@@ -50,7 +50,7 @@ where
     /// once it landed. A refusal returns her.
     pub fn bind_beside(&mut self, mut unit: U) -> Result<(), Refused<StageError, U>> {
         let mind = unit.mind();
-        let fence = match self.tier.begin(mind, unit.blocks_mut(), Direction::In) {
+        let fence = match self.moves.begin(&mut self.tier, mind, unit.blocks_mut(), Direction::In) {
             Ok(fence) => fence,
             Err(refusal) => return Err(Refused { reason: refusal.into(), returned: unit }),
         };

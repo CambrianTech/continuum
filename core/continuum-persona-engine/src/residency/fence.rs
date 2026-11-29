@@ -25,4 +25,14 @@ pub trait Fence {
     fn tag(&self) -> FenceTag;
     /// Whether every byte of the transfer has landed.
     fn complete(&self) -> bool;
+    /// How it moved her blocks.
+    fn by(&self) -> By;
+}
+
+/// How a transfer moved her blocks: by pointer (her storage is the stream's view, so no byte moves) or by copying
+/// her rows (a device that cannot view her storage, CUDA today; or a context whose layout holds none by pointer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    Pointer,
+    Copy,
 }

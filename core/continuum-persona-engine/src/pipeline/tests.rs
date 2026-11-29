@@ -42,6 +42,10 @@ impl Fence for Transfer {
     fn complete(&self) -> bool {
         self.landed.get()
     }
+
+    fn by(&self) -> crate::residency::By {
+        crate::residency::By::Copy // a fixture's transfer holds no storage to point at
+    }
 }
 
 type Unit = PersonaUnit<Blocks, Vec<u32>, u64, (), ()>;

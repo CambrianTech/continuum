@@ -31,6 +31,10 @@ impl Fence for Pending {
     fn complete(&self) -> bool {
         self.landed.get()
     }
+
+    fn by(&self) -> crate::residency::By {
+        crate::residency::By::Copy // a fixture's transfer holds no storage to point at
+    }
 }
 impl Completion for Pending {
     fn complete(&self) -> bool {
@@ -135,6 +139,22 @@ fn with_one_active() -> Harness {
     land_last(&h.moves);
     assert_eq!(h.engine.handoff(), Ok(None));
     h
+}
+
+// what this catches: a move of a mind's blocks with no receipt (MIND-PARTS §7, `engine/swap`: the M5 and the 5090
+// both copied rows on 2026-11-29 and only a replay could tell). A switch from mind 1 to mind 2 leaves one receipt
+// per move, oldest first, each naming whose blocks went which way and how; taking them leaves none.
+#[test]
+fn every_move_of_a_minds_blocks_leaves_one_receipt() {
+    let mut h = with_one_active();
+    let first: Vec<(PersonaId, Direction)> = h.engine.take_swaps().map(|s| (s.tag.mind.persona, s.tag.direction)).collect();
+    assert_eq!(first, vec![(id(1), Direction::In)], "her copy-in");
+    assert!(h.engine.stage(mind(2)).is_ok());
+    land_last(&h.moves);
+    assert_eq!(h.engine.handoff(), Ok(Some(id(1))));
+    let switched: Vec<(PersonaId, Direction, crate::residency::By)> = h.engine.take_swaps().map(|s| (s.tag.mind.persona, s.tag.direction, s.by)).collect();
+    assert_eq!(switched, vec![(id(2), Direction::In, crate::residency::By::Copy), (id(1), Direction::Out, crate::residency::By::Copy)], "the next mind in, then the one she replaced out");
+    assert_eq!(h.engine.take_swaps().count(), 0, "taken once");
 }
 
 // what this catches: a decode run for a mind that is not the bound one (the caller naming a sequence,

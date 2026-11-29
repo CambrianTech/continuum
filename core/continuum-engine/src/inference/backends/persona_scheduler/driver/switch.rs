@@ -64,6 +64,13 @@ impl Driver<'_, '_> {
         self.retire_previous()
     }
 
+    /// Hand every move of a mind's blocks since the last call to the record stage, which says it on `engine/swap`.
+    pub(super) fn record_swaps(&mut self) {
+        for swapped in self.engine.take_swaps() {
+            self.record.send(record::Fact::Swap(swapped));
+        }
+    }
+
     /// Report that `turn` reached `at`; its record stage writes it.
     pub(super) fn transition(&mut self, turn: &Turn, at: transition::At) {
         self.record.send(record::Fact::Transition(transition::Transition { request: turn.req.request.clone(), persona: turn.id.0, one_off: turn.one_off, at }));

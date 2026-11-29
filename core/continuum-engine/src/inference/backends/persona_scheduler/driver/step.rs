@@ -80,6 +80,7 @@ impl Driver<'_, '_> {
         }
         prefill_rate::observe(turn, prefill_from);
         self.record.send(record::Fact::Busy { started: stepping, ended: stepped });
+        self.record_swaps();
         if turn.spent.milestones.step(advanced.is_ok()) {
             let progress = transition::At::FirstProgress { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), step_ms: record::whole_ms(took), prefill: !decoding };
             self.transition(turn, progress);

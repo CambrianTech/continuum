@@ -42,6 +42,8 @@ pub(super) enum Fact {
     Busy { started: Instant, ended: Instant },
     /// A turn reached a transition (admitted, frame started, first progress, refused).
     Transition(super::transition::Transition),
+    /// A mind's blocks moved (a swap), as the engine timed it.
+    Swap(continuum_persona_engine::engine::Swapped),
     /// A turn ended with an answer.
     Turn(TurnRow),
     /// Answered once every fact sent before it has been written: the stage is FIFO, so a stop
@@ -168,6 +170,7 @@ impl Stage for Record {
 
     async fn handle(&mut self, fact: Fact) {
         match fact {
+            Fact::Swap(swapped) => crate::inference::engine_swap::say(swapped.into()),
             Fact::Busy { started, ended } => {
                 self.steps += 1;
                 let started = started.max(self.last_end); // steps arrive in order; overlap counts once
