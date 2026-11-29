@@ -247,43 +247,70 @@ pub fn lowest_compute_cap(csv: &str) -> Option<u32> {
 /// `cuda_version` needs nothing (macOS, CPU). A CUDA build needs a driver whose CUDA version
 /// is at least its toolkit's, MINOR included (its kernels are PTX; Fable on #4835), and GPUs
 /// at or above its compute floor, each refused by name when not.
-pub fn gpu_verdict(manifest: &ArtifactManifest, node: &NodeGpu) -> Result<(), String> {
+pub fn gpu_verdict(manifest: &ArtifactManifest, node: &NodeGpu) -> Result<(), GpuVerdictError> {
     let Some(version) = manifest.cuda_version.as_deref() else {
         return Ok(());
     };
-    let needed = cuda_major_minor(version).ok_or_else(|| {
-        format!("artifact names CUDA `{version}`, which is not a major.minor version")
-    })?;
+    let needed = cuda_major_minor(version).ok_or_else(|| GpuVerdictError::UnreadableCuda { version: CudaVersion(version.to_owned()) })?;
     match node.driver_cuda {
-        None => {
-            return Err(format!(
-                "artifact bundles CUDA {version}, and this node's driver CUDA version could not be read (nvidia-smi)"
-            ))
-        }
-        Some(have) if have < needed => {
-            return Err(format!(
-                "artifact bundles CUDA {version}, and this node's driver supports CUDA {}.{}: update the NVIDIA driver",
-                have.0, have.1
-            ))
-        }
+        None => return Err(GpuVerdictError::DriverUnread { version: CudaVersion(version.to_owned()) }),
+        Some(have) if have < needed => return Err(GpuVerdictError::DriverTooOld { version: CudaVersion(version.to_owned()), have }),
         Some(_) => {}
     }
     if let Some(floor) = manifest.cuda_compute_cap {
         match node.lowest_compute_cap {
-            None => {
-                return Err(format!(
-                    "artifact needs compute capability {floor}, and this node's GPUs could not be read (nvidia-smi)"
-                ))
-            }
-            Some(lowest) if lowest < floor => {
-                return Err(format!(
-                    "artifact needs compute capability {floor}, and this node has a GPU at {lowest}"
-                ))
-            }
+            None => return Err(GpuVerdictError::GpusUnread { floor }),
+            Some(lowest) if lowest < floor => return Err(GpuVerdictError::GpuTooOld { floor, lowest }),
             Some(_) => {}
         }
     }
     Ok(())
+}
+
+/// The CUDA version an artifact's manifest names, as it names it (`12.9`, or text that is not one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CudaVersion(pub String);
+
+impl std::fmt::Display for CudaVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Why this node cannot run a CUDA build, each by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GpuVerdictError {
+    /// The artifact's CUDA version is not major.minor.
+    UnreadableCuda { version: CudaVersion },
+    /// The driver's CUDA version could not be read (nvidia-smi).
+    DriverUnread { version: CudaVersion },
+    /// The driver supports an older CUDA than the artifact bundles.
+    DriverTooOld { version: CudaVersion, have: (u32, u32) },
+    /// The GPUs' compute capability could not be read (nvidia-smi).
+    GpusUnread { floor: u32 },
+    /// A GPU sits below the artifact's compute floor.
+    GpuTooOld { floor: u32, lowest: u32 },
+}
+
+impl std::fmt::Display for GpuVerdictError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnreadableCuda { version } => write!(f, "artifact names CUDA `{version}`, which is not a major.minor version"),
+            Self::DriverUnread { version } => write!(f, "artifact bundles CUDA {version}, and this node's driver CUDA version could not be read (nvidia-smi)"),
+            Self::DriverTooOld { version, have } => write!(f, "artifact bundles CUDA {version}, and this node's driver supports CUDA {}.{}: update the NVIDIA driver", have.0, have.1),
+            Self::GpusUnread { floor } => write!(f, "artifact needs compute capability {floor}, and this node's GPUs could not be read (nvidia-smi)"),
+            Self::GpuTooOld { floor, lowest } => write!(f, "artifact needs compute capability {floor}, and this node has a GPU at {lowest}"),
+        }
+    }
+}
+
+impl std::error::Error for GpuVerdictError {}
+
+/// A node that cannot run the artifact refuses it as an artifact mismatch, as before.
+impl From<GpuVerdictError> for PublishedCoreError {
+    fn from(error: GpuVerdictError) -> Self {
+        Self::Artifact(error.to_string())
+    }
 }
 
 /// Is this manifest THE build for `tip` on this node? A node with a different feature set
@@ -586,11 +613,7 @@ pub fn checkout_build_key(cwd: &Path, git_dir: Option<&std::ffi::OsStr>, head: &
     if let Some(git_dir) = git_dir {
         cmd.env("GIT_DIR", git_dir);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    continuum_host::no_window::hide(&mut cmd);
     match cmd.output() {
         Ok(out) if out.status.success() => {
             let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -603,6 +626,8 @@ pub fn checkout_build_key(cwd: &Path, git_dir: Option<&std::ffi::OsStr>, head: &
         _ => KeyResolution::Unreadable(head.to_string()),
     }
 }
+
+pub mod build_receipt;
 
 #[cfg(test)]
 mod tests;

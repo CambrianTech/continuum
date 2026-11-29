@@ -3391,6 +3391,7 @@ dependencies = [
  "cap-std",
  "landlock",
  "libc",
+ "same-file",
  "tempfile",
  "tokio",
  "windows-sys 0.60.2",
