@@ -218,12 +218,18 @@ impl LiveHostMemory {
         }
     }
 
+    /// Keep `frame` if it is at least as new as what is held, and answer with the newest frame either way:
+    /// a slower poll that began before a cached direct sample never replaces it in the answer (Codex on
+    /// #6321 at 79984e8d3).
     fn remember(&self, frame: HostFrame) -> HostFrame {
         let mut last = self.last_known.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // a panic mid-copy leaves a whole HostFrame: still a reading
-        if last.is_none_or(|seen| frame.observed >= seen.observed) {
-            *last = Some(frame);
+        match *last {
+            Some(seen) if seen.observed > frame.observed => seen,
+            _ => {
+                *last = Some(frame);
+                frame
+            }
         }
-        frame
     }
 }
 
@@ -570,12 +576,24 @@ mod tests {
 
         const GIB: u64 = 1024 * 1024 * 1024;
 
+        // what this catches (Codex on #6321 at 79984e8d3): a slower poll that began before a cached direct sample
+        // answering in its place, so the reader sees the older free (and its ours) though the newer frame is held
+        #[test]
+        fn an_older_frame_arriving_late_never_replaces_the_newer_one_in_the_answer() {
+            let host = LiveHostMemory { total: 64 * GIB, last_known: std::sync::Mutex::new(None) };
+            let newer = HostFrame { free: 8 * GIB, ours: Reading::Measured(3 * GIB), observed: Observed::from_nanos(9) };
+            let older = HostFrame { free: 30 * GIB, ours: Reading::Measured(1 * GIB), observed: Observed::from_nanos(4) };
+            assert_eq!(host.remember(newer), newer);
+            assert_eq!(host.remember(older), newer, "the older frame's free, ours and instant all yield to the newer");
+            assert_eq!(*host.last_known.lock().expect("test: unpoisoned"), Some(newer));
+        }
+
         // what this catches (Codex on #6124 at 20a9ba11): the M5's host frame is the memory monitor's 2 s cached
         // reading; both unified views and the RAM source redated it to whenever the ledger asked, so a
-        // frame taken before a landing could clear it. Every host view reports the instant its poll began.
-        #[test]
+        // frame taken before a landing could clear it. Every host view reports the instant its poll began,
         // and (card c964c4c3) both unified views report the same `ours` from that one frame, so this process's
-        // bytes on the pool are one reading, never two
+        // bytes on the pool are one reading, never two.
+        #[test]
         fn every_host_view_reports_the_instant_its_frame_was_taken() {
             struct Frame(Option<HostFrame>);
             impl HostMemoryReader for Frame {
