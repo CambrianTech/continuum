@@ -105,6 +105,7 @@ use basis::Basis;
 mod prefix;
 mod on_board;
 mod prefill_rate;
+mod resume;
 pub(crate) use learning::{Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring};
 
 use ending::{Ending, Stop, Suspension};
@@ -191,7 +192,8 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
         let epoch = Epoch(mind.epoch);
         match preserved.restore(tier, &mind) {
             Ok(preserve::Restored { blocks, held, checkpoint }) => {
-                continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), "a mind came back from her preserved files");
+                continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), basis = %mind.basis, checkpoint = checkpoint.is_some(),
+                    "a mind came back from her preserved files, under the genes her blocks were computed with");
                 // a mind resumed from disk keeps her genes and their files, never the adapters themselves
                 let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let parts = Parts { blocks, tokens: History::from(held).with_view(checkpoint, &genome), genome, learning: (), decode: Tenure::Resident };
                 parked.insert(id, Mind::new(id, epoch, parts));
@@ -705,43 +707,6 @@ impl Driver<'_, '_> {
             self.report_footprint(turn.id, turn.one_off);
         }
         advanced
-    }
-
-    /// Where her prefill starts once bound (`reuse::choose`): what she holds when the prompt extends it, her
-    /// checkpoint when it keeps her view and changes what follows, else zero for her probe row's reason.
-    fn resume(&mut self, turn: &mut Turn) -> Result<usize, TurnError> {
-        let basis = turn.basis.clone();
-        let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
-        let reuse::Decision { shared, action: decided } = reuse_for(her, &turn.prompt, &basis);
-        turn.spent.shared_prefix_tokens = shared;
-        divergence::probe(self.model, turn.id, &her.parts().tokens.held, &turn.prompt, shared);
-        // Prefill crosses this matching prefix again: checkpoint there, for the next turn's use.
-        let can_learn = match decided {
-            reuse::Reuse::Rewind { from } => shared > from,
-            reuse::Reuse::Restart(reuse::Miss::Diverged | reuse::Miss::NoCheckpoint) => shared > 0,
-            _ => false,
-        };
-        if can_learn && her.parts().genome == basis && turn.boundaries.view.is_some_and(|view| shared < view) {
-            turn.boundaries.learned = Some(shared);
-        }
-        let (from, start) = match decided {
-            reuse::Reuse::Append { from } => (from, "append"),
-            reuse::Reuse::Rewind { from } => match self.rewind_to_checkpoint(from) {
-                Ok(()) => (from, "rewind"),
-                Err(error) => {
-                    continuum_base::probe!(class = "persona.engine.rewind_failed", persona = %turn.id.0, checkpoint_end = from as u64,
-                        shared_tokens = shared as u64, error = %error, "native rewind failed; turn must prefill");
-                    (0, "rewind_refused")
-                }
-            },
-            reuse::Reuse::Restart(miss) => (0, miss.reason()),
-        };
-        let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
-        her.parts_mut().tokens.cut(from);
-        her.parts_mut().genome = basis.applied(if turn.one_off { basis::Holder::OneOff } else { basis::Holder::Resident(turn.id.0) });
-        turn.spent.reused = from;
-        turn.spent.start = start;
-        Ok(from)
     }
 
     /// Rewind the active mind to her kept checkpoint (taken out and put back, so the engine can read
