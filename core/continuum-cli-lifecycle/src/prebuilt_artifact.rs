@@ -586,11 +586,7 @@ pub fn checkout_build_key(cwd: &Path, git_dir: Option<&std::ffi::OsStr>, head: &
     if let Some(git_dir) = git_dir {
         cmd.env("GIT_DIR", git_dir);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    continuum_host::no_window::hide(&mut cmd);
     match cmd.output() {
         Ok(out) if out.status.success() => {
             let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -603,6 +599,8 @@ pub fn checkout_build_key(cwd: &Path, git_dir: Option<&std::ffi::OsStr>, head: &
         _ => KeyResolution::Unreadable(head.to_string()),
     }
 }
+
+pub mod build_receipt;
 
 #[cfg(test)]
 mod tests;
