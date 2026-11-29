@@ -11,7 +11,7 @@ impl Driver<'_, '_> {
 
     /// Each outbox wakes on its own consumer's space. Both retain undelivered items
     /// when an incoming submission interrupts the drain.
-    async fn drain(&mut self) {
+    pub(super) async fn drain(&mut self) {
         tokio::join!(self.emit.drain(), self.record.drain());
     }
 
@@ -135,7 +135,7 @@ impl Driver<'_, '_> {
         if let Err(infeasible) = self.capacity.admit(req.prompt.len()) {
             let at = transition::At::Infeasible { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity };
             self.record.send(record::Fact::Transition(transition::Transition { request: req.request.clone(), persona: id.0, one_off, at }));
-            tell(&req.response_tx, TokenEvent::Exceeded(super::Exceeded { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity }));
+            tell(&req.response_tx, TokenEvent::Exceeded(super::super::Exceeded { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity }));
             return;
         }
         let prompt = std::mem::take(&mut req.prompt);

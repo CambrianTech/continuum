@@ -9,8 +9,8 @@ impl Driver<'_, '_> {
     /// from her counters here; written by Record.
     /// What her caller is told the Core measured of her answered turn: the same measurements her row
     /// records, so the response never estimates a count the Core already has.
-    pub(super) fn facts(turn: &Turn, generated: usize, end: super::TurnEnd) -> super::TurnFacts {
-        super::TurnFacts {
+    pub(super) fn facts(turn: &Turn, generated: usize, end: super::super::TurnEnd) -> super::super::TurnFacts {
+        super::super::TurnFacts {
             prompt_tokens: turn.prompt.len(),
             reused_tokens: turn.spent.reused,
             generated,

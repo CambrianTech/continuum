@@ -29,7 +29,7 @@ const SWITCH_IN: u8 = 1 << 5;
 const OVERHEAD: u8 = 1 << 6;
 const PREFIX_HIT: u8 = 1 << 7;
 /// The second flag byte's bits.
-const DEPTH: u8 = 1;
+const CHUNK_CURVE: u8 = 1;
 
 fn flag<T>(measured: &Measured<T>, bit: u8) -> u8 {
     if matches!(measured, Measured::Value(_)) {
@@ -87,7 +87,7 @@ fn pack_mind<K: Copy + Into<[u8; 16]>>(mind: &Mind<K>, out: &mut Vec<u8>) -> Res
         | flag(&mind.switch_in, SWITCH_IN)
         | flag(&mind.overhead, OVERHEAD)
         | flag(&mind.prefix_hit, PREFIX_HIT);
-    out.extend_from_slice(&[urgency_tag(mind.urgency), phase, flags, flag(&mind.depth, DEPTH), 0, 0, 0, 0]);
+    out.extend_from_slice(&[urgency_tag(mind.urgency), phase, flags, flag(&mind.depth, CHUNK_CURVE), 0, 0, 0, 0]);
     put_duration(out, mind.waited)?;
     put_duration(out, mind.deadline.unwrap_or(Duration::ZERO))?; // unwrap_or: the flag byte says whether she has one
     put_u64(out, prefill_left);
@@ -135,7 +135,7 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
         step: read_measured(has(STEP), step),
         switch_in: read_measured(has(SWITCH_IN), switch_in),
         overhead: read_measured(has(OVERHEAD), overhead),
-        depth: read_measured(more & DEPTH != 0, depth),
+        depth: read_measured(more & CHUNK_CURVE != 0, depth),
         prefix_hit: read_measured(has(PREFIX_HIT), prefix_hit),
     })
 }
