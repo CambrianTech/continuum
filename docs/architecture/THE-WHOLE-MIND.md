@@ -101,6 +101,8 @@ and no central list to update. Her mind grows the way SAGE does, one subscriptio
 
 Her need is the fold of her parts' needs; the lane shares the Core among minds by it.
 
+How each part is built (the `MindPart` parent, the part families, her state's one owner, and how every part's events reach her tools, the desktop and the grid): [MIND-PARTS.md](MIND-PARTS.md).
+
 ## 4. Timescales, all at once
 
 | Loop | Time | Brain | RTOS | Here |
