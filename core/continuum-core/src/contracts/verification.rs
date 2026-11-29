@@ -333,7 +333,7 @@ mod tests {
 
     fn manifest(peer_id: &str, key: &ContractSigningKey) -> AircPeerManifest {
         let pubkey_hex =
-            SignedContractEvent::sign(EVENT_CONTRACT_PROPOSED, proposed_payload(peer_id), key, 1)
+            SignedContractEvent::sign(EVENT_CONTRACT_PROPOSED, proposed_payload(peer_id), key, 1, peer_id.into(), hex_encode(&key.verifying_key().to_bytes()))
                 .unwrap()
                 .signer_pubkey_hex;
         AircPeerManifest {
@@ -353,7 +353,7 @@ mod tests {
 
     fn signed_contract_event(peer_id: &str, key: &ContractSigningKey) -> AircRealtimeEnvelope {
         let signed =
-            SignedContractEvent::sign(EVENT_CONTRACT_PROPOSED, proposed_payload(peer_id), key, 2)
+            SignedContractEvent::sign(EVENT_CONTRACT_PROPOSED, proposed_payload(peer_id), key, 2, peer_id.into(), hex_encode(&key.verifying_key().to_bytes()))
                 .unwrap();
         AircRealtimeEnvelope {
             event_id: uuid::Uuid::from_u128(1),
