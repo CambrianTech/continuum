@@ -407,6 +407,40 @@ mod fit {
         assert!(names.split_at(names.len() - 100).1.iter().all(|name| *name == LINEAR_UCB_EXPLORING), "the verdict came: the better challenger serves alone");
     }
 
+    // what this catches (Codex, 2026-11-29): a decision capture that writes only on completion, losing work still running
+    // at a window's end and leaking its later outcome into that window's replay. Issue A, issue B, close B unmeasured,
+    // end the window, close A: the window's replay at its cutoff shows A pending and B terminal-unmeasured, as the live
+    // decider saw them; the next window shows A carried in; a window that dropped its final event is refused for replay.
+    #[test]
+    fn a_decision_capture_shows_each_window_as_the_decider_saw_it_at_its_cutoff() {
+        use crate::decide::capture::{at_cutoff, DecisionEvent, Sink, Standing};
+        use continuum_base::capture::Ring;
+        let s = moves_or_book();
+        let bound = s.bound;
+        let ring = std::sync::Arc::new(Ring::<DecisionEvent<Fit>>::new(std::num::NonZeroUsize::new(64).expect("test: not zero"))); // expect: a literal
+        let sink: Sink<Fit> = std::sync::Arc::clone(&ring) as Sink<Fit>;
+        let mut decider = Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(sink); // expect: the registry's own name
+        let (Decided::Act(a, _), Decided::Act(b, _)) = (decider.decide(&s, &[]), decider.decide(&s, &[])) else { return };
+        let unmeasured = Outcome { loss: Measured::Unmeasured, ..outcome(0.1, 0, bound) };
+        assert!(decider.outcome(b, unmeasured).is_some());
+        let first = ring.drain().complete().expect("test: nothing dropped in the first window"); // expect: the ring holds three events
+        assert!(decider.outcome(a, outcome(0.2, 0, bound)).is_some(), "A closes after the window ended");
+        let second = ring.drain().complete().expect("test: nothing dropped in the second window"); // expect: one event
+
+        let seen = at_cutoff(first.events(), first.to());
+        assert_eq!(seen.len(), 2);
+        assert!(matches!(&seen[0], (id, Standing::Pending { .. }) if *id == a), "A still running at the cutoff: {:?}", seen[0]);
+        assert!(matches!(&seen[1], (id, Standing::Terminal { outcome, .. }) if *id == b && outcome.loss == Measured::Unmeasured), "B finished unmeasured: {:?}", seen[1]);
+        let later = at_cutoff(second.events(), second.to());
+        assert!(matches!(later.as_slice(), [(id, Standing::CarriedIn { .. })] if *id == a), "the next window carries A in: {later:?}");
+
+        let tiny = std::sync::Arc::new(Ring::<DecisionEvent<Fit>>::new(std::num::NonZeroUsize::MIN));
+        let mut dropping = Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(std::sync::Arc::clone(&tiny) as Sink<Fit>); // expect: the registry's own name
+        let Decided::Act(c, _) = dropping.decide(&s, &[]) else { return };
+        assert!(dropping.outcome(c, outcome(0.1, 0, bound)).is_some());
+        assert!(tiny.drain().complete().is_err(), "a window whose final event was dropped is not replayable");
+    }
+
     // what this catches (Codex on 272b20102a): two variants of one algorithm pooled into one arm. Until a configuration
     // carries its own immutable revision, contestants of one name are refused.
     #[test]
