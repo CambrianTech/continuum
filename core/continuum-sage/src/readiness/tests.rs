@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use super::{Advanced, Horizon, Needs, Readies, Readiness, Ready, Table, Upcoming, HORIZON};
 use crate::component::{start, Bus, Key};
-use crate::dataflow::{OwnerId, Provenance, RunId, StageId, StageIncarnation, TopicName};
-use crate::Qos;
+use continuum_flow::dataflow::{OwnerId, Provenance, RunId, StageId, StageIncarnation, TopicName};
+use continuum_flow::Qos;
 
 const STAGED: TopicName = TopicName("test/staged");
 
@@ -73,7 +73,7 @@ fn horizon(minds: &[(u8, u64)]) -> Horizon<u8> {
     Horizon { minds: minds.iter().map(|&(mind, slack_ms)| Upcoming { mind, slack: Duration::from_millis(slack_ms) }).collect() }
 }
 
-async fn until(table: &mut crate::dataflow::Reader<Table<u8, &'static str>>, done: impl Fn(&Table<u8, &'static str>) -> bool) -> Table<u8, &'static str> {
+async fn until(table: &mut continuum_flow::dataflow::Reader<Table<u8, &'static str>>, done: impl Fn(&Table<u8, &'static str>) -> bool) -> Table<u8, &'static str> {
     loop {
         if let Some(latest) = table.latest().filter(|latest| done(&latest.value)) {
             return (*latest.value).clone();

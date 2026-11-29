@@ -2,7 +2,7 @@ use super::*;
 use crate::link::{Completion, LinkRefusal};
 use crate::{Region, TierKind};
 use continuum_sage::component::{start, Bus, Key, Running};
-use continuum_sage::dataflow::{OwnerId, Provenance, Publisher, Reader, RunId, StageId, StageIncarnation};
+use continuum_flow::dataflow::{OwnerId, Provenance, Publisher, Reader, RunId, StageId, StageIncarnation};
 use continuum_sage::decide::Measured;
 use continuum_sage::readiness::{Horizon, Readiness, ReadinessIn, Ready, Table, Upcoming, HORIZON};
 use std::sync::atomic::{AtomicBool, Ordering};
