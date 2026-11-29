@@ -248,7 +248,7 @@ pub struct SchedulerConfig {
     /// One mind's window, in tokens: every stream holds a whole one.
     pub n_ctx: u32,
     /// How many minds the context binds at once, a stream each, every one a whole window: serving's fit
-    /// (`whole_window_streams`) through the launch and the allocation (THE-LANE-ON-SAGE.md, open question 1).
+    /// (`WholeWindows::one_stream`: one, since a mind swaps by pointer only on one) through the launch and the allocation.
     pub streams: std::num::NonZeroU32,
     pub n_batch: u32,
     pub n_ubatch: u32,
