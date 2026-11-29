@@ -320,17 +320,17 @@
             "the citizen's nav view materialized in their per-user substrate"
         );
     }
-    // what this catches: a fresh session must open on the academy base, never on whichever
+    // what this catches: a fresh session must open on the residents' home, never on whichever
     // room happens to sort first by id (the paused mini round the desktop landed on twice).
     #[test]
-    fn a_session_with_no_focus_lands_on_the_academy_when_the_node_has_one() {
+    fn a_session_with_no_focus_lands_on_the_residents_home_when_the_node_has_one() {
         let mut rooms = RoomSet::new();
         let mini = Uuid::new_v4();
-        let academy = Uuid::new_v4();
+        let home = Uuid::new_v4();
         rooms.insert(mini, "bench-swe-bench-verified-mini-1788398099".to_string());
-        rooms.insert(academy, crate::persona::airc_runtime::CITIZEN_COMMONS_ROOM.to_string());
-        assert_eq!(landing_room(&rooms), Some(academy.to_string()));
-        rooms.remove(&academy);
-        assert_eq!(landing_room(&rooms), Some(mini.to_string()), "no academy → the first room, never None");
+        rooms.insert(home, crate::persona::airc_runtime::RESIDENT_HOME_ROOM.to_string());
+        assert_eq!(landing_room(&rooms), Some(home.to_string()));
+        rooms.remove(&home);
+        assert_eq!(landing_room(&rooms), Some(mini.to_string()), "no home → the first room, never None");
         assert_eq!(landing_room(&RoomSet::new()), None);
     }

@@ -31,11 +31,11 @@ impl PersonaAircRuntime {
         if let Some(legacy) =
             crate::identity::citizen_path::legacy_home_path(continuum_root, kind.identity_kind(), &agent_name)
         {
-            if tokio::fs::try_exists(&legacy).await.unwrap_or(false) {
+            if tokio::fs::try_exists(&legacy).await.unwrap_or(false) { // unwrap_or: a legacy path that cannot be read is not a layout to move; her new home's own reads report the error
                 let new_parent = home
                     .parent()
                     .map(|p| p.to_path_buf())
-                    .unwrap_or_else(|| home.clone());
+                    .unwrap_or_else(|| home.clone()); // unwrap_or_else: a home at the filesystem root is its own parent
                 return Err(PersonaAircRuntimeError::LegacyLayoutDetected {
                     legacy,
                     new: home.clone(),
@@ -131,16 +131,13 @@ impl PersonaAircRuntime {
         // ends up with nothing to do and no way to say why.)
         // A persona is her own airc peer with her own home dir;
         // `current_room_landing_in` loads HER durable subscription set
-        // (the same state `Airc::join` writes), returns her established
-        // default, and on a FRESH scope lands her in the citizen
-        // commons `#academy` (CITIZEN_COMMONS_ROOM, card daa01102 —
-        // airc's own `current_room` lobby stays `#general`; continuum's
-        // citizens root in the academy tree): subscribe, set default,
-        // publish presence + identity card. Resumed personas keep their
-        // real membership; only new minds land in the commons. The
-        // operator's current-room pointer no longer exists on this path.
+        // (the same state `Airc::join` writes) and returns her established
+        // default; a FRESH scope lands in her home, `#general`
+        // (RESIDENT_HOME_ROOM): subscribe, set default, publish presence
+        // and identity card. Resumed personas keep their real membership.
+        // The operator's current-room pointer no longer exists on this path.
         let room = airc
-            .current_room_landing_in(CITIZEN_COMMONS_ROOM)
+            .current_room_landing_in(RESIDENT_HOME_ROOM)
             .await
             .map_err(|source| PersonaAircRuntimeError::HomeRoom {
                 agent_name: agent_name.clone(),
@@ -218,7 +215,7 @@ impl PersonaAircRuntime {
         let seed_path = home
             .parent()
             .map(|p| p.join("seed.json"))
-            .unwrap_or_else(|| home.join("seed.json"));
+            .unwrap_or_else(|| home.join("seed.json")); // unwrap_or_else: a home at the filesystem root holds her seed itself
         match crate::persona::seed::read_seed(&seed_path).await {
             Ok(seed) => {
                 let identity = persona_identity_card(&seed.card(), kind_label);
@@ -457,7 +454,7 @@ impl PersonaAircRuntime {
                                     agent_name = %hb_name,
                                     idle = %idle
                                         .map(|ms| ms.to_string())
-                                        .unwrap_or_else(|| "never-thought".to_string()),
+                                        .unwrap_or_else(|| "never-thought".to_string()), // unwrap_or_else: no thought recorded is said as such
                                     ttl_ms = crate::cognition::card_facts::DEFAULT_CLAIM_TTL_MS,
                                     "no cognition within one lease-length — renewals \
                                      DENIED from here until she thinks again; holds \
@@ -817,16 +814,13 @@ impl PersonaAircRuntime {
                 repos.sort();
                 repos.dedup();
                 for repo in repos {
-                    let held: Vec<String> = claims
-                        .iter()
-                        .filter(|c| c.repo == repo)
-                        .map(|c| format!("{} ({})", c.title, c.card_id))
-                        .collect();
+                    let in_repo: Vec<&airc_lib::WorkCard> = claims.iter().filter(|c| c.repo == repo).collect();
+                    let held: Vec<String> = in_repo.iter().map(|c| format!("{} ({})", c.title, c.card_id)).collect();
                     let report = airc_lib::ReportAgentAvailability {
                         repo: repo.clone(),
                         state: airc_lib::AgentAvailabilityState::Busy,
                         note: Some(format!("resumed — holding: {}", held.join("; "))),
-                        ttl_ms: RESUME_AVAILABILITY_TTL_MS,
+                        ttl_ms: resumed_availability_ttl_ms(&in_repo, continuum_base::time::EpochMs::now().millis()),
                     };
                     match airc_arc.report_agent_availability(report).await {
                         Ok(()) => info!(
