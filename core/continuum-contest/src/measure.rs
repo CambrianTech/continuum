@@ -45,3 +45,13 @@ pub trait Measures<const N: usize>: Copy {
     const DECLARED: [Measure; N];
     fn values(&self) -> [f64; N];
 }
+
+/// One outcome as it was observed: its measurements, or a finished trial whose outcome could not be measured (a level
+/// whose loss is not known yet). Unmeasured is terminal, never pending, and never imputed: a differentiator compares how
+/// often each arm leaves its outcomes unmeasured before it compares any measurement (Codex, 2026-11-29: "never impute
+/// zero or silently discard adverse cases").
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Observed<const N: usize> {
+    Measured([f64; N]),
+    Unmeasured,
+}

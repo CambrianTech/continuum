@@ -382,6 +382,31 @@ mod fit {
         assert!(last.split_at(last.len() - 100).1.iter().all(|name| *name == LINEAR_UCB_EXPLORING), "then the better challenger is promoted");
     }
 
+    // what this catches (Codex, 2026-11-29): a fit outcome whose loss is not measured blocking every later comparison
+    // (its trial was opened at issuance and never closed). Every fifth outcome, on both arms, has no measured loss: each
+    // closes its trial as unmeasured, the settled prefix passes it, the missingness is alike, and the better challenger
+    // is still promoted.
+    #[test]
+    fn unmeasured_fit_outcomes_close_their_trials_and_the_verdict_still_comes() {
+        use crate::decide::{Baseline, Selection, LINEAR_UCB_EXPLORING};
+        let s = moves_or_book();
+        let bound = s.bound;
+        let rule = continuum_contest::differentiator::Sequential::new(0.05, fit::FEATURES as u64, fit::DECISIONS.get() as u64).expect("test: a supported rule"); // expect: the fit's own constants
+        let candidate = fit::algorithms().and_then(|a| a.create(LINEAR_UCB_EXPLORING)).expect("test: registered"); // expect: the registry's own name
+        let selection = Selection::new(Box::new(Baseline), candidate, rule, continuum_contest::assign::Seed::new(7)).expect("test: distinct names"); // expect: the test's own contestants
+        let mut decider = Decider::new(Box::new(selection), fit::DECISIONS);
+        for n in 0..400u32 {
+            let Decided::Act(id, action) = decider.decide(&s, &[]) else { continue };
+            let mut closed = if matches!(action, Action::AfterMoves(_)) { outcome(0.8, 2, bound) } else { outcome(0.1, 0, bound) };
+            if n % 5 == 0 {
+                closed.loss = Measured::Unmeasured;
+            }
+            assert!(decider.outcome(id, closed).is_some(), "each decision closes");
+        }
+        let names: Vec<&str> = decider.records().map(|record| record.policy.name).collect();
+        assert!(names.split_at(names.len() - 100).1.iter().all(|name| *name == LINEAR_UCB_EXPLORING), "the verdict came: the better challenger serves alone");
+    }
+
     // what this catches (Codex on 272b20102a): two variants of one algorithm pooled into one arm. Until a configuration
     // carries its own immutable revision, contestants of one name are refused.
     #[test]
