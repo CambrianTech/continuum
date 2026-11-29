@@ -146,6 +146,63 @@ impl Featured<FEATURES, TARGETS> for Chunk {
     }
 }
 
+/// The chunk decision's fixed layout (decide::packed): its situation is five fixed numbers, its outcome three, so a
+/// captured decision is 99 bytes, its outcome 40, with nothing walked or named per record.
+impl super::super::packed::Packed for Chunk {
+    const VERSION: u16 = 1;
+    /// room, fixed, per token, most, the calibrated ratio and whether there is one (8 bytes each)
+    const SITUATION: usize = 6 * 8;
+    /// room, took, moved
+    const OUTCOME: usize = 3 * 8;
+    const POLICIES: &'static [&'static str] = &["baseline", CALIBRATED];
+    const CONDITIONS: &'static [&'static str] = &[];
+
+    fn pack_situation(s: &Situation, out: &mut Vec<u8>) -> Result<(), super::super::packed::Unpackable> {
+        use super::super::packed::{put_duration, put_f64, put_u64};
+        put_duration(out, s.room)?;
+        put_duration(out, s.fixed)?;
+        put_duration(out, s.per_token)?;
+        put_u64(out, s.most.get());
+        put_f64(out, s.calibrated.unwrap_or(0.0)); // unwrap_or: the next field says whether there is one
+        put_u64(out, u64::from(s.calibrated.is_some()));
+        Ok(())
+    }
+
+    fn pack_action(action: Action) -> u8 {
+        match action {
+            Action::Predicted => 0,
+            Action::Calibrated => 1,
+        }
+    }
+
+    fn pack_outcome(o: &Outcome, out: &mut Vec<u8>) -> Result<(), super::super::packed::Unpackable> {
+        use super::super::packed::{put_duration, put_u64};
+        put_duration(out, o.room)?;
+        put_duration(out, o.took)?;
+        put_u64(out, o.moved);
+        Ok(())
+    }
+
+    fn unpack_situation(b: &mut super::super::packed::Bytes<'_>) -> Result<Situation, super::super::packed::Unpackable> {
+        let (room, fixed, per_token) = (b.duration()?, b.duration()?, b.duration()?);
+        let most = NonZeroU64::new(b.u64()?).ok_or(super::super::packed::Unpackable::Malformed)?;
+        let (ratio, present) = (b.f64()?, b.u64()?);
+        Ok(Situation { room, fixed, per_token, most, calibrated: (present == 1).then_some(ratio) })
+    }
+
+    fn unpack_action(tag: u8) -> Result<Action, super::super::packed::Unpackable> {
+        match tag {
+            0 => Ok(Action::Predicted),
+            1 => Ok(Action::Calibrated),
+            _ => Err(super::super::packed::Unpackable::Malformed),
+        }
+    }
+
+    fn unpack_outcome(b: &mut super::super::packed::Bytes<'_>) -> Result<Outcome, super::super::packed::Unpackable> {
+        Ok(Outcome { room: b.duration()?, took: b.duration()?, moved: b.u64()? })
+    }
+}
+
 /// The calibrated sizing: whenever it is offered.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Calibrated;
@@ -219,6 +276,44 @@ mod tests {
         let measured = Chunk::measured(&overrun).expect("test: a measured step"); // expect: room and time are positive
         assert!((measured[0] - 1_995.0 / 1.108).abs() < 1e-6, "value: tokens a second of engine time");
         assert!((measured[1] - 1.108).abs() < 1e-9, "load: its time against its room");
+    }
+
+    // what this catches (Joel, 2026-11-29: no costly encoding): a fixed layout that does not read back what it wrote,
+    // that is not the size it declares (a reader would misalign every record after it), or that writes a chooser the
+    // use case does not declare instead of refusing it.
+    #[test]
+    fn a_chunk_decision_packs_to_its_declared_layout_and_reads_back_as_it_was() {
+        use super::super::super::capture::Run;
+        use super::super::super::packed::{issue_bytes, pack_issue, pack_terminal, terminal_bytes, unpack_issue, unpack_terminal, Unpackable};
+        use super::super::super::{Decided, Decider, PolicyId};
+        let mut decider = Decider::new(Box::new(Calibrated), DECISIONS);
+        let warm = situation(Some(1.6));
+        let Decided::Act(id, action) = decider.decide(&warm, &[]) else { panic!("a warm chunk decides") };
+        let record = decider.records().last().expect("test: the decision is recorded"); // expect: decided above
+        let mut bytes = Vec::with_capacity(issue_bytes::<Chunk>());
+        assert_eq!(pack_issue(Run(3), record, &mut bytes), Ok(()));
+        assert_eq!(bytes.len(), issue_bytes::<Chunk>(), "exactly the declared layout");
+        let back = unpack_issue::<Chunk>(&bytes).expect("test: it reads back"); // expect: packed above
+        assert_eq!((back.run, back.id, back.situation, back.verdict, back.policy), (Run(3), id, warm, record.verdict, record.policy));
+        assert_eq!(action, Action::Calibrated);
+        let outcome = Outcome { room: Duration::from_millis(1_000), took: Duration::from_millis(612), moved: 1_139 };
+        assert_eq!(pack_terminal::<Chunk>(Run(3), id, &outcome, &mut bytes), Ok(()));
+        assert_eq!(bytes.len(), terminal_bytes::<Chunk>());
+        assert_eq!(unpack_terminal::<Chunk>(&bytes), Ok((Run(3), id, outcome)));
+        struct Stranger;
+        impl Policy<Chunk> for Stranger {
+            fn id(&self) -> PolicyId {
+                PolicyId { name: "a policy no one declared", parameters: 0 }
+            }
+            fn choose(&mut self, _: &Situation, _: &[Action]) -> Choice {
+                Choice { index: 0, expected: None }
+            }
+        }
+        let mut strangers = Decider::new(Box::new(Stranger), DECISIONS);
+        let Decided::Act(..) = strangers.decide(&warm, &[]) else { panic!("a warm chunk decides") };
+        let stranger = strangers.records().last().expect("test: recorded"); // expect: decided above
+        assert_eq!(pack_issue(Run(3), stranger, &mut bytes), Err(Unpackable::Policy("a policy no one declared")));
+        assert_eq!(unpack_issue::<Chunk>(&bytes[..8]).map(|_| ()), Err(Unpackable::Malformed), "short bytes are refused, never misread");
     }
 
     // what this catches: the race registered under a name the driver cannot create, or a race that does not run the

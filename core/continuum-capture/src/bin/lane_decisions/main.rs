@@ -266,7 +266,7 @@ fn coverage(ratios: &[(Option<u64>, f64)]) {
 fn race(class: &continuum_kernel::system_resources::disk_reporters::ClassWriter) -> Result<(), Box<dyn std::error::Error>> {
     use continuum_capture::decision_frames::CHUNK_OWNER;
     use continuum_sage::decide::cases::chunk;
-    let recording = read::<chunk::Situation, chunk::Action, chunk::Outcome>(class, CHUNK_OWNER)?;
+    let recording = continuum_capture::decision_frames::read_packed::<chunk::Chunk>(class, CHUNK_OWNER)?;
     for session in &recording.sessions {
         println!("chunk race, session {:016x}: {} sealed windows, {} events unsealed", session.id, session.windows.len(), session.unsealed.len());
         let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });

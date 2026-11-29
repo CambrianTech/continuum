@@ -21,6 +21,7 @@ mod algorithms;
 mod capacity;
 pub mod calibration;
 pub mod capture;
+pub mod packed;
 pub mod cases;
 mod linear_ucb;
 mod selection;

@@ -85,7 +85,7 @@ impl Classes {
     pub fn of(&self, kind: FrameKind) -> &ClassWriter {
         match kind {
             FrameKind::Submitted | FrameKind::Terminal | FrameKind::Incomplete => &self.prompts,
-            FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow => &self.decisions,
+            FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal => &self.decisions,
         }
     }
 }

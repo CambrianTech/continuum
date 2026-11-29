@@ -163,8 +163,29 @@ fn since(origin: Instant, happened: Instant) -> Duration {
     happened.saturating_duration_since(origin)
 }
 
-/// A frame's encoded header and body, written into the record's own buffers.
-type Encoded = Result<(Vec<u8>, Vec<u8>), rmp_serde::encode::Error>;
+/// A frame's encoded header and body, written into the record's own buffers, or why it was not.
+type Encoded = Result<(Vec<u8>, Vec<u8>), Unwritten>;
+
+/// Why a decision frame was not written: it is lost, and counted against its window.
+#[derive(Debug, thiserror::Error)]
+enum Unwritten {
+    #[error("its header did not encode: {0}")]
+    Encode(rmp_serde::encode::Error),
+    #[error("it did not pack: {0:?}")]
+    Pack(continuum_sage::decide::packed::Unpackable),
+}
+
+impl From<rmp_serde::encode::Error> for Unwritten {
+    fn from(error: rmp_serde::encode::Error) -> Self {
+        Self::Encode(error)
+    }
+}
+
+impl From<continuum_sage::decide::packed::Unpackable> for Unwritten {
+    fn from(refused: continuum_sage::decide::packed::Unpackable) -> Self {
+        Self::Pack(refused)
+    }
+}
 
 impl DecisionFrames {
     /// A sink delivering to `owner`'s decision log in windows of `window` seconds: a new session, its clock beginning now.
@@ -176,6 +197,13 @@ impl DecisionFrames {
     fn clocked(delivery: Delivery, owner: Uuid, window: std::num::NonZeroU64, now: fn() -> Instant) -> Self {
         let session = Uuid::new_v4().as_u64_pair().0;
         Self { delivery, owner, session, origin: now(), window, now, open: parking_lot::Mutex::new(Open { index: 0, from: Duration::ZERO, dropped: 0, runs: 0 }) }
+    }
+
+    /// A new decider attaches: its run, unique in this session.
+    fn next_run(&self) -> Run {
+        let mut open = self.open.lock();
+        open.runs += 1;
+        Run(open.runs - 1)
     }
 
     /// Write one frame now: stamp it, roll, reserve, then encode, then deliver, all under the one writer, so the log's
@@ -190,7 +218,10 @@ impl DecisionFrames {
         };
         match encode(Stamp { session: self.session, at }) {
             Ok((header, body)) => self.delivery.deliver(CaptureRecord { owner: self.owner, kind, header, runs: vec![body.into()], captured_at_ms: 0 }, slot),
-            Err(_) => open.dropped += 1, // did not encode: lost, and counted; the unspent slot frees its place
+            Err(unwritten) => {
+                open.dropped += 1; // did not encode: lost, and counted; the unspent slot frees its place
+                continuum_base::probe!(class = "capture.decision.unwritten", owner = %self.owner, why = %unwritten, "a decision frame was not written: lost, and counted against its window");
+            }
         }
     }
 
@@ -243,9 +274,7 @@ where
     U::Outcome: Serialize,
 {
     fn begin(&self) -> Run {
-        let mut open = self.open.lock();
-        open.runs += 1;
-        Run(open.runs - 1)
+        self.next_run()
     }
 
     fn issued(&self, run: Run, record: &Record<U>) {
@@ -257,6 +286,55 @@ where
 
     fn terminal(&self, run: Run, id: DecisionId, outcome: &U::Outcome) {
         self.write(FrameKind::DecisionTerminal, |stamp| Ok((rmp_serde::to_vec(&stamp)?, rmp_serde::to_vec(&(run.0, id.0, outcome))?)));
+    }
+}
+
+/// A packed frame's header: the layout's version, the session that wrote it and when, little-endian, 18 bytes.
+const PACKED_HEADER: usize = 2 + 8 + 8;
+
+fn packed_header(version: u16, stamp: Stamp) -> Result<Vec<u8>, Unwritten> {
+    let mut header = Vec::with_capacity(PACKED_HEADER);
+    header.extend_from_slice(&version.to_le_bytes());
+    header.extend_from_slice(&stamp.session.to_le_bytes());
+    header.extend_from_slice(&u64::try_from(stamp.at.as_nanos()).map_err(|_| continuum_sage::decide::packed::Unpackable::Duration)?.to_le_bytes());
+    Ok(header)
+}
+
+/// A packed header read back: (version, session, at).
+fn packed_stamp(header: &[u8]) -> Result<(u16, u64, Duration), FrameError> {
+    let short = || FrameError::Short { needed: PACKED_HEADER, available: header.len() };
+    let version = header.get(0..2).and_then(|b| b.try_into().ok()).map(u16::from_le_bytes).ok_or_else(short)?;
+    let session = header.get(2..10).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes).ok_or_else(short)?;
+    let at = header.get(10..18).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes).ok_or_else(short)?;
+    Ok((version, session, Duration::from_nanos(at)))
+}
+
+/// A decider's sink in its use case's fixed layout (decide::packed): each issue and outcome is written as the use case's
+/// fixed little-endian fields at their declared sizes, under the same writer, windows and sessions as [`DecisionFrames`],
+/// with nothing walked or encoded field by field (Joel, 2026-11-29).
+pub struct PackedFrames(pub DecisionFrames);
+
+impl<U: continuum_sage::decide::packed::Packed> DecisionSink<U> for PackedFrames {
+    fn begin(&self) -> Run {
+        self.0.next_run()
+    }
+
+    fn issued(&self, run: Run, record: &Record<U>) {
+        use continuum_sage::decide::packed::{issue_bytes, pack_issue};
+        self.0.write(FrameKind::PackedIssued, |stamp| {
+            let mut body = Vec::with_capacity(issue_bytes::<U>());
+            pack_issue(run, record, &mut body)?;
+            Ok((packed_header(U::VERSION, stamp)?, body))
+        });
+    }
+
+    fn terminal(&self, run: Run, id: DecisionId, outcome: &U::Outcome) {
+        use continuum_sage::decide::packed::{pack_terminal, terminal_bytes};
+        self.0.write(FrameKind::PackedTerminal, |stamp| {
+            let mut body = Vec::with_capacity(terminal_bytes::<U>());
+            pack_terminal::<U>(run, id, outcome, &mut body)?;
+            Ok((packed_header(U::VERSION, stamp)?, body))
+        });
     }
 }
 
@@ -324,36 +402,26 @@ impl<S, A, O> Recording<S, A, O> {
     }
 }
 
-/// `owner`'s decision log under `class`, every generation, as each session's recorded windows.
-pub fn read<S: DeserializeOwned, A: DeserializeOwned, O: DeserializeOwned>(class: &ClassWriter, owner: Uuid) -> Result<Recording<S, A, O>, ReadError> {
+/// One decision event read from a frame: its session, its time there, and the event.
+type Decoded<S, A, O> = (u64, Duration, RecordedEvent<S, A, O>);
+
+/// `owner`'s decision log under `class`, every generation, as each session's recorded windows: the scan owns sessions
+/// and seals; `decode` reads each decision frame of its own format, and refuses any other kind.
+fn scan_decisions<S, A, O>(class: &ClassWriter, owner: Uuid, mut decode: impl FnMut(&crate::frame::FrameRef<'_>) -> Result<Decoded<S, A, O>, FrameError>) -> Result<Recording<S, A, O>, ReadError> {
     let mut recording = Recording { sessions: Vec::new() };
     let mut failed: Option<FrameError> = None;
     capture_log::scan(&class.owned_by(owner), |_, frame| {
         if failed.is_some() {
             return;
         }
-        let decoded = (|| -> Result<(), FrameError> {
-            match frame.kind {
-                FrameKind::DecisionIssued => {
-                    let stamp: Stamp = frame.header()?;
-                    let event = RecordedEvent::Issued(body(&frame.runs)?);
-                    recording.session(stamp.session).unsealed.push((At::from_origin(stamp.at), event));
-                }
-                FrameKind::DecisionTerminal => {
-                    let stamp: Stamp = frame.header()?;
-                    let (run, decision, outcome): (u64, u64, O) = body(&frame.runs)?;
-                    recording.session(stamp.session).unsealed.push((At::from_origin(stamp.at), RecordedEvent::Terminal { run, decision, outcome }));
-                }
-                FrameKind::DecisionWindow => {
-                    let head: WindowHead = frame.header()?;
-                    let session = recording.session(head.session);
-                    let events = std::mem::take(&mut session.unsealed);
-                    session.windows.push(RecordedWindow { head, events });
-                }
-                kind @ (FrameKind::Submitted | FrameKind::Terminal | FrameKind::Incomplete) => return Err(FrameError::UnknownKind(kind as u8)),
-            }
-            Ok(())
-        })();
+        let decoded = match frame.kind {
+            FrameKind::DecisionWindow => frame.header::<WindowHead>().map(|head| {
+                let session = recording.session(head.session);
+                let events = std::mem::take(&mut session.unsealed);
+                session.windows.push(RecordedWindow { head, events });
+            }),
+            _ => decode(&frame).map(|(session, at, event)| recording.session(session).unsealed.push((At::from_origin(at), event))),
+        };
         if let Err(error) = decoded {
             failed = Some(error);
         }
@@ -362,6 +430,66 @@ pub fn read<S: DeserializeOwned, A: DeserializeOwned, O: DeserializeOwned>(class
         Some(error) => Err(error.into()),
         None => Ok(recording),
     }
+}
+
+/// `owner`'s decision log under `class` in MessagePack frames ([`DecisionFrames`]), as each session's recorded windows.
+pub fn read<S: DeserializeOwned, A: DeserializeOwned, O: DeserializeOwned>(class: &ClassWriter, owner: Uuid) -> Result<Recording<S, A, O>, ReadError> {
+    scan_decisions(class, owner, |frame| match frame.kind {
+        FrameKind::DecisionIssued => {
+            let stamp: Stamp = frame.header()?;
+            Ok((stamp.session, stamp.at, RecordedEvent::Issued(body(&frame.runs)?)))
+        }
+        FrameKind::DecisionTerminal => {
+            let stamp: Stamp = frame.header()?;
+            let (run, decision, outcome): (u64, u64, O) = body(&frame.runs)?;
+            Ok((stamp.session, stamp.at, RecordedEvent::Terminal { run, decision, outcome }))
+        }
+        kind => Err(FrameError::UnknownKind(kind as u8)),
+    })
+}
+
+/// A verdict as read back from a packed record.
+fn recorded<A>(verdict: continuum_sage::decide::Verdict<A>) -> RecordedVerdict<A> {
+    use continuum_sage::decide::Verdict;
+    match verdict {
+        Verdict::Vacant => RecordedVerdict::Vacant,
+        Verdict::Forced(action) => RecordedVerdict::Forced(action),
+        Verdict::Chosen { action, expected } => RecordedVerdict::Chosen { action, expected },
+        Verdict::Refused { action, index } => RecordedVerdict::Refused { action, index },
+        Verdict::Deferred(why) => RecordedVerdict::Deferred(RecordedDeferred { condition: why.condition.to_owned(), have: why.have, need: why.need }),
+    }
+}
+
+/// `owner`'s decision log under `class` in `U`'s fixed layout ([`PackedFrames`]), as each session's recorded windows. A
+/// frame of another layout version is refused, never misread.
+pub fn read_packed<U: continuum_sage::decide::packed::Packed>(class: &ClassWriter, owner: Uuid) -> Result<Recording<U::Situation, U::Action, U::Outcome>, ReadError> {
+    use continuum_sage::decide::packed::{unpack_issue, unpack_terminal};
+    scan_decisions(class, owner, |frame| {
+        let (version, session, at) = packed_stamp(frame.header_bytes())?;
+        if version != U::VERSION {
+            return Err(FrameError::Layout { found: version, expected: U::VERSION });
+        }
+        let bytes = frame.runs.first().copied().ok_or(FrameError::Short { needed: 1, available: 0 })?;
+        let event = match frame.kind {
+            FrameKind::PackedIssued => {
+                let issue = unpack_issue::<U>(bytes).map_err(FrameError::Unpack)?;
+                RecordedEvent::Issued(RecordedIssue {
+                    run: issue.run.0,
+                    decision: issue.id.0,
+                    situation: issue.situation,
+                    verdict: recorded(issue.verdict),
+                    policy: RecordedPolicy { name: issue.policy.name.to_owned(), parameters: issue.policy.parameters },
+                    read: Vec::new(),
+                })
+            }
+            FrameKind::PackedTerminal => {
+                let (run, id, outcome) = unpack_terminal::<U>(bytes).map_err(FrameError::Unpack)?;
+                RecordedEvent::Terminal { run: run.0, decision: id.0, outcome }
+            }
+            kind => return Err(FrameError::UnknownKind(kind as u8)),
+        };
+        Ok((session, at, event))
+    })
 }
 
 #[cfg(test)]
@@ -510,7 +638,7 @@ mod tests {
         let owner = Uuid::new_v4();
         let frames = DecisionFrames::clocked(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, WINDOW, clock);
         let run = DecisionSink::<Fit>::begin(&frames);
-        let mut event = |seconds: u64, decision: u64| {
+        let event = |seconds: u64, decision: u64| {
             AT.store(seconds, Ordering::SeqCst);
             DecisionSink::<Fit>::terminal(&frames, run, DecisionId(decision), &served(Measured::Value(0.0)));
         };
@@ -528,6 +656,38 @@ mod tests {
         assert_eq!(session.unsealed.len(), 1, "1,950 s is in the open [1,900, 2,800)");
         let at_end = RecordedWindow { head: session.windows[1].head, events: session.windows[2].events.clone() };
         assert!(!at_end.replayable(), "an event at a window's end is the next window's, never this one's");
+    }
+
+    // what this catches (Joel, 2026-11-29: no costly encoding): a packed decision log that does not read back as the
+    // decisions written, that loses the window it was sealed in, or that a reader of another layout misreads instead of
+    // refusing. A chunk decider writes two decisions through PackedFrames, closes one, seals; read back: the issue and
+    // the outcome as they were, in one window, each record the declared fixed size.
+    #[test]
+    fn a_packed_decision_log_reads_back_as_written_and_refuses_another_layout() {
+        use continuum_sage::decide::cases::chunk::{self, Chunk};
+        use continuum_sage::decide::packed::{issue_bytes, terminal_bytes};
+        let dir = tempfile::tempdir().expect("test: dir"); // expect: a temp dir
+        let class = crate::capture::fixture_class(dir.path());
+        let owner = Uuid::new_v4();
+        let frames = Arc::new(PackedFrames(DecisionFrames::new(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, hour())));
+        let sink: Sink<Chunk> = Arc::clone(&frames) as Sink<Chunk>;
+        let mut decider = Decider::new(chunk::algorithms().and_then(|a| a.create(chunk::CALIBRATED)).expect("test: registered"), chunk::DECISIONS).capturing(&sink); // expect: the registry's own name
+        let warm = chunk::Situation { room: Duration::from_millis(1_000), fixed: Duration::from_millis(127), per_token: Duration::from_micros(437), most: std::num::NonZeroU64::MIN.saturating_add(4_095), calibrated: Some(1.6) };
+        let (Decided::Act(a, action), Decided::Act(_, _)) = (decider.decide(&warm, &[]), decider.decide(&warm, &[])) else { panic!("warm chunks decide") };
+        let outcome = chunk::Outcome { room: warm.room, took: Duration::from_millis(612), moved: warm.tokens(action) };
+        assert!(decider.outcome(a, outcome).is_some());
+        frames.0.seal(Instant::now());
+
+        let recording = read_packed::<Chunk>(&class, owner).expect("test: the packed log reads back"); // expect: written above
+        let [session] = recording.sessions.as_slice() else { panic!("one session") };
+        let [window] = session.windows.as_slice() else { panic!("one window") };
+        assert!(window.replayable());
+        let standings = at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff());
+        assert!(matches!(standings.as_slice(), [(_, Standing::Terminal(issue, back)), (_, Standing::Pending(_))] if issue.situation == warm && **back == outcome && issue.policy.name == chunk::CALIBRATED), "{standings:?}");
+        let mut sizes = Vec::new();
+        crate::capture_log::scan(&class.owned_by(owner), |_, frame| if let Some(run) = frame.runs.first() { sizes.push((frame.kind, run.len())) }).expect("test: the log scans"); // expect: written above
+        assert_eq!(sizes, vec![(FrameKind::PackedIssued, issue_bytes::<Chunk>()), (FrameKind::PackedIssued, issue_bytes::<Chunk>()), (FrameKind::PackedTerminal, terminal_bytes::<Chunk>())], "each record its declared fixed size");
+        assert!(matches!(read::<chunk::Situation, chunk::Action, chunk::Outcome>(&class, owner), Err(ReadError::Frame(FrameError::UnknownKind(7)))), "a MessagePack reader refuses packed frames, never misreads them");
     }
 
     // what this catches (Codex on c79ed4ffaf): a process restart (a new sink) or a rebuilt decider whose ids start again

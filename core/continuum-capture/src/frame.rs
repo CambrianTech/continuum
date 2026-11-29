@@ -30,6 +30,10 @@ pub enum FrameKind {
     DecisionTerminal = 5,
     /// A recorded window of decisions sealed: its bounds and what it dropped.
     DecisionWindow = 6,
+    /// A decision in its use case's fixed layout (decide::packed): the header names the layout's version.
+    PackedIssued = 7,
+    /// A decision's outcome in its use case's fixed layout.
+    PackedTerminal = 8,
 }
 
 impl FrameKind {
@@ -41,6 +45,8 @@ impl FrameKind {
             4 => Ok(Self::DecisionIssued),
             5 => Ok(Self::DecisionTerminal),
             6 => Ok(Self::DecisionWindow),
+            7 => Ok(Self::PackedIssued),
+            8 => Ok(Self::PackedTerminal),
             other => Err(FrameError::UnknownKind(other)),
         }
     }
@@ -61,6 +67,10 @@ pub enum FrameError {
     TooManyRuns(usize),
     #[error("the header did not encode: {0}")]
     Encode(#[from] rmp_serde::encode::Error),
+    #[error("a packed record is a layout of version {found}, not the {expected} this reader knows")]
+    Layout { found: u16, expected: u16 },
+    #[error("a packed record did not read back: {0:?}")]
+    Unpack(continuum_sage::decide::packed::Unpackable),
     #[error("the header did not decode: {0}")]
     Decode(#[from] rmp_serde::decode::Error),
 }
@@ -77,6 +87,11 @@ impl FrameRef<'_> {
     /// The header as its typed record.
     pub fn header<T: DeserializeOwned>(&self) -> Result<T, FrameError> {
         Ok(rmp_serde::from_slice(self.header)?)
+    }
+
+    /// The header's bytes as written (a packed frame's fixed fields).
+    pub fn header_bytes(&self) -> &[u8] {
+        self.header
     }
 }
 

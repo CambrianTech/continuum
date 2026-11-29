@@ -40,7 +40,8 @@ pub(super) fn register_serving_daemon(
     let frames = |owner| Arc::new(continuum_capture::decision_frames::DecisionFrames::new(continuum_capture::capture_writer::Delivery::Node, owner, continuum_capture::decision_frames::WINDOW));
     let lane_capture = crate::inference::backends::persona_scheduler::lane_capture::LaneCapture::to(crate::inference::backends::persona_scheduler::lane_capture::Sinks {
         lane: frames(continuum_capture::decision_frames::LANE_OWNER),
-        chunk: frames(continuum_capture::decision_frames::CHUNK_OWNER),
+        // the chunk decision is plain data: its own fixed layout (decide::packed), nothing encoded field by field
+        chunk: Arc::new(continuum_capture::decision_frames::PackedFrames(continuum_capture::decision_frames::DecisionFrames::new(continuum_capture::capture_writer::Delivery::Node, continuum_capture::decision_frames::CHUNK_OWNER, continuum_capture::decision_frames::WINDOW))),
     });
     let engine = Arc::new(crate::inference::in_process_engine::InProcessEngine::new(lane_capture));
     if crate::inference::in_process_engine::install(Arc::clone(&engine)).is_err() {
