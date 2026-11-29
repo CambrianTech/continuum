@@ -41,7 +41,7 @@ fn mind(n: u128) -> Mind<PersonaId> {
 fn run(capture: Option<Arc<DecisionFrames>>, step: Duration) -> Vec<Duration> {
     let policy = lane::algorithms::<PersonaId>().and_then(|a| a.create(lane::SERVING)).expect("bench: the serving lane algorithm"); // expect: registered by name
     let mut decider: Decider<Lane<PersonaId>> = match capture {
-        Some(frames) => Decider::new(policy, lane::DECISIONS).capturing(frames),
+        Some(frames) => Decider::new(policy, lane::DECISIONS).capturing(&(frames as continuum_sage::decide::capture::Sink<Lane<PersonaId>>)),
         None => Decider::new(policy, lane::DECISIONS),
     };
     let situation = Situation { running: Some(mind(0)), ready: (1..4).map(mind).collect(), batch_width: 1, background_owed: false };

@@ -10,21 +10,13 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::PersonaId;
+use continuum_sage::decide::cases::chunk;
 use continuum_sage::decide::cases::lane::{self, Lane, Mind, SLOTS};
 use continuum_sage::decide::cases::lane_history::{LaneHistory, Observation, Views};
-use continuum_sage::decide::{Calibration, CalibrationParams, DecisionId, Decided, Decider, Fraction, Margin, Measured, Unknown};
+use continuum_sage::decide::{Calibration, DecisionId, Decided, Decider, Fraction, Margin, Measured, Unknown};
 use continuum_saved_state::{OwnedFile, Rebuildable, Retention, SavedState, Store};
 
 use super::{Driver, Phase, Turn};
-/// How the chunk calibration is kept: the 95th percentile of the last 256 steps' actual / predicted time, used from 64.
-/// Measured, not chosen (`continuum-capture` `lane_decisions --model`, the M5 2026-11-29, 565 prefill steps held out in
-/// time order): from 16 to 256 steps, coverage 86.5 to 94.2%; 256 warm from 64 covered 93.8% at 60% of the room.
-const CHUNK_CALIBRATION: CalibrationParams = CalibrationParams {
-    retains: std::num::NonZeroUsize::MIN.saturating_add(255),
-    warm_from: std::num::NonZeroUsize::MIN.saturating_add(63),
-    coverage: Fraction::P95,
-};
-
 
 /// What the lane's algorithm learned, kept across restarts through the one saved-state contract
 /// (SAVED-STATE.md): its own bytes, valid only for the algorithm and the served model that wrote them,
@@ -65,6 +57,8 @@ struct Open {
     /// The cost model of the prefill chunk it stepped, when her costs were measured: priced on the tokens the step moved,
     /// what the chunk calibration is taught against once the step's engine time is known.
     cost: Option<continuum_sage::decide::Linear<Duration>>,
+    /// The chunk-sizing decision its step was sized by, and the room it was sized for: closed with what the step took.
+    sized: Option<(DecisionId, Duration)>,
 }
 
 pub(super) struct Lanes {
@@ -94,9 +88,12 @@ pub(super) struct Lanes {
     /// Where what the algorithm learned is kept, once the node's home is known, and under what.
     learned: Option<(Store<LearnedLane>, uuid::Uuid, LaneContract)>,
     algorithm: &'static str,
-    /// The chunk cost model's measured error (decide::Calibration), taught by every completed prefill step: observed
-    /// only until the sizing race under selection consults it.
+    /// The chunk cost model's measured error (decide::Calibration), taught by every completed prefill step: the margin
+    /// the sizing race's challenger sizes at.
     chunk: Calibration,
+    /// How each prefill chunk is sized (decide::cases::chunk): the race between sizing to the prediction and sizing at
+    /// the calibrated margin, under selection.
+    sizing: Decider<chunk::Chunk>,
 }
 
 impl Lanes {
@@ -104,8 +101,8 @@ impl Lanes {
     pub(super) fn new(algorithm: &'static str, capture: &super::super::lane_capture::LaneCapture) -> Result<Self, Unknown> {
         let policy = lane::algorithms::<PersonaId>()?.create(algorithm)?;
         Ok(Self {
-            decider: match capture.sink() {
-                Some(sink) => Decider::new(policy, lane::DECISIONS).capturing(std::sync::Arc::clone(sink)),
+            decider: match capture.sinks() {
+                Some(sinks) => Decider::new(policy, lane::DECISIONS).capturing(&sinks.lane),
                 None => Decider::new(policy, lane::DECISIONS),
             }, // cold: the lane is built once, with the driver
             history: LaneHistory::new(Views::default()),
@@ -121,7 +118,11 @@ impl Lanes {
             learning_owed: false,
             learned: None,
             algorithm,
-            chunk: Calibration::new(CHUNK_CALIBRATION),
+            chunk: Calibration::new(chunk::CALIBRATION),
+            sizing: match capture.sinks() {
+                Some(sinks) => Decider::new(chunk::algorithms()?.create(chunk::RACE)?, chunk::DECISIONS).capturing(&sinks.chunk),
+                None => Decider::new(chunk::algorithms()?.create(chunk::RACE)?, chunk::DECISIONS),
+            }, // cold: the lane is built once, with the driver
         })
     }
 
@@ -246,7 +247,7 @@ impl Driver<'_, '_> {
         // against her own bound; and the background class's account (its backlog now, and the Core
         // time it got under that decision)
         let mut served_background = Duration::ZERO;
-        if let Some(Open { id, at, left, background, cost }) = lanes.open.take() {
+        if let Some(Open { id, at, left, background, cost, sized }) = lanes.open.take() {
             let worst = situation.ready.iter().filter_map(|mind| mind.deadline.map(|bound| (mind.waited, bound))).max_by_key(|&(waited, _)| waited);
             let (worst_wait, worst_deadline) = worst.unwrap_or((Duration::ZERO, Duration::MAX)); // unwrap_or: no bounded mind waiting is no wait against any bound
             let moved = std::mem::take(&mut lanes.moved);
@@ -257,6 +258,11 @@ impl Driver<'_, '_> {
             let switching = std::mem::take(&mut lanes.switching);
             if let (Some(cost), true) = (cost, moved > 0) {
                 calibrate(&mut lanes.chunk, cost.cost(moved), engine.saturating_sub(switching));
+            }
+            if let Some((sizing, room)) = sized {
+                if lanes.sizing.outcome(sizing, chunk::Outcome { room, took: engine.saturating_sub(switching), moved }).is_none() {
+                    continuum_base::probe!(class = "persona.lane.chunk_unclosed", decision = sizing.0, "a chunk-sizing decision closed nothing");
+                }
             }
             let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, worst_wait, worst_deadline, switching, served: lane::served(moved, left) };
             let _ = lanes.decider.outcome(id, outcome);
@@ -293,11 +299,31 @@ impl Driver<'_, '_> {
             lane::Action::Switch(slot) => lanes.situation.ready.get(usize::from(slot)),
             lane::Action::Batch(_) | lane::Action::Idle => None,
         };
-        lanes.open = Some(Open { id, at: now, left: stepped.map_or(Measured::Unmeasured, |mind| mind.remaining), background: stepped.is_some_and(|mind| mind.deadline.is_none()), cost: stepped.and_then(lane::chunk_cost) }); // map_or: a batch or idle steps no one mind
+        // her chunk is sized by the race (decide::cases::chunk) when her costs are measured and others wait on her;
+        // otherwise as the lane always has (the whole batch with no one waiting, or her first step that measures her)
+        let mut sized = None;
         if let Some(mind) = stepped {
-            // observed only: the calibrated margin is consulted once the sizing race under selection exists
-            lanes.tokens = lane::step_tokens(&lanes.situation, mind, most, Margin::None) as usize; // lossless: at most `most`, the batch, itself a usize
+            let tokens = match (lane::chunk_cost(mind), lane::room(&lanes.situation, Some(&mind.mind))) {
+                (Some(cost), Some(room)) => {
+                    let calibrated = match lanes.chunk.margin() {
+                        Margin::Warm { ratio, .. } => Some(ratio),
+                        Margin::Cold { .. } | Margin::None => None,
+                    };
+                    let chunk = chunk::Situation { room, fixed: cost.fixed, per_token: cost.per_unit, most, calibrated };
+                    match lanes.sizing.decide(&chunk, &[]) {
+                        Decided::Act(decision, action) => {
+                            sized = Some((decision, room));
+                            chunk.tokens(action)
+                        }
+                        // the chunk use case never defers, and every decision closes at the next step
+                        Decided::Defer(..) | Decided::Full { .. } => lane::step_tokens(&lanes.situation, mind, most, Margin::None),
+                    }
+                }
+                (None, _) | (_, None) => lane::step_tokens(&lanes.situation, mind, most, Margin::None),
+            };
+            lanes.tokens = tokens as usize; // lossless: at most `most`, the batch, itself a usize
         }
+        lanes.open = Some(Open { id, at: now, left: stepped.map_or(Measured::Unmeasured, |mind| mind.remaining), background: stepped.is_some_and(|mind| mind.deadline.is_none()), cost: stepped.and_then(lane::chunk_cost), sized }); // map_or: a batch or idle steps no one mind
         match action {
             lane::Action::Continue => lanes.running,
             lane::Action::Switch(slot) => lanes.slots.get(usize::from(slot)).copied(),
