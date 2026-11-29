@@ -100,8 +100,9 @@ impl<U: UseCase> Decider<U> {
     }
 
     /// Capture every decision from now on: its issue when it is written, its outcome when it arrives.
-    pub fn capturing(mut self, sink: super::capture::Sink<U>) -> Self {
+    pub fn capturing(mut self, sink: &super::capture::Sink<U>) -> Self {
         let run = sink.begin();
+        let sink = std::sync::Arc::clone(sink);
         self.capture = Some((sink, run));
         self
     }

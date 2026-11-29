@@ -116,6 +116,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let all = std::env::args().any(|arg| arg == "--all");
     let pricing = std::env::args().any(|arg| arg == "--model");
     let class = continuum_capture::capture::prompt_class_offline()?;
+    if std::env::args().any(|arg| arg == "--chunk") {
+        return race(&class);
+    }
     let recording = read::<Situation<PersonaId>, Action, Outcome>(&class, LANE_OWNER)?;
     for session in &recording.sessions {
         println!("session {:016x}: {} sealed windows, {} events unsealed", session.id, session.windows.len(), session.unsealed.len());
@@ -251,4 +254,33 @@ fn coverage(ratios: &[(Option<u64>, f64)]) {
         }
         println!("  last {n:>3}: {cold:>4} cold; of {warm:>4} warm, {:.1}% covered; a chunk uses {:.0}% of the room on average", 100.0 * covered as f64 / warm as f64, 100.0 * used / warm as f64);
     }
+}
+
+/// The chunk race read back: for each window, each arm's steps, how many overran the room they were sized for, the share
+/// of the room they used, and the tokens they moved.
+fn race(class: &continuum_kernel::system_resources::disk_reporters::ClassWriter) -> Result<(), Box<dyn std::error::Error>> {
+    use continuum_capture::decision_frames::CHUNK_OWNER;
+    use continuum_sage::decide::cases::chunk;
+    let recording = read::<chunk::Situation, chunk::Action, chunk::Outcome>(class, CHUNK_OWNER)?;
+    for session in &recording.sessions {
+        println!("chunk race, session {:016x}: {} sealed windows, {} events unsealed", session.id, session.windows.len(), session.unsealed.len());
+        let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
+        for (window, sealed) in session.windows.iter().map(|w| (w, true)).chain(open.iter().map(|w| (w, false))) {
+            // per arm: (steps, overran, room used, tokens)
+            let mut arms: std::collections::BTreeMap<&str, (u64, u64, f64, u64)> = std::collections::BTreeMap::new();
+            for (_, standing) in at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff()) {
+                let Standing::Terminal(issue, outcome) = standing else { continue };
+                let arm = arms.entry(issue.policy.name.as_str()).or_default();
+                arm.0 += 1;
+                arm.1 += u64::from(outcome.took > outcome.room);
+                arm.2 += (outcome.took.as_secs_f64() / outcome.room.as_secs_f64()).min(1.0);
+                arm.3 += outcome.moved;
+            }
+            println!("  window {} [{}s, {}s){}:", window.head.index, window.head.from.as_secs(), window.head.to.as_secs(), if sealed { "" } else { " (open)" });
+            for (name, (steps, overran, used, tokens)) in arms {
+                println!("    {name:>10}: {steps:>5} chunks, {overran:>4} overran their room ({:.1}%), {:.0}% of the room used, {tokens} tokens", 100.0 * overran as f64 / steps as f64, 100.0 * used / steps as f64);
+            }
+        }
+    }
+    Ok(())
 }

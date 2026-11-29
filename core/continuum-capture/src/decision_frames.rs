@@ -34,6 +34,9 @@ use crate::frame::{FrameError, FrameKind};
 /// The lane's decision log's owner: one fixed id, so its log is found across restarts.
 pub const LANE_OWNER: Uuid = Uuid::from_u128(0x6c61_6e65_2d64_6563_6973_696f_6e73_0001); // "lane-decisions" + 1, fixed
 
+/// The lane's chunk-sizing decision log's owner: fixed, as the lane's.
+pub const CHUNK_OWNER: Uuid = Uuid::from_u128(0x6c61_6e65_2d64_6563_6973_696f_6e73_0002); // "lane-decisions" + 2, fixed
+
 /// A recorded window's length: the plan's measurement window (CLAUDE.md, rule 3: exact 15-minute windows).
 pub const WINDOW: std::num::NonZeroU64 = std::num::NonZeroU64::MIN.saturating_add(899); // 900 s
 
@@ -398,7 +401,7 @@ mod tests {
     }
 
     fn decider(sink: Sink<Fit>) -> Decider<Fit> {
-        Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(sink) // expect: the registry's own name
+        Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(&sink) // expect: the registry's own name
     }
 
     fn hour() -> std::num::NonZeroU64 {

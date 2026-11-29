@@ -418,7 +418,7 @@ mod fit {
         let bound = s.bound;
         let kept = std::sync::Arc::new(Retained::<Fit>::new(std::num::NonZeroUsize::new(64).expect("test: not zero"))); // expect: a literal
         let sink: Sink<Fit> = std::sync::Arc::clone(&kept) as Sink<Fit>;
-        let mut decider = Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(std::sync::Arc::clone(&sink)); // expect: the registry's own name
+        let mut decider = Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(&sink); // expect: the registry's own name
         let (Decided::Act(a, _), Decided::Act(b, _)) = (decider.decide(&s, &[]), decider.decide(&s, &[])) else { return };
         let unmeasured = Outcome { loss: Measured::Unmeasured, ..outcome(0.1, 0, bound) };
         assert!(decider.outcome(b, unmeasured).is_some());
@@ -434,7 +434,7 @@ mod fit {
         assert!(matches!(later.as_slice(), [(key, Standing::CarriedIn(_))] if key.id == a), "the next window carries A in: {later:?}");
 
         // a rebuilt decider on the same sink numbers its decisions from zero again: its run keeps them apart
-        let mut rebuilt = Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(sink); // expect: the registry's own name
+        let mut rebuilt = Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(&sink); // expect: the registry's own name
         let Decided::Act(again, _) = rebuilt.decide(&s, &[]) else { return };
         assert_eq!(again, a, "a rebuilt decider's first id is the first decider's");
         let third = kept.ring.drain().complete().expect("test: nothing dropped"); // expect: one event
@@ -442,7 +442,7 @@ mod fit {
         assert!(matches!(rebuilt_seen.as_slice(), [(key, Standing::Pending(_))] if *key == Key { run: Run(1), id: a }), "its own run: {rebuilt_seen:?}");
 
         let tiny = std::sync::Arc::new(Retained::<Fit>::new(std::num::NonZeroUsize::MIN));
-        let mut dropping = Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(std::sync::Arc::clone(&tiny) as Sink<Fit>); // expect: the registry's own name
+        let mut dropping = Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(&(std::sync::Arc::clone(&tiny) as Sink<Fit>)); // expect: the registry's own name
         let Decided::Act(c, _) = dropping.decide(&s, &[]) else { return };
         assert!(dropping.outcome(c, outcome(0.1, 0, bound)).is_some());
         assert!(tiny.ring.drain().complete().is_err(), "a window whose final event was dropped is not replayable");
