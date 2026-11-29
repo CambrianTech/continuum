@@ -153,14 +153,14 @@ impl WorkingSetRegistry {
         // ring, read by the one censored estimator (`need::answer_need`), never a factor.
         let answer_sample = match stop {
             EmissionStop::CutMidAnswer => ChannelSample::AtLeast { at_least: answer },
-            EmissionStop::Landed | EmissionStop::CutMidThought | EmissionStop::ThinkBudgetHit { .. } | EmissionStop::Unanswered => {
+            EmissionStop::Landed | EmissionStop::CutMidThought | EmissionStop::ThinkBudgetHit { .. } | EmissionStop::Unanswered { .. } => {
                 ChannelSample::Exact(answer)
             }
         };
         let observed = output_tokens;
         let push_need = |e: &mut PersonaEmission| {
             // A turn that said nothing is no sample of her need at all ([`EmissionStop::Unanswered`]).
-            if stop == EmissionStop::Unanswered {
+            if matches!(stop, EmissionStop::Unanswered { .. }) {
                 return;
             }
             // A think-only cut is not a sample of her need ([`EmissionStop::CutMidThought`]):
