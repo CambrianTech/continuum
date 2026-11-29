@@ -75,9 +75,14 @@ fn describe(issue: &RecordedIssue<Situation<PersonaId>, Action>, outcome: &Outco
 fn summarize(window: &Window, all: bool) {
     let standings = at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff());
     let (mut closed, mut pending, mut carried, mut broke) = (0, 0, 0, Vec::new());
+    let (mut moved, mut minds) = (0u64, std::collections::BTreeSet::new());
     for (_, standing) in &standings {
         match standing {
             Standing::Terminal(issue, outcome) => {
+                if let Measured::Value(tokens) = outcome.tokens {
+                    moved += tokens;
+                }
+                minds.extend(issue.situation.running.iter().chain(issue.situation.ready.iter()).map(|m| m.mind));
                 closed += 1;
                 if all || outcome.worst_wait > outcome.worst_deadline {
                     broke.push(describe(issue, outcome));
@@ -89,7 +94,7 @@ fn summarize(window: &Window, all: bool) {
     }
     let violations = standings.iter().filter(|(_, s)| matches!(s, Standing::Terminal(_, o) if o.worst_wait > o.worst_deadline)).count();
     println!(
-        "window {} [{}s, {}s) replayable={} dropped={}: {} closed, {} pending at cutoff, {} carried in, {} broke the wait bound",
+        "window {} [{}s, {}s) replayable={} dropped={}: {} closed, {} pending at cutoff, {} carried in, {} broke the wait bound; workload {} tokens moved, {} minds",
         window.head.index,
         window.head.from.as_secs(),
         window.head.to.as_secs(),
@@ -98,7 +103,9 @@ fn summarize(window: &Window, all: bool) {
         closed,
         pending,
         carried,
-        violations
+        violations,
+        moved,
+        minds.len()
     );
     for line in broke {
         println!("{line}");
