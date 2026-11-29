@@ -53,9 +53,13 @@ mod tests {
     #[test]
     fn the_footprint_sees_memory_this_process_touches_and_a_dead_pid_has_none() {
         assert_eq!(footprint(u32::MAX - 1), None, "no such pid: no reading");
-        let Some(before) = footprint(std::process::id()) else {
-            return; // no adapter on this OS: unknown is the contract, nothing to compare
-        };
+        // where an adapter exists our own pid MUST read (Codex on #6320 at fb1fb3b99: an adapter answering None
+        // for every pid passed); elsewhere unknown is the contract
+        if !cfg!(any(target_os = "macos", target_os = "linux")) {
+            assert_eq!(footprint(std::process::id()), None, "no adapter on this OS: unknown, never a number");
+            return;
+        }
+        let before = footprint(std::process::id()).expect("test: our own pid reads on macOS and Linux");
         const TOUCHED: usize = 64 << 20;
         let held = std::hint::black_box(vec![1u8; TOUCHED]);
         let after = footprint(std::process::id()).expect("test: read once, readable again");

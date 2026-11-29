@@ -53,12 +53,12 @@ mod tests {
     #[test]
     fn a_live_childs_argv_reads_back_and_a_gone_pid_has_none() {
         // `sh -c '…; true'` keeps sh itself alive (no exec of the last command), so its argv stays put
-        let mut child = std::process::Command::new("sh").args(["-c", "sleep 30; true", "sh", "-m", "/w/a.gguf"]).spawn().expect("test: spawn");
+        let mut child = std::process::Command::new("sh").args(["-c", "sleep 30; true", "sh", "-m", "", "/w/a.gguf"]).spawn().expect("test: spawn");
         let read = args(child.id());
         let _ = child.kill();
         let _ = child.wait();
         let read = read.expect("test: a live child's argv is readable");
-        assert!(read.ends_with(&["-m".to_owned(), "/w/a.gguf".to_owned()]), "{read:?}");
+        assert!(read.ends_with(&["-m".to_owned(), String::new(), "/w/a.gguf".to_owned()]), "{read:?}");
         assert_eq!(args(i32::MAX as u32), None);
     }
 }
