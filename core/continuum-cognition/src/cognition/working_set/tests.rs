@@ -303,6 +303,25 @@
     // of think-only cuts moves neither the need nor the peak; a mid-answer cut grows
     // only its channel and the peak is the sum, never output × 2; classification is
     // by channel.
+    fn an_unanswered_turn_is_not_her_need() {
+        // what this catches (the M5, 2026-11-29 18:25Z): 18 of Atlas's 19 turns stopped on their
+        // own after 2-70 tokens with no text; classified Landed, each pushed answer 0 into her need
+        // ring, and her measured need fell to reasoning 13 + answer 1.
+        assert_eq!(EmissionStop::classify(false, false), EmissionStop::Unanswered);
+        let reg = WorkingSetRegistry::default();
+        for t in 0..4u64 {
+            reg.record_emission_in_memory(p(12), 1_400, 1_000, EmissionStop::Landed, t);
+        }
+        let landed = reg.need_of(p(12)).expect("need measured");
+        for (t, out) in [28u32, 70, 2, 47, 5, 41].into_iter().enumerate() {
+            reg.record_emission_in_memory(p(12), out, out, EmissionStop::classify(false, false), 10 + t as u64);
+        }
+        let after = reg.need_of(p(12)).expect("need measured");
+        assert_eq!((after.reasoning, after.answer, after.turns), (landed.reasoning, landed.answer, landed.turns), "unanswered turns leave her need as her answered turns measured it");
+        assert_eq!(reg.emission_of(p(12)).expect("recorded").last_tokens, 41, "the peak side still takes each turn verbatim");
+    }
+
+    #[test]
     fn a_think_only_cut_moves_nothing_and_a_mid_answer_cut_grows_only_its_channel() {
         let reg = WorkingSetRegistry::default();
         // Her landed shape: ~6.4k-token turns, mostly think.
@@ -340,7 +359,7 @@
             (7_000, ChannelSample::AtLeast { at_least: 6_000 }, 1_000)
         );
         // Classification is by channel; only a cap hit is a cut.
-        assert_eq!(EmissionStop::classify(false, false), EmissionStop::Landed);
+        assert_eq!(EmissionStop::classify(false, false), EmissionStop::Unanswered);
         assert_eq!(EmissionStop::classify(false, true), EmissionStop::Landed);
         assert_eq!(EmissionStop::classify(true, false), EmissionStop::CutMidThought);
         assert_eq!(EmissionStop::classify(true, true), EmissionStop::CutMidAnswer);
@@ -577,8 +596,8 @@ fn every_completed_generation_maps_to_exactly_one_counted_stop() {
     let cases = [
         (false, true, true, 0, EmissionStop::Landed, Stop::Landed),
         (false, true, false, 0, EmissionStop::Landed, Stop::Landed),
-        (false, false, true, 0, EmissionStop::Landed, Stop::ThinkEnded),
-        (false, false, false, 0, EmissionStop::Landed, Stop::Empty),
+        (false, false, true, 0, EmissionStop::Unanswered, Stop::ThinkEnded),
+        (false, false, false, 0, EmissionStop::Unanswered, Stop::Empty),
         (true, true, true, 0, EmissionStop::CutMidAnswer, Stop::CutAnswer),
         (true, true, false, 0, EmissionStop::CutMidAnswer, Stop::CutAnswer),
         (true, false, true, 0, EmissionStop::CutMidThought, Stop::CutThink),
