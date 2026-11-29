@@ -282,7 +282,11 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
    says the call on `mind/task` and is done; Hands runs it on its own worker and says its handle, its progress and
    its result. The ToolResult sense turns the result into a perception, which wakes her. A slow or hung call is a
    pending handle she perceives, and can wait on, cancel or work around, never a frozen mind. The same call again
-   while one is pending is Repetition's fact, not a second run (the M5, 2026-11-29 23:33Z: Benchy read
+   while one is pending is Repetition's fact, not a second run. Each call is its own task (Joel: "each tool call
+   can run in its own thread"): independent calls run in parallel; a blocking one (a process, file IO, a network
+   read) gets a blocking thread of its own, so it never stalls the workers her parts run on; calls on one resource
+   (writes to her checkout) are ordered by that resource's owner, never by her mind (SHARED-RESOURCES.md). (The M5,
+   2026-11-29 23:33Z: Benchy read
    `airc-lib/src/subscriptions.rs` five times in two minutes).
 
 Validator first: replay the M5's 2026-11-29 session where 18 of Atlas's 19 turns stopped empty. The baseline policy
