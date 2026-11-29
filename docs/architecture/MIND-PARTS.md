@@ -339,6 +339,13 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
      interrupt: it raises her need at the urgency Settle gives it. The verb's measured duration says when her call is likely to land, so the
      `prefetch` decide case can stage her KV just ahead of it and she resumes warm. With many minds the Core stays on
      whoever can act, never idle under someone waiting on a build.
+   - *Her attention is hers* (Joel: "when compilation breaks this interrupt ups her priority via her amygdala or
+     something focuses on it via her own rag, and she gets more active again ... This is why you want her own
+     attention to be self determined otherwise you're caging her and not allowing her own mind to operate
+     naturally"). A failed build is a perception. Amygdala weighs its salience, Settle turns her toward it, and it is
+     the item in her view she works on; her need rises because her own parts decided it matters. The lane gives the
+     Core only to what her need says and never chooses her focus, so while a build runs she can talk, think or edit
+     in another activity. The idle of a long call is where the Core serves other minds, and it is hers to fill.
    mind (SHARED-RESOURCES.md). (The M5, 2026-11-29 23:33Z: Benchy read
    `airc-lib/src/subscriptions.rs` five times in two minutes).
 
