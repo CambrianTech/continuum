@@ -584,9 +584,26 @@ bounds. Mid-session reweights do the same (`start="genes_changed"`: 0 of 10,948 
 - **Restart keeps the phenotype.** A stop preserves the basis with the blocks, and resuming never reweights by itself;
   only the composer's decision does (Cormac: the composer hands the engine the new basis as a request rather than
   changing the next turn's genes).
-- **Decided, and learned.** Whether a reweight is worth a back buffer is a decision: its cost is measured (her frontier
-  in tokens times her prefill rate, from her own record), its gain the composer's change in weight. A small change can
-  wait for a boundary she would re-prefill at anyway.
+- **Decided, and learned.** Whether a reweight is worth a back buffer is a decision: its time cost is measured (her
+  frontier in tokens divided by her measured prefill rate, from her own record), and its gain is a quality outcome (a
+  weight delta alone establishes no gain; Codex). A small change can wait for a boundary she would re-prefill at
+  anyway, and a basis compared at full float precision makes any drift a new epoch, so the composer's scales need a
+  dead band (the M5 06:01Z: bases like `speech-discipline:0.09295322`).
+
+**Before code (Codex on a2ea2eac9f):**
+- **Every step is bound to its blocks and its basis.** The tier keys a mind's stream by `MindId` alone and applies genes
+  context-wide, so a step carries the admitted block generation and the basis it runs under, and the previous step is
+  fenced before the context's genes change or its blocks are recycled.
+- **One admission and one completion owner for front and back.** The back's claim charges the simultaneous peak (front
+  and back held at once); a denied back leaves the front runnable.
+- **The swap commits only on an exact match.** At the boundary, the back's target basis and its exact token history
+  revision must still be the front's; the same length after a rewrite is not a match.
+- **Replays first:** memory pressure; a stale in-flight completion arriving after a cancellation; a same-length history
+  replacement.
+
+**Measured so far:** a restart alone does not reweight: the first turn after the 06:00Z restart on 940c244280 appended
+all 6,715 matched tokens under the basis she was preserved with (75ece751). Re-prefills come from the composer's
+scales moving between turns.
 
 **Measured by:** per reweight, front-of-turn prefill (from about 137 s to near zero), the back buffer's fill time and
 memory held, swaps against cancellations; and over a window, `lane_decisions --speed`'s prefill share of the Core.
