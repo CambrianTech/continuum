@@ -405,6 +405,11 @@ impl ResourceGovernor {
         self.ledger.board()
     }
 
+    /// Each physical place's account, read under the same lock as the board.
+    pub fn accounts(&self) -> Vec<super::ledger::PlaceAccount> {
+        self.ledger.accounts()
+    }
+
     pub fn granted(&self, kind: ResourceKind) -> u64 {
         self.ledger.granted(kind)
     }

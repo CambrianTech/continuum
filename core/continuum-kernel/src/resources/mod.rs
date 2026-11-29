@@ -207,5 +207,5 @@ pub use daemon::shrink::ShrinkHolder;
 pub use daemon::{DaemonConfig, Free, KindFree, LeaseGuard, LeasePoolView, ReplacementBudget, ResidencyGuard, ResidentFloor, ResourceDaemon, FREE};
 pub use governor::{GovernorConfig, PlannedReclaim, ResourceGovernor};
 pub use lease::{LeaseError, LeaseRequest, ReclaimPolicy, ResourceKind, ResourceLease};
-pub use ledger::{KindLedger, LeaseBoard, ResourceLeaseLedger};
+pub use ledger::{HolderAccount, KindLedger, LeaseBoard, PlaceAccount, ResourceLeaseLedger};
 pub use mode_policy::{ConsumerDemand, ConsumerRole, GovernorMode, PolicyFloor, Price};

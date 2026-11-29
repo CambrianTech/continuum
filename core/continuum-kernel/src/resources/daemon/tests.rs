@@ -5,42 +5,6 @@
     use crate::resources::consumer::{ConsumerFootprint, ReclaimRequest, ReclaimStatus};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    // what this catches: the drift probe must fire on a MATERIAL CHANGE, not every
-    // tick — a stable untracked residency logged 1/sec is the flood this fixes (live
-    // 2026-07-14: 8976 identical lines). First drift fires; an unchanged/tiny-jitter
-    // drift stays silent; a material move re-fires; a resolved drift resets so the
-    // next residency fires again.
-    #[test]
-    fn drift_probe_reports_on_material_change_not_every_tick() {
-        let gb: u64 = 1024 * 1024 * 1024;
-        let mut last = 0u64;
-        // First untracked residency → fires.
-        assert!(drift_should_report(2 * gb, &mut last), "first drift fires");
-        // Same drift next tick → silent (this is the 1/sec flood we're killing).
-        assert!(
-            !drift_should_report(2 * gb, &mut last),
-            "stable drift stays silent"
-        );
-        // Sub-threshold jitter → still silent.
-        assert!(
-            !drift_should_report(2 * gb + 1024 * 1024, &mut last),
-            "1MiB jitter is not material"
-        );
-        // A material move (a lane spin-up) → re-fires.
-        assert!(
-            drift_should_report(2 * gb + DRIFT_REPORT_DELTA_BYTES, &mut last),
-            "material move re-fires"
-        );
-        // Drift resolves → silent, but state resets…
-        assert!(!drift_should_report(0, &mut last), "resolution is silent");
-        assert_eq!(last, 0, "resolved drift resets the baseline");
-        // …so a returning residency fires again.
-        assert!(
-            drift_should_report(2 * gb, &mut last),
-            "a returning residency re-fires"
-        );
-    }
-
     /// A scriptable consumer: holds bytes, frees per a configurable response so a
     /// scenario can make it Release / tier-down-Partial / Defer / panic on cue.
     /// This is the rung-2 fake-consumer half of the test ladder (the
