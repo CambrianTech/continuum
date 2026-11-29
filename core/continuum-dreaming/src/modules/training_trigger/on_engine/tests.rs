@@ -378,4 +378,28 @@ mod held_off {
         assert_eq!(free_vram(&state), Some(0), "every stage spent the reserve, nothing more was asked and nothing is left over");
         drop(rest);
     }
+
+    // what this catches (card 764701f0): a bucket's whole-seat ask granted after its rows were
+    // retired. The grant is taken into its reserve and the bucket is seated again, finds nothing to
+    // learn and seats nothing, and the reserve stayed pinned with no seat to spend it. Now it goes back.
+    #[tokio::test]
+    async fn a_reserve_granted_to_a_bucket_with_nothing_to_learn_goes_back() {
+        let (state, key, _home, _dir, _guard) = waiting().await;
+        let free_vram = |state: &Arc<TrainingTriggerState>| state.authority.resources.board().kinds.iter().find(|k| k.kind == crate::resources::ResourceKind::Vram).map(|k| k.available_bytes);
+        let occupied = occupy(&state);
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        refused(&state, &key, &kept, 512 << 20).await;
+        let submissions: Vec<Uuid> = state.rows_of(&key).await.expect("test: her rows read").iter().map(|row| row.id).collect();
+        state
+            .retire(crate::modules::training_trigger::RetireSelection::Submissions(submissions), "test: withdrawn while she waits".into(), None)
+            .await
+            .expect("test: her pending rows retire");
+        drop(occupied); // the release grants her whole-seat ask
+        let told = kept.told();
+        state.on_free(&port, "qwen").await;
+        assert_eq!(kept.told(), told, "nothing left to learn: nothing is measured");
+        assert!(!state.seated_on_engine(&key));
+        assert_eq!(free_vram(&state), Some(1 << 30), "the granted reserve went back: the whole 1 GiB is free");
+    }
 }
