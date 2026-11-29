@@ -52,10 +52,22 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_live_childs_argv_reads_back_and_a_gone_pid_has_none() {
-        // `sh -c '…; true'` keeps sh itself alive (no exec of the last command), so its argv stays put
-        let mut child = std::process::Command::new("sh").args(["-c", "sleep 30; true", "sh", "-m", "", "/w/a.gguf"]).spawn().expect("test: spawn");
+        use std::io::BufRead;
+        // The child says it is ready only once it runs its own script, then blocks on stdin, so its argv is
+        // stable while it is read (Codex on #6320 at c198a0e39: a read racing the exec saw an empty cmdline).
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "echo ready; read held", "sh", "-m", "", "/w/a.gguf"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("test: spawn");
+        let mut ready = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("test: piped stdout"))
+            .read_line(&mut ready)
+            .expect("test: the child says it is ready");
+        assert_eq!(ready.trim(), "ready");
         let read = args(child.id());
-        let _ = child.kill();
+        drop(child.stdin.take()); // its `read` ends and it exits
         let _ = child.wait();
         let read = read.expect("test: a live child's argv is readable");
         assert!(read.ends_with(&["-m".to_owned(), String::new(), "/w/a.gguf".to_owned()]), "{read:?}");
