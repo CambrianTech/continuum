@@ -77,14 +77,9 @@ const DEFAULT_TICK_MS: u64 = 1_000;
 /// fan-out.
 const MIN_RECLAIM_BUDGET_MS: u64 = 100;
 
-/// Materiality threshold for re-emitting the `resource_drift` probe. The reconcile
-/// tick runs every second; a stable untracked residency (e.g. serving holding the
-/// base model without a lease) would otherwise log an identical drift 1/sec forever.
-/// The probe re-fires only when the drift moves by at least this much since its last
-/// emission — enough to catch a real allocation change (a model load/unload, a lane
-/// spin-up) while ignoring per-tick jitter. The live board still carries the exact
-/// current drift every tick for readers.
-const DRIFT_REPORT_DELTA_BYTES: u64 = 64 * 1024 * 1024;
+/// The arbiter contract's contention interval: nothing committed against the ceiling, and all of it.
+const NO_CONTENTION: f64 = 0.0;
+const FULL_CONTENTION: f64 = 1.0;
 
 /// Daemon policy knobs. Constructed in code (defaults via `Default`); never env
 /// vars. The `governor` field carries the dwell/grace the inner core applies.
@@ -177,12 +172,9 @@ pub struct ResourceDaemon {
     /// an await.
     evict_rx: Mutex<mpsc::UnboundedReceiver<(ResourceKind, u64)>>,
     config: DaemonConfig,
-    /// Last-emitted `resource_drift` bytes per kind (indexed by [`kind_idx`]), so the
-    /// drift probe fires on a MATERIAL CHANGE, not every tick. A persistent untracked
-    /// residency (e.g. serving holding the base model with no lease) is real, but an
-    /// identical drift re-logged 1/sec is noise, not a new event — the live board still
-    /// carries the current drift for readers every tick.
-    last_drift_bytes: Mutex<[u64; 3]>,
+    /// The last REPORTED shape of each place's account, so `resources.account` fires when an account moves
+    /// (`AccountShape::moved_from`), not every tick.
+    last_account_shapes: Mutex<std::collections::BTreeMap<ResourceKind, crate::resources::ledger::AccountShape>>,
     /// The base "decide under the authority's tick" pattern (MEMORY-AUTHORITY-DAEMON):
     /// closures that run EVERY tick with the authoritative fresh board. A consumer whose
     /// job needs a memory DECISION — serving's lane plan (model / lanes / window), an eval
@@ -248,7 +240,7 @@ impl ResourceDaemon {
             evict_tx,
             evict_rx: Mutex::new(evict_rx),
             config,
-            last_drift_bytes: Mutex::new([0; 3]),
+            last_account_shapes: Mutex::new(std::collections::BTreeMap::new()),
             tick_observers: RwLock::new(Vec::new()),
             holders: Mutex::new(std::collections::HashMap::new()),
             said: Mutex::new(None),
@@ -566,6 +558,9 @@ impl ResourceDaemon {
         // panicking one is isolated per-consumer so a single broken consumer can
         // never abort the whole reconcile tick. On panic we skip that consumer
         // (preserving its last-good measurement) rather than wiping it.
+        // the instant this poll began: every footprint read in it carries it, and a consumer it misses keeps
+        // its last read's instant, so that reading's age advances
+        let read_at = crate::resources::Observed::now();
         let measured: Vec<(String, Vec<ConsumerFootprint>)> = live
             .iter()
             .filter_map(|(id, c)| {
@@ -584,7 +579,7 @@ impl ResourceDaemon {
 
         // 3. Brief lock: ingest capacity + measured footprints, compute per-kind
         //    pressure, plan the reclaims, snapshot the board. No await inside.
-        let (plans, board) = {
+        let (plans, board, accounts) = {
             let mut g = self.governor.lock();
             for (kind, ceil, sample, backing) in &scans {
                 g.set_capacity(*kind, *ceil);
@@ -597,7 +592,7 @@ impl ResourceDaemon {
             // residency. Surfaces per-consumer on the board (the WHO); the physical
             // total above is what drives `available`.
             for (id, fps) in measured {
-                g.set_measured(&id, fps);
+                g.set_measured(&id, fps, read_at);
             }
 
             // Per-kind contention for the arbiter: committed / ceiling, clamped to
@@ -610,7 +605,7 @@ impl ResourceDaemon {
             for kind in ResourceKind::ALL {
                 let ceil = g.capacity(kind);
                 if ceil > 0 {
-                    pmap[kind_idx(kind)] = (g.committed(kind) as f64 / ceil as f64).clamp(0.0, 1.0);
+                    pmap[kind_idx(kind)] = (g.committed(kind) as f64 / ceil as f64).clamp(NO_CONTENTION, FULL_CONTENTION);
                 }
             }
 
@@ -619,32 +614,36 @@ impl ResourceDaemon {
                 |k| pmap[kind_idx(k)],
                 |k| demand.get(&k).copied().unwrap_or(0), // unwrap_or: a kind no consumer asked for this tick is a demand of 0 bytes, not an unknown
             );
-            (plans, g.board())
+            (plans, g.board(), g.accounts())
         };
 
-        // Drift report: per kind, measured (self-declared residency) vs granted
-        // (what leases account for). A positive drift = bytes physically held that
-        // NO lease tracks — exactly serving holding a resident model with no
-        // lease, the "0 tracked while the GPU is full" blindness this task fixes.
-        // Reporting-only through the observability seam; it steers nothing.
+        // Each place's account (step 1 part 3): what this process holds that no placed claim covers
+        // (`unowned`, the cutover's gate number), what other processes hold, and per holder what it declares
+        // against what the core places for it. Reporting only; it steers nothing. It fires when an account
+        // changes shape (see `AccountShape`), so a steady account is one event, not one a tick.
         {
-            let mut last = self.last_drift_bytes.lock();
-            for k in &board.kinds {
-                let drift = k.measured_bytes.saturating_sub(k.granted_bytes);
-                let idx = kind_idx(k.kind);
-                // Emit only on a MATERIAL change since the last emission — a stable
-                // untracked residency is one event, not one-per-second. The board
-                // (published every tick below) stays the live source of truth.
-                if drift_should_report(drift, &mut last[idx]) {
-                    continuum_base::probe!(
-                        class = "resource_drift",
-                        kind = k.kind.label(),
-                        measured_bytes = k.measured_bytes,
-                        granted_bytes = k.granted_bytes,
-                        drift_bytes = drift,
-                        "untracked residency: measured exceeds leased"
-                    );
+            let mut last = self.last_account_shapes.lock();
+            for account in &accounts {
+                let shape = account.shape();
+                if last.get(&account.place).is_some_and(|reported| !shape.moved_from(reported)) {
+                    continue;
                 }
+                last.insert(account.place, shape);
+                let drifting = account.holders.iter().filter(|holder| holder.drift.is_some_and(|drift| drift != 0)).count();
+                let unread = account.holders.iter().filter(|holder| holder.measured.is_none()).count();
+                continuum_base::probe!(
+                    class = "resources.account",
+                    place = account.place.label(),
+                    physical = ?account.physical,
+                    ours = ?account.ours,
+                    placed = account.placed,
+                    external = ?account.external,
+                    unowned = ?account.unowned,
+                    holders = account.holders.len() as u64,
+                    drifting = drifting as u64,
+                    unread = unread as u64,
+                    "a place's account changed: what this process holds beyond what the core places"
+                );
             }
         }
 
@@ -926,23 +925,6 @@ fn kind_idx(kind: ResourceKind) -> usize {
     }
 }
 
-/// Decide whether an untracked-residency drift is worth re-emitting on the
-/// `resource_drift` probe, updating the per-kind last-reported value in place. Fires
-/// on the FIRST drift and whenever it moves by at least [`DRIFT_REPORT_DELTA_BYTES`]
-/// since the last emission; a stable drift stays silent (no 1/sec flood); a resolved
-/// drift (→ 0) silently resets so the NEXT untracked residency re-fires.
-fn drift_should_report(drift: u64, last: &mut u64) -> bool {
-    if drift > 0 && drift.abs_diff(*last) >= DRIFT_REPORT_DELTA_BYTES {
-        *last = drift;
-        true
-    } else {
-        if drift == 0 {
-            *last = 0;
-        }
-        false
-    }
-}
-
 pub mod ask;
 pub mod shrink;
 mod said;
@@ -971,7 +953,7 @@ pub struct ResidencyGuard<const N: usize> {
 impl<const N: usize> ResidencyGuard<N> {
     fn adjust(&self, change: fn(u64, u64) -> u64) {
         let mut governor = self.daemon.governor.lock();
-        governor.adjust_residency(self.consumer, &self.pools, change);
+        governor.adjust_residency(self.consumer, &self.pools, change, crate::resources::Observed::now());
         self.daemon.publish_locked(&governor);
     }
 }

@@ -109,8 +109,8 @@ impl ResourceGovernor {
     /// self-declared ATTRIBUTION ingest, sibling of `set_capacity`. Surfaces on
     /// the board (per-consumer attribution + `measured_bytes`) and the drift
     /// probe. See [`ResourceLeaseLedger::set_measured`].
-    pub fn set_measured(&mut self, consumer_id: &str, footprints: Vec<ConsumerFootprint>) {
-        self.ledger.set_measured(consumer_id, footprints);
+    pub fn set_measured(&mut self, consumer_id: &str, footprints: Vec<ConsumerFootprint>, read_at: super::observed::Observed) {
+        self.ledger.set_measured(consumer_id, footprints, read_at);
     }
 
     /// Daemon feeds physical usage for a kind each tick — `total − free` from the
@@ -201,7 +201,7 @@ impl ResourceGovernor {
         self.ledger.take_granted(ask)
     }
 
-    pub(super) fn adjust_residency(&mut self, consumer: &str, pools: &[super::daemon::ResidentFloor], change: fn(u64, u64) -> u64) {
+    pub(super) fn adjust_residency(&mut self, consumer: &str, pools: &[super::daemon::ResidentFloor], change: fn(u64, u64) -> u64, at: super::observed::Observed) {
         let mut footprints = Vec::new();
         for kind in ResourceKind::ALL {
             let mut resident = self.ledger.measured_by(consumer, kind);
@@ -218,7 +218,7 @@ impl ResourceGovernor {
                 footprints.push(ConsumerFootprint { kind, bytes: resident, detail: "native resident allocation".into() });
             }
         }
-        self.ledger.set_measured(consumer, footprints);
+        self.ledger.set_measured(consumer, footprints, at);
     }
 
     pub fn reserve(&mut self, consumer_id: impl Into<String>, kind: ResourceKind, min_bytes: u64) {
@@ -403,6 +403,11 @@ impl ResourceGovernor {
     /// The board the daemon publishes and the `resources/*` commands return.
     pub fn board(&self) -> LeaseBoard {
         self.ledger.board()
+    }
+
+    /// Each physical place's account, read under the same lock as the board.
+    pub fn accounts(&self) -> Vec<super::ledger::PlaceAccount> {
+        self.ledger.accounts()
     }
 
     pub fn granted(&self, kind: ResourceKind) -> u64 {
