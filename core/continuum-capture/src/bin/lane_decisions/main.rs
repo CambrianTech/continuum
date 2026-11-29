@@ -135,6 +135,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 summarize(&open, all);
             }
         }
+        if std::env::args().any(|arg| arg == "--speed") {
+            let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
+            let all_windows: Vec<&Window> = session.windows.iter().chain(open.iter()).collect();
+            speed(&all_windows);
+            continue;
+        }
         if pricing {
             let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
             let all_windows: Vec<&Window> = session.windows.iter().chain(open.iter()).collect();
@@ -327,4 +333,50 @@ fn simulate(class: &continuum_kernel::system_resources::disk_reporters::ClassWri
         sim::run(&steps, most, chunk::CALIBRATED, params)?;
     }
     Ok(())
+}
+
+/// What the Core served, by window (`--speed`): its decode and prefill rates (tokens a second of engine time in each),
+/// and each mind's own tokens a second over the window, decoding and prefilling, busiest first: how fast a mind is
+/// served as more share the Core.
+fn speed(windows: &[&Window]) {
+    for window in windows {
+        let span = window.head.to.saturating_sub(window.head.from).as_secs_f64();
+        let (mut decode, mut prefill) = ((0u64, 0.0f64), (0u64, 0.0f64));
+        let mut minds: std::collections::BTreeMap<PersonaId, (u64, u64)> = std::collections::BTreeMap::new();
+        for (_, standing) in at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff()) {
+            let Standing::Terminal(issue, outcome) = standing else { continue };
+            let (Some(mind), Measured::Value(tokens)) = (stepped(issue), outcome.tokens) else { continue };
+            let engine = outcome.engine.saturating_sub(outcome.switching).as_secs_f64();
+            let served = minds.entry(mind.mind).or_default();
+            match mind.phase {
+                continuum_sage::decide::cases::lane::Phase::Decode => {
+                    decode = (decode.0 + tokens, decode.1 + engine);
+                    served.0 += tokens;
+                }
+                continuum_sage::decide::cases::lane::Phase::Prefill { .. } => {
+                    prefill = (prefill.0 + tokens, prefill.1 + engine);
+                    served.1 += tokens;
+                }
+            }
+        }
+        let rate = |(tokens, secs): (u64, f64)| if secs > 0.0 { tokens as f64 / secs } else { 0.0 };
+        let decoding = minds.values().filter(|(d, _)| *d > 0).count();
+        println!(
+            "window {} [{}s, {}s): the Core decoded {:.1} tok/s of decode time ({:.0}% of the window), prefilled {:.0} tok/s ({:.0}%); {} minds stepped, {} decoding",
+            window.head.index,
+            window.head.from.as_secs(),
+            window.head.to.as_secs(),
+            rate(decode),
+            100.0 * decode.1 / span,
+            rate(prefill),
+            100.0 * prefill.1 / span,
+            minds.len(),
+            decoding
+        );
+        let mut busiest: Vec<(PersonaId, (u64, u64))> = minds.into_iter().collect();
+        busiest.sort_by_key(|(_, (d, p))| std::cmp::Reverse(d + p));
+        for (mind, (d, p)) in &busiest {
+            println!("    {}  decode {:>6.2} tok/s  prefill {:>7.1} tok/s over the window", mind.0, *d as f64 / span, *p as f64 / span);
+        }
+    }
 }
