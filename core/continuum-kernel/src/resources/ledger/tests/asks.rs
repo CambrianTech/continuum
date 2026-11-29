@@ -166,3 +166,17 @@ fn a_lease_is_what_the_core_holds_for_it_through_carve_shrink_release_and_a_move
     assert_eq!(agrees(&l, "weights"), None, "released: neither the lease nor the core holds it");
     assert_eq!(l.granted(ResourceKind::Vram), 3_000, "granted sums the core's holdings");
 }
+
+// what this catches (Fable on #6308 at 4330ca90e): a lease whose claim the core no longer holds, skipped by
+// expiry, so no reclaim ever fires and its entry is never released. It still expires, at zero bytes.
+#[test]
+fn a_lease_the_core_holds_nothing_for_still_expires_and_is_reclaimed() {
+    let mut l = ResourceLeaseLedger::new();
+    l.set_capacity(ResourceKind::Vram, 10_000);
+    l.acquire(&req("learning:her", ResourceKind::Vram, 2_000, ReclaimPolicy::Graceful), "orphan".into(), 0).expect("test: fits");
+    let ask = l.ask_of("orphan").expect("test: held");
+    l.core.drop_ask(ask);
+    let deadline = l.lease("orphan").expect("test: still held").expires_at_ms;
+    let expired: Vec<(String, u64)> = l.expire(deadline + 1).into_iter().map(|lease| (lease.lease_id, lease.bytes)).collect();
+    assert_eq!(expired, [("orphan".to_owned(), 0)], "an orphaned lease expires at what the core holds for it");
+}

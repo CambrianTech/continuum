@@ -227,16 +227,15 @@ impl ResourceLeaseLedger {
         }
     }
 
-    /// `held` as a caller sees it: its terms at the size the core holds now. `None` when the core holds
-    /// nothing for it.
-    fn snapshot(&self, held: &Held) -> Option<ResourceLease> {
-        let Bytes(bytes) = self.core.holding(held.ask(), held.meta.kind)?;
-        Some(held.meta.with_bytes(bytes))
+    /// `held` as a caller sees it: its terms at the size the core holds now (zero when the core holds
+    /// nothing for it, so a lease whose claim is gone still expires and is reclaimed; Fable on #6308).
+    fn snapshot(&self, held: &Held) -> ResourceLease {
+        held.meta.with_bytes(self.held_bytes(held))
     }
 
-    /// Every lease the core holds, as callers see them, in lease-id order.
+    /// Every held lease, as callers see them, in lease-id order: the same set `lease_count` counts.
     fn snapshots(&self) -> impl Iterator<Item = ResourceLease> + '_ {
-        self.leases.values().filter_map(|held| self.snapshot(held))
+        self.leases.values().map(|held| self.snapshot(held))
     }
 }
 
@@ -694,10 +693,9 @@ impl ResourceLeaseLedger {
             view.bytes.store(remaining, Ordering::Release);
         }
         if remaining == 0 {
+            // shrunk to nothing: its claim is gone, and so are its lease and its entry
             self.leases.remove(lease_id);
-        }
-        if remaining == 0 {
-            self.core.drop_ask(ask); // shrunk to nothing: its claim is gone, and so is its entry
+            self.core.drop_ask(ask);
         }
         self.tell();
         Ok(remaining)
@@ -802,7 +800,7 @@ impl ResourceLeaseLedger {
     /// `lease_id` as it stands: its terms at the size the core holds now. A snapshot, never a reference
     /// into a second record.
     pub fn lease(&self, lease_id: &str) -> Option<ResourceLease> {
-        self.snapshot(self.leases.get(lease_id)?)
+        self.leases.get(lease_id).map(|held| self.snapshot(held))
     }
 
     /// The published board. Omits a kind only when it is uncapacitied AND
