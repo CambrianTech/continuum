@@ -71,7 +71,8 @@ impl Sequential {
     /// The least first look: two observations each, the fewest a spread is estimated from.
     pub const LEAST_WARMUP: u64 = 2;
 
-    pub fn new(alpha: f64, warmup: u64, window: u64) -> Result<Self, Unsupported> {
+    /// A `const fn`, so a use case declares its rule as a constant and an unsupported one fails at compile time.
+    pub const fn new(alpha: f64, warmup: u64, window: u64) -> Result<Self, Unsupported> {
         if warmup < Self::LEAST_WARMUP {
             return Err(Unsupported::Warmup { asked: warmup });
         }

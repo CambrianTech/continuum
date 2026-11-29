@@ -271,3 +271,18 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
         self.journal
     }
 }
+
+/// A journal kept in memory only: a history over it survives no restart. For a contest whose trials are themselves
+/// recorded elsewhere (a decider's records), and for tests; a contest that must survive a crash journals through the
+/// ORM (the durable journal, not built yet).
+#[derive(Debug, Default)]
+pub struct Volatile<const N: usize>(Vec<Entry<N>>);
+
+impl<const N: usize> Journal<N> for Volatile<N> {
+    fn append(&mut self, entry: &Entry<N>) {
+        self.0.push(*entry);
+    }
+    fn entries(&self) -> &[Entry<N>] {
+        &self.0
+    }
+}

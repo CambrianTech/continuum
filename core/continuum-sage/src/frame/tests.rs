@@ -334,7 +334,8 @@ mod fit {
         let s = moves_or_book();
         let bound = s.bound;
         let lock_in = |action: Action| if matches!(action, Action::AfterMoves(_)) { outcome(0.8, 2, bound) } else { outcome(0.1, 0, bound) };
-        let warmup = std::num::NonZeroUsize::new(fit::FEATURES).expect("test: not zero"); // expect: a constant
+        let rule = continuum_contest::differentiator::Sequential::new(0.05, fit::FEATURES as u64, fit::DECISIONS.get() as u64).expect("test: a supported rule"); // expect: the fit's own constants
+        let seed = || continuum_contest::assign::Seed::new(7);
         let candidate = || -> Box<dyn Policy<Fit>> { fit::algorithms().and_then(|a| a.create(LINEAR_UCB_EXPLORING)).expect("test: registered") }; // expect: the registry's own name
         let choosers = |selection: Selection<Fit, { fit::FEATURES }, { fit::TARGETS }>| -> Vec<&'static str> {
             let mut decider = Decider::new(Box::new(selection), fit::DECISIONS);
@@ -344,10 +345,10 @@ mod fit {
             }
             decider.records().map(|record| record.policy.name).collect()
         };
-        let promoted = choosers(Selection::new(Box::new(Baseline), candidate(), warmup, fit::DECISIONS));
-        assert_eq!(promoted.first_chunk::<2>(), Some(&["baseline", LINEAR_UCB_EXPLORING]), "they alternate");
+        let promoted = choosers(Selection::new(Box::new(Baseline), candidate(), rule, seed()));
+        assert!(promoted.split_at(8).0.chunks(2).all(|pair| pair.contains(&"baseline") && pair.contains(&LINEAR_UCB_EXPLORING)), "each block of two decisions has both, in a seeded order");
         assert!(promoted[100..].iter().all(|name| *name == LINEAR_UCB_EXPLORING), "the better challenger is promoted and serves alone");
-        let retired = choosers(Selection::new(candidate(), Box::new(Baseline), warmup, fit::DECISIONS));
+        let retired = choosers(Selection::new(candidate(), Box::new(Baseline), rule, seed()));
         assert!(retired[100..].iter().all(|name| *name == LINEAR_UCB_EXPLORING), "the worse challenger is retired; the incumbent serves alone");
     }
 
