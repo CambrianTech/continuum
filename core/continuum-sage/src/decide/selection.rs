@@ -17,7 +17,7 @@ use std::marker::PhantomData;
 use continuum_contest::assign::{Assigner, Seed};
 use continuum_contest::differentiator::{Comparison, Differentiator, Sequential};
 use continuum_contest::history::{Assigned, Attempted, History, Returned, Volatile};
-use continuum_contest::measure::{Direction, Kind, Measure, Measures};
+use continuum_contest::measure::{Direction, Kind, Measure, Measures, Observed};
 use continuum_contest::trial::{Attempt, ContestantId, Island, Regime, Trial, TrialId};
 
 use super::linear_ucb::Featured;
@@ -137,10 +137,11 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Selection<U, D, M> {
         }
     }
 
-    /// A trial's outcome arrived: it closes the trial the decision opened.
-    fn close_trial(&mut self, record: &Record<U>, measured: &[f64; M]) {
+    /// A trial's outcome arrived: it closes the trial the decision opened, measured or, when the use case could not
+    /// measure it, unmeasured: terminal, never pending, its missingness compared by the floor (Codex, 2026-11-29).
+    fn close_trial(&mut self, record: &Record<U>, observed: Observed<M>) {
         let attempt = Attempt { trial: TrialId { island: HERE, seq: record.id.0 }, seq: 0, node: HERE, hardware: Regime(0) };
-        if !matches!(self.history.returned(attempt, ordered(measured)), Returned::Accepted) {
+        if !matches!(self.history.returned(attempt, observed), Returned::Accepted) {
             continuum_base::probe!(class = "sage.decide.selection.unclosed", use_case = U::NAME, decision = record.id.0, "a decision's outcome closed no open trial");
         }
     }
@@ -150,8 +151,8 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Selection<U, D, M> {
         if self.challenger.is_none() {
             return;
         }
-        let ours: Vec<[f64; M]> = self.history.settled(self.ids.0).collect();
-        let theirs: Vec<[f64; M]> = self.history.settled(self.ids.1).collect();
+        let ours: Vec<Observed<M>> = self.history.settled(self.ids.0).collect();
+        let theirs: Vec<Observed<M>> = self.history.settled(self.ids.1).collect();
         let verdict = <Sequential as Differentiator<Scored<U, D, M>, M>>::compare(&self.rule, &ours, &theirs);
         let (challenger, serving) = (self.ids.1.name, self.ids.0.name);
         let selected = match verdict {
@@ -205,8 +206,11 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for Selection<
             challenger.learn(record);
         }
         let (Verdict::Chosen { .. }, Some(outcome)) = (record.verdict, &record.outcome) else { return };
-        let Some(measured) = U::measured(outcome) else { return };
-        self.close_trial(record, &measured);
+        let observed = match U::measured(outcome) {
+            Some(measured) => Observed::Measured(ordered(&measured)),
+            None => Observed::Unmeasured,
+        };
+        self.close_trial(record, observed);
         self.judge();
     }
 }
