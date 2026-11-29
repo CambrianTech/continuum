@@ -345,6 +345,26 @@
         assert_eq!(EmissionStop::classify(true, true), EmissionStop::CutMidAnswer);
     }
 
+    // what this catches (card cec2c526): her dreams' distillation need lives in its own file and
+    // survives a restart without a window-demand file, so a reboot never sends her first dream back
+    // to her act's room; and a dream never writes her act need.
+    #[test]
+    fn a_distillation_need_survives_a_restart_in_its_own_file() {
+        let home = tempfile::tempdir().expect("tmp home");
+        let class = || continuum_kernel::system_resources::disk_reporters::TrackedDir::new("personas", home.path().join("personas")).writer();
+        let persona = p(11);
+        let before = WorkingSetRegistry::with_store(class()).measuring(Activity::Distill);
+        let _ = before.record_emission(persona, 640, 240, EmissionStop::Landed, 1_000);
+
+        let acts = WorkingSetRegistry::with_store(class());
+        acts.rehydrate(persona);
+        assert_eq!(acts.need_of(persona), None, "a dream never writes her act need");
+
+        let after = WorkingSetRegistry::with_store(class()).measuring(Activity::Distill);
+        after.rehydrate(persona);
+        assert_eq!(after.need_of(persona), before.need_of(persona), "her lesson need is not re-earned per boot");
+    }
+
     #[test]
     fn a_measured_peak_survives_a_restart_so_a_reboot_is_a_pause_not_a_demotion() {
         let home = tempfile::tempdir().expect("tmp home");
