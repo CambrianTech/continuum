@@ -267,13 +267,34 @@ impl WorkspaceCycle {
     /// This is the measured page-in: the genome loop pages in a freshly forged
     /// gene here and `cognition/eval` measures the lift it produced.
     pub fn page_in(&self, adapters: Vec<ActiveAdapterRequest>) {
-        self.genome.store(Arc::new(adapters));
+        self.genome.page_in(Arc::new(adapters));
     }
 
     /// Page out all genes — the persona reverts to the base model (no LoRA). The
     /// baseline arm of an A/B, and the clean state to leave a persona in.
     pub fn page_out(&self) {
-        self.genome.store(Arc::new(Vec::new()));
+        self.genome.page_in(Arc::default());
+    }
+
+    /// Her genes for this turn, composed from `need` (what her mind is on) and proposed: applied
+    /// now when it is what her blocks hold or she holds none, else held until her view's next start
+    /// (`genome_slot`). The one turn-site seam: every turn that runs her mind calls this. An
+    /// unreadable genome proposes nothing and she keeps the genes she has.
+    pub async fn compose_genes(&self, persona: Uuid, agent_name: &str, need: &str) {
+        let Some(composed) = crate::genome::composer::compose(persona, need).await else {
+            return;
+        };
+        let proposed_genes = composed.proposed.genes.len() as u64;
+        let phenotype = crate::genome::composer::render(&composed.proposed);
+        let outcome = self.genome.propose(composed);
+        continuum_base::probe!(
+            class = "persona.genome.turn_genes",
+            persona = %agent_name,
+            genes = proposed_genes,
+            phenotype = %phenotype,
+            outcome = ?outcome,
+            "the phenotype the composer chose: applied, or deferred to her view's next start while her blocks keep theirs"
+        );
     }
 
     /// The persona's currently paged-in genome (a snapshot).
@@ -282,7 +303,7 @@ impl WorkspaceCycle {
     /// the same served model as her live cycle. Values are copied, not the handles: the two
     /// cycles keep separate working memories and never share a buffer.
     pub(crate) fn mirror_mind_from(&self, live: &WorkspaceCycle) {
-        self.genome.store(live.genome.load_full());
+        self.genome.mirror(&live.genome);
         self.decoding.store(live.decoding.load_full());
         if let (Some(mine), Some(theirs)) = (&self.model_binding, &live.model_binding) {
             mine.store(theirs.load_full());
@@ -290,7 +311,7 @@ impl WorkspaceCycle {
     }
 
     pub fn genome(&self) -> Vec<ActiveAdapterRequest> {
-        self.genome.load().as_ref().clone()
+        self.genome.applied().as_ref().clone()
     }
 
     /// This mind's monotonic service-tick count — how many `Workspace::cycle`

@@ -234,6 +234,12 @@ impl LlmDeliberationFaculty {
         let started = self.turn_over_view_with(cost, &prompt.streams, &shed, &sized).map_err(&typed)?;
         prompt.grounding_at = started.len();
         prompt.history.splice(0..view.len, started);
+        // Her view re-prefills from here, so a gene set the composer proposed rides this start
+        // (`genome_slot`, card c4905d7f): one prefill for both, never one per set change.
+        if let Some(genes) = self.genome.adopt_at_start() {
+            continuum_base::probe!(class = "genome.select.adopted_at_start", persona = %self.persona_name,
+                genes = genes.len() as u64, "her view started: the gene set the composer proposed rides this start's prefill");
+        }
         continuum_base::probe!(
             class = "delib.view.sized",
             persona = %self.persona_name,
