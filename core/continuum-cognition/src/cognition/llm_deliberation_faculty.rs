@@ -38,10 +38,11 @@ use super::deliberation_budget::turn_message_line_addressed;
 use continuum_base::token_estimate::{estimate_guard_tokens, GUARD_CHARS_PER_TOKEN};
 use super::deliberation_parse::decision_from_response;
 use super::deliberation_prompt;
+use super::genome_slot::{empty_genome, GenomeHandle};
 use super::persona_tools;
 use super::workspace::{Contribution, Decision, Faculty, FacultyId, TurnAttention, TurnVoice, Workspace};
 use crate::ai::adapter::AIProviderAdapter;
-use crate::ai::types::{ActiveAdapterRequest, ChatMessage, FinishReason, NativeToolSpec, TextGenerationRequest, TextGenerationResponse};
+use crate::ai::types::{ChatMessage, FinishReason, NativeToolSpec, TextGenerationRequest, TextGenerationResponse};
 
 /// Ambient deliberation yields to measured foreground work. Human opportunity
 /// keeps its existing turn class even when the message did not name the persona.
@@ -54,18 +55,6 @@ fn deliberation_slot_class(
         SlotClass::Turn if !attention.requires_priority() => SlotClass::Background,
         class => class,
     }
-}
-
-/// The persona's paged-in genome: the LoRA layers active for this faculty's next
-/// generation. Shared (the [`WorkspaceCycle`](super::workspace_cycle::WorkspaceCycle)
-/// holds the same handle and pages skills in/out); read wait-free on every
-/// generation via [`ArcSwap`] — virtual memory for skill, the page-in wire the
-/// genome loop trains against. Empty (the default) → base model, no gene.
-pub type GenomeHandle = Arc<ArcSwap<Vec<ActiveAdapterRequest>>>;
-
-/// A fresh, empty genome handle (base model, no gene paged in).
-pub fn empty_genome() -> GenomeHandle {
-    Arc::new(ArcSwap::from_pointee(Vec::new()))
 }
 
 /// A shared, wait-free override of the deliberation sampling temperature. `None`

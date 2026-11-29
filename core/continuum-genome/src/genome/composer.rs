@@ -245,8 +245,9 @@ fn route(candidate: &Candidate<'_>, need: Option<&Need<'_>>, was_on: bool) -> Ro
 
 /// Her phenotype for the next turn, composed from `perception` (what her mind is on: the turn's
 /// focused line). `None` when her genome cannot be read (no serving base, an unreadable trial
-/// file): the caller then keeps the genome she has, and the reason is on the probe stream.
-pub async fn compose(persona: Uuid, perception: &str) -> Option<Phenotype> {
+/// file): the caller then keeps the genome she has, and the reason is on the probe stream. Beside
+/// it, what her blocks hold ([`Composed::held`]), so a changed set can wait for her view's start.
+pub async fn compose(persona: Uuid, perception: &str) -> Option<Composed> {
     let base = crate::inference::llama_server::current_serving().active_model?;
     let store = crate::genome::gene_trial::GeneTrials::default_store()?;
     let trials = match store.load() {
@@ -264,12 +265,13 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Phenotype> {
     let residency = crate::genome::gene_residency::GeneResidency::global();
     let now_ms = continuum_base::time::EpochMs::now().millis();
     let all = crate::genome::gene_trial::her_genes(&trials, persona, &base);
+    let blocks = held_phenotype(persona, all.iter().map(|(gene, _)| gene));
     let pending = all.iter().filter(|(_, standing)| *standing == Standing::Pending).count();
     let genes: Vec<ActiveAdapterRequest> =
         all.into_iter().filter(|(_, standing)| standing.may_run()).map(|(gene, _)| gene).collect();
     if genes.is_empty() {
         residency.record_turn(persona, &Phenotype::default(), now_ms);
-        return Some(Phenotype::default());
+        return Some(Composed { proposed: Phenotype::default(), held: blocks });
     }
     let signatures = match crate::genome::signature::signature_store_path().and_then(|p| SignatureStore::load_at(&p)) {
         Ok(store) => store,
@@ -309,7 +311,33 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Phenotype> {
     probe_selection(persona, &selection, pending);
     residency.record_turn(persona, &selection.phenotype, now_ms);
     residency.schedule_reconcile();
-    Some(selection.phenotype)
+    Some(Composed { proposed: selection.phenotype, held: blocks })
+}
+
+/// One turn's composition: the phenotype the composer chose, and what her blocks hold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Composed {
+    pub proposed: Phenotype,
+    /// Her engine basis as requests: `None` when she holds no blocks here, or a held gene is no
+    /// longer in her pool, so its request cannot be rebuilt and the proposal applies.
+    pub held: Option<Phenotype>,
+}
+
+/// What `persona`'s blocks hold, as requests rebuilt from her gene `pool` at the scales the engine
+/// applied (see [`Composed::held`]).
+fn held_phenotype<'a>(persona: Uuid, pool: impl Iterator<Item = &'a ActiveAdapterRequest> + Clone) -> Option<Phenotype> {
+    let crate::inference::applied_basis::Applied::Observed(basis) = crate::inference::applied_basis::of(persona) else {
+        return None;
+    };
+    let genes = basis.genes.into_iter().map(|held| {
+        let gene = pool.clone().find(|gene| Path::new(&gene.path) == held.path.as_path());
+        if gene.is_none() {
+            continuum_base::probe!(class = "genome.select.held_gone", persona = %persona, path = %held.path.display(),
+                "a gene her blocks hold is no longer in her pool: her proposal applies, and she re-prefills");
+        }
+        gene.map(|gene| ActiveAdapterRequest { scale: f64::from(held.scale), ..gene.clone() })
+    });
+    genes.collect::<Option<Vec<_>>>().map(|genes| Phenotype { genes })
 }
 
 /// `genome.select`: every gene considered, its similarity, floor, leave edge, depth and the

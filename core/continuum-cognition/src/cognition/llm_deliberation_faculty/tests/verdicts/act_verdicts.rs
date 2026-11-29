@@ -24,7 +24,7 @@ async fn paged_in_gene_rides_into_the_generation_request() {
     // Pass 1: base — nothing paged in.
     faculty.contribute(&ws).await.expect("verdict");
     // Page a gene in, then generate again — the SAME faculty, one handle.
-    genome.store(Arc::new(vec![ActiveAdapterRequest {
+    genome.page_in(Arc::new(vec![crate::ai::types::ActiveAdapterRequest {
         name: "coder-0p5b".to_string(),
         path: "/genes/coder.gguf".to_string(),
         domain: String::new(),

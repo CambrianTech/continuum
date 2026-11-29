@@ -12,9 +12,8 @@ use std::sync::Arc;
 use futures_util::future::join_all;
 use uuid::Uuid;
 
-use super::llm_deliberation_faculty::{
-    empty_genome, relaxed_decoding, DecodingHandle, GenomeHandle, ModelBinding, ModelBindingHandle,
-};
+use super::genome_slot::{empty_genome, GenomeHandle};
+use super::llm_deliberation_faculty::{relaxed_decoding, DecodingHandle, ModelBinding, ModelBindingHandle};
 use super::workspace::*;
 use crate::ai::types::ActiveAdapterRequest;
 
