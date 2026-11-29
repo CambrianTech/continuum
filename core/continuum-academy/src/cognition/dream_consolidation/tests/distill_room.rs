@@ -55,6 +55,21 @@ async fn a_lesson_cut_in_its_answer_is_retried_in_the_same_dream_at_a_larger_roo
     assert!(rooms[1] > rooms[0], "the retry is sized past the cut: {rooms:?}");
 }
 
+// what this catches (Cormac on #6323): a lesson that never closes cuts every time and its measured
+// room doubles; once the engine grants less than asked (it clamps to her window less the prompt), a
+// larger request writes no more, so the retries end instead of looping.
+#[tokio::test]
+async fn a_lesson_that_never_closes_stops_retrying_once_the_engine_grants_less_than_asked() {
+    let persona = measured(Uuid::new_v4());
+    let (_, mut cut) = lesson_pair().await;
+    cut.usage.output_tokens = 400; // the engine's clamp: every attempt writes 400, whatever it asks
+    let (distiller, sent) = scripted(std::iter::repeat_n(cut, 3).collect());
+    assert!(distiller.distill(Some(persona), &cluster()).await.is_err(), "the cluster stays for a later dream");
+    let rooms = rooms(&sent);
+    assert_eq!(rooms.len(), 2, "granted its room once, retried once; granted less, stopped: {rooms:?}");
+    assert!(rooms[1] > 400, "the retry asked for more than the clamp gave");
+}
+
 // what this catches: a think-only cut retried at once would chase a thinking model that fills any
 // room; it is recorded, the cluster kept, and the next dream's think bound is raised from it.
 #[tokio::test]
