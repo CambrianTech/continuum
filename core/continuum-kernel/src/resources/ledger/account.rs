@@ -140,8 +140,12 @@ impl AccountShape {
     /// |unowned| at least doubled or halved since then. A full octave from the reported value, so a value
     /// jittering at a power of two is silent (Fable on the design: hysteresis, never a band edge).
     pub fn moved_from(&self, reported: &AccountShape) -> bool {
-        let structure = |shape: &AccountShape| (&shape.holders, shape.physical_measured, shape.ours_measured, shape.contradicted, shape.unowned_sign);
-        if structure(self) != structure(reported) {
+        let same_structure = self.holders == reported.holders
+            && self.physical_measured == reported.physical_measured
+            && self.ours_measured == reported.ours_measured
+            && self.contradicted == reported.contradicted
+            && self.unowned_sign == reported.unowned_sign;
+        if !same_structure {
             return true;
         }
         match (self.unowned_abs, reported.unowned_abs) {
