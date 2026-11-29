@@ -83,6 +83,36 @@ const PERSONAS_CLASS: &str = "personas";
 const DEMAND_FILE: &str = "working-set.json";
 /// Her measured reply size, within the class.
 const EMISSION_FILE: &str = "emission.json";
+/// Her dreams' measured distillation size, within the class.
+const DISTILL_EMISSION_FILE: &str = "distill-emission.json";
+
+/// What a registry's output need measures. An act's answer is a tool call; a dream's is a lesson,
+/// so each has its own measured need, read by the one estimator ([`WorkingSetRegistry::need_of`]).
+/// A distillation sized as her act spent the act's room thinking and wrote no lesson: the M5,
+/// 2026-11-29, 124 dream passes in 70 min with nothing published, every generation stopped at a
+/// cap of 150-207 tokens, 101 of 293 with no text (card cec2c526).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Activity {
+    #[default]
+    Act,
+    Distill,
+}
+
+impl Activity {
+    fn emission_file(self) -> &'static str {
+        match self {
+            Self::Act => EMISSION_FILE,
+            Self::Distill => DISTILL_EMISSION_FILE,
+        }
+    }
+}
+
+/// The process's registry of dream distillations: the same type as [`global`], measuring
+/// [`Activity::Distill`], persisted beside her act need in her own file.
+pub fn distillations() -> WorkingSetRegistry {
+    static DISTILLATIONS: std::sync::OnceLock<WorkingSetRegistry> = std::sync::OnceLock::new();
+    DISTILLATIONS.get_or_init(|| WorkingSetRegistry::new().measuring(Activity::Distill)).clone()
+}
 
 /// One mind's observed demand.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,6 +308,15 @@ pub struct PersonaEmission {
     pub cut_count: u32,
 }
 
+/// Her think-only cuts among her last [`NEED_SAMPLES`] observations (`turns` counts the observation
+/// a cut was recorded at before it increments), so an old cut ages out and the bound can fall.
+fn recent_cuts(e: &PersonaEmission) -> Vec<u32> {
+    (0..(e.cut_count as usize).min(NEED_SAMPLES))
+        .filter(|&slot| e.turns.saturating_sub(e.cut_at_turn[slot]) <= NEED_SAMPLES as u64)
+        .map(|slot| e.cut_samples[slot])
+        .collect()
+}
+
 /// Per-persona observed turn demand for ONE core.
 ///
 /// Cheap to clone (`Arc` inside) so the deliberation faculty, the serving daemon,
@@ -291,6 +330,8 @@ pub struct WorkingSetRegistry {
     /// otherwise `ClassWriter::of(PERSONAS_CLASS)`, resolved at each use, so a global built before
     /// boot resolves at its first write and a write before boot is a loud refusal, never a guess.
     store: Option<ClassWriter>,
+    /// What its output need measures, and so which file it persists that need in.
+    activity: Activity,
 }
 
 impl std::fmt::Debug for WorkingSetRegistry {
@@ -299,6 +340,7 @@ impl std::fmt::Debug for WorkingSetRegistry {
             .field("observed", &self.observed.len())
             .field("emitted", &self.emitted.len())
             .field("store", &self.store.as_ref().map(ClassWriter::class))
+            .field("activity", &self.activity)
             .finish()
     }
 }
@@ -312,6 +354,11 @@ impl WorkingSetRegistry {
     /// boot installed, at each use).
     pub fn with_store(class: ClassWriter) -> Self {
         Self { store: Some(class), ..Self::default() }
+    }
+
+    /// This registry measuring `activity`'s output need instead of her acts'.
+    pub fn measuring(self, activity: Activity) -> Self {
+        Self { activity, ..self }
     }
 
     /// The class this registry persists through: the one it was given, else the registered one.
@@ -561,7 +608,7 @@ impl WorkingSetRegistry {
     /// are the empty-completion fault's territory, not a data point to drag the peak with.
     /// Returns this exact measurement even when persistence fails, so concern-owned
     /// demand can retain its evidence without racing a later registry observation.
-    pub(crate) fn record_emission(
+    pub fn record_emission(
         &self,
         persona: Uuid,
         output_tokens: u32,
@@ -576,7 +623,7 @@ impl WorkingSetRegistry {
             self.record_emission_in_memory(persona, output_tokens, reasoning_tokens, stop, now_ms);
         // Same persistence contract as demand: every observation, atomic, best-effort
         // — a restart is a pause, and a mind must not re-earn its reply size per boot.
-        self.persist(persona, EMISSION_FILE, serde_json::to_vec(&updated).map_err(std::io::Error::from), "emission"); // BOUNDARY: disk — the per-persona emission.json durable format
+        self.persist(persona, self.activity.emission_file(), serde_json::to_vec(&updated).map_err(std::io::Error::from), "emission"); // BOUNDARY: disk — the per-persona emission.json durable format
         Some(updated)
     }
 
@@ -694,20 +741,29 @@ impl WorkingSetRegistry {
         let filled = (e.need_turns as usize).min(NEED_SAMPLES);
         let landed = &e.reasoning_samples[..filled];
         let reasoning = p90(landed);
-        // Cuts among her last NEED_SAMPLES observations (`turns` counts the observation a
-        // cut was recorded at before it increments).
-        let recent: Vec<u32> = (0..(e.cut_count as usize).min(NEED_SAMPLES))
-            .filter(|&slot| e.turns.saturating_sub(e.cut_at_turn[slot]) <= NEED_SAMPLES as u64)
-            .map(|slot| e.cut_samples[slot])
-            .collect();
         let (answer, answer_at_least) = answer_need(&e.answer_samples[..filled]);
         Some(OutputNeed {
             reasoning,
             answer,
             turns: e.need_turns.min(NEED_SAMPLES as u32),
-            reasoning_at_least: reasoning_at_least(landed, &recent, reasoning),
+            reasoning_at_least: reasoning_at_least(landed, &recent_cuts(&e), reasoning),
             answer_at_least,
         })
+    }
+
+    /// Her need in this registry's activity, or before her first landed sample here, `prior` (the
+    /// need she measured in another activity) with this activity's own recorded cuts raising its
+    /// think. A think-only cut is no landed sample, so without this a distillation that only ever
+    /// cut in its think would be sized from her act forever (card cec2c526).
+    pub fn need_over(&self, persona: Uuid, prior: OutputNeed) -> OutputNeed {
+        if let Some(own) = self.need_of(persona) {
+            return own;
+        }
+        let Some(e) = self.emission_of(persona) else {
+            return prior;
+        };
+        let raised = reasoning_at_least(&[], &recent_cuts(&e), prior.reasoning);
+        OutputNeed { reasoning_at_least: raised.max(prior.reasoning_at_least), ..prior }
     }
 
     /// Her need, or, before her own first landed turn, the need the minds on this node measured
@@ -742,6 +798,28 @@ impl WorkingSetRegistry {
     /// earned rather than the cold-start floor. Unreadable/absent = no observation
     /// (honest), never an invented number.
     pub fn rehydrate(&self, persona: Uuid) {
+        // The window demand is her acts' (a dream is a one-off with its own context); a
+        // distillation registry re-adopts only its own need, which needs no demand file.
+        if self.activity == Activity::Act {
+            self.rehydrate_demand(persona);
+        }
+        // The emission twin: absent/unreadable stays silent (the reserve falls back to the
+        // cold-start share — honest, never invented).
+        if let Some(bytes) = self.read(persona, self.activity.emission_file()) {
+            match serde_json::from_slice::<PersonaEmission>(&bytes) {
+                Ok(e) if e.peak_tokens > 0 => {
+                    self.emitted.insert(persona, e);
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    persona_id = %persona, error = %e, activity = ?self.activity,
+                    "emission file unreadable — this mind re-measures its output size from scratch"
+                ),
+            }
+        }
+    }
+
+    fn rehydrate_demand(&self, persona: Uuid) {
         let Some(bytes) = self.read(persona, DEMAND_FILE) else {
             return;
         };
@@ -762,20 +840,6 @@ impl WorkingSetRegistry {
                 persona_id = %persona, error = %e,
                 "working-set file unreadable — this mind re-measures its window from scratch"
             ),
-        }
-        // The emission twin rides the same rehydration pass: absent/unreadable stays
-        // silent (the reserve falls back to the cold-start share — honest, never invented).
-        if let Some(bytes) = self.read(persona, EMISSION_FILE) {
-            match serde_json::from_slice::<PersonaEmission>(&bytes) {
-                Ok(e) if e.peak_tokens > 0 => {
-                    self.emitted.insert(persona, e);
-                }
-                Ok(_) => {}
-                Err(e) => tracing::warn!(
-                    persona_id = %persona, error = %e,
-                    "emission file unreadable — this mind re-measures its reply size from scratch"
-                ),
-            }
         }
     }
 
