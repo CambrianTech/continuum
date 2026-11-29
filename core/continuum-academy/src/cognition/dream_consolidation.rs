@@ -42,6 +42,7 @@ use crate::runtime::brain_region::{BrainRegion, CadenceHint, ComputeClass, Memor
 mod consolidate;
 mod distiller;
 mod lesson;
+mod lesson_room;
 mod passes;
 mod region;
 mod review_boundary_ledger;

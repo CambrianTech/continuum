@@ -79,11 +79,11 @@ async fn a_think_only_cut_is_recorded_not_retried_and_raises_the_next_think() {
     cut.text.clear();
     cut.reasoning = Some("weighing the observation ".repeat(40));
     cut.usage.output_tokens = 400;
-    let before = super::super::distiller::lens_terms(Some(persona)).expect("test: her act need sizes it");
+    let before = super::super::lesson_room::LessonRoom::for_mind(Some(persona)).expect("test: her act need sizes it");
     let (distiller, sent) = scripted(vec![cut]);
     assert!(distiller.distill(Some(persona), &cluster()).await.is_err(), "the cluster stays for a later dream");
     assert_eq!(rooms(&sent).len(), 1, "a think-only cut is not retried in this dream");
-    let after = super::super::distiller::lens_terms(Some(persona)).expect("test: still sized");
+    let after = super::super::lesson_room::LessonRoom::for_mind(Some(persona)).expect("test: still sized");
     assert!(after.think > before.think, "the cut raised her think bound: {} -> {}", before.think, after.think);
 }
 
