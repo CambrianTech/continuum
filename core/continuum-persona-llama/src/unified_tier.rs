@@ -414,6 +414,10 @@ impl Execute for UnifiedTier<'_, '_> {
             }
         }
         if !self.applied_genes.as_ref().is_some_and(|applied| Arc::ptr_eq(applied, &step.genes)) {
+            // the context's genes are context-wide: every step submitted before must have landed under the genes it was
+            // built with before they change, even on an append (libllama returns from decode before the device finishes;
+            // Codex on a2ea2eac9f). After a move_out this finds nothing in flight.
+            self.settle()?;
             let genes: Vec<(&LoraAdapter, f32)> = step.genes.iter().map(|(adapter, scale)| (adapter.as_ref(), *scale)).collect();
             let applied = if genes.is_empty() { self.ctx.clear_loras() } else { self.ctx.set_loras(&genes) };
             applied.map_err(|message| TierRefusal { tier: TIER, mind, reason: "the engine refused her genes", native: Native::Reported(message.into()) })?;
