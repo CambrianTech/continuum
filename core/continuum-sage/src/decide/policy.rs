@@ -6,7 +6,7 @@ use super::use_case::UseCase;
 
 /// Which policy decided, and the revision of its parameters (a learned policy's checkpoint; a fixed
 /// one's 0), so a record says exactly what made each choice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct PolicyId {
     pub name: &'static str,
     pub parameters: u64,

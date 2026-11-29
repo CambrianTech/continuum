@@ -86,11 +86,11 @@ pub(super) struct Lanes {
 
 impl Lanes {
     /// The lane running the algorithm registered as `algorithm`; refused when no such one exists.
-    pub(super) fn new(algorithm: &'static str) -> Result<Self, Unknown> {
+    pub(super) fn new(algorithm: &'static str, capture: &super::super::lane_capture::LaneCapture) -> Result<Self, Unknown> {
         let policy = lane::algorithms::<PersonaId>()?.create(algorithm)?;
         Ok(Self {
-            decider: match super::super::lane_capture::attached() {
-                Some(sink) => Decider::new(policy, lane::DECISIONS).capturing(sink),
+            decider: match capture.sink() {
+                Some(sink) => Decider::new(policy, lane::DECISIONS).capturing(std::sync::Arc::clone(sink)),
                 None => Decider::new(policy, lane::DECISIONS),
             }, // cold: the lane is built once, with the driver
             history: LaneHistory::new(Views::default()),

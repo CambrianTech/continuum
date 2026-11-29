@@ -1,3 +1,4 @@
+use crate::inference::backends::persona_scheduler::lane_capture::LaneCapture;
 use super::*;
 
 /// Explicit prebuilt validation, with no scheduler, persona, network or persistence.
@@ -87,6 +88,8 @@ pub struct LlamaCppConfig {
     /// Which lane algorithm decides the Core's next step, by its registered name
     /// (`continuum_sage::decide::cases::lane::algorithms`): configuration, never a type in code.
     pub lane_algorithm: &'static str,
+    /// Where the scheduler's lane captures its decisions.
+    pub lane_capture: LaneCapture,
 }
 
 impl Default for LlamaCppConfig {
@@ -107,6 +110,7 @@ impl Default for LlamaCppConfig {
             type_v: KvCacheType::F16,
             mmproj_path: None,
             lane_algorithm: continuum_sage::decide::cases::lane::SERVING,
+            lane_capture: LaneCapture::none(),
         }
     }
 }

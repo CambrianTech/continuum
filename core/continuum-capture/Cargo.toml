@@ -27,7 +27,10 @@ airc-core.workspace = true  # ThreadRef names a served request's room events by 
 
 [features]
 test-fixtures = ["continuum-kernel/test-fixtures"]
+# Timing runs, gated at compile time (CLAUDE.md: stress tests behind a feature): tests/decision_capture_cost.rs.
+stress-tests = []
 
 [dev-dependencies]
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }
 tempfile = { workspace = true }
+continuum-persona-engine = { workspace = true } # the lane's key in the capture cost validator

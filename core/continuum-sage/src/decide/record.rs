@@ -46,7 +46,7 @@ pub struct Record<U: UseCase> {
 }
 
 /// What a decision came to: exactly the states that exist.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub enum Verdict<A> {
     /// A ring slot no decision has used yet.
     Vacant,
@@ -89,8 +89,8 @@ pub struct Decider<U: UseCase> {
     ring: Vec<Record<U>>,
     next: u64,
     clock: u64,
-    /// Where its decisions are captured, issue and outcome each at its boundary; `None`: nothing is copied.
-    capture: Option<super::capture::Sink<U>>,
+    /// Where its decisions are captured, issue and outcome each at its boundary, and its run there; `None`: nothing is done.
+    capture: Option<(super::capture::Sink<U>, super::capture::Run)>,
 }
 
 impl<U: UseCase> Decider<U> {
@@ -101,7 +101,8 @@ impl<U: UseCase> Decider<U> {
 
     /// Capture every decision from now on: its issue when it is written, its outcome when it arrives.
     pub fn capturing(mut self, sink: super::capture::Sink<U>) -> Self {
-        self.capture = Some(sink);
+        let run = sink.begin();
+        self.capture = Some((sink, run));
         self
     }
 
@@ -172,8 +173,8 @@ impl<U: UseCase> Decider<U> {
         slot.outcome = None;
         slot.violation = None;
         self.policy.issued(slot);
-        if let Some(sink) = &self.capture {
-            super::capture::emit(sink, super::capture::DecisionEvent::issued(slot));
+        if let Some((sink, run)) = &self.capture {
+            sink.issued(*run, slot);
         }
         match verdict {
             Verdict::Deferred(why) => Decided::Defer(id, why),
@@ -198,8 +199,8 @@ impl<U: UseCase> Decider<U> {
         }
         slot.outcome = Some(outcome);
         self.policy.learn(slot);
-        if let Some(sink) = &self.capture {
-            super::capture::emit(sink, super::capture::DecisionEvent::Terminal { id, outcome });
+        if let Some((sink, run)) = &self.capture {
+            sink.terminal(*run, id, &outcome);
         }
         Some(slot)
     }

@@ -6,6 +6,7 @@
 //! the owner that decides it for serving ([`EngineLaunch`]). Nothing is left to a backend default
 //! or an environment variable; a value serving cannot name is a refusal at the caller.
 
+use crate::inference::backends::persona_scheduler::lane_capture::LaneCapture;
 use std::num::NonZeroU32;
 
 use super::*;
@@ -62,6 +63,8 @@ pub struct EngineLaunch {
     pub n_ubatch: NonZeroU32,
     pub offload: Offload,
     pub kv: EngineKv,
+    /// Where the lane's decisions are captured.
+    pub lane_capture: LaneCapture,
 }
 
 /// A launch the engine cannot run as named: refused at construction, never adjusted.
@@ -99,6 +102,7 @@ impl EngineLaunch {
             type_v: self.kv.v,
             mmproj_path,
             lane_algorithm: continuum_sage::decide::cases::lane::SERVING,
+            lane_capture: self.lane_capture.clone(),
         }
     }
 }

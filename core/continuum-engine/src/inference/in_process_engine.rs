@@ -11,6 +11,7 @@
 //! it switches no base while residents hold minds on it (S2 suspends them first), it has no host
 //! prompt cache to resize, and its native paging and learning arrive with S2/S3.
 
+use crate::inference::backends::persona_scheduler::lane_capture::LaneCapture;
 use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 
@@ -67,6 +68,8 @@ pub struct InProcessEngine {
     /// The trainer's port into the engine serving now (IN-PROCESS-LEARNING.md, L2), published with
     /// the adapter.
     learning: parking_lot::RwLock<Option<Arc<dyn crate::inference::learning::LearnPort>>>,
+    /// Where the lane's decisions are captured, carried into every launch.
+    lane_capture: LaneCapture,
 }
 
 static NODE_ENGINE: OnceLock<Arc<InProcessEngine>> = OnceLock::new();
@@ -99,8 +102,9 @@ pub fn node_engine() -> Option<Arc<InProcessEngine>> {
 }
 
 impl InProcessEngine {
-    pub fn new() -> Self {
-        Self::default()
+    /// The engine, its lanes capturing their decisions through `lane_capture`.
+    pub fn new(lane_capture: LaneCapture) -> Self {
+        Self { lane_capture, ..Self::default() }
     }
 
     /// The adapter every resident shares, once the engine is ready. `None` before serving served.
@@ -126,7 +130,7 @@ impl InProcessEngine {
     /// The launch serving's own owners decide: the window and placement from the target, the
     /// micro-batch from the measured prefill batch and the model's ceiling, the KV types from the KV
     /// plan. Anything serving cannot name is refused here, never filled with a default.
-    fn launch_for(target: &ServingTarget) -> Result<EngineLaunch, LlamaServerError> {
+    fn launch_for(target: &ServingTarget, lane_capture: &LaneCapture) -> Result<EngineLaunch, LlamaServerError> {
         let model = || target.model.id.clone();
         let gguf_path = target
             .model
@@ -157,13 +161,14 @@ impl InProcessEngine {
             n_ubatch,
             offload,
             kv: EngineKv { k: kv, v: kv },
+            lane_capture: lane_capture.clone(),
         }
         .validated()
         .map_err(|refusal| InProcessRefusal::Launch { model: model(), refusal }.into())
     }
 
-    async fn load(target: &ServingTarget) -> Result<Loaded, LlamaServerError> {
-        let launch = Self::launch_for(target)?;
+    async fn load(target: &ServingTarget, lane_capture: &LaneCapture) -> Result<Loaded, LlamaServerError> {
+        let launch = Self::launch_for(target, lane_capture)?;
         let model_id = launch.model_id.clone();
         let gguf = launch.gguf_path.clone();
         let adapter = Arc::new(LlamaCppAdapter::for_engine(launch));
@@ -211,7 +216,7 @@ impl LlamaServerControl for InProcessEngine {
             }
             return Err(InProcessRefusal::HoldsAnotherBase { held: loaded.model_id.clone(), asked: target.model.id.clone() }.into());
         }
-        let loaded = Self::load(target).await?;
+        let loaded = Self::load(target, &self.lane_capture).await?;
         let state = loaded.state.borrow().clone();
         if state.ready().is_none() {
             return Err(InProcessRefusal::NotReady { model: loaded.model_id, state }.into());
