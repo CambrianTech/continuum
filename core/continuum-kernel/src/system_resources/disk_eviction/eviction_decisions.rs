@@ -17,6 +17,11 @@ pub(super) const OWNED: &[&str] = &[
         // Owner: CitizenWorkspacePool — dormant, non-resident WORKSPACES only, and
         // only after complete verified preservation. Memory is never evicted.
         "citizens",
+        // Owner: continuum-capture's CapturesPool over this class (registered in pressure_broker_wiring), closed
+        // generations oldest first, never one an open log appends to. The decision logs are evidence a decider is judged
+        // and replayed by, small (~55 MB/hour on the M5) beside the prompt captures; their own class is relieved as its
+        // own resource, so relief (largest pool first) reaches it only after the bulkier pools on the volume.
+        "decisions",
         // Owner: DevWorktreePool: clean, pushed, idle, unborrowed checkouts only (git's facts).
         "worktrees",
         // Owner: AircWorktreePool: airc's own drain removes checkouts of Merged/Closed cards only;

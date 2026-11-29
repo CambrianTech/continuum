@@ -15,6 +15,14 @@ pub struct Unknown {
     pub name: &'static str,
 }
 
+impl std::fmt::Display for Unknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no {} algorithm is registered as {:?}", self.use_case, self.name)
+    }
+}
+
+impl std::error::Error for Unknown {}
+
 /// The registry of one use case's algorithms.
 pub struct Algorithms<U: UseCase> {
     entries: Vec<(&'static str, Factory<U>)>,

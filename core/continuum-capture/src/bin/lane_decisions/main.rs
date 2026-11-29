@@ -5,6 +5,8 @@
 
 use std::time::Duration;
 
+mod sim;
+
 use continuum_capture::decision_frames::{read, RecordedIssue, RecordedVerdict, RecordedWindow, LANE_OWNER};
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::capture::{at_cutoff, Standing};
@@ -115,7 +117,10 @@ fn summarize(window: &Window, all: bool) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let all = std::env::args().any(|arg| arg == "--all");
     let pricing = std::env::args().any(|arg| arg == "--model");
-    let class = continuum_capture::capture::prompt_class_offline()?;
+    let class = continuum_capture::capture::decision_class_offline()?;
+    if std::env::args().any(|arg| arg == "--simulate") {
+        return simulate(&class);
+    }
     if std::env::args().any(|arg| arg == "--chunk") {
         return race(&class);
     }
@@ -145,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// The step a decision took, and the mind it stepped: Continue steps the running mind, Switch(slot) the ready mind in
 /// that slot; a batch or idle has no one mind's step to price.
-fn stepped<'s>(issue: &'s RecordedIssue<Situation<PersonaId>, Action>) -> Option<&'s Mind<PersonaId>> {
+pub(crate) fn stepped<'s>(issue: &'s RecordedIssue<Situation<PersonaId>, Action>) -> Option<&'s Mind<PersonaId>> {
     let action = match &issue.verdict {
         RecordedVerdict::Chosen { action, .. } | RecordedVerdict::Forced(action) | RecordedVerdict::Refused { action, .. } => *action,
         RecordedVerdict::Deferred(_) | RecordedVerdict::Vacant => return None,
@@ -294,6 +299,32 @@ fn race(class: &continuum_kernel::system_resources::disk_reporters::ClassWriter)
                 println!("    {period:>10} {name:>10}: {steps:>5} chunks, {overran:>4} overran their room ({:.1}%), {:.0}% of the room used, {tokens} tokens, {:.0} tokens per engine-second", 100.0 * overran as f64 / steps as f64, 100.0 * used / steps as f64, tokens as f64 / engine);
             }
         }
+    }
+    Ok(())
+}
+
+/// The chunk race over every recorded lane step (sim.rs): the live algorithms, then the calibrated sizing under other
+/// calibrations, so a margin rule is compared in seconds before any live trial.
+fn simulate(class: &continuum_kernel::system_resources::disk_reporters::ClassWriter) -> Result<(), Box<dyn std::error::Error>> {
+    use continuum_sage::decide::cases::chunk;
+    use continuum_sage::decide::{CalibrationParams, Fraction};
+    let recording = read::<Situation<PersonaId>, Action, Outcome>(class, LANE_OWNER)?;
+    let mut steps = Vec::new();
+    let mut most = 1;
+    for session in &recording.sessions {
+        let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
+        let windows: Vec<&Window> = session.windows.iter().chain(open.iter()).collect();
+        let (session_steps, session_most) = sim::steps(&windows);
+        steps.extend(session_steps);
+        most = most.max(session_most);
+    }
+    for algorithm in ["baseline", chunk::CALIBRATED, chunk::RACE] {
+        sim::run(&steps, most, algorithm, chunk::CALIBRATION)?;
+    }
+    let n = |v| std::num::NonZeroUsize::new(v).ok_or(sim::Refused::NoSamples);
+    for (retains, warm_from, coverage) in [(256, 64, 0.90), (256, 64, 0.99), (64, 32, 0.95), (1024, 64, 0.95)] {
+        let params = CalibrationParams { retains: n(retains)?, warm_from: n(warm_from)?, coverage: Fraction::of(coverage).ok_or(sim::Refused::NotAFraction(coverage))? };
+        sim::run(&steps, most, chunk::CALIBRATED, params)?;
     }
     Ok(())
 }

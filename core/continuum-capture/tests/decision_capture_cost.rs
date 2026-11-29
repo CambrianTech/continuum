@@ -74,7 +74,7 @@ fn what_capturing_the_lanes_decisions_costs_the_driver_thread() {
     report("refused", &run(Some(Arc::new(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW))), Duration::ZERO));
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("bench: runtime"); // expect: a runtime builds
     let dir = tempfile::tempdir().expect("bench: dir"); // expect: a temp dir
-    runtime.block_on(async { start_node(TrackedDir::new("decision-cost", dir.path().to_path_buf()).writer()) });
+    runtime.block_on(async { start_node(continuum_capture::capture_writer::Classes { prompts: TrackedDir::new("decision-cost-prompts", dir.path().join("prompts")).writer(), decisions: TrackedDir::new("decision-cost", dir.path().join("decisions")).writer() }) });
     let _held = runtime.enter();
     // a writer keeping up: a decision every 200 us of the driver's own work (a decode step is ~25 ms: denser than the lane)
     report("paced", &run(Some(Arc::new(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW))), Duration::from_micros(200)));
