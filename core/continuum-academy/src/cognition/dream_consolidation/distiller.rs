@@ -344,9 +344,16 @@ impl SemanticDistiller {
                 Ok(lesson) => break lesson,
                 Err(unreadable) if stop == Some(EmissionStop::CutMidAnswer) => {
                     let next = lens_terms(persona_id)?;
-                    let retried = next.max_tokens > sized.max_tokens;
+                    // Bounded by the room the request can actually get, whose one owner is the
+                    // engine: a lesson that never closes cuts every time and its measured room
+                    // doubles, so a retry is worth it only if the last attempt was granted the room
+                    // it asked for. Granted less (the engine clamps to her window less this
+                    // prompt), a larger request cannot write more, and the cluster waits for a
+                    // later dream (Cormac on #6323).
+                    let granted = response.usage.output_tokens;
+                    let retried = next.max_tokens > sized.max_tokens && granted >= sized.max_tokens;
                     continuum_base::probe!(class = "dream.distill.cut", persona = ?persona_id,
-                        max_tokens = sized.max_tokens, next_max_tokens = next.max_tokens, stop = ?stop, retried,
+                        max_tokens = sized.max_tokens, granted, next_max_tokens = next.max_tokens, stop = ?stop, retried,
                         "a lesson cut at its room: retried in this dream while the measured room grows");
                     if !retried {
                         return Err(unreadable.into());
