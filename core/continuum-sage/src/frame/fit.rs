@@ -19,7 +19,7 @@ use crate::decide::{Algorithms, Baseline, Deferred, Featured, Gate, LinearUcb, M
 use crate::place::Bytes;
 
 /// One way to run the entry: at a declared level, the unit the frame's time holds there.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Offer {
     /// The concern's level of detail: 0 is its finest.
     pub level: u8,
@@ -32,7 +32,7 @@ pub struct Offer {
 }
 
 /// One entry at a frame, as central command sees it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Situation {
     /// The concern's offers, finest level first.
     pub offers: Vec<Offer>,
@@ -53,14 +53,14 @@ pub struct Situation {
 
 /// What a booking waits on (Codex, 2026-11-28 20:27Z): its bytes, from the placer's grant; or only time, the next
 /// eligible frame, which a placer grant would never wake.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Wake {
     Bytes,
     Time,
 }
 
 /// What central command does with the entry this frame. An offer is named by its index in `Situation::offers`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     /// It fits now: run this offer (its finest level that fits, or a coarser one).
     Run(u8),
@@ -72,7 +72,7 @@ pub enum Action {
 
 /// What the entry came to (Codex: the actual elapsed wait and the measured quality; the wait a choice saved is a
 /// matched comparison's, not an outcome's).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Outcome {
     pub waited: Duration,
     /// How many times it was decided again before it ran (a booking repriced, moves that did not land in time, a

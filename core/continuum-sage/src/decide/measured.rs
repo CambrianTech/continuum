@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 /// A measurement or its explicit absence. Never a default standing in for a number nobody measured:
 /// a policy that reads `Unmeasured` treats it as a cost it has not seen (CLAUDE.md: no constant where
 /// a measurement exists, and no measurement invented where none does).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Measured<T> {
     #[default]
     Unmeasured,
