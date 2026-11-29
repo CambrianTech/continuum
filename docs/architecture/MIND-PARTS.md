@@ -326,6 +326,13 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
    - *Multi-activity and focus.* Each call belongs to the activity that made it. Her attention decides which
      activities' call updates come forward in her view, so a long build in one room never crowds the room she is
      talking in, and it is there the moment she turns to it.
+   - *Her calls schedule the Core* (Joel: "Also helps you schedule/prioritize swapping behavior for need and their
+     own interrupts. The mind this way is far more capable especially as we have many of them"). While she waits on
+     a call her need folds down to content, so the lane swaps her out and serves a mind who can act (a pointer swap:
+     microseconds on unified memory, `engine/swap`). A landing, a failure or a stall is her interrupt: it raises her
+     need at the urgency Settle gives it. The verb's measured duration says when her call is likely to land, so the
+     `prefetch` decide case can stage her KV just ahead of it and she resumes warm. With many minds the Core stays on
+     whoever can act, never idle under someone waiting on a build.
    mind (SHARED-RESOURCES.md). (The M5, 2026-11-29 23:33Z: Benchy read
    `airc-lib/src/subscriptions.rs` five times in two minutes).
 
