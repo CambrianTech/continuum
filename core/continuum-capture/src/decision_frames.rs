@@ -37,6 +37,13 @@ pub const LANE_OWNER: Uuid = Uuid::from_u128(0x6c61_6e65_2d64_6563_6973_696f_6e7
 /// The lane's chunk-sizing decision log's owner: fixed, as the lane's.
 pub const CHUNK_OWNER: Uuid = Uuid::from_u128(0x6c61_6e65_2d64_6563_6973_696f_6e73_0002); // "lane-decisions" + 2, fixed
 
+/// A decider's log's horizon: the history its retention keeps whatever the pressure, two records (an issue and an
+/// outcome) for each of the `decisions` the decider is judged over (its own declared count: a replay's and a race's window),
+/// the window seals among them counted too (Joel, 2026-11-29: a log takes care of its own disk, so it fits any hardware).
+pub fn horizon(owner: Uuid, decisions: std::num::NonZeroUsize) -> crate::capture_pool::Horizon {
+    crate::capture_pool::Horizon { owner, records: 2 * decisions.get() as u64 }
+}
+
 /// A recorded window's length: the plan's measurement window (CLAUDE.md, rule 3: exact 15-minute windows).
 pub const WINDOW: std::num::NonZeroU64 = std::num::NonZeroU64::MIN.saturating_add(899); // 900 s
 

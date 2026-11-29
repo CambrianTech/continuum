@@ -42,7 +42,13 @@ pub(super) fn register_pressure_broker(
     match (continuum_capture::capture::prompt_class(), continuum_capture::capture::decision_class()) {
         (Ok(prompts), Ok(decisions)) => {
             pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::new(&prompts)));
-            pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::new(&decisions)));
+            // each decider's log keeps the history it is judged over, whatever the pressure (its horizon): only what is past
+            // it is relieved, so a volume that cannot reach its warning line never takes the evidence for nothing
+            let horizons = [
+                continuum_capture::decision_frames::horizon(continuum_capture::decision_frames::LANE_OWNER, continuum_sage::decide::cases::lane::DECISIONS),
+                continuum_capture::decision_frames::horizon(continuum_capture::decision_frames::CHUNK_OWNER, continuum_sage::decide::cases::chunk::DECISIONS),
+            ];
+            pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::keeping(&decisions, &horizons)));
             continuum_capture::capture_writer::start_node(continuum_capture::capture_writer::Classes { prompts, decisions });
         }
         (Err(error), _) | (_, Err(error)) => continuum_base::probe!(class = "boot.captures_pool_unregistered", error = %error,
