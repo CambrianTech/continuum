@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use continuum_sage::component::{node, Key, Source};
+use continuum_sage::component::{node, Bus, Key, Source};
 use continuum_flow::dataflow::TopicName;
 use parking_lot::Mutex;
 use uuid::Uuid;
@@ -53,59 +53,87 @@ pub enum Applied {
     Observed(AppliedBasis),
 }
 
-type Sources = Mutex<HashMap<Uuid, Source<HeldBasis>>>;
-
-/// Every mind's one writer, held for the process, so a driver that starts again says on the same
-/// sequence.
-fn sources() -> &'static Sources {
-    static SOURCES: OnceLock<Sources> = OnceLock::new();
-    SOURCES.get_or_init(Default::default)
+/// Every mind's one writer on one bus: the node's for the process (so a driver that starts again says
+/// on the same sequence), or a test's own.
+pub struct Sayings {
+    bus: &'static Bus,
+    sources: Mutex<HashMap<Uuid, Source<HeldBasis>>>,
 }
 
-/// Say `basis` as what `persona`'s blocks hold now.
-pub fn say(persona: Uuid, basis: AppliedBasis) {
-    say_held(&mut sources().lock(), persona, HeldBasis::Held(basis));
-}
-
-/// A driver starts: every mind said before and not among `resumed` holds no blocks now.
-pub fn begin(resumed: &[Uuid]) {
-    let mut sources = sources().lock();
-    let gone: Vec<Uuid> = sources.keys().filter(|persona| !resumed.contains(persona)).copied().collect();
-    for persona in gone {
-        say_held(&mut sources, persona, HeldBasis::Cold);
+impl Sayings {
+    /// The node's: what every driver says and the composer reads.
+    pub fn node() -> &'static Sayings {
+        static NODE: OnceLock<Sayings> = OnceLock::new();
+        NODE.get_or_init(|| Sayings::on(node()))
     }
-}
 
-fn say_held(sources: &mut HashMap<Uuid, Source<HeldBasis>>, persona: Uuid, held: HeldBasis) {
-    if let Some(source) = sources.get_mut(&persona) {
-        source.say(held);
-        return;
+    /// Sayings on `bus`, with no writer claimed yet.
+    pub fn on(bus: &'static Bus) -> Self {
+        Self { bus, sources: Mutex::default() }
     }
-    match Source::on(node(), APPLIED_BASIS, Key::of(persona), "engine.applied_basis") {
-        Ok(mut source) => {
-            source.say(held);
-            sources.insert(persona, source);
+
+    /// Say `basis` as what `persona`'s blocks hold now.
+    pub fn say(&self, persona: Uuid, basis: AppliedBasis) {
+        self.say_held(&mut self.sources.lock(), persona, HeldBasis::Held(basis));
+    }
+
+    /// A driver starts: every mind said before and not among `resumed` holds no blocks now.
+    pub fn begin(&self, resumed: &[Uuid]) {
+        let mut sources = self.sources.lock();
+        let gone: Vec<Uuid> = sources.keys().filter(|persona| !resumed.contains(persona)).copied().collect();
+        for persona in gone {
+            self.say_held(&mut sources, persona, HeldBasis::Cold);
         }
-        // Only this module claims the topic, under the lock above; a claim it did not make is a
-        // second writer somewhere, said loudly and never overwritten.
-        Err(taken) => continuum_base::probe!(class = "engine.applied_basis.taken", persona = %persona, topic = taken.0 .0,
-            "another writer holds this mind's applied basis; the engine's is not said"),
+    }
+
+    /// What `persona`'s blocks were computed under, as last said here.
+    pub fn of(&self, persona: Uuid) -> Applied {
+        let latest = self.bus.reader::<HeldBasis>(APPLIED_BASIS, Key::of(persona)).latest();
+        match latest.as_ref().map(|snapshot| snapshot.value.as_ref()) {
+            Some(HeldBasis::Held(basis)) => Applied::Observed(basis.clone()),
+            Some(HeldBasis::Cold) | None => Applied::Unobserved,
+        }
+    }
+
+    /// How many minds' writers are claimed here: bounded by the residents ever said.
+    pub fn writers(&self) -> usize {
+        self.sources.lock().len()
+    }
+
+    fn say_held(&self, sources: &mut HashMap<Uuid, Source<HeldBasis>>, persona: Uuid, held: HeldBasis) {
+        if let Some(source) = sources.get_mut(&persona) {
+            source.say(held);
+            return;
+        }
+        match Source::on(self.bus, APPLIED_BASIS, Key::of(persona), "engine.applied_basis") {
+            Ok(mut source) => {
+                source.say(held);
+                sources.insert(persona, source);
+            }
+            // Only these sayings claim the topic, under the lock above; a claim they did not make is a
+            // second writer somewhere, said loudly and never overwritten.
+            Err(taken) => continuum_base::probe!(class = "engine.applied_basis.taken", persona = %persona, topic = taken.0 .0,
+                "another writer holds this mind's applied basis; the engine's is not said"),
+        }
     }
 }
 
-/// Whether this module holds `persona`'s writer: a test's view of who has been said.
-#[cfg(test)]
-pub(crate) fn holds_writer(persona: Uuid) -> bool {
-    sources().lock().contains_key(&persona)
+/// Say `basis` as what `persona`'s blocks hold now, on the node.
+pub fn say(persona: Uuid, basis: AppliedBasis) {
+    Sayings::node().say(persona, basis);
 }
 
-/// What `persona`'s blocks were computed under, as the engine last said it.
+/// A driver starts, on the node: every mind said before and not among `resumed` holds no blocks now.
+pub fn begin(resumed: &[Uuid]) {
+    let sayings = Sayings::node();
+    sayings.begin(resumed);
+    continuum_base::probe!(class = "engine.applied_basis.begin", resumed = resumed.len() as u64, writers = sayings.writers() as u64,
+        "a driver started: minds it did not resume are said cold");
+}
+
+/// What `persona`'s blocks were computed under, as the engine last said it on the node.
 pub fn of(persona: Uuid) -> Applied {
-    let latest = node().reader::<HeldBasis>(APPLIED_BASIS, Key::of(persona)).latest();
-    match latest.as_ref().map(|snapshot| snapshot.value.as_ref()) {
-        Some(HeldBasis::Held(basis)) => Applied::Observed(basis.clone()),
-        Some(HeldBasis::Cold) | None => Applied::Unobserved,
-    }
+    Sayings::node().of(persona)
 }
 
 #[cfg(test)]
