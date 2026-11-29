@@ -265,12 +265,24 @@ fn race(class: &continuum_kernel::system_resources::disk_reporters::ClassWriter)
     for session in &recording.sessions {
         println!("chunk race, session {:016x}: {} sealed windows, {} events unsealed", session.id, session.windows.len(), session.unsealed.len());
         let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
+        // the last decision the incumbent chose in this session: the race ran through it
+        let last_raced = session.windows.iter().flat_map(|w| w.events.iter()).chain(session.unsealed.iter()).filter_map(|(_, event)| match event {
+            continuum_capture::decision_frames::RecordedEvent::Issued(issue) if issue.policy.name == "baseline" && matches!(issue.verdict, RecordedVerdict::Chosen { .. }) => Some(issue.decision),
+            _ => None,
+        }).max().unwrap_or(0); // unwrap_or: no race yet, so every decision is cold or promoted
         for (window, sealed) in session.windows.iter().map(|w| (w, true)).chain(open.iter().map(|w| (w, false))) {
-            // per arm: (steps, overran, room used, tokens, engine seconds)
-            let mut arms: std::collections::BTreeMap<&str, (u64, u64, f64, u64, f64)> = std::collections::BTreeMap::new();
+            // per period and arm (Codex: the periods have different assignment probabilities): cold (the incumbent forced
+            // before the calibration warmed), racing (both arms assigned, through the last decision the incumbent chose in
+            // this session), promoted (after it); each (steps, overran, room used, tokens, engine seconds)
+            let mut arms: std::collections::BTreeMap<(&str, &str), (u64, u64, f64, u64, f64)> = std::collections::BTreeMap::new();
             for (_, standing) in at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff()) {
                 let Standing::Terminal(issue, outcome) = standing else { continue };
-                let arm = arms.entry(issue.policy.name.as_str()).or_default();
+                let period = match (&issue.verdict, issue.decision <= last_raced) {
+                    (RecordedVerdict::Forced(_), _) => "1 cold",
+                    (_, true) => "2 racing",
+                    (_, false) => "3 promoted",
+                };
+                let arm = arms.entry((period, issue.policy.name.as_str())).or_default();
                 arm.0 += 1;
                 arm.1 += u64::from(outcome.took > outcome.room);
                 arm.2 += (outcome.took.as_secs_f64() / outcome.room.as_secs_f64()).min(1.0);
@@ -278,8 +290,8 @@ fn race(class: &continuum_kernel::system_resources::disk_reporters::ClassWriter)
                 arm.4 += outcome.took.as_secs_f64();
             }
             println!("  window {} [{}s, {}s){}:", window.head.index, window.head.from.as_secs(), window.head.to.as_secs(), if sealed { "" } else { " (open)" });
-            for (name, (steps, overran, used, tokens, engine)) in arms {
-                println!("    {name:>10}: {steps:>5} chunks, {overran:>4} overran their room ({:.1}%), {:.0}% of the room used, {tokens} tokens, {:.0} tokens per engine-second", 100.0 * overran as f64 / steps as f64, 100.0 * used / steps as f64, tokens as f64 / engine);
+            for ((period, name), (steps, overran, used, tokens, engine)) in arms {
+                println!("    {period:>10} {name:>10}: {steps:>5} chunks, {overran:>4} overran their room ({:.1}%), {:.0}% of the room used, {tokens} tokens, {:.0} tokens per engine-second", 100.0 * overran as f64 / steps as f64, 100.0 * used / steps as f64, tokens as f64 / engine);
             }
         }
     }
