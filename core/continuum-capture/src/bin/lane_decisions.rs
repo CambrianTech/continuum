@@ -266,8 +266,8 @@ fn race(class: &continuum_kernel::system_resources::disk_reporters::ClassWriter)
         println!("chunk race, session {:016x}: {} sealed windows, {} events unsealed", session.id, session.windows.len(), session.unsealed.len());
         let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
         for (window, sealed) in session.windows.iter().map(|w| (w, true)).chain(open.iter().map(|w| (w, false))) {
-            // per arm: (steps, overran, room used, tokens)
-            let mut arms: std::collections::BTreeMap<&str, (u64, u64, f64, u64)> = std::collections::BTreeMap::new();
+            // per arm: (steps, overran, room used, tokens, engine seconds)
+            let mut arms: std::collections::BTreeMap<&str, (u64, u64, f64, u64, f64)> = std::collections::BTreeMap::new();
             for (_, standing) in at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff()) {
                 let Standing::Terminal(issue, outcome) = standing else { continue };
                 let arm = arms.entry(issue.policy.name.as_str()).or_default();
@@ -275,10 +275,11 @@ fn race(class: &continuum_kernel::system_resources::disk_reporters::ClassWriter)
                 arm.1 += u64::from(outcome.took > outcome.room);
                 arm.2 += (outcome.took.as_secs_f64() / outcome.room.as_secs_f64()).min(1.0);
                 arm.3 += outcome.moved;
+                arm.4 += outcome.took.as_secs_f64();
             }
             println!("  window {} [{}s, {}s){}:", window.head.index, window.head.from.as_secs(), window.head.to.as_secs(), if sealed { "" } else { " (open)" });
-            for (name, (steps, overran, used, tokens)) in arms {
-                println!("    {name:>10}: {steps:>5} chunks, {overran:>4} overran their room ({:.1}%), {:.0}% of the room used, {tokens} tokens", 100.0 * overran as f64 / steps as f64, 100.0 * used / steps as f64);
+            for (name, (steps, overran, used, tokens, engine)) in arms {
+                println!("    {name:>10}: {steps:>5} chunks, {overran:>4} overran their room ({:.1}%), {:.0}% of the room used, {tokens} tokens, {:.0} tokens per engine-second", 100.0 * overran as f64 / steps as f64, 100.0 * used / steps as f64, tokens as f64 / engine);
             }
         }
     }

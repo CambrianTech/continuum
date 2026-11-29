@@ -10,9 +10,11 @@
 //!   is nothing to race, and the incumbent's sizing is forced.
 //!
 //! Selection assigns each chunk to one of them by its seeded, balanced draw, so both arms are measured on the same live
-//! load, step by step. An outcome's loads are the step's time against the room it was sized for (kept at or under one:
-//! a chunk that overruns carries a waiter past her bound); its value is the share of the room it used, so a margin that
-//! wastes the room loses to one that fills it safely. The challenger is promoted only when it measures better.
+//! load, step by step. An outcome's load is the step's time against the room it was sized for (kept at or under one:
+//! a chunk that overruns carries a waiter past her bound); its value is the tokens it moved a second of engine time (Joel,
+//! 2026-11-29: optimize for throughput while avoiding overflow): every chunk pays her fixed part again, so a margin that
+//! slices too finely loses throughput, and one that overruns breaks the load. The challenger is promoted only when it
+//! measures better.
 //!
 //! The M5, 2026-11-29 (`continuum-capture` `lane_decisions --model`, 4,597 recorded prefill steps held out in time
 //! order): sized to the prediction, 54.9% of chunks finished inside the time they were sized for; at the calibrated
@@ -125,7 +127,7 @@ impl UseCase for Chunk {
     }
 }
 
-/// One feature (the margin the action sizes at) and two targets: the share of the room the step used (value), and its
+/// One feature (the margin the action sizes at) and two targets: tokens moved a second of engine time (value), and its
 /// time against the room (a load kept at or under one).
 pub const FEATURES: usize = 1;
 pub const TARGETS: usize = 2;
@@ -136,12 +138,11 @@ impl Featured<FEATURES, TARGETS> for Chunk {
     }
 
     fn measured(outcome: &Outcome) -> Option<[f64; TARGETS]> {
-        let room = outcome.room.as_secs_f64();
-        if !(room > 0.0) {
+        let (room, took) = (outcome.room.as_secs_f64(), outcome.took.as_secs_f64());
+        if !(room > 0.0 && took > 0.0) {
             return None;
         }
-        let load = outcome.took.as_secs_f64() / room;
-        Some([load.min(1.0), load])
+        Some([outcome.moved as f64 / took, took / room])
     }
 }
 
@@ -215,7 +216,9 @@ mod tests {
         assert_eq!(warm.tokens(Action::Calibrated), 1_139, "(1,000 / 1.6 - 127) / 0.437");
         let overrun = Outcome { room: Duration::from_millis(1_000), took: Duration::from_millis(1_108), moved: 1_995 };
         assert!(Chunk::constraint(&overrun).is_some(), "the M5's overrun is a violation of the room");
-        assert_eq!(Chunk::measured(&overrun).map(|m| m[0]), Some(1.0), "value: the room used, at most all of it");
+        let measured = Chunk::measured(&overrun).expect("test: a measured step"); // expect: room and time are positive
+        assert!((measured[0] - 1_995.0 / 1.108).abs() < 1e-6, "value: tokens a second of engine time");
+        assert!((measured[1] - 1.108).abs() < 1e-9, "load: its time against its room");
     }
 
     // what this catches: the race registered under a name the driver cannot create, or a race that does not run the
