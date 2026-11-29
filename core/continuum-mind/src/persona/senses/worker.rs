@@ -210,3 +210,10 @@ impl Senses {
         ctx.publish(&mut self.calling, calling);
     }
 }
+
+/// Her senses are a Sense: what calls her to act and the strip of what she perceives stay hers.
+impl continuum_sage::mind::MindPart for Senses {
+    const FAMILY: continuum_sage::mind::Family = continuum_sage::mind::Family::Sense;
+    const SAYS: &'static [continuum_sage::mind::Says] =
+        &[continuum_sage::mind::Says::her(super::CALLING), continuum_sage::mind::Says::her(super::AWARENESS)];
+}

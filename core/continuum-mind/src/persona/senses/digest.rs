@@ -86,6 +86,13 @@ impl Component for Digest {
     }
 }
 
+/// Her channel digest is a Sense. It says nothing on her bus yet: it writes the shared digest buffer grounding,
+/// nav and vitals read, until that buffer is her `mind/digest` topic (MIND-PARTS.md, step 4).
+impl continuum_sage::mind::MindPart for Digest {
+    const FAMILY: continuum_sage::mind::Family = continuum_sage::mind::Family::Sense;
+    const SAYS: &'static [continuum_sage::mind::Says] = &[];
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};

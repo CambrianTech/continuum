@@ -285,8 +285,12 @@ impl AircPersonaConversation {
                 let reader: Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader> = Arc::clone(&self.runtime) as _;
                 match crate::persona::senses::start(persona, &agent_name, region, Some(reader)) {
                     Ok(senses) => mind.senses = Some(senses),
-                    Err(taken) => {
+                    Err(crate::persona::senses::Unstarted::Taken(taken)) => {
                         continuum_base::probe!(class = "mind.feed.unbooted", persona = %persona, topic = taken.0.0, "her mind's calling topic already has a writer; her senses did not start");
+                        return None;
+                    }
+                    Err(crate::persona::senses::Unstarted::Reach(conflict)) => {
+                        continuum_base::probe!(class = "mind.feed.unbooted", persona = %persona, topic = conflict.topic.0, part = conflict.part, said_by = conflict.said_by, "two of her parts say one topic at different reaches; her senses did not start");
                         return None;
                     }
                 }

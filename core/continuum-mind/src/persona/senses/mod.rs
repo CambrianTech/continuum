@@ -23,7 +23,8 @@ use std::sync::{Arc, LazyLock};
 
 use continuum_base::time::EpochMs;
 use continuum_flow::dataflow::{OwnerId, Reader, TopicName};
-use continuum_sage::component::{Bus, Key, Need, Owner, Taken, Teller};
+use continuum_sage::component::{Bus, Key, Need, Taken, Teller};
+use continuum_sage::mind::{Mind, ReachConflict};
 use parking_lot::RwLock;
 
 use uuid::Uuid;
@@ -112,12 +113,33 @@ impl Handle {
     }
 }
 
+/// Why her parts did not start: a topic of hers already has a writer, or two of her parts say one topic at
+/// different reaches.
+#[derive(Debug)]
+pub enum Unstarted {
+    Taken(Taken),
+    Reach(ReachConflict),
+}
+
+impl From<Taken> for Unstarted {
+    fn from(taken: Taken) -> Self {
+        Self::Taken(taken)
+    }
+}
+
+impl From<ReachConflict> for Unstarted {
+    fn from(conflict: ReachConflict) -> Self {
+        Self::Reach(conflict)
+    }
+}
+
+
 /// A resident: her identity, her handle, and the owner of her parts on her own mind's bus. Dropping
 /// her takes her off the feed and stops every part.
 pub struct Resident {
     persona: Uuid,
     handle: Handle,
-    parts: Owner,
+    parts: Mind,
 }
 
 impl Resident {
@@ -163,7 +185,7 @@ pub fn start(
     agent_name: &str,
     mut region: PerceptionRegion,
     reader: Option<Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader>>,
-) -> Result<Resident, Taken> {
+) -> Result<Resident, Unstarted> {
     let now = EpochMs::now().millis();
     // A saved continuation calls her with `Resume` first; asking the region once takes it.
     let resume_pending = matches!(region.wake_for(now), Some(crate::cognition::conversation::Wake::Resume));
@@ -187,10 +209,10 @@ pub fn start(
         resume_pending,
         served_due: None,
     };
-    let mut parts = Owner::with_bus(Arc::clone(&bus), OwnerId(persona), now);
+    let mut parts = Mind::new(Arc::clone(&bus), OwnerId(persona), now);
     // Her senses first, so they are listening before her thread hands anything on.
-    let senses = parts.start(senses);
-    let thread = parts.start(thread);
+    let senses = parts.start(senses)?;
+    let thread = parts.start(thread)?;
     // Her channel digest; absent where no runtime registry exists to page her room from (a test).
     if let Some(registry) = crate::persona::PersonaAircRuntimeRegistry::try_global() {
         parts.start(digest::Digest {
@@ -199,7 +221,7 @@ pub fn start(
             personas: Arc::new(registry),
             digests: crate::cognition::channel_substrate::global_channel_digest_buffer(),
             built: continuum_sage::component::LastSeen::default(),
-        });
+        })?;
     }
     let handle = Handle { senses, thread, bus, awareness, calling, profiler: parts.profiler() };
     RESIDENTS.write().insert(persona, handle.clone());
