@@ -7,8 +7,8 @@ use super::*;
 use crate::resources::ledger::{External, PlaceAccount};
 use crate::resources::{PhysicalSample, Reading};
 
-fn sample(used: u64, ours: u64, nanos: u64) -> PhysicalSample {
-    PhysicalSample { used, ours: Reading::Measured(ours), observed: obs(nanos) }
+fn sample(used: u64, ours: u64, observed: crate::resources::Observed) -> PhysicalSample {
+    PhysicalSample { used, ours: Reading::Measured(ours), observed }
 }
 
 fn vram(l: &ResourceLeaseLedger) -> PlaceAccount {
@@ -23,7 +23,7 @@ fn the_account_reconciles_through_carve_shrink_a_move_in_flight_and_release() {
     let mut l = ResourceLeaseLedger::new();
     l.set_capacity(ResourceKind::Vram, 10_000);
     l.acquire(&req("learning:her", ResourceKind::Vram, 6_000, ReclaimPolicy::Graceful), "reserve".into(), 0).expect("test: fits");
-    assert!(l.set_physical_sample(ResourceKind::Vram, sample(9_000, 7_000, 1)));
+    assert!(l.set_physical_sample(ResourceKind::Vram, sample(9_000, 7_000, obs(1))));
     let check = |l: &ResourceLeaseLedger, placed: u64, why: &str| {
         let account = vram(l);
         assert_eq!(account.placed, placed, "{why}: placed is the core's");
@@ -53,7 +53,7 @@ fn an_unmeasured_place_is_unavailable_and_a_contradiction_is_named() {
     let mut l = ResourceLeaseLedger::new();
     let account = vram(&l);
     assert_eq!((account.physical, account.ours, account.unowned, account.external), (Reading::Unavailable, Reading::Unavailable, None, External::Unavailable));
-    assert!(l.set_physical_sample(ResourceKind::Vram, sample(4_000, 5_000, 1)));
+    assert!(l.set_physical_sample(ResourceKind::Vram, sample(4_000, 5_000, obs(1))));
     assert_eq!(vram(&l).external, External::OursExceedsPhysical { by: 1_000 });
 }
 
@@ -91,7 +91,7 @@ fn a_holder_is_unread_until_read_and_its_reading_keeps_its_instant_through_misse
     assert_eq!(read.drift, Some(-4_000));
     assert!(vram(&l).shape().moved_from(&unread), "becoming read is an event");
     // polls that miss the holder do not call set_measured: its reading keeps the instant it was read
-    assert!(l.set_physical_sample(ResourceKind::Vram, sample(6_000, 5_000, 9)));
+    assert!(l.set_physical_sample(ResourceKind::Vram, sample(6_000, 5_000, obs(9))));
     assert_eq!(holder(&l).measured.map(|reading| reading.read_at), Some(obs(5)), "a missed poll never re-dates the reading");
 }
 
@@ -103,7 +103,7 @@ fn the_probe_gate_reports_an_octave_or_a_change_of_shape_and_nothing_less() {
     l.set_capacity(ResourceKind::Vram, 10_000_000);
     l.acquire(&req("serving", ResourceKind::Vram, 1_000, ReclaimPolicy::Pinned), "kv".into(), 0).expect("test: fits");
     let shape_at = |l: &mut ResourceLeaseLedger, ours: u64, nanos: u64| {
-        assert!(l.set_physical_sample(ResourceKind::Vram, sample(ours * 2, ours, nanos)));
+        assert!(l.set_physical_sample(ResourceKind::Vram, sample(ours * 2, ours, obs(nanos))));
         vram(l).shape()
     };
     let reported = shape_at(&mut l, 2_000, 1); // unowned 1,000

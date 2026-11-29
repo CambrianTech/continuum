@@ -155,12 +155,7 @@ pub struct ResourceLeaseLedger {
     /// WHO. It does not itself drive `available` (the monitor's `physical_used`
     /// does — see below); a consumer's self-declared bytes reach `available` only
     /// insofar as the hardware monitor also sees them resident.
-    measured: BTreeMap<String, Vec<ConsumerFootprint>>,
-    /// When each consumer's footprint was last successfully read (the instant that poll began). Kept across
-    /// polls that miss it (a quarantined consumer, a panicking footprint), so its age advances and is never
-    /// re-dated; absent until a first successful read, so "never sampled" is not a measured zero (Codex on
-    /// #6322 at d44d4ccb9).
-    measured_at: BTreeMap<String, super::observed::Observed>,
+    measured: BTreeMap<String, FootprintRead>,
     /// Bytes of each kind physically resident RIGHT NOW across *everyone* —
     /// `total − free` as the hardware monitor reports it, fed by the daemon every
     /// tick from [`CapacitySource::used_bytes`](super::capacity::CapacitySource).
@@ -457,19 +452,14 @@ impl ResourceLeaseLedger {
     /// of [`ResourceConsumer::footprint`], with the instant that successful read began. Pure bookkeeping —
     /// no I/O, no clock; the daemon owns the polling, the ledger stores the latest truth and when it was read.
     pub fn set_measured(&mut self, consumer_id: &str, footprints: Vec<ConsumerFootprint>, read_at: super::observed::Observed) {
-        if footprints.is_empty() {
-            self.measured.remove(consumer_id);
-        } else {
-            self.measured.insert(consumer_id.to_string(), footprints);
-        }
-        // an empty read is a measured zero, read now: it keeps its instant like any other
-        self.measured_at.insert(consumer_id.to_string(), read_at);
+        // an empty read is a measured zero, read now: it keeps its entry and instant like any other
+        self.measured.insert(consumer_id.to_string(), FootprintRead { footprints, read_at });
         self.tell();
     }
 
     /// When `consumer_id`'s footprint was last successfully read; `None` when it never has been.
     pub fn measured_at(&self, consumer_id: &str) -> Option<super::observed::Observed> {
-        self.measured_at.get(consumer_id).copied()
+        self.measured.get(consumer_id).map(|read| read.read_at)
     }
 
     /// Total self-declared residency of a kind across every measured consumer —
@@ -480,7 +470,7 @@ impl ResourceLeaseLedger {
     pub fn measured(&self, kind: ResourceKind) -> u64 {
         self.measured
             .values()
-            .flatten()
+            .flat_map(|read| read.footprints.iter())
             .filter(|f| f.kind == kind)
             .map(|f| f.bytes)
             .fold(0u64, |acc, b| acc.saturating_add(b))
@@ -492,7 +482,7 @@ impl ResourceLeaseLedger {
         self.measured
             .get(consumer_id)
             .into_iter()
-            .flatten()
+            .flat_map(|read| read.footprints.iter())
             .filter(|f| f.kind == kind)
             .map(|f| f.bytes)
             .fold(0u64, |acc, b| acc.saturating_add(b))
@@ -568,7 +558,7 @@ impl ResourceLeaseLedger {
             .filter(|(k, _)| *k == kind)
             .map(|(_, c)| c.as_str())
             .chain(self.leases.values().map(|held| &held.meta).filter(|l| l.kind == kind).map(|l| l.consumer_id.as_str()))
-            .chain(self.measured.iter().filter(|(_, fs)| fs.iter().any(|f| f.kind == kind)).map(|(c, _)| c.as_str()))
+            .chain(self.measured.iter().filter(|(_, read)| read.footprints.iter().any(|f| f.kind == kind)).map(|(c, _)| c.as_str()))
             .filter(|c| *c != consumer_id)
             .collect();
         others.sort_unstable();
@@ -867,8 +857,8 @@ impl ResourceLeaseLedger {
         // attributions (by consumer, then kind) — deterministic for tests + a
         // stable grid-gossip wire order.
         let mut attributions = Vec::new();
-        for (consumer_id, footprints) in &self.measured {
-            for f in footprints {
+        for (consumer_id, read) in &self.measured {
+            for f in &read.footprints {
                 attributions.push(ConsumerAttribution {
                     consumer_id: consumer_id.clone(),
                     kind: f.kind,
@@ -898,6 +888,15 @@ fn bytes_of(answer: Option<Bytes>) -> u64 {
         Some(Bytes(bytes)) => bytes,
         None => 0,
     }
+}
+
+/// A consumer's last successful footprint read and the instant it began. Kept across polls that miss the
+/// consumer (a quarantined consumer, a panicking footprint), so its age advances and is never re-dated; a
+/// consumer never read has no entry, so "never sampled" is not a measured zero (Codex on #6322 at d44d4ccb9).
+#[derive(Debug, Clone)]
+struct FootprintRead {
+    footprints: Vec<ConsumerFootprint>,
+    read_at: super::observed::Observed,
 }
 
 mod account;

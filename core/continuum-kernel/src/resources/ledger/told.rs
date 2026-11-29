@@ -84,7 +84,7 @@ impl ResourceLeaseLedger {
             let retained = self
                 .measured
                 .iter()
-                .flat_map(|(owner, footprints)| { let kinds = &kinds; footprints.iter().filter(move |f| kinds.contains(&f.kind) && (owner != consumer || f.kind != kind)) })
+                .flat_map(|(owner, read)| { let kinds = &kinds; read.footprints.iter().filter(move |f| kinds.contains(&f.kind) && (owner != consumer || f.kind != kind)) })
                 .map(|f| f.bytes)
                 .fold(0u64, u64::saturating_add);
             let landed = kinds.iter().map(|k| self.landed_on(*k)).fold(0u64, u64::saturating_add);

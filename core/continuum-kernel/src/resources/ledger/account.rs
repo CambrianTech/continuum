@@ -105,7 +105,7 @@ impl ResourceLeaseLedger {
             .filter(|held| kinds.contains(&held.meta.kind))
             .map(|held| held.meta.consumer_id.as_str())
             .collect();
-        ids.extend(self.measured.iter().filter(|(_, footprints)| footprints.iter().any(|f| kinds.contains(&f.kind))).map(|(id, _)| id.as_str()));
+        ids.extend(self.measured.iter().filter(|(_, read)| read.footprints.iter().any(|f| kinds.contains(&f.kind))).map(|(id, _)| id.as_str()));
         ids.into_iter()
             .map(|id| {
                 let placed = kinds.iter().map(|kind| self.granted_to(id, *kind)).fold(0u64, u64::saturating_add);
@@ -126,13 +126,31 @@ impl ResourceLeaseLedger {
 /// 2026-07-14), and no byte constant decides it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountShape {
-    /// Each holder and whether its footprint has been read: a holder becoming measured is an event.
-    holders: Vec<(String, bool)>,
-    physical_measured: bool,
-    ours_measured: bool,
-    contradicted: bool,
+    /// Each holder and whether its footprint has been read: a holder becoming read is an event.
+    holders: Vec<(String, HolderState)>,
+    measured: Measured,
     unowned_sign: i8,
     unowned_abs: u64,
+}
+
+/// Which of a place's two probes were read in its accepted tick, and whether they agree: exactly the
+/// combinations that occur.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Measured {
+    #[default]
+    Neither,
+    PhysicalOnly,
+    OursOnly,
+    Both,
+    /// Both read, and this process read more than the whole place.
+    Contradicted,
+}
+
+/// Whether a holder's footprint has been read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HolderState {
+    Read,
+    Unread,
 }
 
 impl AccountShape {
@@ -141,9 +159,7 @@ impl AccountShape {
     /// jittering at a power of two is silent (Fable on the design: hysteresis, never a band edge).
     pub fn moved_from(&self, reported: &AccountShape) -> bool {
         let same_structure = self.holders == reported.holders
-            && self.physical_measured == reported.physical_measured
-            && self.ours_measured == reported.ours_measured
-            && self.contradicted == reported.contradicted
+            && self.measured == reported.measured
             && self.unowned_sign == reported.unowned_sign;
         if !same_structure {
             return true;
@@ -159,12 +175,18 @@ impl AccountShape {
 impl PlaceAccount {
     /// This account's shape (see [`AccountShape`]).
     pub fn shape(&self) -> AccountShape {
-        let unowned = self.unowned.unwrap_or(0); // unwrap_or: an unmeasured unowned is carried by ours_measured, not by a value
+        let unowned = self.unowned.unwrap_or(0); // unwrap_or: an unmeasured unowned is carried by `measured`, not by a value
+        let measured = match (self.physical, self.ours, self.external) {
+            (_, _, External::OursExceedsPhysical { .. }) => Measured::Contradicted,
+            (Reading::Measured(_), Reading::Measured(_), _) => Measured::Both,
+            (Reading::Measured(_), Reading::Unavailable, _) => Measured::PhysicalOnly,
+            (Reading::Unavailable, Reading::Measured(_), _) => Measured::OursOnly,
+            (Reading::Unavailable, Reading::Unavailable, _) => Measured::Neither,
+        };
+        let state = |holder: &HolderAccount| if holder.measured.is_some() { HolderState::Read } else { HolderState::Unread };
         AccountShape {
-            holders: self.holders.iter().map(|holder| (holder.consumer_id.clone(), holder.measured.is_some())).collect(),
-            physical_measured: self.physical != Reading::Unavailable,
-            ours_measured: self.ours != Reading::Unavailable,
-            contradicted: matches!(self.external, External::OursExceedsPhysical { .. }),
+            holders: self.holders.iter().map(|holder| (holder.consumer_id.clone(), state(holder))).collect(),
+            measured,
             unowned_sign: unowned.signum() as i8,
             unowned_abs: unowned.unsigned_abs(),
         }
