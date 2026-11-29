@@ -312,6 +312,14 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
    mind (SHARED-RESOURCES.md). (The M5, 2026-11-29 23:33Z: Benchy read
    `airc-lib/src/subscriptions.rs` five times in two minutes).
 
+Codex on this section (2026-11-29 23:40Z):
+- `ActOutcome` keeps a deferral, a would-act and a capacity refusal distinct from an empty act, so waiting on a seat
+  or on a pending call never counts toward `EmptyAct` and never spends a retry.
+- Every detector input and every next-act credit is bound to her mind, the attempt and the call's handle. A
+  completion that arrives after a cancel neither dispatches again nor counts as another act.
+- A recorded trace proves the baseline's classification and budget parity, not a different next generation. A
+  policy that changes behaviour is proven in a live resident window with a landed answer or call and its cost.
+
 Validator first: replay the M5's 2026-11-29 session where 18 of Atlas's 19 turns stopped empty. The baseline policy
 must reproduce the run, and a policy that says she is stuck after the run the detector reports must end it, scored
 on her next acts' outcomes.
