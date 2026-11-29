@@ -182,6 +182,7 @@ pub fn model(windows: &[&Window]) {
             ratios.push((depth, outcome.engine.saturating_sub(outcome.switching).as_secs_f64() / predicted.as_secs_f64())); // a switch's time is not the step's
         }
     }
+    coverage(&ratios);
     println!("prefill steps of 16+ tokens priced at issue, actual / predicted engine time, by KV depth (skipped: {} prefill unpriced, {} not prefill, {} with no measured fixed part; {} with depth unmeasured, bucketed apart):", skipped[0], skipped[1], skipped[3], skipped[2]);
     let mut buckets: Vec<Option<u64>> = ratios.iter().map(|(b, _)| *b).collect();
     buckets.sort_unstable();
@@ -192,5 +193,58 @@ pub fn model(windows: &[&Window]) {
         let q = |p: f64| r[((r.len() as f64 * p) as usize).min(r.len() - 1)];
         let depth = bucket.map_or("unmeasured".to_owned(), |b| format!("{}-{} MB", b * 100, b * 100 + 100));
         println!("  KV {depth:>12}: {:>4} steps, ratio p50 {:.2} p90 {:.2} p95 {:.2} max {:.2}", r.len(), q(0.5), q(0.9), q(0.95), r[r.len() - 1]);
+    }
+}
+
+/// Chronological held-out coverage of a quantile reserve (Codex, 2026-11-29): for each priced step in the order the
+/// lane took them, `q` is the 95th percentile of the actual / predicted ratios of the steps completed before it (a
+/// window of the last `n`), and the step is covered when its own ratio is at most `q`. A step before the window holds
+/// `n` is cold. A chunk sized to `room / q` uses `1 / q` of the room: the mean of that is what the reserve costs.
+fn coverage(ratios: &[(Option<u64>, f64)]) {
+    use continuum_sage::decide::{Fraction, Window};
+    let Some(p95) = Fraction::of(0.95) else { return };
+    println!("a p95 reserve learned from earlier steps only, tested on each next step ({} steps):", ratios.len());
+    if ratios.is_empty() {
+        return;
+    }
+    let today = ratios.iter().filter(|(_, ratio)| *ratio <= 1.0).count();
+    println!("  today (no reserve): {:.1}% covered; a chunk uses 100% of the room", 100.0 * today as f64 / ratios.len() as f64);
+    for (n, warm_from) in [(256usize, 64usize), (256, 128)] {
+        let Some(capacity) = std::num::NonZeroUsize::new(n) else { continue };
+        let mut window = Window::new(capacity);
+        let (mut covered, mut warm, mut used) = (0usize, 0usize, 0.0f64);
+        for (seen, &(_, ratio)) in ratios.iter().enumerate() {
+            if let (Measured::Value(q), true) = (window.quantile(p95), seen >= warm_from) {
+                warm += 1;
+                covered += usize::from(ratio <= q);
+                used += 1.0 / q;
+            }
+            window.observe(ratio);
+        }
+        if warm == 0 {
+            continue;
+        }
+        println!("  last {n} from {warm_from} samples: {warm_from:>4} cold; of {warm:>4} warm, {:.1}% covered; a chunk uses {:.0}% of the room on average", 100.0 * covered as f64 / warm as f64, 100.0 * used / warm as f64);
+    }
+    for n in [16usize, 32, 64, 128, 256] {
+        let Some(capacity) = std::num::NonZeroUsize::new(n) else { continue };
+        let mut window = Window::new(capacity);
+        let (mut cold, mut covered, mut warm, mut used) = (0usize, 0usize, 0usize, 0.0f64);
+        for (seen, &(_, ratio)) in ratios.iter().enumerate() {
+            match window.quantile(p95) {
+                Measured::Value(q) if seen >= n => {
+                    warm += 1;
+                    covered += usize::from(ratio <= q);
+                    used += 1.0 / q;
+                }
+                Measured::Value(_) | Measured::Unmeasured => cold += 1,
+            }
+            window.observe(ratio);
+        }
+        if warm == 0 {
+            println!("  last {n:>3}: {cold} cold, none warm yet");
+            continue;
+        }
+        println!("  last {n:>3}: {cold:>4} cold; of {warm:>4} warm, {:.1}% covered; a chunk uses {:.0}% of the room on average", 100.0 * covered as f64 / warm as f64, 100.0 * used / warm as f64);
     }
 }
