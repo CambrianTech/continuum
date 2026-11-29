@@ -193,7 +193,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
             Ok(preserve::Restored { blocks, held, checkpoint }) => {
                 continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), "a mind came back from her preserved files");
                 // a mind resumed from disk keeps her genes and their files, never the adapters themselves
-                let genome = Basis::resumed(mind.basis, mind.genes); let parts = Parts { blocks, tokens: History::from(held).with_view(checkpoint, &genome), genome, learning: (), decode: Tenure::Resident };
+                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let parts = Parts { blocks, tokens: History::from(held).with_view(checkpoint, &genome), genome, learning: (), decode: Tenure::Resident };
                 parked.insert(id, Mind::new(id, epoch, parts));
             }
             Err(refused) => {
@@ -284,6 +284,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     lane.resume(store.dir(), &config.model);
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance });
     let parked = resume(&mut tier, &mut store, &config.model, &log);
+    crate::inference::applied_basis::begin(&parked.keys().map(|id| id.0).collect::<Vec<_>>()); // the minds not resumed hold no blocks now
     log.info(&format!("persona scheduler ready: {geometry:?} (one mind decodes at a time; {} minds resumed)", parked.len()));
     state.send_replace(EngineState::Ready(geometry));
     let mut driver = Driver {
@@ -737,7 +738,7 @@ impl Driver<'_, '_> {
         };
         let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
         her.parts_mut().tokens.cut(from);
-        her.parts_mut().genome = basis;
+        her.parts_mut().genome = basis.applied(if turn.one_off { basis::Holder::OneOff } else { basis::Holder::Resident(turn.id.0) });
         turn.spent.reused = from;
         turn.spent.start = start;
         Ok(from)

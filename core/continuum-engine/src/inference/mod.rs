@@ -58,6 +58,7 @@ pub mod proven_pool;
 pub(crate) mod node_state;
 pub mod lane_registry;
 pub mod weights_stamp;
+pub mod applied_basis;
 pub mod engine_residency;
 pub mod learning;
 pub mod llama_server;

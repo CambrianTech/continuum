@@ -54,17 +54,15 @@ fn victims_are_the_coldest_unpinned_genes_with_known_bytes() {
     assert_eq!(victims(&seats, &pinned, &heat, 10_000).0.len(), 3, "never the pinned, unsized or host gene");
 }
 
-// what this catches: two copies of "what she runs": the composer's previous turn and the pins
-// are one record, and a mind that runs nothing pins nothing.
+// what this catches: a turn that does not pin the genes it runs, or a mind that runs nothing
+// still pinning the genes she ran.
 #[test]
-fn a_turn_pins_her_genes_and_is_her_previous_phenotype() {
+fn a_turn_pins_her_genes_and_running_nothing_pins_nothing() {
     let owner = GeneResidency::default();
     let mind = Uuid::from_u128(7);
     owner.record_turn(mind, &phenotype(&[("a", 0.6), ("b", 0.4)]), 10);
-    assert_eq!(owner.previous(mind), phenotype(&[("a", 0.6), ("b", 0.4)]).genes);
     assert_eq!(owner.state.lock().pinned().len(), 2);
     owner.record_turn(mind, &phenotype(&[]), 20);
-    assert!(owner.previous(mind).is_empty());
     assert!(owner.state.lock().pinned().is_empty());
     assert_eq!(owner.state.lock().heat[&path("a")].uses, 1);
 }

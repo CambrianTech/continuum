@@ -80,3 +80,52 @@ impl Basis {
         Ok(genes)
     }
 }
+
+/// Whose blocks a basis is said for: a resident mind's, kept across turns and restarts, or a one-off
+/// turn's, whose blocks end with it.
+pub(super) enum Holder {
+    Resident(uuid::Uuid),
+    /// An unkeyed turn under a fresh id: never said, so its writer is never claimed (Codex on #6318
+    /// at 707e72c05: each one-off held a writer forever and every driver start said it cold again).
+    OneOff,
+}
+
+impl Basis {
+    /// This basis, said on the node as what a resident's blocks hold now (`applied_basis`, card
+    /// 81af5ae5): the composer holds her scales against it, so a restart keeps them.
+    pub(super) fn applied(self, holder: Holder) -> Self {
+        self.applied_in(holder, crate::inference::applied_basis::Sayings::node())
+    }
+
+    fn applied_in(self, holder: Holder, sayings: &crate::inference::applied_basis::Sayings) -> Self {
+        if let Holder::Resident(persona) = holder {
+            let genes = self.sources.iter().map(|gene| crate::inference::applied_basis::AppliedGene { path: gene.path.clone(), scale: gene.scale }).collect();
+            sayings.say(persona, crate::inference::applied_basis::AppliedBasis { genes });
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inference::applied_basis::Sayings;
+
+    // what this catches (Codex on #6318 at 707e72c05 and ef3900ab7): one-off turns, each under a fresh id,
+    // said and claiming a writer forever, so the writers and every driver start's sayings grow without
+    // bound. Counted on sayings of the test's own, so nothing else running can move the count.
+    #[test]
+    fn one_off_turns_claim_no_writer_and_a_resident_claims_one() {
+        let sayings = Sayings::on(Box::leak(Box::new(continuum_sage::component::Bus::new())));
+        for _ in 0..64 {
+            let _ = Basis::default().applied_in(Holder::OneOff, &sayings);
+        }
+        assert_eq!(sayings.writers(), 0, "64 one-offs claim no writer");
+        let resident = uuid::Uuid::new_v4();
+        let _ = Basis::default().applied_in(Holder::Resident(resident), &sayings);
+        let _ = Basis::default().applied_in(Holder::Resident(resident), &sayings);
+        assert_eq!(sayings.writers(), 1, "a resident claims one writer, however often she is said");
+        sayings.begin(&[]);
+        assert_eq!(sayings.writers(), 1, "a driver start says her cold on the writer she has");
+    }
+}
