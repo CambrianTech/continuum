@@ -467,7 +467,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
             lane::Action::Switch(slot) => situation.ready.get(usize::from(slot)).copied(),
             lane::Action::Batch(_) | lane::Action::Idle => None,
         };
-        let allowed = stepped_mind.map_or(CHUNK, |mind| lane::step_tokens(&situation, &mind, CHUNK_MOST)); // map_or: no one stepped, nothing sized
+        let allowed = stepped_mind.map_or(CHUNK, |mind| lane::step_tokens(&situation, &mind, CHUNK_MOST, super::Margin::None)); // map_or: no one stepped, nothing sized
         let stepped = match action {
             lane::Action::Continue => running,
             lane::Action::Switch(slot) => slots.get(usize::from(slot)).copied(),
@@ -558,13 +558,13 @@ fn a_step_is_no_longer_than_the_tightest_other_minds_slack() {
     let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000 }, step: Measured::Value(Duration::from_micros(200)), ..mind(1, 0) };
     let waiter = mind(2, 900); // 100 ms of bound left, less her 10 us switch
     let contended = lane::Situation { running: Some(prefilling), ready: vec![waiter], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&contended, &prefilling, BATCH), 499, "her slack at 0.2 ms a token");
+    assert_eq!(lane::step_tokens(&contended, &prefilling, BATCH, super::Margin::None), 499, "her slack at 0.2 ms a token");
     let alone = lane::Situation { running: Some(prefilling), ready: vec![], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&alone, &prefilling, BATCH), 4_096, "no one else waits: the whole batch");
+    assert_eq!(lane::step_tokens(&alone, &prefilling, BATCH, super::Margin::None), 4_096, "no one else waits: the whole batch");
     let overdue = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 1_500)], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&overdue, &prefilling, BATCH), 1, "no slack left: one token, so she still advances");
+    assert_eq!(lane::step_tokens(&overdue, &prefilling, BATCH, super::Margin::None), 1, "no slack left: one token, so she still advances");
     let unmeasured = Mind { step: Measured::Unmeasured, ..prefilling };
-    assert_eq!(lane::step_tokens(&contended, &unmeasured, BATCH), 4_096, "her first step measures her rate");
+    assert_eq!(lane::step_tokens(&contended, &unmeasured, BATCH, super::Margin::None), 4_096, "her first step measures her rate");
 }
 
 // what this catches (the M5, 2026-11-25 20:54 to 21:04Z: 929 violations at p50 1.02 of the bound,
@@ -634,7 +634,7 @@ fn a_prefill_chunk_pays_its_fixed_part_and_is_never_too_small_to_be_worth_it() {
     assert!((fixed - 0.012).abs() < 1e-9 && (per_token - 0.0002).abs() < 1e-12, "{fixed} {per_token}");
     let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000 }, step: Measured::Value(Duration::from_micros(200)), overhead: Measured::Value(Duration::from_millis(12)), ..mind(1, 0) };
     let roomy = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 900)], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&roomy, &prefilling, BATCH), 439, "(100 ms of room less 12 ms fixed) at 0.2 ms a token");
+    assert_eq!(lane::step_tokens(&roomy, &prefilling, BATCH, super::Margin::None), 439, "(100 ms of room less 12 ms fixed) at 0.2 ms a token");
     let tight = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 980)], batch_width: 1, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&tight).0, Gate::Forced(lane::Action::Switch(0)), "20 ms of room cannot buy a chunk worth its 12 ms: the waiter goes first");
 }

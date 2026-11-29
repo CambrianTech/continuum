@@ -32,6 +32,8 @@ impl Fraction {
     pub const HALF: Self = Self(0.5);
     /// One quarter: an EWMA weight that remembers about the last four samples.
     pub const QUARTER: Self = Self(0.25);
+    /// Nineteen in twenty: a quantile that covers all but the rarest outcome.
+    pub const P95: Self = Self(0.95);
 
     /// One over `n`: an EWMA weight that remembers about the last `n` samples.
     pub fn reciprocal(n: std::num::NonZeroUsize) -> Self {

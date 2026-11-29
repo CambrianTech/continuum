@@ -40,7 +40,7 @@ fn finishing<K: Copy + PartialEq>(situation: &Situation<K>, mind: &Mind<K>) -> f
     // nothing left, or nothing measured, finishes nothing
     let (Some(left), Some(per_token)) = (mind.remaining.value().and_then(std::num::NonZeroU64::new), mind.step.value()) else { return 0.0 };
     let chunk = match mind.phase {
-        Phase::Prefill { .. } => super::lane::step_tokens(situation, mind, left),
+        Phase::Prefill { .. } => super::lane::step_tokens(situation, mind, left, super::super::calibration::Margin::None),
         Phase::Decode => 1,
     };
     let fixed = mind.overhead.value().unwrap_or(Duration::ZERO); // unwrap_or: an unmeasured fixed part is a cost not yet seen
