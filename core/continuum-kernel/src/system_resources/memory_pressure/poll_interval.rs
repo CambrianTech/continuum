@@ -125,18 +125,28 @@ pub(super) static CURRENT_PRESSURE_LEVEL: std::sync::atomic::AtomicU8 = std::syn
 /// a subsystem about to allocate a KNOWN large footprint (e.g. standing up a second
 /// llama-server) must size against these real free bytes, not the level, or it gets
 /// jetsam-SIGKILLed on a memory-tight machine. 0 until the first monitor poll (then
-/// treat as "unknown — don't veto on it"). Lock-free read from anywhere.
-pub(super) static CURRENT_AVAILABLE_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// `None` until the first poll (then treat as "unknown — don't veto on it"). One frame, so a reader never
+/// pairs one poll's free bytes with another poll's instant or footprint (Codex on #6124: a 2 s cached frame
+/// was redated to whenever the ledger asked; on step 1 part 3: one sample epoch per place).
+static CURRENT_HOST: parking_lot::Mutex<Option<HostFrame>> = parking_lot::const_mutex(None);
 
-/// When the poll that produced [`CURRENT_AVAILABLE_BYTES`] began ([`Observed`](crate::resources::Observed) nanos; 0 =
-/// never). Written after the bytes, read before them, so a reader never pairs a newer instant with an
-/// older reading (Codex on #6124: a 2 s cached frame was redated to whenever the ledger asked).
-pub(super) static CURRENT_AVAILABLE_OBSERVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// One poll of host memory: free bytes, what THIS process holds (its footprint, read in the same poll), and
+/// the instant the poll began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostFrame {
+    pub free: u64,
+    pub ours: crate::resources::Reading,
+    pub observed: crate::resources::Observed,
+}
 
-/// Publish one poll's free bytes with the instant the poll began.
-pub(super) fn publish_available(available: u64, observed: crate::resources::Observed) {
-    CURRENT_AVAILABLE_BYTES.store(available, std::sync::atomic::Ordering::Release);
-    CURRENT_AVAILABLE_OBSERVED.store(observed.nanos(), std::sync::atomic::Ordering::Release);
+/// Publish one poll's frame.
+pub(super) fn publish_host(frame: HostFrame) {
+    *CURRENT_HOST.lock() = Some(frame);
+}
+
+/// The monitor's last poll, or `None` before the first.
+pub fn current_host_frame() -> Option<HostFrame> {
+    *CURRENT_HOST.lock()
 }
 
 /// Check if the memory gate is closed (critical pressure sustained).
@@ -165,7 +175,7 @@ pub fn is_memory_gate_closed() -> bool {
 /// `used_memory()` both return real values. `SystemMonitor::read_memory` has always
 /// derived `total − used` and consequently reports correctly (10.5 GB available,
 /// 58.2 GB used, live); this monitor called `available_memory()` and therefore
-/// published a permanent 0 into `CURRENT_AVAILABLE_BYTES`.
+/// published a permanent 0 as the host's free bytes.
 ///
 /// The consequence was not local. That atomic is the "how much can I allocate before
 /// the OS kills me" number the doc above promises, and it read as "nothing is free"
@@ -194,19 +204,12 @@ pub struct HostMemorySample {
 }
 
 pub fn current_available_bytes() -> Option<u64> {
-    match CURRENT_AVAILABLE_BYTES.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => None,
-        n => Some(n),
-    }
+    current_host_frame().map(|frame| frame.free)
 }
 
 /// The monitor's last free-bytes reading and the instant its poll began; `None` before the first poll.
 pub fn current_available_reading() -> Option<(u64, crate::resources::Observed)> {
-    let observed = CURRENT_AVAILABLE_OBSERVED.load(std::sync::atomic::Ordering::Acquire);
-    match CURRENT_AVAILABLE_BYTES.load(std::sync::atomic::Ordering::Acquire) {
-        0 => None,
-        n => Some((n, crate::resources::Observed::from_nanos(observed))),
-    }
+    current_host_frame().map(|frame| (frame.free, frame.observed))
 }
 
 /// Force-close the memory gate (for emergency use).

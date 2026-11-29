@@ -189,7 +189,7 @@ pub use broker::{
 };
 
 pub use arbiter::{ArbiterContext, LeaseArbiter, TieredArbiter};
-pub use observed::{Observed, PhysicalSample};
+pub use observed::{Observed, PhysicalSample, Reading};
 pub use capacity::{
     CapacitySource, GpuCapacitySource, HostMemoryReader,
     HostRamCapacitySource, LiveHostMemory, MockCapacitySource, UnifiedMemoryPool,

@@ -168,6 +168,9 @@ pub struct ResourceLeaseLedger {
     /// When the accepted physical reading of each kind was observed (its probe's start, Codex on #6124): an
     /// older observation arriving late never overwrites a newer one.
     sampled: BTreeMap<ResourceKind, super::observed::Observed>,
+    /// What THIS process held of each kind in the accepted reading's own probe tick (card c964c4c3): the
+    /// `ours` the step 1 account nets against what the core places.
+    ours: BTreeMap<ResourceKind, super::observed::Reading>,
     /// Kinds that draw on another kind's physical bytes ([`CapacitySource::backed_by`]): on unified
     /// memory, VRAM on RAM. Absent: the kind has its own physical backing (a discrete device).
     ///
@@ -283,8 +286,15 @@ impl ResourceLeaseLedger {
         }
         self.sampled.insert(kind, sample.observed);
         self.physical_used.insert(kind, sample.used);
+        self.ours.insert(kind, sample.ours);
         self.tell();
         true
+    }
+
+    /// What this process held of `kind` in the accepted reading's own probe tick; Unavailable when no
+    /// accepted reading measured it.
+    pub fn ours(&self, kind: ResourceKind) -> super::observed::Reading {
+        self.ours.get(&kind).copied().unwrap_or(super::observed::Reading::Unavailable) // unwrap_or: no accepted reading of this kind is the unmeasured case itself, named
     }
 
     /// Bytes of this kind physically resident across everyone, as last scanned.
