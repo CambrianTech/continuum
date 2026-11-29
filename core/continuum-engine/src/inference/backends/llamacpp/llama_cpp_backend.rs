@@ -591,14 +591,15 @@ impl LlamaCppBackend {
             started: gen_start,
             prompt_chars: prompt_len_chars,
             stops: stop_sequences.iter().map(|s| s.to_string()).collect(),
-            decode: Arc::new(move |ids| model.detokenize(ids)),
+            decode: Arc::new(move |ids| model.pieces_text(ids)),
             max_tokens,
         })
     }
 }
 
-/// Turns an answer's token ids into its text, once, when it ends: the model's own detokenizer.
-pub(crate) type Decode = Arc<dyn Fn(&[i32]) -> Result<String, llama::RenderRefused> + Send + Sync>;
+/// Turns an answer's token ids into its text, once, when it ends: the same piece bytes Emit watched
+/// its stops on ([`llama::Model::pieces_text`]), so a stop it matched is the stop the text ends with.
+pub(crate) type Decode = Arc<dyn Fn(&[i32]) -> Result<llama::PiecesText, llama::TextRefused> + Send + Sync>;
 
 /// Dropping a turn drops its receiver even when the native driver is busy.
 pub struct TurnAnswer {
@@ -613,8 +614,12 @@ pub struct TurnAnswer {
 
 /// The answer's text from its `ids`, decoded once, with any trailing stop sequence trimmed (Emit
 /// streams a stop's tokens before the answer ends).
-fn answer_text(ids: &[i32], decode: &Decode, stops: &[String]) -> Result<String, llama::RenderRefused> {
-    let mut text = decode(ids)?;
+fn answer_text(ids: &[i32], decode: &Decode, stops: &[String]) -> Result<String, llama::TextRefused> {
+    let llama::PiecesText { mut text, cut_bytes } = decode(ids)?;
+    if cut_bytes > 0 {
+        continuum_base::probe!(class = "persona.engine.answer_cut_mid_character", cut_bytes, tokens = ids.len(),
+            "the answer ended inside a multi-byte character: its text ends before that character");
+    }
     for stop in stops {
         if text.ends_with(stop.as_str()) {
             text.truncate(text.len() - stop.len());
@@ -708,9 +713,11 @@ mod tests {
     /// A decoder that spells each id as one ASCII letter (`0` = 'a'), and refuses id -1.
     fn fake_decode() -> Decode {
         Arc::new(|ids| {
-            ids.iter()
-                .map(|id| u8::try_from(*id).ok().map(|byte| char::from(b'a' + byte % 26)).ok_or(llama::RenderRefused { needed: *id }))
-                .collect()
+            let text = ids
+                .iter()
+                .map(|id| u8::try_from(*id).ok().map(|byte| char::from(b'a' + byte % 26)).ok_or(llama::TextRefused::Render(llama::RenderRefused { needed: *id })))
+                .collect::<Result<String, _>>()?;
+            Ok(llama::PiecesText { text, cut_bytes: 0 })
         })
     }
 

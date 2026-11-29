@@ -194,6 +194,45 @@ pub struct RenderRefused {
     pub needed: i32,
 }
 
+/// An answer's text, decoded once from its pieces' bytes ([`Model::pieces_text`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PiecesText {
+    pub text: String,
+    /// Bytes of a character the answer was cut inside (it ended at its token budget mid-character):
+    /// not text yet, so not in `text`.
+    pub cut_bytes: usize,
+}
+
+/// Why an answer's bytes are not text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TextRefused {
+    #[error(transparent)]
+    Render(RenderRefused),
+    #[error("an answer's bytes are not UTF-8 at byte {at}")]
+    NotUtf8 { at: usize },
+}
+
+impl TryFrom<Vec<u8>> for PiecesText {
+    type Error = TextRefused;
+
+    /// `bytes` as text: valid UTF-8, or valid up to a character cut at its end; anything else is
+    /// refused, never replaced.
+    fn try_from(bytes: Vec<u8>) -> Result<Self, TextRefused> {
+        match String::from_utf8(bytes) {
+            Ok(text) => Ok(Self { text, cut_bytes: 0 }),
+            Err(error) if error.utf8_error().error_len().is_none() => {
+                let valid = error.utf8_error().valid_up_to();
+                let mut bytes = error.into_bytes();
+                let cut_bytes = bytes.len() - valid;
+                bytes.truncate(valid);
+                let text = String::from_utf8(bytes).map_err(|error| TextRefused::NotUtf8 { at: error.utf8_error().valid_up_to() })?;
+                Ok(Self { text, cut_bytes })
+            }
+            Err(error) => Err(TextRefused::NotUtf8 { at: error.utf8_error().valid_up_to() }),
+        }
+    }
+}
+
 /// The bytes native code wrote into `buf` for one render: `first` is its answer to `buf` as given;
 /// a negative answer names the length it needs, so `buf` grows to that once and `render` runs
 /// again.
@@ -675,20 +714,17 @@ impl Model {
         Ok(&buf[..written])
     }
 
-    /// `tokens` as text, rendered in one native call (special tokens rendered as no text, as
-    /// [`Self::piece_into`] renders them). A whole answer is decoded once, never piece by piece:
-    /// a multi-byte character split across tokens stays whole.
-    pub fn detokenize(&self, tokens: &[i32]) -> Result<String, RenderRefused> {
-        let vocab = unsafe { sys::llama_model_get_vocab(self.ptr.as_ptr()) };
-        let count = i32::try_from(tokens.len()).map_err(|_| RenderRefused { needed: i32::MAX })?;
-        let render = |text: &mut Vec<u8>| unsafe {
-            sys::llama_detokenize(vocab, tokens.as_ptr(), count, text.as_mut_ptr() as *mut c_char, text.len().min(i32::MAX as usize) as i32, false, false)
-        };
-        // most pieces are a few bytes; native code says how many more it needs if not
-        let mut text = vec![0u8; tokens.len().saturating_mul(4)];
-        let written = rendered(render(&mut text), &mut text, render)?;
-        text.truncate(written);
-        Ok(String::from_utf8_lossy(&text).into_owned())
+    /// An answer's text from its `tokens`: each token's piece exactly as [`Self::piece_into`] renders
+    /// it (the bytes Emit watches stops on), concatenated and decoded as UTF-8 once. The text a caller
+    /// receives is the bytes its stops were matched against: the native detokenizer cleans spaces after
+    /// the fact, so a stop matched on the pieces could survive in its text (Codex on #6279). A
+    /// multi-byte character split across tokens stays whole; an answer cut inside one ends before it.
+    pub fn pieces_text(&self, tokens: &[i32]) -> Result<PiecesText, TextRefused> {
+        let (mut bytes, mut piece) = (Vec::with_capacity(tokens.len().saturating_mul(4)), Vec::new());
+        for &token in tokens {
+            bytes.extend_from_slice(self.piece_into(token, &mut piece).map_err(TextRefused::Render)?);
+        }
+        PiecesText::try_from(bytes)
     }
 
     /// Check if token is end-of-generation.
