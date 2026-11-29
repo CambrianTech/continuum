@@ -89,12 +89,20 @@ pub struct Decider<U: UseCase> {
     ring: Vec<Record<U>>,
     next: u64,
     clock: u64,
+    /// Where its decisions are captured, issue and outcome each at its boundary; `None`: nothing is copied.
+    capture: Option<super::capture::Sink<U>>,
 }
 
 impl<U: UseCase> Decider<U> {
     /// `capacity`: how many records it keeps, declared (a view's window, charged like any memory).
     pub fn new(policy: Box<dyn Policy<U>>, capacity: NonZeroUsize) -> Self {
-        Self { policy, admissible: Vec::new(), ring: (0..capacity.get()).map(|_| Record::vacant()).collect(), next: 0, clock: 0 } // cold: the decider is built once; its buffers are reused at every decision
+        Self { policy, admissible: Vec::new(), ring: (0..capacity.get()).map(|_| Record::vacant()).collect(), next: 0, clock: 0, capture: None } // cold: the decider is built once; its buffers are reused at every decision
+    }
+
+    /// Capture every decision from now on: its issue when it is written, its outcome when it arrives.
+    pub fn capturing(mut self, sink: super::capture::Sink<U>) -> Self {
+        self.capture = Some(sink);
+        self
     }
 
     pub fn policy(&self) -> PolicyId {
@@ -164,6 +172,9 @@ impl<U: UseCase> Decider<U> {
         slot.outcome = None;
         slot.violation = None;
         self.policy.issued(slot);
+        if let Some(sink) = &self.capture {
+            super::capture::emit(sink, super::capture::DecisionEvent::issued(slot));
+        }
         match verdict {
             Verdict::Deferred(why) => Decided::Defer(id, why),
             Verdict::Forced(action) | Verdict::Chosen { action, .. } | Verdict::Refused { action, .. } => Decided::Act(id, action),
@@ -187,6 +198,9 @@ impl<U: UseCase> Decider<U> {
         }
         slot.outcome = Some(outcome);
         self.policy.learn(slot);
+        if let Some(sink) = &self.capture {
+            super::capture::emit(sink, super::capture::DecisionEvent::Terminal { id, outcome });
+        }
         Some(slot)
     }
 

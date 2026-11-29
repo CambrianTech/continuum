@@ -19,6 +19,7 @@
 
 mod algorithms;
 mod capacity;
+pub mod capture;
 pub mod cases;
 mod linear_ucb;
 mod selection;
