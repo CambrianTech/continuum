@@ -32,7 +32,7 @@ fn ran(name: &str, scale: f64) -> ActiveAdapterRequest {
 }
 
 fn held(previous: &[ActiveAdapterRequest]) -> Held {
-    previous.iter().map(|gene| (gene.path.clone(), gene.scale)).collect()
+    previous.iter().map(|gene| (gene.path.clone().into(), gene.scale)).collect()
 }
 
 fn pick_k<'a>(

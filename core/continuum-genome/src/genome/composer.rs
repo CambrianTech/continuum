@@ -30,6 +30,7 @@
 //! - **No perception, no change.** Without a perception embedding, routed genes stay as they were.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
@@ -43,7 +44,12 @@ const NULL_SIGMAS: f32 = 2.0;
 
 /// The leave edge's distance, as a multiple of the enter edge's (GENE-REUSE-FORK-MINT §3d:
 /// "enter at r, leave at 1.5 r").
-const LEAVE_DISTANCE_RATIO: f32 = 1.5;
+const LEAVE_AT_ENTER_DISTANCES: f32 = 1.5;
+
+/// A routed gene's depth `a` on its region's edge (outside it, it does not run) and at its center
+/// (fully inside): the unit interval its weight is read on, never a size.
+const ON_THE_EDGE: f32 = 0.0;
+const AT_THE_CENTER: f32 = 1.0;
 
 /// The turn's perception, embedded once by the caller (the composer stays pure and sync).
 #[derive(Debug, Clone, Copy)]
@@ -122,16 +128,16 @@ fn edges(signature: &GeneSignature, need: &Need<'_>) -> Option<(f32, f32)> {
         (None, Some(null)) => null,
         (None, None) => return None,
     };
-    Some((floor, 1.0 - LEAVE_DISTANCE_RATIO * (1.0 - floor)))
+    Some((floor, 1.0 - LEAVE_AT_ENTER_DISTANCES * (1.0 - floor)))
 }
 
 /// What she runs now, by gene path: the scales her held blocks were computed under, as the engine
 /// says them (`applied_basis`). Empty: nothing held, or the base alone.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Held(BTreeMap<String, f64>);
+pub struct Held(BTreeMap<PathBuf, f64>);
 
-impl FromIterator<(String, f64)> for Held {
-    fn from_iter<I: IntoIterator<Item = (String, f64)>>(genes: I) -> Self {
+impl FromIterator<(PathBuf, f64)> for Held {
+    fn from_iter<I: IntoIterator<Item = (PathBuf, f64)>>(genes: I) -> Self {
         Self(genes.into_iter().collect())
     }
 }
@@ -142,7 +148,7 @@ impl Held {
     pub fn of(persona: Uuid) -> Self {
         match crate::inference::applied_basis::of(persona) {
             crate::inference::applied_basis::Applied::Observed(basis) => {
-                basis.genes.into_iter().map(|gene| (gene.path.to_string_lossy().into_owned(), f64::from(gene.scale))).collect()
+                basis.genes.into_iter().map(|gene| (gene.path, f64::from(gene.scale))).collect()
             }
             crate::inference::applied_basis::Applied::Unobserved => Self::default(),
         }
@@ -158,8 +164,8 @@ pub fn select(
     capacity: usize,
     held: &Held,
 ) -> Selection {
-    let was: BTreeMap<&str, f64> = held.0.iter().filter(|(_, scale)| **scale != 0.0).map(|(path, scale)| (path.as_str(), *scale)).collect();
-    let routes: Vec<Route> = candidates.iter().map(|c| route(c, need, was.contains_key(c.gene.path.as_str()))).collect();
+    let was: BTreeMap<&Path, f64> = held.0.iter().filter(|(_, scale)| **scale != 0.0).map(|(path, scale)| (path.as_path(), *scale)).collect();
+    let routes: Vec<Route> = candidates.iter().map(|c| route(c, need, was.contains_key(Path::new(&c.gene.path)))).collect();
 
     // The routed genes in the set: inside (or held by hysteresis), heaviest `capacity` of them.
     let mut kept: Vec<(usize, f32)> = routes
@@ -175,17 +181,17 @@ pub fn select(
     let routed_was = routes
         .iter()
         .zip(candidates)
-        .filter(|(r, c)| matches!(r, Route::Distance { .. }) && was.contains_key(c.gene.path.as_str()))
+        .filter(|(r, c)| matches!(r, Route::Distance { .. }) && was.contains_key(Path::new(&c.gene.path)))
         .count();
-    let held: Option<Vec<f64>> = kept
+    let kept_scales: Option<Vec<f64>> = kept
         .iter()
-        .map(|(i, _)| was.get(candidates[*i].gene.path.as_str()).copied())
+        .map(|(i, _)| was.get(Path::new(&candidates[*i].gene.path)).copied())
         .collect::<Option<Vec<f64>>>()
         .filter(|w| w.len() == routed_was);
     let total: f32 = kept.iter().map(|(_, a)| a).sum();
     let mut scales = vec![0.0f64; candidates.len()];
     for (k, &(i, a)) in kept.iter().enumerate() {
-        scales[i] = match &held {
+        scales[i] = match &kept_scales {
             Some(w) => w[k],
             None => f64::from(a / total.max(1.0)),
         };
@@ -194,7 +200,7 @@ pub fn select(
         match r {
             Route::Unrouted => scales[i] = 1.0,
             Route::Kept => {
-                if let Some(&w) = was.get(candidates[i].gene.path.as_str()) {
+                if let Some(&w) = was.get(Path::new(&candidates[i].gene.path)) {
                     scales[i] = w;
                 }
             }
@@ -208,7 +214,7 @@ pub fn select(
         .into_iter()
         .map(|i| ActiveAdapterRequest { scale: scales[i], ..candidates[i].gene.clone() })
         .collect();
-    let now: BTreeMap<&str, f64> = genes.iter().map(|g| (g.path.as_str(), g.scale)).collect();
+    let now: BTreeMap<&Path, f64> = genes.iter().map(|g| (Path::new(&g.path), g.scale)).collect();
     let changed = now != was;
     let considered = candidates
         .iter()
@@ -232,7 +238,7 @@ fn route(candidate: &Candidate<'_>, need: Option<&Need<'_>>, was_on: bool) -> Ro
     else {
         return Route::Unrouted;
     };
-    let weight = ((similarity - floor) / (1.0 - floor)).clamp(0.0, 1.0);
+    let weight = ((similarity - floor) / (1.0 - floor)).clamp(ON_THE_EDGE, AT_THE_CENTER);
     let inside = weight > 0.0 || (was_on && similarity >= leave);
     Route::Distance { similarity, floor, leave, weight, inside }
 }
