@@ -346,6 +346,17 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
      the item in her view she works on; her need rises because her own parts decided it matters. The lane gives the
      Core only to what her need says and never chooses her focus, so while a build runs she can talk, think or edit
      in another activity. The idle of a long call is where the Core serves other minds, and it is hers to fill.
+   - *Her attention is learned, like our caches* (Joel: "because of this long duration wait it's learned to not need
+     attention till an event of some kind from that call happens ... If these mind components are all learned just
+     like our memory and caching optimizations and we've properly fed back the events and tool calls into this brain
+     part (I assume amygdala) it knows how to determine its own attention level and respond when needed or wander
+     off etc. maybe dream"). Amygdala's attention is a decide case (§8a). Its situation is her pending calls with
+     their measured histories, the events they raised, and her other activities. Its actions are each activity's
+     attention level: attend now, let it run until its event, wander, or rest into a dream. Its outcome is whether
+     attending paid off: an event came and she answered it quickly, or something urgent waited unanswered. Every
+     `CallEvent` and every act is fed back to it, so after a few builds she has learned that a long compile wants
+     nothing until it says something, and spends the wait elsewhere. When nothing calls her, her rest is Dreams'
+     time (consolidation and learning, on the cadence a human has: a daydream in an idle stretch, deeper at night).
    mind (SHARED-RESOURCES.md). (The M5, 2026-11-29 23:33Z: Benchy read
    `airc-lib/src/subscriptions.rs` five times in two minutes).
 
