@@ -7,6 +7,7 @@ pub mod lane;
 pub mod lane_cost;
 pub mod lane_features;
 pub mod lane_history;
+pub mod lane_packed;
 pub mod placement;
 pub mod prefetch;
 pub mod residency;

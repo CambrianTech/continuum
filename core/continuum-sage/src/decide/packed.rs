@@ -33,7 +33,8 @@ pub enum Unpackable {
 pub trait Packed: UseCase {
     /// The layout's version: changed whenever a field moves.
     const VERSION: u16;
-    /// The bytes its situation and action take in an issue, and its outcome in a terminal.
+    /// The most bytes its situation takes in an issue (exactly, for a situation of fixed fields; at most, for one that
+    /// holds a bounded list), and its outcome in a terminal.
     const SITUATION: usize;
     const OUTCOME: usize;
     /// The policies that may choose its decisions, by the names they register under.
@@ -42,10 +43,11 @@ pub trait Packed: UseCase {
     const CONDITIONS: &'static [&'static str];
 
     fn pack_situation(situation: &Self::Situation, out: &mut Vec<u8>) -> Result<(), Unpackable>;
-    fn pack_action(action: Self::Action) -> u8;
+    /// An action as a tag and a payload (a slot, a mask): the payload is the layout's one 8-byte action field.
+    fn pack_action(action: Self::Action) -> (u8, u64);
     fn pack_outcome(outcome: &Self::Outcome, out: &mut Vec<u8>) -> Result<(), Unpackable>;
     fn unpack_situation(bytes: &mut Bytes<'_>) -> Result<Self::Situation, Unpackable>;
-    fn unpack_action(tag: u8) -> Result<Self::Action, Unpackable>;
+    fn unpack_action(tag: u8, payload: u64) -> Result<Self::Action, Unpackable>;
     fn unpack_outcome(bytes: &mut Bytes<'_>) -> Result<Self::Outcome, Unpackable>;
 }
 
@@ -116,23 +118,21 @@ pub fn pack_issue<U: Packed>(run: Run, record: &Record<U>, out: &mut Vec<u8>) ->
     out.clear();
     put_u64(out, run.0);
     put_u64(out, record.id.0);
-    // the verdict: its tag, its action (or none), then its one number and its index
-    let (tag, action, number, index) = match record.verdict {
-        Verdict::Vacant => (0u8, 0u8, 0.0, 0u64),
+    // the verdict: its tag, its action's tag and payload (or none), then its one number and its index
+    let none = (0u8, 0u64);
+    let (tag, (action, payload), number, index) = match record.verdict {
+        Verdict::Vacant => (0u8, none, 0.0, 0u64),
         Verdict::Forced(action) => (1, U::pack_action(action), 0.0, 0),
         Verdict::Chosen { action, expected } => (2 + u8::from(expected.is_some()), U::pack_action(action), expected.unwrap_or(0.0), 0), // unwrap_or: the tag says whether it was expected
         Verdict::Refused { action, index } => (4, U::pack_action(action), 0.0, index as u64),
-        Verdict::Deferred(Deferred { condition, have, need }) => {
-            let at = index_of(U::CONDITIONS, condition, Unpackable::Condition(condition))?;
-            (5, at, have, need.to_bits())
-        }
+        Verdict::Deferred(Deferred { condition, have, need }) => (5, (index_of(U::CONDITIONS, condition, Unpackable::Condition(condition))?, 0), have, need.to_bits()),
     };
     let policy = index_of(U::POLICIES, record.policy.name, Unpackable::Policy(record.policy.name))?;
     out.extend_from_slice(&[tag, action, policy]);
     put_u64(out, record.policy.parameters);
     put_f64(out, number);
     put_u64(out, index);
-    put_u64(out, 0); // reserved: the layout keeps its fields 8-byte aligned past the three tags
+    put_u64(out, payload);
     U::pack_situation(&record.situation, out)
 }
 
@@ -162,13 +162,13 @@ pub fn unpack_issue<U: Packed>(bytes: &[u8]) -> Result<Unpacked<U>, Unpackable> 
     let parameters = b.u64()?;
     let number = b.f64()?;
     let index = b.u64()?;
-    let _reserved = b.u64()?;
+    let payload = b.u64()?;
     let verdict = match tag {
         0 => Verdict::Vacant,
-        1 => Verdict::Forced(U::unpack_action(action)?),
-        2 => Verdict::Chosen { action: U::unpack_action(action)?, expected: None },
-        3 => Verdict::Chosen { action: U::unpack_action(action)?, expected: Some(number) },
-        4 => Verdict::Refused { action: U::unpack_action(action)?, index: usize::try_from(index).map_err(|_| Unpackable::Malformed)? },
+        1 => Verdict::Forced(U::unpack_action(action, payload)?),
+        2 => Verdict::Chosen { action: U::unpack_action(action, payload)?, expected: None },
+        3 => Verdict::Chosen { action: U::unpack_action(action, payload)?, expected: Some(number) },
+        4 => Verdict::Refused { action: U::unpack_action(action, payload)?, index: usize::try_from(index).map_err(|_| Unpackable::Malformed)? },
         5 => Verdict::Deferred(Deferred { condition: U::CONDITIONS.get(usize::from(action)).copied().ok_or(Unpackable::Malformed)?, have: number, need: f64::from_bits(index) }),
         _ => return Err(Unpackable::Malformed),
     };
