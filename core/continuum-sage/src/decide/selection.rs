@@ -83,17 +83,27 @@ pub struct Selection<U: UseCase, const D: usize, const M: usize> {
     selected: Vec<Selected>,
 }
 
+/// Two contestants of one name: their outcomes would pool into one arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Alias {
+    pub name: &'static str,
+}
+
 /// The name it registers under.
 pub const NAME: &str = "selection";
 
 impl<U: Featured<D, M>, const D: usize, const M: usize> Selection<U, D, M> {
-    /// `serving` holds the equilibrium; `challenger` (its own name) competes beside it, judged by `rule`, its decisions
-    /// assigned from `seed`.
-    pub fn new(serving: Box<dyn Policy<U>>, challenger: Box<dyn Policy<U>>, rule: Sequential, seed: Seed) -> Self {
+    /// `serving` holds the equilibrium; `challenger` competes beside it, judged by `rule`, its decisions
+    /// assigned from `seed`. Two contestants of one name are refused: each arm is known by its name until a
+    /// configuration carries its own immutable revision, so an alias would pool two arms' outcomes into one (Codex).
+    pub fn new(serving: Box<dyn Policy<U>>, challenger: Box<dyn Policy<U>>, rule: Sequential, seed: Seed) -> Result<Self, Alias> {
         let ids = (ContestantId { name: serving.id().name, revision: 0 }, ContestantId { name: challenger.id().name, revision: 0 });
+        if ids.0.name == ids.1.name {
+            return Err(Alias { name: ids.0.name });
+        }
         let mut assigner = Assigner::new(&[ids.0, ids.1], seed, TrialId { island: HERE, seq: 0 });
         let next = assigner.assign().map(|(_, who)| who);
-        Self { serving, challenger: Some(challenger), ids, assigner, next, history: History::recover(Volatile::default()), rule, selected: Vec::new() }
+        Ok(Self { serving, challenger: Some(challenger), ids, assigner, next, history: History::recover(Volatile::default()), rule, selected: Vec::new() })
     }
 
     /// What has been selected so far, in order.
@@ -110,22 +120,28 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Selection<U, D, M> {
         self.challenger.is_some() && self.next == Some(self.ids.1)
     }
 
-    /// The decision `record` closed, as a trial of the policy that chose it.
-    fn record_trial(&mut self, record: &Record<U>, measured: &[f64; M]) {
-        let contestant = if record.policy.name == self.ids.0.name {
-            self.ids.0
-        } else if record.policy.name == self.ids.1.name {
-            self.ids.1
-        } else {
-            return; // chosen by a policy no longer in this contest
-        };
+    /// The contestant a record names as its chooser, if it is one of this contest's.
+    fn contestant(&self, record: &Record<U>) -> Option<ContestantId> {
+        [self.ids.0, self.ids.1].into_iter().find(|id| id.name == record.policy.name)
+    }
+
+    /// A decision a contestant chose was issued: its trial is registered now, open, so a late or missing outcome is a
+    /// gap the settled prefix stops at, never a decision the comparison does not see (Codex on 272b20102a).
+    fn open_trial(&mut self, record: &Record<U>) {
+        let (Verdict::Chosen { .. }, Some(contestant)) = (record.verdict, self.contestant(record)) else { return };
         let id = TrialId { island: HERE, seq: record.id.0 };
-        let attempt = Attempt { trial: id, seq: 0, node: HERE, hardware: Regime(0) };
         let assigned = self.history.assign(Trial { id, contestant, situation: record.issued, regime: Regime(0), propensity: 1.0 });
-        let attempted = self.history.attempt(attempt);
-        let returned = self.history.returned(attempt, ordered(measured));
-        if (assigned, attempted, matches!(returned, Returned::Accepted)) != (Assigned::Accepted, Attempted::Accepted, true) {
-            continuum_base::probe!(class = "sage.decide.selection.unrecorded", use_case = U::NAME, decision = record.id.0, "a decision's outcome could not be recorded as a trial");
+        let attempted = self.history.attempt(Attempt { trial: id, seq: 0, node: HERE, hardware: Regime(0) });
+        if (assigned, attempted) != (Assigned::Accepted, Attempted::Accepted) {
+            continuum_base::probe!(class = "sage.decide.selection.unopened", use_case = U::NAME, decision = record.id.0, "an issued decision could not be opened as a trial");
+        }
+    }
+
+    /// A trial's outcome arrived: it closes the trial the decision opened.
+    fn close_trial(&mut self, record: &Record<U>, measured: &[f64; M]) {
+        let attempt = Attempt { trial: TrialId { island: HERE, seq: record.id.0 }, seq: 0, node: HERE, hardware: Regime(0) };
+        if !matches!(self.history.returned(attempt, ordered(measured)), Returned::Accepted) {
+            continuum_base::probe!(class = "sage.decide.selection.unclosed", use_case = U::NAME, decision = record.id.0, "a decision's outcome closed no open trial");
         }
     }
 
@@ -178,7 +194,11 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for Selection<
         choice
     }
 
-    /// Every closed record teaches both; a decision a policy chose is its trial; then the floor judges.
+    fn issued(&mut self, record: &Record<U>) {
+        self.open_trial(record);
+    }
+
+    /// Every closed record teaches both; a decision a policy chose closes its trial; then the floor judges.
     fn learn(&mut self, record: &Record<U>) {
         self.serving.learn(record);
         if let Some(challenger) = &mut self.challenger {
@@ -186,7 +206,7 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for Selection<
         }
         let (Verdict::Chosen { .. }, Some(outcome)) = (record.verdict, &record.outcome) else { return };
         let Some(measured) = U::measured(outcome) else { return };
-        self.record_trial(record, &measured);
+        self.close_trial(record, &measured);
         self.judge();
     }
 }

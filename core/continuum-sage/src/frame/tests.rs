@@ -345,11 +345,51 @@ mod fit {
             }
             decider.records().map(|record| record.policy.name).collect()
         };
-        let promoted = choosers(Selection::new(Box::new(Baseline), candidate(), rule, seed()));
+        let promoted = choosers(Selection::new(Box::new(Baseline), candidate(), rule, seed()).expect("test: distinct names")); // expect: the test's own contestants
         assert!(promoted.split_at(8).0.chunks(2).all(|pair| pair.contains(&"baseline") && pair.contains(&LINEAR_UCB_EXPLORING)), "each block of two decisions has both, in a seeded order");
         assert!(promoted[100..].iter().all(|name| *name == LINEAR_UCB_EXPLORING), "the better challenger is promoted and serves alone");
-        let retired = choosers(Selection::new(candidate(), Box::new(Baseline), rule, seed()));
+        let retired = choosers(Selection::new(candidate(), Box::new(Baseline), rule, seed()).expect("test: distinct names")); // expect: the test's own contestants
         assert!(retired[100..].iter().all(|name| *name == LINEAR_UCB_EXPLORING), "the worse challenger is retired; the incumbent serves alone");
+    }
+
+    // what this catches (Codex on 272b20102a): a slow decision missing from the comparison. Its trial is registered when
+    // the decision is issued, so while the first decision's outcome is held open the settled prefix stops there: later
+    // fast outcomes, however many, cannot carry a verdict across the gap, and both contestants keep choosing. When the
+    // held outcome lands, the better challenger is promoted.
+    #[test]
+    fn a_decision_held_open_blocks_the_verdict_until_it_lands() {
+        use crate::decide::{Baseline, Selection, LINEAR_UCB_EXPLORING};
+        let s = moves_or_book();
+        let bound = s.bound;
+        let lock_in = |action: Action| if matches!(action, Action::AfterMoves(_)) { outcome(0.8, 2, bound) } else { outcome(0.1, 0, bound) };
+        let rule = continuum_contest::differentiator::Sequential::new(0.05, fit::FEATURES as u64, fit::DECISIONS.get() as u64).expect("test: a supported rule"); // expect: the fit's own constants
+        let candidate = fit::algorithms().and_then(|a| a.create(LINEAR_UCB_EXPLORING)).expect("test: registered"); // expect: the registry's own name
+        let selection = Selection::new(Box::new(Baseline), candidate, rule, continuum_contest::assign::Seed::new(7)).expect("test: distinct names"); // expect: the test's own contestants
+        let mut decider = Decider::new(Box::new(selection), fit::DECISIONS);
+        let Decided::Act(held, held_action) = decider.decide(&s, &[]) else { return };
+        for _ in 0..200 {
+            let Decided::Act(id, action) = decider.decide(&s, &[]) else { continue };
+            assert!(decider.outcome(id, lock_in(action)).is_some(), "each later decision closes");
+        }
+        let names = |decider: &Decider<Fit>| decider.records().skip(150).map(|record| record.policy.name).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(names(&decider).len(), 2, "with the first decision open, nothing is promoted: both still choose");
+        assert!(decider.outcome(held, lock_in(held_action)).is_some(), "the held outcome lands");
+        for _ in 0..200 {
+            let Decided::Act(id, action) = decider.decide(&s, &[]) else { continue };
+            assert!(decider.outcome(id, lock_in(action)).is_some(), "each decision closes");
+        }
+        let last: Vec<&str> = decider.records().map(|record| record.policy.name).collect();
+        assert!(last.split_at(last.len() - 100).1.iter().all(|name| *name == LINEAR_UCB_EXPLORING), "then the better challenger is promoted");
+    }
+
+    // what this catches (Codex on 272b20102a): two variants of one algorithm pooled into one arm. Until a configuration
+    // carries its own immutable revision, contestants of one name are refused.
+    #[test]
+    fn two_contestants_of_one_name_are_refused() {
+        use crate::decide::{Alias, Baseline, Selection};
+        let rule = continuum_contest::differentiator::Sequential::new(0.05, fit::FEATURES as u64, fit::DECISIONS.get() as u64).expect("test: a supported rule"); // expect: the fit's own constants
+        let alias = Selection::<Fit, { fit::FEATURES }, { fit::TARGETS }>::new(Box::new(Baseline), Box::new(Baseline), rule, continuum_contest::assign::Seed::new(7));
+        assert!(matches!(alias, Err(Alias { name: "baseline" })));
     }
 
     // what this catches (Codex): a tight load bound no action keeps. Both are decided again before they run (moves

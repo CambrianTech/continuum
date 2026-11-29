@@ -219,7 +219,14 @@ const SEED: u64 = 0xF17;
 fn selection() -> Box<dyn crate::decide::Policy<Fit>> {
     let incumbent = Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::new(DECISIONS)); // cold: built once, when the registry creates the policy
     match RULE {
-        Ok(rule) => Box::new(Selection::<Fit, FEATURES, TARGETS>::new(incumbent, Box::new(exploring()), rule, Seed::new(SEED))), // cold: built once, when the registry creates the policy
+        Ok(rule) => match Selection::<Fit, FEATURES, TARGETS>::new(incumbent, Box::new(exploring()), rule, Seed::new(SEED)) { // cold: built once, when the registry creates the policy
+            Ok(selection) => Box::new(selection), // cold: built once, when the registry creates the policy
+            // unreachable: the stock learner and the exploring candidate are registered under distinct names
+            Err(alias) => {
+                continuum_base::probe!(class = "sage.decide.selection.alias", name = alias.name, "two selection contestants share a name; the stock learner serves alone");
+                Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::new(DECISIONS)) // cold: built once
+            }
+        },
         Err(_) => incumbent, // unreachable: RULE is proven supported at compile time (the assertion above)
     }
 }

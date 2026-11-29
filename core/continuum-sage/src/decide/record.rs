@@ -163,6 +163,7 @@ impl<U: UseCase> Decider<U> {
         slot.verdict = verdict;
         slot.outcome = None;
         slot.violation = None;
+        self.policy.issued(slot);
         match verdict {
             Verdict::Deferred(why) => Decided::Defer(id, why),
             Verdict::Forced(action) | Verdict::Chosen { action, .. } | Verdict::Refused { action, .. } => Decided::Act(id, action),
