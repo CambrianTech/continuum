@@ -186,6 +186,65 @@ unsafe impl Send for Model {}
 
 unsafe impl Sync for Model {}
 
+/// Native code would not render tokens as text: it still asked for `needed` bytes after being
+/// given exactly what it asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("native code refused to render tokens as text (asked for {needed} bytes)")]
+pub struct RenderRefused {
+    pub needed: i32,
+}
+
+/// An answer's text, decoded once from its pieces' bytes ([`Model::pieces_text`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PiecesText {
+    pub text: String,
+    /// Bytes of a character the answer was cut inside (it ended at its token budget mid-character):
+    /// not text yet, so not in `text`.
+    pub cut_bytes: usize,
+}
+
+/// Why an answer's bytes are not text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TextRefused {
+    #[error(transparent)]
+    Render(RenderRefused),
+    #[error("an answer's bytes are not UTF-8 at byte {at}")]
+    NotUtf8 { at: usize },
+}
+
+impl TryFrom<Vec<u8>> for PiecesText {
+    type Error = TextRefused;
+
+    /// `bytes` as text: valid UTF-8, or valid up to a character cut at its end; anything else is
+    /// refused, never replaced.
+    fn try_from(bytes: Vec<u8>) -> Result<Self, TextRefused> {
+        match String::from_utf8(bytes) {
+            Ok(text) => Ok(Self { text, cut_bytes: 0 }),
+            Err(error) if error.utf8_error().error_len().is_none() => {
+                let valid = error.utf8_error().valid_up_to();
+                let mut bytes = error.into_bytes();
+                let cut_bytes = bytes.len() - valid;
+                bytes.truncate(valid);
+                let text = String::from_utf8(bytes).map_err(|error| TextRefused::NotUtf8 { at: error.utf8_error().valid_up_to() })?;
+                Ok(Self { text, cut_bytes })
+            }
+            Err(error) => Err(TextRefused::NotUtf8 { at: error.utf8_error().valid_up_to() }),
+        }
+    }
+}
+
+/// The bytes native code wrote into `buf` for one render: `first` is its answer to `buf` as given;
+/// a negative answer names the length it needs, so `buf` grows to that once and `render` runs
+/// again.
+fn rendered(first: i32, buf: &mut Vec<u8>, render: impl Fn(&mut Vec<u8>) -> i32) -> Result<usize, RenderRefused> {
+    if let Ok(written) = usize::try_from(first) {
+        return Ok(written);
+    }
+    buf.resize(first.unsigned_abs() as usize, 0);
+    let second = render(buf);
+    usize::try_from(second).map_err(|_| RenderRefused { needed: second })
+}
+
 /// One message in a chat sequence: role + content. Input to `render_chat`.
 #[derive(Debug, Clone)]
 pub struct ChatMsg {
@@ -354,10 +413,32 @@ pub enum ContextQuoteError {
     BufferAccounting,
 }
 
+/// Which of a GGUF's weights a load brings in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Weights {
+    /// Every weight, allocated: a model to run.
+    Allocated,
+    /// The graph without weight buffers: a planner that only quotes sizes.
+    Unallocated,
+    /// The vocabulary alone (a test reads a vocab file; nothing runs).
+    #[cfg(test)]
+    None,
+}
+
+impl Weights {
+    fn vocab_only(self) -> bool {
+        match self {
+            Self::Allocated | Self::Unallocated => false,
+            #[cfg(test)]
+            Self::None => true,
+        }
+    }
+}
+
 impl PooledContextPlanner {
     pub fn open(path: &Path, n_gpu_layers: i32) -> Result<Self, ModelLoadError> {
         let params = ModelParams { n_gpu_layers, use_mmap: false };
-        Model::load_impl(path, params, true).map(Self)
+        Model::load_impl(path, params, Weights::Unallocated).map(Self)
     }
 
     pub fn quote(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
@@ -381,17 +462,26 @@ impl Model {
 
     /// Load a GGUF model from disk.
     pub fn load(path: impl AsRef<Path>, params: ModelParams) -> Result<Self, String> {
-        Self::load_impl(path.as_ref(), params, false).map_err(String::from)
+        Self::load_impl(path.as_ref(), params, Weights::Allocated).map_err(String::from)
     }
 
-    fn load_impl(path: &Path, params: ModelParams, no_alloc: bool) -> Result<Self, ModelLoadError> {
+    /// Load only a GGUF's vocabulary (a vocab file such as the fork's `ggml-vocab-*.gguf`, or any
+    /// model with its weights left on disk): tokenizing and rendering pieces, nothing to run.
+    #[cfg(test)]
+    pub(super) fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
+        let params = ModelParams { n_gpu_layers: 0, use_mmap: true };
+        Self::load_impl(path.as_ref(), params, Weights::None)
+    }
+
+    fn load_impl(path: &Path, params: ModelParams, weights: Weights) -> Result<Self, ModelLoadError> {
         backend_init();
 
         let c_path = CString::new(path.to_string_lossy().as_bytes())?;
 
         let mut ffi_params = unsafe { sys::llama_model_default_params() };
         ffi_params.n_gpu_layers = params.n_gpu_layers;
-        ffi_params.no_alloc = no_alloc;
+        ffi_params.no_alloc = weights == Weights::Unallocated;
+        ffi_params.vocab_only = weights.vocab_only();
         // Upstream 2026-07 replaced `use_mmap: bool` with the load_mode enum
         // (NONE/MMAP/MLOCK/DIRECT_IO — DIRECT_IO is the future NVMe cold-expert read path).
         ffi_params.load_mode = if params.use_mmap {
@@ -643,10 +733,42 @@ impl Model {
         String::from_utf8_lossy(&buf).into_owned()
     }
 
+    /// `token`'s piece as bytes, rendered into `buf`, which the caller owns and reuses. `buf` grows
+    /// only to the longest piece seen, so a caller rendering every token allocates only then. A
+    /// control token's piece is empty (rendered without special text).
+    pub fn piece_into<'b>(&self, token: i32, buf: &'b mut Vec<u8>) -> Result<&'b [u8], RenderRefused> {
+        let vocab = unsafe { sys::llama_model_get_vocab(self.ptr.as_ptr()) };
+        let render = |buf: &mut Vec<u8>| unsafe {
+            sys::llama_token_to_piece(vocab, token, buf.as_mut_ptr() as *mut c_char, buf.len().min(i32::MAX as usize) as i32, 0, false)
+        };
+        let written = rendered(render(buf), buf, render)?;
+        Ok(&buf[..written])
+    }
+
+    /// An answer's text from its `tokens`: each token's piece exactly as [`Self::piece_into`] renders
+    /// it (the bytes Emit watches stops on), concatenated and decoded as UTF-8 once. The text a caller
+    /// receives is the bytes its stops were matched against: the native detokenizer cleans spaces after
+    /// the fact, so a stop matched on the pieces could survive in its text (Codex on #6279). A
+    /// multi-byte character split across tokens stays whole; an answer cut inside one ends before it.
+    pub fn pieces_text(&self, tokens: &[i32]) -> Result<PiecesText, TextRefused> {
+        let (mut bytes, mut piece) = (Vec::with_capacity(tokens.len().saturating_mul(4)), Vec::new());
+        for &token in tokens {
+            bytes.extend_from_slice(self.piece_into(token, &mut piece).map_err(TextRefused::Render)?);
+        }
+        PiecesText::try_from(bytes)
+    }
+
     /// Check if token is end-of-generation.
     pub fn is_eog_token(&self, token: i32) -> bool {
         let vocab = unsafe { sys::llama_model_get_vocab(self.ptr.as_ptr()) };
         unsafe { sys::llama_vocab_is_eog(vocab, token) }
+    }
+
+    /// Whether `token` is a control token (`<|im_end|>` and its kind): [`Self::token_to_piece`]
+    /// renders it as no text, so a caller watching for it watches its id.
+    pub fn is_control_token(&self, token: i32) -> bool {
+        let vocab = unsafe { sys::llama_model_get_vocab(self.ptr.as_ptr()) };
+        unsafe { sys::llama_vocab_is_control(vocab, token) }
     }
 }
 
