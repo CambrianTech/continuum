@@ -4,3 +4,7 @@
 pub(super) fn cpu_time(_pid: u32) -> Option<std::time::Duration> {
     None
 }
+
+pub(super) fn footprint(_pid: u32) -> Option<u64> {
+    None
+}

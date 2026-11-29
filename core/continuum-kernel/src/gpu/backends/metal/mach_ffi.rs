@@ -19,10 +19,11 @@
 //! 3. **Reusability.** Nothing in this file is Metal-specific. The Mach
 //!    VM info is process-wide memory accounting — a future macOS
 //!    `SystemMonitor` can consume the same `read_system_free_bytes`
-//!    / `read_process_phys_footprint` without copy-pasting the FFI dance.
+//!    without copy-pasting the FFI dance. (A process's own footprint is
+//!    `continuum_host::process_usage::footprint`, the one reader of it.)
 //!
-//! All `unsafe` lives here. The public API is two safe functions that
-//! return `Option<u64>` — None on a genuine Mach error, surfaced honestly
+//! All `unsafe` lives here. The public API is one safe function that
+//! returns `Option<u64>` — None on a genuine Mach error, surfaced honestly
 //! so the caller reports the gap rather than baking in a wrong number.
 
 use std::mem::size_of;
@@ -45,7 +46,6 @@ pub(super) type mach_msg_type_number_t = natural_t;
 // the callsite, so we just use the raw integer values here and cast
 // when calling.
 const HOST_VM_INFO64: integer_t = 4;
-const TASK_VM_INFO: natural_t = 22;
 
 // ─── Mach structs ───────────────────────────────────────────────────────
 //
@@ -97,64 +97,6 @@ pub(super) struct vm_statistics64 {
 pub(super) const HOST_VM_INFO64_COUNT: mach_msg_type_number_t =
     (size_of::<vm_statistics64>() / size_of::<integer_t>()) as mach_msg_type_number_t;
 
-/// task_vm_info — only `phys_footprint` is load-bearing for us, but we
-/// declare the full struct so `task_info` copies the right number of
-/// bytes. Layout from `mach/task_info.h`. Fields through `max_address`
-/// are stable on macOS 10.10+ (when `phys_footprint` was introduced);
-/// ledger_* fields are 10.15+.
-#[repr(C)]
-#[derive(Default)]
-#[allow(non_camel_case_types)]
-pub(super) struct task_vm_info {
-    pub virtual_size: u64,
-    pub region_count: integer_t,
-    pub page_size: integer_t,
-    pub resident_size: u64,
-    pub resident_size_peak: u64,
-    pub device: u64,
-    pub device_peak: u64,
-    pub internal: u64,
-    pub internal_peak: u64,
-    pub external: u64,
-    pub external_peak: u64,
-    pub reusable: u64,
-    pub reusable_peak: u64,
-    pub purgeable_volatile_pmap: u64,
-    pub purgeable_volatile_resident: u64,
-    pub purgeable_volatile_virtual: u64,
-    pub compressed: u64,
-    pub compressed_peak: u64,
-    pub compressed_lifetime: u64,
-    pub phys_footprint: u64,
-    pub min_address: u64,
-    pub max_address: u64,
-    pub ledger_phys_footprint_peak: u64,
-    pub ledger_purgeable_nonvolatile: u64,
-    pub ledger_purgeable_novolatile_compressed: u64,
-    pub ledger_purgeable_volatile: u64,
-    pub ledger_purgeable_volatile_compressed: u64,
-    pub ledger_tag_network_nonvolatile: u64,
-    pub ledger_tag_network_nonvolatile_compressed: u64,
-    pub ledger_tag_network_volatile: u64,
-    pub ledger_tag_network_volatile_compressed: u64,
-    pub ledger_tag_media_footprint: u64,
-    pub ledger_tag_media_footprint_compressed: u64,
-    pub ledger_tag_media_nofootprint: u64,
-    pub ledger_tag_media_nofootprint_compressed: u64,
-    pub ledger_tag_graphics_footprint: u64,
-    pub ledger_tag_graphics_footprint_compressed: u64,
-    pub ledger_tag_graphics_nofootprint: u64,
-    pub ledger_tag_graphics_nofootprint_compressed: u64,
-    pub ledger_tag_neural_footprint: u64,
-    pub ledger_tag_neural_footprint_compressed: u64,
-    pub ledger_tag_neural_nofootprint: u64,
-    pub ledger_tag_neural_nofootprint_compressed: u64,
-}
-
-#[allow(clippy::manual_div_ceil)]
-pub(super) const TASK_VM_INFO_COUNT: mach_msg_type_number_t =
-    (size_of::<task_vm_info>() / size_of::<integer_t>()) as mach_msg_type_number_t;
-
 const KERN_SUCCESS: libc::c_int = 0;
 
 // ─── Safe public API ────────────────────────────────────────────────────
@@ -187,28 +129,6 @@ pub(super) fn read_system_free_bytes() -> Option<u64> {
     Some(pages.saturating_mul(page_size))
 }
 
-/// This process's `phys_footprint` — the same number macOS uses for its
-/// memory-pressure computations and what `top` / Activity Monitor show
-/// in the "Memory" column. Includes unified-memory Metal buffers mapped
-/// into our address space.
-pub(super) fn read_process_phys_footprint() -> Option<u64> {
-    let mut info = task_vm_info::default();
-    let mut count = TASK_VM_INFO_COUNT;
-    #[allow(deprecated)]
-    let kr = unsafe {
-        libc::task_info(
-            libc::mach_task_self(),
-            TASK_VM_INFO as libc::task_flavor_t,
-            &mut info as *mut task_vm_info as *mut integer_t,
-            &mut count,
-        )
-    };
-    if kr != KERN_SUCCESS {
-        return None;
-    }
-    Some(info.phys_footprint)
-}
-
 // ─── Tests ──────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -231,24 +151,6 @@ mod tests {
             HOST_VM_INFO64_COUNT as usize, expected,
             "HOST_VM_INFO64_COUNT ({HOST_VM_INFO64_COUNT}) must equal \
              size_of::<vm_statistics64>() / size_of::<integer_t>() ({expected})"
-        );
-    }
-
-    /// What this catches: `TASK_VM_INFO_COUNT` arithmetic drifting from
-    /// the actual struct size. Same failure mode as above but for task
-    /// memory info (phys_footprint read). If this count is wrong, the
-    /// process_bytes signal is silently garbage OR crashes.
-    ///
-    /// Validated 2026-04-21: subtracted 1 from TASK_VM_INFO_COUNT's
-    /// computation, test fails on the assert_eq at line 249 with the
-    /// same shape as the vm_statistics64 case; reverted.
-    #[test]
-    fn task_vm_info_count_matches_struct_size() {
-        let expected = size_of::<task_vm_info>() / size_of::<integer_t>();
-        assert_eq!(
-            TASK_VM_INFO_COUNT as usize, expected,
-            "TASK_VM_INFO_COUNT ({TASK_VM_INFO_COUNT}) must equal \
-             size_of::<task_vm_info>() / size_of::<integer_t>() ({expected})"
         );
     }
 
@@ -301,19 +203,5 @@ mod tests {
             bytes < 10_000_000_000_000,
             "free bytes > 10 TB — sanity failure"
         );
-    }
-
-    /// What this catches: `read_process_phys_footprint` returning None or
-    /// zero bytes. We ARE a running process; if either fires, the Mach
-    /// task_info call is broken.
-    ///
-    /// Validated 2026-04-21: added `|| true` to the kr check making
-    /// read_process_phys_footprint always return None, test fails on
-    /// the .expect() at line 310; reverted.
-    #[test]
-    fn read_process_phys_footprint_returns_positive_value() {
-        let bytes =
-            read_process_phys_footprint().expect("Mach task_info should succeed for our own task");
-        assert!(bytes > 0, "this test process has phys_footprint = 0?");
     }
 }
