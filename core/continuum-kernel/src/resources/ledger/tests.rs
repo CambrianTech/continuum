@@ -7,7 +7,7 @@
         crate::resources::Observed::from_nanos(nanos)
     }
     fn at(used: u64, nanos: u64) -> crate::resources::PhysicalSample {
-        crate::resources::PhysicalSample { used, observed: obs(nanos) }
+        crate::resources::PhysicalSample { used, ours: crate::resources::Reading::Unavailable, observed: obs(nanos) }
     }
 
     mod asks;
@@ -907,3 +907,17 @@
         }
     }
 
+
+    // what this catches (card c964c4c3; Codex on step 1 part 3: one sample epoch per place): what this process
+    // held taken from a different reading than the accepted one (a late, older sample's `ours` overwriting the
+    // newer), or an unmeasured kind read as a number.
+    #[test]
+    fn ours_travels_with_the_accepted_sample_and_a_late_older_one_moves_neither() {
+        let mut ledger = ResourceLeaseLedger::new();
+        assert_eq!(ledger.ours(ResourceKind::Vram), crate::resources::Reading::Unavailable, "nothing accepted yet");
+        let sample = |used, ours, nanos| crate::resources::PhysicalSample { used, ours: crate::resources::Reading::Measured(ours), observed: obs(nanos) };
+        assert!(ledger.set_physical_sample(ResourceKind::Vram, sample(6_000, 2_000, 2)));
+        assert_eq!(ledger.ours(ResourceKind::Vram), crate::resources::Reading::Measured(2_000));
+        assert!(!ledger.set_physical_sample(ResourceKind::Vram, sample(9_000, 5_000, 1)), "older: refused");
+        assert_eq!((ledger.physical_used(ResourceKind::Vram), ledger.ours(ResourceKind::Vram)), (6_000, crate::resources::Reading::Measured(2_000)));
+    }

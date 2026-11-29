@@ -24,7 +24,8 @@ use std::sync::Arc;
 use crate::gpu::monitor::GpuMonitor;
 
 use super::lease::ResourceKind;
-use super::observed::{Observed, PhysicalSample};
+use super::observed::{Observed, PhysicalSample, Reading};
+use crate::system_resources::memory_pressure::HostFrame;
 
 /// One resource axis's two live numbers, sourced from a hardware monitor: the
 /// **fixed ceiling** (the hardware upper limit this node fundamentally has, less
@@ -66,7 +67,8 @@ pub trait CapacitySource: Send + Sync {
     /// started, so the ledger never takes an old frame for a new one.
     fn sample(&self) -> PhysicalSample {
         let observed = super::observed::Observed::now();
-        PhysicalSample { used: self.used_bytes(), observed }
+        // a source with no monitor behind it has no view of what this process holds
+        PhysicalSample { used: self.used_bytes(), ours: Reading::Unavailable, observed }
     }
 
     /// The kind whose physical bytes this one draws on, when the two share one backing (unified
@@ -130,11 +132,11 @@ impl CapacitySource for GpuCapacitySource {
     }
 
     fn sample(&self) -> PhysicalSample {
-        // the monitor's cached frame with the instant its probe started; no reading yet is observed never, so
-        // it cannot clear a landing
-        match self.monitor.free_reading() {
-            Some((free, observed)) => PhysicalSample { used: self.monitor.total_bytes().saturating_sub(free), observed },
-            None => PhysicalSample { used: 0, observed: Observed::NEVER },
+        // the monitor's cached frame with the instant its probe started, and what this process held in that
+        // same tick; no reading yet is observed never, so it cannot clear a landing
+        match self.monitor.frame() {
+            Some(frame) => PhysicalSample { used: self.monitor.total_bytes().saturating_sub(frame.free), ours: frame.ours, observed: frame.observed },
+            None => PhysicalSample { used: 0, ours: Reading::Unavailable, observed: Observed::NEVER },
         }
     }
 }
@@ -145,10 +147,11 @@ impl CapacitySource for GpuCapacitySource {
 pub trait HostMemoryReader: Send + Sync {
     /// Total physical RAM. A CONSTANT for the machine, so implementations read it once.
     fn total_bytes(&self) -> u64;
-    /// Free physical RAM and the instant the poll that measured it BEGAN, or `None` before the first
-    /// reading. `None` is "unknown", NEVER "zero" (see [`HostRamCapacitySource::used_bytes`]). A cached
-    /// reading keeps the instant it was taken; it is never redated to when it was asked for (#6124).
-    fn available(&self) -> Option<(u64, Observed)>;
+    /// One poll: free physical RAM, what THIS process holds (read in the same poll), and the instant the
+    /// poll BEGAN, or `None` before the first reading. `None` is "unknown", NEVER "zero" (see
+    /// [`HostRamCapacitySource::used_bytes`]). A cached frame keeps the instant it was taken; it is never
+    /// redated to when it was asked for (#6124).
+    fn frame(&self) -> Option<HostFrame>;
 }
 
 /// Reads the live host through the [`MemoryPressureMonitor`]'s already-published numbers.
@@ -183,7 +186,7 @@ pub struct LiveHostMemory {
     /// machine that is already swapping.
     /// The last good reading with the instant its poll began, kept together so a fallback never
     /// pairs a reading with another's instant. Read and written once per daemon tick, uncontended.
-    last_known: std::sync::Mutex<Option<(u64, Observed)>>,
+    last_known: std::sync::Mutex<Option<HostFrame>>,
 }
 
 impl Default for LiveHostMemory {
@@ -197,29 +200,30 @@ impl LiveHostMemory {
         // Measured by the monitor that owns host memory, never sampled here (private_probes).
         let observed = Observed::now();
         let sample = crate::system_resources::memory_pressure::sample_host_memory();
-        let last_known = (sample.available > 0).then_some((sample.available, observed));
+        // the boot sample reads no footprint, so what this process holds is not known from it
+        let last_known = (sample.available > 0).then_some(HostFrame { free: sample.available, ours: Reading::Unavailable, observed });
         Self { total: sample.total, last_known: std::sync::Mutex::new(last_known) }
     }
 
     /// A direct host sample — the SAME `host_statistics64` read `MemoryPressureMonitor`
     /// makes on its own 2s cadence, so it is not a new class of work, and it is what
-    /// `system/resources` already serves from. Used only when the monitor's atomic is
-    /// unset; the daemon's tick is ~1Hz, so this is at most one cheap syscall per tick
-    /// on the degraded path and ZERO on the healthy one.
-    fn direct_sample(&self) -> Option<(u64, Observed)> {
+    /// `system/resources` already serves from. Used only when the monitor has not
+    /// published; the daemon's tick is ~1Hz, so this is at most one cheap syscall per tick
+    /// on the degraded path and ZERO on the healthy one. Its footprint is read beside it.
+    fn direct_sample(&self) -> Option<HostFrame> {
         let observed = Observed::now();
         match crate::system_resources::memory_pressure::sample_host_memory().available {
             0 => None,
-            n => Some((n, observed)),
+            free => Some(HostFrame { free, ours: Reading::from(continuum_host::process_usage::footprint(std::process::id())), observed }),
         }
     }
 
-    fn remember(&self, reading: (u64, Observed)) -> (u64, Observed) {
-        let mut last = self.last_known.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // a panic mid-copy leaves a whole (u64, Observed): still a reading
-        if last.is_none_or(|(_, seen)| reading.1 >= seen) {
-            *last = Some(reading);
+    fn remember(&self, frame: HostFrame) -> HostFrame {
+        let mut last = self.last_known.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // a panic mid-copy leaves a whole HostFrame: still a reading
+        if last.is_none_or(|seen| frame.observed >= seen.observed) {
+            *last = Some(frame);
         }
-        reading
+        frame
     }
 }
 
@@ -231,12 +235,12 @@ impl HostMemoryReader for LiveHostMemory {
     /// Free bytes, from the monitor if it is publishing, else a direct sample, else the
     /// last value either source gave. `None` ONLY if nothing has ever produced a reading
     /// — which after a successful `new()` means the host itself reported nothing.
-    fn available(&self) -> Option<(u64, Observed)> {
-        if let Some(reading) = crate::system_resources::memory_pressure::current_available_reading() {
-            return Some(self.remember(reading));
+    fn frame(&self) -> Option<HostFrame> {
+        if let Some(frame) = crate::system_resources::memory_pressure::current_host_frame() {
+            return Some(self.remember(frame));
         }
-        if let Some(reading) = self.direct_sample() {
-            return Some(self.remember(reading));
+        if let Some(frame) = self.direct_sample() {
+            return Some(self.remember(frame));
         }
         // Stale is FAR better than fabricated-empty: a slightly old number keeps the
         // governor conservative, whereas 0-used invites it to over-grant a full machine.
@@ -306,12 +310,14 @@ impl<R: HostMemoryReader> CapacitySource for HostRamCapacitySource<R> {
     }
 }
 
-/// A host reading as a physical sample: used = total − free, at the instant its poll began; no reading
-/// is used 0 observed [`Observed::NEVER`], so it degrades to the ledger's count and clears no landing.
+/// A host frame as a physical sample: used = total − free and what this process holds, at the instant its
+/// poll began; no frame is used 0 observed [`Observed::NEVER`], so it degrades to the ledger's count and clears
+/// no landing. On unified memory both views read this one frame, so this process's GPU buffers (in its
+/// footprint) are counted once, on the pool.
 fn host_sample<R: HostMemoryReader>(host: &R) -> PhysicalSample {
-    match host.available() {
-        Some((free, observed)) => PhysicalSample { used: host.total_bytes().saturating_sub(free), observed },
-        None => PhysicalSample { used: 0, observed: Observed::NEVER },
+    match host.frame() {
+        Some(frame) => PhysicalSample { used: host.total_bytes().saturating_sub(frame.free), ours: frame.ours, observed: frame.observed },
+        None => PhysicalSample { used: 0, ours: Reading::Unavailable, observed: Observed::NEVER },
     }
 }
 
@@ -557,8 +563,8 @@ mod tests {
             fn total_bytes(&self) -> u64 {
                 self.total
             }
-            fn available(&self) -> Option<(u64, Observed)> {
-                self.available.map(|free| (free, Observed::from_nanos(1)))
+            fn frame(&self) -> Option<HostFrame> {
+                self.available.map(|free| HostFrame { free, ours: Reading::Unavailable, observed: Observed::from_nanos(1) })
             }
         }
 
@@ -568,24 +574,27 @@ mod tests {
         // reading; both unified views and the RAM source redated it to whenever the ledger asked, so a
         // frame taken before a landing could clear it. Every host view reports the instant its poll began.
         #[test]
+        // and (card c964c4c3) both unified views report the same `ours` from that one frame, so this process's
+        // bytes on the pool are one reading, never two
         fn every_host_view_reports_the_instant_its_frame_was_taken() {
-            struct Frame(Option<(u64, Observed)>);
+            struct Frame(Option<HostFrame>);
             impl HostMemoryReader for Frame {
                 fn total_bytes(&self) -> u64 {
                     64 * GIB
                 }
-                fn available(&self) -> Option<(u64, Observed)> {
+                fn frame(&self) -> Option<HostFrame> {
                     self.0
                 }
             }
             let taken = Observed::from_nanos(4);
-            let frame = PhysicalSample { used: 24 * GIB, observed: taken };
-            for view in Arc::new(UnifiedMemoryPool::new(Frame(Some((40 * GIB, taken))), 48 * GIB)).views() {
-                assert_eq!(view.sample(), frame, "{:?}: the frame's own instant", view.kind());
+            let host = HostFrame { free: 40 * GIB, ours: Reading::Measured(8 * GIB), observed: taken };
+            let frame = PhysicalSample { used: 24 * GIB, ours: Reading::Measured(8 * GIB), observed: taken };
+            for view in Arc::new(UnifiedMemoryPool::new(Frame(Some(host)), 48 * GIB)).views() {
+                assert_eq!(view.sample(), frame, "{:?}: the frame's own instant and ours", view.kind());
             }
-            assert_eq!(HostRamCapacitySource::new(Frame(Some((40 * GIB, taken)))).sample(), frame);
+            assert_eq!(HostRamCapacitySource::new(Frame(Some(host))).sample(), frame);
             let none = HostRamCapacitySource::new(Frame(None)).sample();
-            assert_eq!(none, PhysicalSample { used: 0, observed: Observed::NEVER }, "no frame clears nothing");
+            assert_eq!(none, PhysicalSample { used: 0, ours: Reading::Unavailable, observed: Observed::NEVER }, "no frame clears nothing");
         }
 
         // what this catches: the RAM axis reporting a ceiling of 0, which is what made
