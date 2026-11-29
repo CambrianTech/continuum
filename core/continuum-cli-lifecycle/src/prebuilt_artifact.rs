@@ -251,10 +251,10 @@ pub fn gpu_verdict(manifest: &ArtifactManifest, node: &NodeGpu) -> Result<(), Gp
     let Some(version) = manifest.cuda_version.as_deref() else {
         return Ok(());
     };
-    let needed = cuda_major_minor(version).ok_or_else(|| GpuVerdictError::UnreadableCuda { version: version.to_owned() })?;
+    let needed = cuda_major_minor(version).ok_or_else(|| GpuVerdictError::UnreadableCuda { version: CudaVersion(version.to_owned()) })?;
     match node.driver_cuda {
-        None => return Err(GpuVerdictError::DriverUnread { version: version.to_owned() }),
-        Some(have) if have < needed => return Err(GpuVerdictError::DriverTooOld { version: version.to_owned(), have }),
+        None => return Err(GpuVerdictError::DriverUnread { version: CudaVersion(version.to_owned()) }),
+        Some(have) if have < needed => return Err(GpuVerdictError::DriverTooOld { version: CudaVersion(version.to_owned()), have }),
         Some(_) => {}
     }
     if let Some(floor) = manifest.cuda_compute_cap {
@@ -267,15 +267,25 @@ pub fn gpu_verdict(manifest: &ArtifactManifest, node: &NodeGpu) -> Result<(), Gp
     Ok(())
 }
 
+/// The CUDA version an artifact's manifest names, as it names it (`12.9`, or text that is not one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CudaVersion(pub String);
+
+impl std::fmt::Display for CudaVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Why this node cannot run a CUDA build, each by name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GpuVerdictError {
     /// The artifact's CUDA version is not major.minor.
-    UnreadableCuda { version: String },
+    UnreadableCuda { version: CudaVersion },
     /// The driver's CUDA version could not be read (nvidia-smi).
-    DriverUnread { version: String },
+    DriverUnread { version: CudaVersion },
     /// The driver supports an older CUDA than the artifact bundles.
-    DriverTooOld { version: String, have: (u32, u32) },
+    DriverTooOld { version: CudaVersion, have: (u32, u32) },
     /// The GPUs' compute capability could not be read (nvidia-smi).
     GpusUnread { floor: u32 },
     /// A GPU sits below the artifact's compute floor.
