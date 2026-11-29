@@ -24,6 +24,12 @@ pub enum FrameKind {
     Terminal = 2,
     /// A record that could not be written whole, said in a small receipt.
     Incomplete = 3,
+    /// A decision as its decider wrote it (decision_frames).
+    DecisionIssued = 4,
+    /// A decision's outcome.
+    DecisionTerminal = 5,
+    /// A recorded window of decisions sealed: its bounds and what it dropped.
+    DecisionWindow = 6,
 }
 
 impl FrameKind {
@@ -32,6 +38,9 @@ impl FrameKind {
             1 => Ok(Self::Submitted),
             2 => Ok(Self::Terminal),
             3 => Ok(Self::Incomplete),
+            4 => Ok(Self::DecisionIssued),
+            5 => Ok(Self::DecisionTerminal),
+            6 => Ok(Self::DecisionWindow),
             other => Err(FrameError::UnknownKind(other)),
         }
     }

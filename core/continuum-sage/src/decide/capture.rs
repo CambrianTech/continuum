@@ -7,24 +7,32 @@
 //! a replay of that window. With no sink attached nothing is copied, so a use case deciding every step pays nothing.
 //!
 //! A reader reconstructs what the live decider saw at a cutoff ([`at_cutoff`]): each decision pending, terminal, or
-//! carried in (its outcome arrived in the window, its issue before it). The durable side is `continuum-capture`'s
-//! (binary frames through its SAGE write-behind); a replay takes only a complete interval.
+//! carried in (its outcome arrived in the window, its issue before it). It works over any [`Boundary`]: the live events
+//! here, and the frames `continuum-capture` decodes from disk, so the replay rule has one owner.
 
 use std::time::Instant;
 
-use continuum_base::capture::{At, CaptureSink, Stamped};
+use continuum_base::capture::{At, CaptureSink};
 use continuum_flow::dataflow::InputRevision;
 
 use super::policy::PolicyId;
 use super::record::{DecisionId, Record, Verdict};
 use super::use_case::UseCase;
 
+/// A decision as the decider wrote it: what it saw and what was chosen, by whom.
+#[derive(Debug)]
+pub struct Issue<U: UseCase> {
+    pub id: DecisionId,
+    pub situation: U::Situation,
+    pub verdict: Verdict<U::Action>,
+    pub policy: PolicyId,
+    pub read: Vec<InputRevision>,
+}
+
 /// One boundary of one decision.
 #[derive(Debug)]
 pub enum DecisionEvent<U: UseCase> {
-    /// The decider wrote it: what it saw and what was chosen, by whom.
-    Issued { id: DecisionId, situation: U::Situation, verdict: Verdict<U::Action>, policy: PolicyId, read: Vec<InputRevision> },
-    /// Its outcome arrived.
+    Issued(Issue<U>),
     Terminal { id: DecisionId, outcome: U::Outcome },
 }
 
@@ -33,12 +41,39 @@ impl<U: UseCase> DecisionEvent<U> {
     pub fn issued(record: &Record<U>) -> Self {
         let mut situation = U::empty(); // cold: copied only while a capture is attached
         U::retain(&mut situation, &record.situation);
-        Self::Issued { id: record.id, situation, verdict: record.verdict, policy: record.policy, read: record.read.clone() }
+        Self::Issued(Issue { id: record.id, situation, verdict: record.verdict, policy: record.policy, read: record.read.clone() })
     }
+}
 
-    pub fn id(&self) -> DecisionId {
+/// Which decision an event belongs to, and which boundary of it: what [`at_cutoff`] reads, from live events or decoded
+/// frames alike.
+pub trait Boundary {
+    type Issue;
+    type Outcome;
+    fn decision(&self) -> DecisionId;
+    fn boundary(&self) -> Side<'_, Self::Issue, Self::Outcome>;
+}
+
+/// One boundary, borrowed.
+#[derive(Debug, Clone, Copy)]
+pub enum Side<'e, I, O> {
+    Issued(&'e I),
+    Terminal(&'e O),
+}
+
+impl<U: UseCase> Boundary for DecisionEvent<U> {
+    type Issue = Issue<U>;
+    type Outcome = U::Outcome;
+    fn decision(&self) -> DecisionId {
         match self {
-            Self::Issued { id, .. } | Self::Terminal { id, .. } => *id,
+            Self::Issued(issue) => issue.id,
+            Self::Terminal { id, .. } => *id,
+        }
+    }
+    fn boundary(&self) -> Side<'_, Issue<U>, U::Outcome> {
+        match self {
+            Self::Issued(issue) => Side::Issued(issue),
+            Self::Terminal { outcome, .. } => Side::Terminal(outcome),
         }
     }
 }
@@ -51,37 +86,35 @@ pub fn emit<U: UseCase>(sink: &Sink<U>, event: DecisionEvent<U>) {
     sink.record(Instant::now(), event);
 }
 
-/// A decision as a capture shows it at a cutoff.
-#[derive(Debug)]
-pub enum Standing<U: UseCase> {
+/// A decision as a capture shows it at a cutoff, borrowing the events it came from.
+#[derive(Debug, Clone, Copy)]
+pub enum Standing<'e, I, O> {
     /// Issued at or before the cutoff; no outcome yet. Work the window ended inside of: never closed by a later outcome.
-    Pending { situation: U::Situation, verdict: Verdict<U::Action>, policy: PolicyId },
+    Pending(&'e I),
     /// Issued and closed by the cutoff.
-    Terminal { situation: U::Situation, verdict: Verdict<U::Action>, policy: PolicyId, outcome: U::Outcome },
+    Terminal(&'e I, &'e O),
     /// Closed in the window, issued before it began: in flight at the window's start, carried in.
-    CarriedIn { outcome: U::Outcome },
+    CarriedIn(&'e O),
 }
 
-/// Every decision in `events` (one capture's events, in the order they happened) as the live decider saw it at
-/// `cutoff`: events after the cutoff are not seen, so a decision whose outcome came later is still pending.
-pub fn at_cutoff<U: UseCase>(events: &[Stamped<DecisionEvent<U>>], cutoff: At) -> Vec<(DecisionId, Standing<U>)> {
-    let mut standings: Vec<(DecisionId, Standing<U>)> = Vec::new();
-    for stamped in events.iter().take_while(|stamped| stamped.at <= cutoff) {
-        match &stamped.event {
-            DecisionEvent::Issued { id, situation, verdict, policy, .. } => {
-                let mut kept = U::empty(); // cold: a replay reader, off the decider's path
-                U::retain(&mut kept, situation);
-                standings.push((*id, Standing::Pending { situation: kept, verdict: *verdict, policy: *policy }));
-            }
-            DecisionEvent::Terminal { id, outcome } => match standings.iter_mut().find(|(at, _)| at == id) {
+/// Every decision in `events` (one capture's, in the order they happened, each at its time) as the live decider saw it
+/// at `cutoff`: an event after the cutoff is not seen, so a decision whose outcome came later is still pending.
+pub fn at_cutoff<'e, E: Boundary + 'e>(events: impl IntoIterator<Item = (At, &'e E)>, cutoff: At) -> Vec<(DecisionId, Standing<'e, E::Issue, E::Outcome>)> {
+    let mut standings: Vec<(DecisionId, Standing<'e, E::Issue, E::Outcome>)> = Vec::new();
+    for (at, event) in events {
+        if at > cutoff {
+            break;
+        }
+        let id = event.decision();
+        match event.boundary() {
+            Side::Issued(issue) => standings.push((id, Standing::Pending(issue))),
+            Side::Terminal(outcome) => match standings.iter_mut().find(|(seen, _)| *seen == id) {
                 Some((_, standing)) => {
-                    if let Standing::Pending { situation, verdict, policy } = standing {
-                        let mut kept = U::empty(); // cold: a replay reader, off the decider's path
-                        U::retain(&mut kept, situation);
-                        *standing = Standing::Terminal { situation: kept, verdict: *verdict, policy: *policy, outcome: *outcome };
+                    if let Standing::Pending(issue) = *standing {
+                        *standing = Standing::Terminal(issue, outcome);
                     }
                 }
-                None => standings.push((*id, Standing::CarriedIn { outcome: *outcome })),
+                None => standings.push((id, Standing::CarriedIn(outcome))),
             },
         }
     }

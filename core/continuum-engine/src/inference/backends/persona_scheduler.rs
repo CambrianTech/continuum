@@ -18,6 +18,8 @@
 //! synchronous today), and paging cold minds out of RAM.
 
 mod driver;
+/// Where the node's lane decisions are captured, attached once by the node's capture owner.
+pub mod lane_capture;
 mod emit;
 mod gene;
 pub use gene::Gene;

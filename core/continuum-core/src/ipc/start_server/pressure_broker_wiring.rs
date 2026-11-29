@@ -41,6 +41,7 @@ pub(super) fn register_pressure_broker(
         Ok(class) => {
             pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::new(&class)));
             continuum_capture::capture_writer::start_node(class);
+            attach_lane_capture();
         }
         Err(error) => continuum_base::probe!(class = "boot.captures_pool_unregistered", error = %error,
             "the captures disk class did not resolve: capture generations have no retention owner this run"),
@@ -326,5 +327,16 @@ pub(super) fn register_pressure_broker(
             "server",
             "PressureBrokerModule not retrievable after registration — pressure monitors won't appear on the broker"
         );
+    }
+}
+
+/// The lane's decisions, captured through the node's capture writer into their own owner's log beside the personas'
+/// (under the same retention): issue and outcome frames, in exact windows of the plan's 15 minutes (SELECTION.md;
+/// Codex, 2026-11-29). Attached before any engine starts, so every lane built this run captures.
+fn attach_lane_capture() {
+    use continuum_capture::decision_frames::{DecisionFrames, LANE_OWNER, WINDOW};
+    let frames = Arc::new(DecisionFrames::new(continuum_capture::capture_writer::Delivery::Node, LANE_OWNER, WINDOW));
+    if continuum_engine::inference::backends::persona_scheduler::lane_capture::attach(frames).is_err() {
+        continuum_base::probe!(class = "boot.lane_capture_attached_twice", "the lane capture was attached twice: the first stands");
     }
 }

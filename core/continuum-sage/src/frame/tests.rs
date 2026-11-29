@@ -427,12 +427,12 @@ mod fit {
         assert!(decider.outcome(a, outcome(0.2, 0, bound)).is_some(), "A closes after the window ended");
         let second = ring.drain().complete().expect("test: nothing dropped in the second window"); // expect: one event
 
-        let seen = at_cutoff(first.events(), first.to());
+        let seen = at_cutoff(first.events().iter().map(|stamped| (stamped.at, &stamped.event)), first.to());
         assert_eq!(seen.len(), 2);
-        assert!(matches!(&seen[0], (id, Standing::Pending { .. }) if *id == a), "A still running at the cutoff: {:?}", seen[0]);
-        assert!(matches!(&seen[1], (id, Standing::Terminal { outcome, .. }) if *id == b && outcome.loss == Measured::Unmeasured), "B finished unmeasured: {:?}", seen[1]);
-        let later = at_cutoff(second.events(), second.to());
-        assert!(matches!(later.as_slice(), [(id, Standing::CarriedIn { .. })] if *id == a), "the next window carries A in: {later:?}");
+        assert!(matches!(&seen[0], (id, Standing::Pending(_)) if *id == a), "A still running at the cutoff: {:?}", seen[0]);
+        assert!(matches!(&seen[1], (id, Standing::Terminal(_, outcome)) if *id == b && outcome.loss == Measured::Unmeasured), "B finished unmeasured: {:?}", seen[1]);
+        let later = at_cutoff(second.events().iter().map(|stamped| (stamped.at, &stamped.event)), second.to());
+        assert!(matches!(later.as_slice(), [(id, Standing::CarriedIn(_))] if *id == a), "the next window carries A in: {later:?}");
 
         let tiny = std::sync::Arc::new(Ring::<DecisionEvent<Fit>>::new(std::num::NonZeroUsize::MIN));
         let mut dropping = Decider::new(fit::algorithms().and_then(|a| a.create("baseline")).expect("test: registered"), fit::DECISIONS).capturing(std::sync::Arc::clone(&tiny) as Sink<Fit>); // expect: the registry's own name

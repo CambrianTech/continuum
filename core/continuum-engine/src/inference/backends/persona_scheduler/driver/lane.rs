@@ -89,7 +89,10 @@ impl Lanes {
     pub(super) fn new(algorithm: &'static str) -> Result<Self, Unknown> {
         let policy = lane::algorithms::<PersonaId>()?.create(algorithm)?;
         Ok(Self {
-            decider: Decider::new(policy, lane::DECISIONS), // cold: the lane is built once, with the driver
+            decider: match super::super::lane_capture::attached() {
+                Some(sink) => Decider::new(policy, lane::DECISIONS).capturing(sink),
+                None => Decider::new(policy, lane::DECISIONS),
+            }, // cold: the lane is built once, with the driver
             history: LaneHistory::new(Views::default()),
             situation: lane::Situation { running: None, ready: Vec::with_capacity(SLOTS), batch_width: 1, background_owed: false }, // cold: built once; refilled in place
             slots: Vec::with_capacity(SLOTS), // cold: built once; refilled in place
