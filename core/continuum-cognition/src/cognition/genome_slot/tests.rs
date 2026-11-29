@@ -51,3 +51,73 @@ fn a_page_in_applies_now_and_drops_what_was_pending() {
     assert_eq!(*slot.applied(), [gene("exam", 1.0)]);
     assert_eq!(slot.adopt_at_start(), None);
 }
+
+// what this catches (Codex on #6326 at 6ccd87ee8): the order between an exam's page-in and her
+// view's start. A page-in after an adoption is what her request carries; an adoption after a page-in
+// adopts nothing, because the page-in dropped what was pending.
+#[test]
+fn a_page_in_and_an_adoption_are_ordered_steps() {
+    let slot = GenomeSlot::default();
+    slot.propose(composed(&[gene("routed", 1.0)], Some(&[gene("held", 1.0)])));
+    assert!(slot.adopt_at_start().is_some());
+    slot.page_in(Arc::new(vec![gene("exam", 1.0)]));
+    assert_eq!(*slot.applied(), [gene("exam", 1.0)], "the page-in after the adoption is carried");
+    slot.propose(composed(&[gene("routed", 1.0)], Some(&[gene("exam", 1.0)])));
+    slot.page_in(Arc::new(vec![gene("exam2", 1.0)]));
+    assert_eq!(slot.adopt_at_start(), None, "the page-in dropped the pending set");
+    assert_eq!(*slot.applied(), [gene("exam2", 1.0)]);
+}
+
+#[cfg(feature = "stress-tests")]
+mod stress {
+    use super::*;
+
+    // what this catches (Codex on #6326 at 6ccd87ee8): an adoption that takes the pending set,
+    // releases the guard and then stores it, overwriting an exam's page-in made in between. Whatever
+    // the interleaving, the exam's set is the last write: adopted first, the page-in follows it;
+    // paged in first, nothing is pending to adopt.
+    #[test]
+    fn a_page_in_racing_her_view_start_is_never_overwritten_by_the_older_adoption() {
+        for round in 0..20_000 {
+            let slot = GenomeSlot::default();
+            slot.propose(composed(&[gene("routed", 1.0)], Some(&[gene("held", 1.0)])));
+            let ready = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    ready.wait();
+                    slot.adopt_at_start();
+                });
+                scope.spawn(|| {
+                    ready.wait();
+                    slot.page_in(Arc::new(vec![gene("exam", 1.0)]));
+                });
+            });
+            assert_eq!(*slot.applied(), [gene("exam", 1.0)], "round {round}: the exam's page-in was overwritten");
+        }
+    }
+
+    // what this catches: a mirror reading the source's applied and pending sets at two different
+    // revisions, so her mind cycle carried one turn's held set beside another turn's proposal.
+    #[test]
+    fn a_mirror_copies_one_revision_of_its_source() {
+        let live = GenomeSlot::default();
+        let mind = GenomeSlot::default();
+        let revision = |i: u32| composed(&[gene(&format!("p{i}"), 1.0)], Some(&[gene(&format!("h{i}"), 1.0)]));
+        live.propose(revision(0));
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for i in 1..20_000 {
+                    live.propose(revision(i));
+                }
+                done.store(true, std::sync::atomic::Ordering::Release);
+            });
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                mind.mirror(&live);
+                let held = mind.applied()[0].path.trim_start_matches('h').to_owned();
+                let pending = mind.pending.lock().as_ref().map(|genes| genes[0].path.trim_start_matches('p').to_owned());
+                assert_eq!(pending.as_deref(), Some(held.as_str()), "the mirror paired two revisions");
+            }
+        });
+    }
+}

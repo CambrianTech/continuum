@@ -26,13 +26,19 @@ pub fn empty_genome() -> GenomeHandle {
     Arc::new(GenomeSlot::default())
 }
 
+/// Every write to the slot happens under `pending`'s guard, which [`GenomeSlot::publish`] requires,
+/// so a proposal, an adoption, a page-in and a mirror are each one step against the others (Codex on
+/// #6326: an adoption that took the pending set, released the lock and then stored it overwrote an
+/// exam's page-in made in between). A request reads `applied` wait-free, never under the lock.
 #[derive(Default)]
 pub struct GenomeSlot {
     /// What her next generation request carries: read wait-free on every generation.
     applied: ArcSwap<Vec<ActiveAdapterRequest>>,
-    /// The composer's set, waiting for her view's start.
+    /// The composer's set, waiting for her view's start; its guard orders every write.
     pending: Mutex<Option<Vec<ActiveAdapterRequest>>>,
 }
+
+type PendingGuard<'a> = parking_lot::MutexGuard<'a, Option<Vec<ActiveAdapterRequest>>>;
 
 /// What a proposal did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,16 +59,14 @@ impl GenomeSlot {
     /// The composer's choice for this turn (see the module docs).
     pub fn propose(&self, composed: Composed) -> Proposed {
         let Composed { proposed, held } = composed;
-        let mut pending = self.pending.lock();
+        let mut guard = self.pending.lock();
         match held {
             Some(held) if !same_basis(&held.genes, &proposed.genes) => {
-                self.applied.store(Arc::new(held.genes));
-                *pending = Some(proposed.genes);
+                self.publish(&mut guard, Arc::new(held.genes), Some(proposed.genes));
                 Proposed::Deferred
             }
             _ => {
-                self.applied.store(Arc::new(proposed.genes));
-                *pending = None;
+                self.publish(&mut guard, Arc::new(proposed.genes), None);
                 Proposed::Applied
             }
         }
@@ -71,25 +75,35 @@ impl GenomeSlot {
     /// Her view started: the pending set, if any, is what this act's request carries. Returns the
     /// set adopted.
     pub fn adopt_at_start(&self) -> Option<Arc<Vec<ActiveAdapterRequest>>> {
-        let genes = Arc::new(self.pending.lock().take()?);
-        self.applied.store(Arc::clone(&genes));
+        let mut guard = self.pending.lock();
+        let genes = Arc::new(guard.take()?);
+        self.publish(&mut guard, Arc::clone(&genes), None);
         Some(genes)
     }
 
     /// Page `genes` in now, whatever her blocks hold: a gene exam or an eval measures exactly the
     /// genome it set, so nothing is deferred and nothing pending survives it.
     pub fn page_in(&self, genes: Arc<Vec<ActiveAdapterRequest>>) {
-        let mut pending = self.pending.lock();
-        self.applied.store(genes);
-        *pending = None;
+        let mut guard = self.pending.lock();
+        self.publish(&mut guard, genes, None);
     }
 
-    /// The same slot state as `other`: her mind cycle thinks with her live cycle's genes.
+    /// The same slot state as `other`: her mind cycle thinks with her live cycle's genes. Both of
+    /// `other`'s fields are read under its guard, released before this slot's is taken, so the copy is
+    /// one revision of it and two slots mirroring each other cannot deadlock.
     pub fn mirror(&self, other: &GenomeSlot) {
-        let theirs = other.pending.lock().clone();
-        let mut pending = self.pending.lock();
-        self.applied.store(other.applied.load_full());
-        *pending = theirs;
+        let (applied, pending) = {
+            let theirs = other.pending.lock();
+            (other.applied.load_full(), theirs.clone())
+        };
+        let mut guard = self.pending.lock();
+        self.publish(&mut guard, applied, pending);
+    }
+
+    /// The one write: what her request carries and what waits, under the guard that orders writes.
+    fn publish(&self, guard: &mut PendingGuard<'_>, applied: Arc<Vec<ActiveAdapterRequest>>, pending: Option<Vec<ActiveAdapterRequest>>) {
+        self.applied.store(applied);
+        **guard = pending;
     }
 }
 
