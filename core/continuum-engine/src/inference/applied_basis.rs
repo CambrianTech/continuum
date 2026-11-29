@@ -93,6 +93,12 @@ fn say_held(sources: &mut HashMap<Uuid, Source<HeldBasis>>, persona: Uuid, held:
     }
 }
 
+/// Whether this module holds `persona`'s writer: a test's view of who has been said.
+#[cfg(test)]
+pub(crate) fn holds_writer(persona: Uuid) -> bool {
+    sources().lock().contains_key(&persona)
+}
+
 /// What `persona`'s blocks were computed under, as the engine last said it.
 pub fn of(persona: Uuid) -> Applied {
     let latest = node().reader::<HeldBasis>(APPLIED_BASIS, Key::of(persona)).latest();

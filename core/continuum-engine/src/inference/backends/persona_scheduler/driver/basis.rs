@@ -81,12 +81,42 @@ impl Basis {
     }
 }
 
+/// Whose blocks a basis is said for: a resident mind's, kept across turns and restarts, or a one-off
+/// turn's, whose blocks end with it.
+pub(super) enum Holder {
+    Resident(uuid::Uuid),
+    /// An unkeyed turn under a fresh id: never said, so its writer is never claimed (Codex on #6318
+    /// at 707e72c05: each one-off held a writer forever and every driver start said it cold again).
+    OneOff,
+}
+
 impl Basis {
-    /// This basis, said as what `persona`'s blocks hold now (`applied_basis`, card 81af5ae5): the
+    /// This basis, said as what a resident's blocks hold now (`applied_basis`, card 81af5ae5): the
     /// composer holds her scales against it, so a restart keeps them.
-    pub(super) fn applied(self, persona: uuid::Uuid) -> Self {
-        let genes = self.sources.iter().map(|gene| crate::inference::applied_basis::AppliedGene { path: gene.path.clone(), scale: gene.scale }).collect();
-        crate::inference::applied_basis::say(persona, crate::inference::applied_basis::AppliedBasis { genes });
+    pub(super) fn applied(self, holder: Holder) -> Self {
+        if let Holder::Resident(persona) = holder {
+            let genes = self.sources.iter().map(|gene| crate::inference::applied_basis::AppliedGene { path: gene.path.clone(), scale: gene.scale }).collect();
+            crate::inference::applied_basis::say(persona, crate::inference::applied_basis::AppliedBasis { genes });
+        }
         self
+    }
+}
+
+#[cfg(test)]
+mod applied_tests {
+    use super::*;
+
+    // what this catches (Codex on #6318 at 707e72c05): one-off turns, each under a fresh id, said and
+    // claiming a writer forever, so the writers and every driver start's sayings grow without bound.
+    #[test]
+    fn a_one_off_is_never_said_and_a_resident_is() {
+        let one_offs: Vec<uuid::Uuid> = (0..64).map(|_| uuid::Uuid::new_v4()).collect();
+        for _ in &one_offs {
+            let _ = Basis::default().applied(Holder::OneOff);
+        }
+        assert!(one_offs.iter().all(|id| !crate::inference::applied_basis::holds_writer(*id)), "no one-off claims a writer");
+        let resident = uuid::Uuid::new_v4();
+        let _ = Basis::default().applied(Holder::Resident(resident));
+        assert!(crate::inference::applied_basis::holds_writer(resident), "a resident's basis is said");
     }
 }
