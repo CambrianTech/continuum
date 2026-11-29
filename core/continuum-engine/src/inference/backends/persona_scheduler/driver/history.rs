@@ -1,10 +1,18 @@
 use super::{preserve, reuse, Basis, Footprint, Held};
 
+/// The revision of her token history: advanced by every change to the tokens her blocks hold, so two histories of one
+/// length but different tokens are never mistaken for each other (Codex: a back buffer swaps only onto the exact
+/// history it was built for).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Revision(pub(super) u64);
+
 /// The tokens her blocks hold, and her checkpoint at her last view's end while what she holds still
 /// runs through it.
 #[derive(Default)]
 pub(super) struct History {
-    pub(super) held: Vec<i32>,
+    /// The tokens her blocks hold: written only through `append`, `push` and `cut`, so `revision` sees every change.
+    held: Vec<i32>,
+    revision: Revision,
     /// View end, latest learned prefix, and earliest still-valid learned prefix.
     kept: [Option<KeptCheckpoint>; 3],
 }
@@ -35,8 +43,35 @@ impl Footprint for History {
 }
 
 impl History {
+    /// The tokens her blocks hold.
+    pub(super) fn tokens(&self) -> &[i32] {
+        &self.held
+    }
+
+    /// Her history's revision now.
+    pub(super) fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    /// Her blocks took `tokens` past what she held.
+    pub(super) fn append(&mut self, tokens: &[i32]) {
+        if !tokens.is_empty() {
+            self.held.extend_from_slice(tokens);
+            self.revision.0 += 1;
+        }
+    }
+
+    /// Her blocks took one more token.
+    pub(super) fn push(&mut self, token: i32) {
+        self.held.push(token);
+        self.revision.0 += 1;
+    }
+
     /// Keep only her first `len` tokens; a cut below her checkpoint's end drops the checkpoint.
     pub(super) fn cut(&mut self, len: usize) {
+        if len < self.held.len() {
+            self.revision.0 += 1;
+        }
         self.held.truncate(len);
         for slot in &mut self.kept {
             if slot.as_ref().is_some_and(|kept| kept.end > len) {
@@ -193,5 +228,34 @@ pub(super) struct Snapshot {
 impl Snapshot {
     pub(super) fn blocks(&self) -> &llama::PersonaCheckpoint {
         &self.checkpoint.blocks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // what this catches (Codex on ed01c69eec): a history rewritten to the same length read as unchanged, so a back
+    // buffer built for the old tokens would be swapped onto the new ones. Every write advances the revision; a cut and
+    // re-append to the same length is a new revision, and a cut that removes nothing is not a change.
+    #[test]
+    fn every_change_to_her_tokens_advances_her_revision_even_at_the_same_length() {
+        let mut history = History::from(vec![1, 2, 3]);
+        let start = history.revision();
+        history.append(&[4, 5]);
+        history.push(6);
+        let grown = history.revision();
+        assert!(grown > start);
+        history.cut(6);
+        assert_eq!(history.revision(), grown, "a cut that removes nothing changes nothing");
+        history.cut(4);
+        history.append(&[9, 9]);
+        assert_eq!(history.tokens(), &[1, 2, 3, 4, 9, 9]);
+        assert_eq!(history.tokens().len(), 6, "the same length as before");
+        assert!(history.revision() > grown, "but a different history: a new revision");
+        history.append(&[]);
+        let unchanged = history.revision();
+        history.append(&[]);
+        assert_eq!(history.revision(), unchanged, "appending nothing is not a change");
     }
 }

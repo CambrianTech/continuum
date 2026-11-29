@@ -13,13 +13,13 @@ impl Driver<'_, '_> {
         let reuse::Decision { shared, action: decided } = reuse_for(her, &turn.prompt, &basis);
         // her context matched and her genes did not: her blocks were computed under another phenotype, so what matched
         // is prefilled again (the M5, 2026-11-29 05:15Z: 75,919 tokens, 137 s, after a restart reweighted Atlas)
-        let held = her.parts().tokens.held.len();
+        let held = her.parts().tokens.tokens().len();
         if shared > 0 && her.parts().genome != basis {
-            continuum_base::probe!(class = "persona.engine.basis_changed", persona = %turn.id.0, matched = shared as u64, held = held as u64, prompt = turn.prompt.len() as u64,
+            continuum_base::probe!(class = "persona.engine.basis_changed", persona = %turn.id.0, matched = shared as u64, held = held as u64, prompt = turn.prompt.len() as u64, revision = her.parts().tokens.revision().0,
                 held_basis = ?her.parts().genome, turn_basis = ?basis, "her context matched under other genes: what matched is prefilled again");
         }
         turn.spent.shared_prefix_tokens = shared;
-        divergence::probe(self.model, turn.id, &her.parts().tokens.held, &turn.prompt, shared);
+        divergence::probe(self.model, turn.id, her.parts().tokens.tokens(), &turn.prompt, shared);
         // Prefill crosses this matching prefix again: checkpoint there, for the next turn's use.
         let can_learn = match decided {
             reuse::Reuse::Rewind { from } => shared > from,

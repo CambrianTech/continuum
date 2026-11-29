@@ -398,7 +398,7 @@ impl Driver<'_, '_> {
         // the lesson's context, so the reply is her reply rows alone and restores no tail (her next turn
         // rewinds to the checkpoint kept where her own history and the lesson part)
         let reply = match self.engine.active_mut() {
-            Some(her) => reply_for(mind, &her.parts().tokens.held, seated.rendered),
+            Some(her) => reply_for(mind, her.parts().tokens.tokens(), seated.rendered),
             None => return refused("she was not bound after reaching the lesson's context".into()),
         };
         let Some(reply) = reply else {
@@ -441,11 +441,11 @@ impl Driver<'_, '_> {
     /// own keys and values: the frozen-prefix approximation that makes learning a small addition.
     fn bring_to_lesson_context(&mut self, rendered: &Rendered) -> Result<(), Unbrought> {
         let her = self.engine.active_mut().ok_or("she is not bound")?;
-        let prefix = lesson_prefix(&her.parts().tokens.held, rendered)?;
+        let prefix = lesson_prefix(her.parts().tokens.tokens(), rendered)?;
         let LessonPrefix { shared, last_context } = prefix;
         // before anything of hers moves (Codex on #6286): a lesson of another context would cut her
         // whole history for its own
-        if let Some(cut) = would_cut_her_context(&her.parts().tokens.held, prefix, rendered) {
+        if let Some(cut) = would_cut_her_context(her.parts().tokens.tokens(), prefix, rendered) {
             return Err(Unbrought::WouldCut(cut));
         }
         // a resumed mind's adapters are loaded again from the files kept with her blocks, so she learns
@@ -487,7 +487,7 @@ impl Driver<'_, '_> {
                 .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&context), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(&genes) })
                 .map_err(|why| why.to_string())?;
             self.engine.settle().map_err(|why| why.to_string())?;
-            self.record(|her| her.tokens.held.extend_from_slice(&context[pos..end])).map_err(|why| why.to_string())?;
+            self.record(|her| her.tokens.append(&context[pos..end])).map_err(|why| why.to_string())?;
             pos = end;
         }
         Ok(())

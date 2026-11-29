@@ -601,7 +601,7 @@ impl Driver<'_, '_> {
         }
         let her = self.parked.remove(&id).ok_or(PreserveError::NotReturned)?;
         let (epoch, parts) = (her.epoch().0, her.into_parts());
-        let leaving = preserve::Leaving { checkpoint: parts.tokens.view_checkpoint(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: &parts.tokens.held };
+        let leaving = preserve::Leaving { checkpoint: parts.tokens.view_checkpoint(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens() };
         Ok(store.hand_over(leaving, generation)?)
     }
 
@@ -756,7 +756,7 @@ impl Driver<'_, '_> {
         self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes) })?;
         if !last {
             self.engine.settle()?;
-            self.record(|her| her.tokens.held.extend_from_slice(chunk))?;
+            self.record(|her| her.tokens.append(chunk))?;
             if let Some(kind) = turn.boundaries.at(end) {
                 self.keep_checkpoint(turn, kind, end)?;
             }
@@ -765,7 +765,7 @@ impl Driver<'_, '_> {
         }
         let at = i32::try_from(len - 1).map_err(|_| TurnError::TooLong)?;
         let token = self.engine.tier().sample(&mut turn.req.sampler, at)?;
-        self.record(|her| her.tokens.held.extend_from_slice(chunk))?;
+        self.record(|her| her.tokens.append(chunk))?;
         self.report_footprint(turn.id, turn.one_off);
         let pos = Pos::try_from(end).map_err(|_| TurnError::TooLong)?;
         turn.phase = Phase::Decoding { token, pos, generated: 0 };
@@ -799,7 +799,7 @@ impl Driver<'_, '_> {
         self.engine.submit(Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&turn.genes) })?;
         turn.spent.forward += forward.elapsed();
         turn.spent.graphs_reused += self.engine.tier().graphs_reused().saturating_sub(reused_before);
-        self.record(|her| her.tokens.held.push(token))?;
+        self.record(|her| her.tokens.push(token))?;
         // Wait for the forward pass here, where reading her logits would wait anyway, so the GPU's
         // time and the sampler's are measured apart.
         let landing = Instant::now();
