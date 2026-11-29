@@ -22,27 +22,28 @@ impl BuildReceipt {
 
     /// `Some(reason)` when the script recorded a deliberate skip (`SKIP: <reason>`) instead of an
     /// artifact path.
-    pub fn skipped(&self) -> Result<Option<String>, String> {
-        let report = std::fs::read_to_string(&self.0).map_err(|e| format!("cannot read build receipt: {e}"))?;
+    pub fn skipped(&self) -> Result<Option<String>, BuildReceiptError> {
+        let report = std::fs::read_to_string(&self.0).map_err(BuildReceiptError::Read)?;
         Ok(report.strip_prefix("SKIP: ").map(|reason| reason.trim().to_string()))
     }
 
-    pub fn read_report(&self) -> Result<String, String> {
+    pub fn read_report(&self) -> Result<String, BuildReceiptError> {
         use std::io::Read;
-        const MAX_RECEIPT_BYTES: u64 = 16 * 1024;
         let mut report = String::new();
         std::fs::File::open(&self.0)
             .and_then(|file| file.take(MAX_RECEIPT_BYTES + 1).read_to_string(&mut report))
-            .map_err(|e| format!("cannot read build receipt: {e}"))?;
-        if report.len() > MAX_RECEIPT_BYTES as usize { return Err("build receipt exceeds its existing boundary".into()); }
+            .map_err(BuildReceiptError::Read)?;
+        if report.len() > MAX_RECEIPT_BYTES as usize {
+            return Err(BuildReceiptError::Oversized { limit: MAX_RECEIPT_BYTES });
+        }
         Ok(report)
     }
 
-    pub fn deployment_failure(&self) -> Result<Option<PublishedCoreError>, String> {
+    pub fn deployment_failure(&self) -> Result<Option<PublishedCoreError>, BuildReceiptError> {
         let report = self.read_report()?;
         if report.is_empty() { return Ok(None); }
         // boundary: this invocation's installer writes the typed failure only on error.
-        serde_json::from_str(&report).map(Some).map_err(|error| format!("invalid installer failure receipt: {error}"))
+        serde_json::from_str(&report).map(Some).map_err(BuildReceiptError::InvalidFailure)
     }
 
     pub fn classify_deployment_failure(&self, original: String) -> PublishedCoreError {
@@ -69,5 +70,37 @@ impl BuildReceipt {
 impl Drop for BuildReceipt {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A receipt larger than this is refused: a path, a skip line or a typed failure is far smaller.
+const MAX_RECEIPT_BYTES: u64 = 16 * 1024;
+
+/// Why a receipt could not be read as one of its forms.
+#[derive(Debug)]
+pub enum BuildReceiptError {
+    /// The receipt file could not be read.
+    Read(std::io::Error),
+    /// The receipt is past its bound.
+    Oversized { limit: u64 },
+    /// The installer's failure receipt is not a typed failure.
+    InvalidFailure(serde_json::Error),
+}
+
+impl std::fmt::Display for BuildReceiptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read(error) => write!(f, "cannot read build receipt: {error}"),
+            Self::Oversized { limit } => write!(f, "build receipt exceeds its {limit}-byte boundary"),
+            Self::InvalidFailure(error) => write!(f, "invalid installer failure receipt: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for BuildReceiptError {}
+
+impl From<BuildReceiptError> for String {
+    fn from(error: BuildReceiptError) -> Self {
+        error.to_string()
     }
 }
