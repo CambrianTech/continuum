@@ -330,8 +330,11 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
      own interrupts. The mind this way is far more capable especially as we have many of them"). A pending call asks
      nothing of the Core, so waiting on it lowers her priority and never parks her (Joel: "She's not swapped out
      forever just lower priority otherwise a hang hangs her and she isn't available for other thoughts or whatever
-     else she needs"). Her need is the fold of all her parts and activities, so her other conversations, thoughts and
-     work keep their own urgency, and the lane serves her on those as on any mind's; between them it serves whoever can
+     else she needs"). Priority sets her share of the Core, never whether she gets one: like an RTOS or GCD, every
+     mind and every activity still gets time, a lower one less of it, and aging means none is ever starved (plan goal 9;
+     Joel: "A good rtos or like gtc, etc still give time to everything. It's just less time share"). Her need is the
+     fold of all her parts and activities, so her other conversations, thoughts and work keep their own urgency, and
+     the lane serves her on those as on any mind's; between them it serves whoever can
      act (a pointer swap: microseconds on unified memory, `engine/swap`). A landing, a failure or a stall is her
      interrupt: it raises her need at the urgency Settle gives it. The verb's measured duration says when her call is likely to land, so the
      `prefetch` decide case can stage her KV just ahead of it and she resumes warm. With many minds the Core stays on
