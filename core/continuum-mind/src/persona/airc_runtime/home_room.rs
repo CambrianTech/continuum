@@ -1,23 +1,13 @@
 use super::*;
 
-/// The room a FRESH citizen scope lands in (room-consolidation master
-/// card daa01102, Joel: academy is THE default room — training,
-/// benchmarks, and the commons all root there; `#general` was airc's
-/// generic lobby, and citizens landing in it is the "disorganized
-/// non-academy room stuff" the consolidation kills). Passed to
-/// `Airc::current_room_landing_in` at bootstrap; an ESTABLISHED
-/// persona's durable membership always wins, so changing this never
-/// migrates a living citizen.
-pub const CITIZEN_COMMONS_ROOM: &str = continuum_base::reserved_rooms::ACADEMY;
-
-/// airc's OWN generic lobby — not continuum's commons.
-///
-/// Named rather than spelled inline because the distinction is the whole
-/// point: `#general` is where a bare airc scope lands when nothing tells it
-/// otherwise, and continuum always has something to say
-/// ([`CITIZEN_COMMONS_ROOM`]). A literal `"general"` in continuum code reads
-/// like a choice; nine times in ten it is the absence of one.
-pub const AIRC_LOBBY_ROOM: &str = continuum_base::reserved_rooms::GENERAL;
+/// A resident's home room, where a FRESH citizen scope lands: `#general`, the lobby every install ships
+/// (Joel, 2026-11-29: "General more likely. Think of repo users. They're not Cambriantech users." and "academy
+/// makes no sense for default"). It was `#academy` (card daa01102), where Atlas, Benchy and Aiko sat idle on
+/// the M5 with nothing in the room but their own availability reports. Courses, benchmarks and projects are
+/// activities, each its own room she joins; her home is where the people of this install are. Passed to
+/// `Airc::current_room_landing_in` at bootstrap; an established persona's durable membership wins, so a living
+/// citizen moves by an explicit migration of her scope, never by this constant.
+pub const RESIDENT_HOME_ROOM: &str = continuum_base::reserved_rooms::GENERAL;
 
 /// Abort-on-drop guard for the continuum-owned heartbeat pump (#260): keeps
 /// the airc `HeartbeatTask` teardown contract — dropping the runtime aborts
@@ -31,13 +21,15 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// How long a bootstrap-time "resumed — holding: <cards>" Busy availability
-/// stays live on the board before it must be renewed by real activity.
-/// Matches the manager-hat lease default (15 min): long enough that a
-/// freshly woken persona reads as present through her first few cadence
-/// cycles, short enough that a persona that dies right after boot ages off
-/// the board instead of showing Busy forever.
-pub(super) const RESUME_AVAILABILITY_TTL_MS: u64 = 900_000;
+/// How long a bootstrap-time "resumed — holding: <cards>" Busy availability stands: as long as the claims it names
+/// are held, so until the latest lease among them expires (`claim_expires_at_ms`). A claim taken without a lease
+/// holds for her presence (`airc_lib::agent_heartbeat::PRESENCE_TTL`), so a persona that dies right after boot ages off the board
+/// with her presence instead of showing Busy forever. It was a copied 15 minutes said to match a lease default no
+/// code defines.
+pub(super) fn resumed_availability_ttl_ms(claims: &[&airc_lib::WorkCard], now_ms: u64) -> u64 {
+    let presence = airc_lib::agent_heartbeat::PRESENCE_TTL.as_secs().saturating_mul(1_000);
+    claims.iter().map(|claim| claim.claim_expires_at_ms.map_or(presence, |expires| expires.saturating_sub(now_ms))).max().unwrap_or(presence) // map_or / unwrap_or: a lease-less claim, or none, holds for her presence
+}
 
 /// Errors that can occur during persona airc-runtime bootstrap.
 ///
@@ -206,9 +198,9 @@ pub(super) fn persona_identity_card(
         role: card
             .role
             .map(|r| r.as_str().to_string())
-            .unwrap_or_default(),
+            .unwrap_or_default(), // unwrap_or_default: a seed without a role is role-less on the wire
         // The self-authored bio lives in the OPEN profile map; empty when unset.
-        bio: card.profile.get("bio").cloned().unwrap_or_default(),
+        bio: card.profile.get("bio").cloned().unwrap_or_default(), // unwrap_or_default: an unset bio is empty
         integrations,
         // `status` (away) and `fingerprint` (pubkey-derived, computed by airc
         // tooling) are not authored here — Default leaves them empty.
@@ -229,12 +221,11 @@ impl PersonaAircRuntime {
     ///    record the local_identity row) and attaches a daemon
     ///    client for live publish + subscribe. No shelling out.
     /// 3. Resolve her HOME room via
-    ///    `Airc::current_room_landing_in(CITIZEN_COMMONS_ROOM)` — her
-    ///    OWN durable subscription default; a fresh scope lands in the
-    ///    citizen commons `#academy` (daa01102) instead of airc's
-    ///    generic `#general` lobby. This makes the persona appear on
-    ///    `airc peers` as an enrolled participant of HER room — never
-    ///    the operator's (#298).
+    ///    `Airc::current_room_landing_in(RESIDENT_HOME_ROOM)` — her
+    ///    OWN durable subscription default; a fresh scope lands in
+    ///    `#general`, where the people of this install are. This makes
+    ///    the persona appear on `airc peers` as an enrolled participant
+    ///    of HER room — never the operator's (#298).
     /// 4. Install the per-persona command inbound pump
     ///    ([`PersonaCommandInboundPump`](crate::persona::command_inbound_pump))
     ///    so this persona's airc handle starts receiving cross-grid

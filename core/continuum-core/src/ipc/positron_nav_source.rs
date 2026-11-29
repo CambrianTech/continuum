@@ -214,7 +214,7 @@ impl NavFocus {
                     .cloned()
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default() // unwrap_or_default: a user with no nav state has no activities open
     }
 
     /// Whether the citizen has `target` open (selected and not since closed),
@@ -261,7 +261,7 @@ impl NavFocus {
 /// The shared process-global [`NavFocus`] — same singleton pattern as
 /// `global_channel_bookmarks()`: one focus row per citizen, read by the nav
 /// reader and written by `nav/select`.
-/// The room a session with NO stored focus opens on. The academy base when the node has
+/// The room a session with NO stored focus opens on. The residents' home when the node has
 /// one, else the first room. Before this the fallback was `rooms.keys().next()` — the
 /// first key of a map keyed by room id, i.e. an arbitrary room: the desktop opened on a
 /// paused ten-hour-old `bench-…-mini` run (observed through the eye-node, 2026-09-03 and
@@ -270,7 +270,7 @@ impl NavFocus {
 fn landing_room(rooms: &RoomSet) -> Option<String> {
     rooms
         .iter()
-        .find(|(_, title)| title.as_str() == crate::persona::airc_runtime::CITIZEN_COMMONS_ROOM)
+        .find(|(_, title)| title.as_str() == crate::persona::airc_runtime::RESIDENT_HOME_ROOM)
         .map(|(room, _)| room.to_string())
         .or_else(|| rooms.keys().next().map(|r| r.to_string()))
 }
@@ -527,14 +527,14 @@ impl NavReader for ChannelBookmarksNavReader {
                 let last = digests
                     .peek(&(user, *room))
                     .map(|d| d.bookmark)
-                    .unwrap_or(0);
+                    .unwrap_or(0); // unwrap_or: no staged digest is no cursor yet, read as the start
                 // REAL unread from the pre-staged digest when one is staged for
                 // this (citizen, room); no staged digest → no unread info yet (an
                 // honestly-absent badge, never a fabricated "all read").
                 let unread = digests
                     .peek(&(user, *room))
                     .map(|d| d.unread().len() as u32)
-                    .unwrap_or(0);
+                    .unwrap_or(0); // unwrap_or: no staged digest shows no unread badge, never a count
                 // A room observed before presence named it gets an honest
                 // short-id label, never an invisible empty tab.
                 let title = if title.is_empty() {
@@ -576,7 +576,7 @@ impl NavReader for ChannelBookmarksNavReader {
                 .ok()
                 .and_then(|id| self.members.borrow().get(&id).cloned())
                 .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| continuum_base::shown_text::shown_text(&target).to_string());
+                .unwrap_or_else(|| continuum_base::shown_text::shown_text(&target).to_string()); // unwrap_or_else: a target no member names is labelled by its own shown text
             activities.push(NavActivity {
                 id: target,
                 title,
@@ -745,12 +745,12 @@ fn activity_lineage(room_ref: &str, title: &str) -> (String, String) {
     let instance = title
         .strip_prefix("swe--")
         .and_then(|rest| rest.rsplit_once("--").map(|(i, _)| i))
-        .unwrap_or(title);
+        .unwrap_or(title); // unwrap_or: a title outside the swe-- shape is its own instance
     // Outsider-readable (Joel, 2026-08-31: "I don't really even comprehend
     // what those rooms are"): `repo__repo-1234` reads as its issue half
     // (`pylint-7114`), and the assignee is her NAME when the registry knows
     // her — a hex prefix labels nothing for a human.
-    let short_instance = instance.rsplit_once("__").map(|(_, tail)| tail).unwrap_or(instance);
+    let short_instance = instance.rsplit_once("__").map(|(_, tail)| tail).unwrap_or(instance); // unwrap_or: an instance with no repo__ prefix is already short
     let who = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
         .map(|reg| reg.roster_snapshot())
         .and_then(|snap| {
@@ -758,7 +758,7 @@ fn activity_lineage(room_ref: &str, title: &str) -> (String, String) {
                 .find(|(_, peer)| *peer == act.assignee)
                 .map(|(name, _)| name)
         })
-        .unwrap_or_else(|| airc_core::shown_id::shown_form(act.assignee));
+        .unwrap_or_else(|| airc_core::shown_id::shown_form(act.assignee)); // unwrap_or_else: an assignee the registry does not name shows her short id
     (
         run_room.to_string(),
         format!("{short_instance} · {who}"),
