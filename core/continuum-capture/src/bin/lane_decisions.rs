@@ -168,9 +168,6 @@ pub fn model(windows: &[&Window]) {
                     None
                 }
             };
-            if tokens < 16 {
-                continue; // a step this short is all fixed cost
-            }
             let Measured::Value(fixed) = mind.overhead else {
                 skipped[3] += 1;
                 continue;
@@ -183,7 +180,7 @@ pub fn model(windows: &[&Window]) {
         }
     }
     coverage(&ratios);
-    println!("prefill steps of 16+ tokens priced at issue, actual / predicted engine time, by KV depth (skipped: {} prefill unpriced, {} not prefill, {} with no measured fixed part; {} with depth unmeasured, bucketed apart):", skipped[0], skipped[1], skipped[3], skipped[2]);
+    println!("prefill steps priced at issue, actual / predicted engine time, by KV depth (skipped: {} prefill unpriced, {} not prefill, {} with no measured fixed part; {} with depth unmeasured, bucketed apart):", skipped[0], skipped[1], skipped[3], skipped[2]);
     let mut buckets: Vec<Option<u64>> = ratios.iter().map(|(b, _)| *b).collect();
     buckets.sort_unstable();
     buckets.dedup();

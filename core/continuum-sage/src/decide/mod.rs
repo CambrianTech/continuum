@@ -19,6 +19,7 @@
 
 mod algorithms;
 mod capacity;
+pub mod calibration;
 pub mod capture;
 pub mod cases;
 mod linear_ucb;
@@ -30,6 +31,7 @@ mod replay;
 mod ridge;
 mod use_case;
 
+pub use calibration::{Amount, Calibration, CalibrationParams, Fits, Linear, Margin, Unusable};
 pub use capacity::{Capacity, Lease, Price, Rate};
 pub use measured::{Ewma, Fraction, LineFit, Measured, Window};
 pub use algorithms::{Algorithms, Factory, Unknown};

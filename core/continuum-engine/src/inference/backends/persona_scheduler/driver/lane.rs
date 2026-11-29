@@ -12,10 +12,19 @@ use std::time::{Duration, Instant};
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::cases::lane::{self, Lane, Mind, SLOTS};
 use continuum_sage::decide::cases::lane_history::{LaneHistory, Observation, Views};
-use continuum_sage::decide::{DecisionId, Decided, Decider, Fraction, Measured, Unknown};
+use continuum_sage::decide::{Calibration, CalibrationParams, DecisionId, Decided, Decider, Fraction, Margin, Measured, Unknown};
 use continuum_saved_state::{OwnedFile, Rebuildable, Retention, SavedState, Store};
 
 use super::{Driver, Phase, Turn};
+/// How the chunk calibration is kept: the 95th percentile of the last 256 steps' actual / predicted time, used from 64.
+/// Measured, not chosen (`continuum-capture` `lane_decisions --model`, the M5 2026-11-29, 565 prefill steps held out in
+/// time order): from 16 to 256 steps, coverage 86.5 to 94.2%; 256 warm from 64 covered 93.8% at 60% of the room.
+const CHUNK_CALIBRATION: CalibrationParams = CalibrationParams {
+    retains: std::num::NonZeroUsize::MIN.saturating_add(255),
+    warm_from: std::num::NonZeroUsize::MIN.saturating_add(63),
+    coverage: Fraction::P95,
+};
+
 
 /// What the lane's algorithm learned, kept across restarts through the one saved-state contract
 /// (SAVED-STATE.md): its own bytes, valid only for the algorithm and the served model that wrote them,
@@ -53,6 +62,9 @@ struct Open {
     at: Instant,
     left: Measured<u64>,
     background: bool,
+    /// The cost model of the prefill chunk it stepped, when her costs were measured: priced on the tokens the step moved,
+    /// what the chunk calibration is taught against once the step's engine time is known.
+    cost: Option<continuum_sage::decide::Linear<Duration>>,
 }
 
 pub(super) struct Lanes {
@@ -82,6 +94,9 @@ pub(super) struct Lanes {
     /// Where what the algorithm learned is kept, once the node's home is known, and under what.
     learned: Option<(Store<LearnedLane>, uuid::Uuid, LaneContract)>,
     algorithm: &'static str,
+    /// The chunk cost model's measured error (decide::Calibration), taught by every completed prefill step: observed
+    /// only until the sizing race under selection consults it.
+    chunk: Calibration,
 }
 
 impl Lanes {
@@ -106,6 +121,7 @@ impl Lanes {
             learning_owed: false,
             learned: None,
             algorithm,
+            chunk: Calibration::new(CHUNK_CALIBRATION),
         })
     }
 
@@ -159,6 +175,20 @@ impl Lanes {
     }
 }
 
+/// A completed prefill step taught the chunk calibration: `predicted` (seconds, its cost model on the tokens it
+/// moved) against the engine time it `took`. Said once when the calibration warms, so a node shows when its margin
+/// is known.
+fn calibrate(chunk: &mut Calibration, predicted: f64, took: Duration) {
+    let was = chunk.margin();
+    if let Err(unusable) = chunk.observe(predicted, took.as_secs_f64()) {
+        continuum_base::probe!(class = "persona.lane.chunk_uncalibrated", unusable = ?unusable, "a prefill step's cost could not teach the chunk calibration");
+        return;
+    }
+    if let (Margin::Cold { .. }, Margin::Warm { ratio, samples }) = (was, chunk.margin()) {
+        continuum_base::probe!(class = "persona.lane.chunk_calibrated", ratio = ratio, samples = samples as u64,
+            "the chunk calibration is warm: its p95 of actual over predicted step time is known");
+    }
+}
 /// What the lane sees of one turn's mind now: her turn's own facts, then her history's measurements.
 fn mind(turn: &Turn, history: &LaneHistory<PersonaId>) -> Mind<PersonaId> {
     let phase = match turn.phase {
@@ -216,7 +246,7 @@ impl Driver<'_, '_> {
         // against her own bound; and the background class's account (its backlog now, and the Core
         // time it got under that decision)
         let mut served_background = Duration::ZERO;
-        if let Some(Open { id, at, left, background }) = lanes.open.take() {
+        if let Some(Open { id, at, left, background, cost }) = lanes.open.take() {
             let worst = situation.ready.iter().filter_map(|mind| mind.deadline.map(|bound| (mind.waited, bound))).max_by_key(|&(waited, _)| waited);
             let (worst_wait, worst_deadline) = worst.unwrap_or((Duration::ZERO, Duration::MAX)); // unwrap_or: no bounded mind waiting is no wait against any bound
             let moved = std::mem::take(&mut lanes.moved);
@@ -224,7 +254,11 @@ impl Driver<'_, '_> {
             if background {
                 served_background = engine;
             }
-            let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, worst_wait, worst_deadline, switching: std::mem::take(&mut lanes.switching), served: lane::served(moved, left) };
+            let switching = std::mem::take(&mut lanes.switching);
+            if let (Some(cost), true) = (cost, moved > 0) {
+                calibrate(&mut lanes.chunk, cost.cost(moved), engine.saturating_sub(switching));
+            }
+            let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, worst_wait, worst_deadline, switching, served: lane::served(moved, left) };
             let _ = lanes.decider.outcome(id, outcome);
         }
         // the background class: her dreams' predicted remaining Core time, and the learning jobs waiting at
@@ -259,9 +293,10 @@ impl Driver<'_, '_> {
             lane::Action::Switch(slot) => lanes.situation.ready.get(usize::from(slot)),
             lane::Action::Batch(_) | lane::Action::Idle => None,
         };
-        lanes.open = Some(Open { id, at: now, left: stepped.map_or(Measured::Unmeasured, |mind| mind.remaining), background: stepped.is_some_and(|mind| mind.deadline.is_none()) }); // map_or: a batch or idle steps no one mind
+        lanes.open = Some(Open { id, at: now, left: stepped.map_or(Measured::Unmeasured, |mind| mind.remaining), background: stepped.is_some_and(|mind| mind.deadline.is_none()), cost: stepped.and_then(lane::chunk_cost) }); // map_or: a batch or idle steps no one mind
         if let Some(mind) = stepped {
-            lanes.tokens = lane::step_tokens(&lanes.situation, mind, most) as usize; // lossless: at most `most`, the batch, itself a usize
+            // observed only: the calibrated margin is consulted once the sizing race under selection exists
+            lanes.tokens = lane::step_tokens(&lanes.situation, mind, most, Margin::None) as usize; // lossless: at most `most`, the batch, itself a usize
         }
         match action {
             lane::Action::Continue => lanes.running,
