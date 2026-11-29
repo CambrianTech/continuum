@@ -15,9 +15,9 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::time::Instant;
 
-use continuum_sage::dataflow::TopicName;
+use continuum_flow::dataflow::TopicName;
 use continuum_sage::readiness::{Advanced, Needs, Readies};
-use continuum_sage::Qos;
+use continuum_flow::Qos;
 
 use crate::link::{Link, LinkRefusal, Transfer};
 use crate::{Block, Placement};

@@ -19,9 +19,9 @@ mod tests;
 use std::future::Future;
 use std::time::Duration;
 
-use crate::dataflow::TopicName;
+use continuum_flow::dataflow::TopicName;
 use crate::decide::Measured;
-use crate::Qos;
+use continuum_flow::Qos;
 
 /// Where the lane publishes its horizon: the Core's one, under `Key::ONE`.
 pub const HORIZON: TopicName = TopicName("core/horizon");

@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use super::{Advanced, Horizon, Needs, Readies, Ready, Table, HORIZON};
 use crate::component::{Bus, Component, Ctx, Key, Taken, Wiring};
-use crate::dataflow::{Provenance, Publisher, Snapshot};
+use continuum_flow::dataflow::{Provenance, Publisher, Snapshot};
 use crate::decide::{Ewma, Fraction, Measured};
-use crate::Qos;
+use continuum_flow::Qos;
 
 /// What wakes a readiness part.
 pub enum ReadinessIn<M, A> {
