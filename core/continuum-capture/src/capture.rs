@@ -16,12 +16,30 @@ pub fn fixture_dir(relative: &str) -> Option<PathBuf> {
 /// directory per persona below it. The one place that scope is named; the writer, its retention and
 /// every reader resolve it here.
 pub fn prompt_class() -> std::io::Result<continuum_kernel::system_resources::disk_reporters::ClassWriter> {
-    continuum_kernel::system_resources::disk_reporters::ClassWriter::of("fixtures")?.within("prompt-captures")
+    prompt_scope(continuum_kernel::system_resources::disk_reporters::ClassWriter::of("fixtures")?)
 }
+
+/// The prompt-captures scope of a `fixtures` class: the one place the scope is named.
+fn prompt_scope(fixtures: continuum_kernel::system_resources::disk_reporters::ClassWriter) -> std::io::Result<continuum_kernel::system_resources::disk_reporters::ClassWriter> {
+    fixtures.within(PROMPT_SCOPE)
+}
+
+const PROMPT_SCOPE: &str = "prompt-captures";
+
+/// The same scope for an offline reader (a tool, not the core): the `fixtures` row resolved from the rows boot registers
+/// (`standard_tracked_dirs`), never a guessed path.
+pub fn prompt_class_offline() -> std::io::Result<continuum_kernel::system_resources::disk_reporters::ClassWriter> {
+    let continuum = continuum_kernel::paths::continuum_home().map_err(std::io::Error::other)?;
+    let home = continuum_kernel::paths::home_dir().ok_or_else(|| std::io::Error::other("no user home: the tracked rows cannot be resolved"))?;
+    let rows = continuum_kernel::system_resources::disk_reporters::standard_tracked_dirs(&home, &continuum);
+    let fixtures = rows.iter().find(|row| row.class() == "fixtures").ok_or_else(|| std::io::Error::other("standard_tracked_dirs has no fixtures row"))?;
+    prompt_scope(fixtures.writer())
+}
+
 
 /// The prompt-captures scope of a `fixtures` class rooted at `dir`, for a test or tool.
 #[cfg(any(test, feature = "test-fixtures"))]
 pub fn fixture_class(dir: &std::path::Path) -> continuum_kernel::system_resources::disk_reporters::ClassWriter {
     let class = continuum_kernel::system_resources::disk_reporters::TrackedDir::new("fixtures", dir.to_path_buf()).writer();
-    class.within("prompt-captures").expect("a plain scope name") // JUSTIFIED: a constant plain name, refused only if it had a separator
+    class.within(PROMPT_SCOPE).expect("a plain scope name") // JUSTIFIED: a constant plain name, refused only if it had a separator
 }
