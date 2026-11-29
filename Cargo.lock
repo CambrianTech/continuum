@@ -3758,6 +3758,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "continuum-base",
+ "continuum-contest",
  "continuum-flow",
  "futures-util",
  "parking_lot",

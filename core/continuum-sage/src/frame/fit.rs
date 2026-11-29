@@ -12,6 +12,9 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+use continuum_contest::assign::Seed;
+use continuum_contest::differentiator::{Sequential, Unsupported};
+
 use crate::decide::{Algorithms, Baseline, Deferred, Featured, Gate, LinearUcb, Measured, Selection, Unknown, UseCase};
 use crate::place::Bytes;
 
@@ -203,11 +206,23 @@ fn exploring() -> LinearUcb<Fit, FEATURES, TARGETS> {
     LinearUcb::exploring(DECISIONS, [VALUE_UNIT, LOAD_UNIT])
 }
 
-/// Scored decisions each before selection judges: as many as there are features, the least that determines a fit.
-const WARMUP: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(FEATURES) {
-    Some(warmup) => warmup,
-    None => std::num::NonZeroUsize::MIN,
-};
+/// Selection's rule for the fit: its first look at as many scored decisions each as there are features (the least that
+/// determines a fit), its last at the replay ring's span, and a false-promotion budget of 5%: a declared contract, the
+/// chance of promoting a challenger that is not better, which the floor's A/A gate measures it keeps.
+const RULE: Result<Sequential, Unsupported> = Sequential::new(0.05, FEATURES as u64, DECISIONS.get() as u64);
+const _: () = assert!(RULE.is_ok(), "the fit's selection rule is one the sequential differentiator can calibrate");
+
+/// Selection's assignment seed: fixed, so a run's assignment reproduces.
+const SEED: u64 = 0xF17;
+
+/// The stock learner serving, the exploring candidate challenging, judged by `RULE`.
+fn selection() -> Box<dyn crate::decide::Policy<Fit>> {
+    let incumbent = Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::new(DECISIONS)); // cold: built once, when the registry creates the policy
+    match RULE {
+        Ok(rule) => Box::new(Selection::<Fit, FEATURES, TARGETS>::new(incumbent, Box::new(exploring()), rule, Seed::new(SEED))), // cold: built once, when the registry creates the policy
+        Err(_) => incumbent, // unreachable: RULE is proven supported at compile time (the assertion above)
+    }
+}
 
 /// The fit's algorithms by name: the baseline (the envelope's order: least wait, then the finest level), and the stock
 /// linear UCB, the exploring candidate, and selection: the incumbent serving with the candidate competing beside it,
@@ -217,5 +232,5 @@ pub fn algorithms() -> Result<Algorithms<Fit>, Unknown> {
         .register("baseline", || Box::new(Baseline))? // cold: the registry is built once, with its frame
         .register(crate::decide::LINEAR_UCB, || Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::new(DECISIONS)))? // cold: built once
         .register(crate::decide::LINEAR_UCB_EXPLORING, || Box::new(exploring()))? // cold: built once
-        .register(crate::decide::SELECTION, || Box::new(Selection::<Fit, FEATURES, TARGETS>::new(Box::new(LinearUcb::<Fit, FEATURES, TARGETS>::new(DECISIONS)), Box::new(exploring()), WARMUP, DECISIONS))) // cold: built once
+        .register(crate::decide::SELECTION, selection) // cold: built once
 }
