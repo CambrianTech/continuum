@@ -224,6 +224,32 @@ As parts:
 3. **Settle** hears the facts, her agenda and her salience, and chooses: act again with what she now knows, glance, rest, or say that she is stuck to the room she is in. A run of empty acts is something she perceives and acts on, never a loop the substrate hides.
 4. An answerless act never appends to her **View** as if it were an act (#6325's rule, at the keeper). Her view grows only by what she perceived and did.
 
+## 8a. A part that chooses is a decide use case
+
+Joel, 2026-11-29: "If it's using your abstractions in addition to mind.part like algorithms we learned from our
+optimizations, we can build advanced ai minds." The engine's decisions are already one shape: SAGE's `decide`
+(`continuum-sage/src/decide`). A use case is a typed situation, its admissible actions, an envelope no policy
+overrides, and a measured outcome. A policy (`LinearUcb` exploring, a calibrated margin, a baseline) is chosen by
+name and learns from each closed record. Decisions are captured packed and replayed against another policy offline.
+The lane, chunk sizing, placement, prefetch and residency run on it. A mind part that chooses is one more case,
+never a hand-coded rule or a constant:
+
+| Part | Situation (the facts it hears) | Actions | Outcome it learns from |
+|---|---|---|---|
+| Settle | facts (empty acts, repetition, view drift, addressed), salience, agenda, need | act, glance, rest, say she is stuck | what her next act produced (a call that landed, an answer, a deliverable) against what it cost |
+| Glance | `mind/fact/addressed`, salience, her deep act's progress | interrupt, defer, ignore | whether the interruption changed what she did |
+| Repetition, EmptyAct | her recent acts as a ring | raise or hold a fact, at which run length | whether Settle's response to the fact ended the run |
+| Amygdala | perceptions and facts | each salience weight | whether what it ranked high is what she acted on usefully |
+| Hippocampus | her view and her need | which engrams to recall, how many | whether a recall was used in her act |
+| Dreams, InWork | her to-learn queue, rest, the lane's room | learn now, later, how much | the queue kept in check, and retention on unseen tasks (goal 8) |
+| Genome | perceptions, recall, salience | the gene set and scales to propose | reuse kept (adopted at a start) and what the genes did for her acts |
+
+What this gives each part, from the substrate once: the envelope keeps her safe while a policy explores; the
+packed capture is her replay corpus; a policy is swapped by name and judged on her own receipts, never a grade on
+her work. The outcome is the system's service to her, as for the lane ([[no-harness]]: no part grades her normal
+work). A part's first policy is the baseline it replaces (today's inline rule), so landing a part changes no
+behaviour until a learned policy beats it in replay.
+
 ## 9. Validators
 
 Each part lands with a replay validator built from recorded sessions; today's M5 archive (`~/.continuum/archive/m5-evidence-2026-11-29/`) is the first corpus.
