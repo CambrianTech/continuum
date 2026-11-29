@@ -433,8 +433,19 @@ impl TrainingTriggerState {
         if self.on_engine.seated(key) || self.on_engine.holds(key, port) {
             return Ok(());
         }
-        let rows = self.rows_of(key).await?;
-        self.seat_on_engine(port, key, &rows).await
+        let rows = self.rows_of(key).await;
+        let seated = match rows {
+            Ok(rows) => self.seat_on_engine(port, key, &rows).await,
+            Err(why) => Err(why),
+        };
+        // A grant taken into this bucket's reserve is spent by its seat, or goes back: a bucket that
+        // ends with nothing to learn (no rows, decide() not Learn, everything pending already in her
+        // newest generation) or that failed to measure would otherwise pin it with no seat to spend it
+        // (card 764701f0).
+        if !self.on_engine.seated(key) {
+            self.on_engine.release_reserve(key);
+        }
+        seated
     }
 
     /// Decide and measure `key`'s seat, sized for her next lesson.
