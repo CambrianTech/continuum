@@ -596,14 +596,25 @@ bounds. Mid-session reweights do the same (`start="genes_changed"`: 0 of 10,948 
   fenced before the context's genes change or its blocks are recycled.
 - **One admission and one completion owner for front and back.** The back's claim charges the simultaneous peak (front
   and back held at once); a denied back leaves the front runnable.
-- **The swap commits only on an exact match.** At the boundary, the back's target basis and its exact token history
-  revision must still be the front's; the same length after a rewrite is not a match.
+- **The swap commits only on an exact match, checked atomically at the boundary:** the back's basis against the latest
+  basis requested (never the serving front's, which a deliberate change differs from), and the back's token history
+  revision against the front's current revision; the same length after a rewrite is not a match.
 - **Replays first:** memory pressure; a stale in-flight completion arriving after a cancellation; a same-length history
-  replacement.
+  replacement; and a successful swap between two distinct bases.
+- **The dead band holds the applied scales.** The scales the engine applies stay fixed; each new request is compared
+  against them (never against the last request), so drift that accumulates in small steps is still seen.
 
-**Measured so far:** a restart alone does not reweight: the first turn after the 06:00Z restart on 940c244280 appended
-all 6,715 matched tokens under the basis she was preserved with (75ece751). Re-prefills come from the composer's
-scales moving between turns.
+**Measured so far (genome.select and the turn records, the M5, 05:13-06:05Z): two causes, not one.**
+- **(a) A gene leaving re-weights the others.** Benchy at 05:33:33: a `code/owner` gene under its floor (sim 0.556,
+  floor 0.568, a=0.000, held at 0.074) left, 5 applied became 4, and every remaining scale moved (0.124 to 0.129,
+  0.155 to 0.098, 0.074 to 0.037, 0.136 to 0.076): one leave invalidated her whole context.
+- **(b) A restart re-weights through the composer.** Atlas ran the same four-gene set at 05:34:55 and 06:04:27, both
+  `changed=true` with scales recomputed from the current similarity (`code/owner` 0.174 to 0.216 as similarity moved
+  0.611 to 0.631); both were her first turns after a restart, and Aris's and Benchy's first post-restart turns log
+  `changed=true` too. The composer's previous-turn state is not preserved with her blocks. (A mind with no genes,
+  75ece751, appended across the restart; it could not show this.)
+So: membership and weights decided separately, so a leave never re-weights the genes that stay (Cormac); the composer's
+applied scales preserved with her blocks; and the back buffer for every deliberate change that remains.
 
 **Measured by:** per reweight, front-of-turn prefill (from about 137 s to near zero), the back buffer's fill time and
 memory held, swaps against cancellations; and over a window, `lane_decisions --speed`'s prefill share of the Core.
