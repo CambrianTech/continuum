@@ -168,10 +168,10 @@ impl super::super::packed::Packed for Chunk {
         Ok(())
     }
 
-    fn pack_action(action: Action) -> u8 {
+    fn pack_action(action: Action) -> (u8, u64) {
         match action {
-            Action::Predicted => 0,
-            Action::Calibrated => 1,
+            Action::Predicted => (0, 0),
+            Action::Calibrated => (1, 0),
         }
     }
 
@@ -190,7 +190,7 @@ impl super::super::packed::Packed for Chunk {
         Ok(Situation { room, fixed, per_token, most, calibrated: (present == 1).then_some(ratio) })
     }
 
-    fn unpack_action(tag: u8) -> Result<Action, super::super::packed::Unpackable> {
+    fn unpack_action(tag: u8, _payload: u64) -> Result<Action, super::super::packed::Unpackable> {
         match tag {
             0 => Ok(Action::Predicted),
             1 => Ok(Action::Calibrated),

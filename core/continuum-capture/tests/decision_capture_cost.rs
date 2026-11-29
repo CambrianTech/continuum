@@ -38,10 +38,10 @@ fn mind(n: u128) -> Mind<PersonaId> {
 
 /// Per-decision time of the lane's decider (decide, then its outcome) over `DECISIONS`, each followed by `step` of the
 /// driver thread's own work (busy, as the thread is while a step runs), so the writer may keep up.
-fn run(capture: Option<Arc<DecisionFrames>>, step: Duration) -> Vec<Duration> {
+fn run(capture: Option<continuum_sage::decide::capture::Sink<Lane<PersonaId>>>, step: Duration) -> Vec<Duration> {
     let policy = lane::algorithms::<PersonaId>().and_then(|a| a.create(lane::SERVING)).expect("bench: the serving lane algorithm"); // expect: registered by name
     let mut decider: Decider<Lane<PersonaId>> = match capture {
-        Some(frames) => Decider::new(policy, lane::DECISIONS).capturing(&(frames as continuum_sage::decide::capture::Sink<Lane<PersonaId>>)),
+        Some(sink) => Decider::new(policy, lane::DECISIONS).capturing(&sink),
         None => Decider::new(policy, lane::DECISIONS),
     };
     let situation = Situation { running: Some(mind(0)), ready: (1..4).map(mind).collect(), batch_width: 1, background_owed: false };
@@ -93,15 +93,17 @@ fn report(mode: &str, times: &[Duration]) {
 fn what_capturing_the_lanes_decisions_costs_the_driver_thread() {
     report("off", &run(None, Duration::ZERO));
     // no node writer yet: every reservation is refused, the frame dropped and counted
-    report("refused", &run(Some(Arc::new(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW))), Duration::ZERO));
+    report("refused", &run(Some(Arc::new(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW)) as continuum_sage::decide::capture::Sink<Lane<PersonaId>>), Duration::ZERO));
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("bench: runtime"); // expect: a runtime builds
     let dir = tempfile::tempdir().expect("bench: dir"); // expect: a temp dir
     runtime.block_on(async { start_node(continuum_capture::capture_writer::Classes { prompts: TrackedDir::new("decision-cost-prompts", dir.path().join("prompts")).writer(), decisions: TrackedDir::new("decision-cost", dir.path().join("decisions")).writer() }) });
     let _held = runtime.enter();
     // a writer keeping up: a decision every 200 us of the driver's own work (a decode step is ~25 ms: denser than the lane)
-    report("paced", &run(Some(Arc::new(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW))), Duration::from_micros(200)));
+    report("paced", &run(Some(Arc::new(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW)) as continuum_sage::decide::capture::Sink<Lane<PersonaId>>), Duration::from_micros(200)));
+    report("paced pk", &run(Some(Arc::new(continuum_capture::decision_frames::PackedFrames(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW))) as continuum_sage::decide::capture::Sink<Lane<PersonaId>>), Duration::from_micros(200)));
     // saturated: as fast as the decider runs, the writer falling behind
-    report("burst", &run(Some(Arc::new(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW))), Duration::ZERO));
+    report("burst", &run(Some(Arc::new(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW)) as continuum_sage::decide::capture::Sink<Lane<PersonaId>>), Duration::ZERO));
+    report("burst pk", &run(Some(Arc::new(continuum_capture::decision_frames::PackedFrames(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW))) as continuum_sage::decide::capture::Sink<Lane<PersonaId>>), Duration::ZERO));
 }
 
 // what this catches (Joel, 2026-11-29: no costly encoding): a fixed layout that costs the decider as much as the

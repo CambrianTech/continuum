@@ -37,10 +37,9 @@ pub(super) fn register_serving_daemon(
     // Its lane captures every decision (which mind steps, and how her chunk is sized), issue and outcome, through the
     // node's capture writer into each decision's own log
     // (under the captures retention), in exact windows of the plan's 15 minutes (SELECTION.md; Codex, 2026-11-29).
-    let frames = |owner| Arc::new(continuum_capture::decision_frames::DecisionFrames::new(continuum_capture::capture_writer::Delivery::Node, owner, continuum_capture::decision_frames::WINDOW));
     let lane_capture = crate::inference::backends::persona_scheduler::lane_capture::LaneCapture::to(crate::inference::backends::persona_scheduler::lane_capture::Sinks {
-        lane: frames(continuum_capture::decision_frames::LANE_OWNER),
-        // the chunk decision is plain data: its own fixed layout (decide::packed), nothing encoded field by field
+        // both decisions are plain data in their own fixed layouts (decide::packed): nothing encoded field by field
+        lane: Arc::new(continuum_capture::decision_frames::PackedFrames(continuum_capture::decision_frames::DecisionFrames::new(continuum_capture::capture_writer::Delivery::Node, continuum_capture::decision_frames::LANE_OWNER, continuum_capture::decision_frames::WINDOW))),
         chunk: Arc::new(continuum_capture::decision_frames::PackedFrames(continuum_capture::decision_frames::DecisionFrames::new(continuum_capture::capture_writer::Delivery::Node, continuum_capture::decision_frames::CHUNK_OWNER, continuum_capture::decision_frames::WINDOW))),
     });
     let engine = Arc::new(crate::inference::in_process_engine::InProcessEngine::new(lane_capture));

@@ -124,7 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|arg| arg == "--chunk") {
         return race(&class);
     }
-    let recording = read::<Situation<PersonaId>, Action, Outcome>(&class, LANE_OWNER)?;
+    let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
     for session in &recording.sessions {
         println!("session {:016x}: {} sealed windows, {} events unsealed", session.id, session.windows.len(), session.unsealed.len());
         if std::env::args().any(|arg| arg == "--open") {
@@ -308,7 +308,7 @@ fn race(class: &continuum_kernel::system_resources::disk_reporters::ClassWriter)
 fn simulate(class: &continuum_kernel::system_resources::disk_reporters::ClassWriter) -> Result<(), Box<dyn std::error::Error>> {
     use continuum_sage::decide::cases::chunk;
     use continuum_sage::decide::{CalibrationParams, Fraction};
-    let recording = read::<Situation<PersonaId>, Action, Outcome>(class, LANE_OWNER)?;
+    let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(class, LANE_OWNER)?;
     let mut steps = Vec::new();
     let mut most = 1;
     for session in &recording.sessions {
