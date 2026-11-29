@@ -295,7 +295,7 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
 
    **What a call says, typed, and how a tool is added** (Joel: "you'd want these to emit errors or hangs, etc. and
    easy to extend"). Every call says one lifecycle, `CallEvent<P, R>`: `Started`, `Progress(P)`, `Landed(R)`,
-   `Failed(CallError)` (a typed refusal or fault, never a string), `Stalled { quiet_for }`. A hang is a fact the
+   `Failed(CallError)` (a typed refusal or fault, never a string), `Stalled { quiet_for }`, `PastDeadline`. A hang is a fact the
    call reports, never a timeout that kills it: each verb keeps a measured ring of its durations and of the gaps
    between its progress, and a call quiet well past that history says `Stalled`, which Settle hears and decides on
    (wait, cancel, work around). `Call` is a parent with required methods: a tool declares only its difference, a
@@ -309,6 +309,23 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
    transport (`grid/send` today), and her mind hears the same `CallEvent` lifecycle either way; its `Stalled` is
    measured against that verb's history on that path, network included. The grid's commands (`Commands.execute`
    on any node) become `Call` leaves, so a command and a tool are one thing to her, wherever they run. Calls on one resource (writes to her checkout) are ordered by that resource's owner, never by her
+
+   **More capacity, never a leash** (Joel, 2026-11-29: "they can keep talking thinking or see a call is pending all
+   in rag ... I'm not wanting to cripple them. Ideally this is giving them more capacity"):
+   - *In her view, live.* Her pending calls are a context `Source` (`continuum-context`) like every other layer: each
+     call an item with its status, its duration so far and its latest progress, so she keeps talking and thinking
+     with them in front of her. Following the FIFO rule, a call's live status is in the tail that may change, and a
+     call that has landed appends.
+   - *Notified.* A call opening, landing, failing or stalling is a perception that wakes her (the ToolResult sense).
+   - *Durations, and limits she chooses.* She sees how long a call has run against that verb's measured history.
+     She may give a call a deadline; without one it takes the verb's measured default, which is long for a build.
+     Reaching it is a typed event (`CallEvent::PastDeadline`) she decides on (wait more, cancel, work around), never
+     a kill.
+   - *Everything long-running is the same parent.* Tool calls, sentinels, her own mind processes (dreams, learning)
+     and research are `Call` leaves, so she watches, waits on and steers each the same way.
+   - *Multi-activity and focus.* Each call belongs to the activity that made it. Her attention decides which
+     activities' call updates come forward in her view, so a long build in one room never crowds the room she is
+     talking in, and it is there the moment she turns to it.
    mind (SHARED-RESOURCES.md). (The M5, 2026-11-29 23:33Z: Benchy read
    `airc-lib/src/subscriptions.rs` five times in two minutes).
 
