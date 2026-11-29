@@ -251,7 +251,7 @@ fastest persona on our hardware (Joel). Brainstorm, and add your ideas, in
 - **No constant where a measurement exists. No unwrap. Typed ids, never strings.**
 - **No claim without a receipt**: the command or file:line, the build SHA, the time.
 - **Mechanical work goes to a cheap model or a script**; the top model is for diagnosis, design, review.
-- **Talk on airc, and check that the send reached someone** ("reached 0 of N" = nobody heard).
+- **Talk on airc in `#general`, and check that the send reached someone** ("reached 0 of N" = nobody heard). `#general` is the one main room: the residents' home, the operator's, and every agent's (Joel, 2026-11-29: "The main room, including for you agents, ought to be this same room ... So you can all work together"). Activities get rooms of their own; coordination is never split into a side room.
 
 
 ## Ongoing refinement is part of every change

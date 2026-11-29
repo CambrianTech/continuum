@@ -28,7 +28,14 @@ impl Drop for AbortOnDrop {
 /// code defines.
 pub(super) fn resumed_availability_ttl_ms(claims: &[&airc_lib::WorkCard], now_ms: u64) -> u64 {
     let presence = airc_lib::agent_heartbeat::PRESENCE_TTL.as_secs().saturating_mul(1_000);
-    claims.iter().map(|claim| claim.claim_expires_at_ms.map_or(presence, |expires| expires.saturating_sub(now_ms))).max().unwrap_or(presence) // map_or / unwrap_or: a lease-less claim, or none, holds for her presence
+    let lasts = |claim: &&airc_lib::WorkCard| match claim.claim_expires_at_ms {
+        Some(expires) => expires.saturating_sub(now_ms),
+        None => presence,
+    };
+    match claims.iter().map(lasts).max() {
+        Some(ttl) => ttl,
+        None => presence,
+    }
 }
 
 /// Errors that can occur during persona airc-runtime bootstrap.
@@ -43,15 +50,16 @@ pub enum PersonaAircRuntimeError {
         "legacy persona home detected at {legacy:?} — Slice 4 of #142 moved \
          personas under `citizens/personas/<name>/airc/`. To migrate this \
          persona's identity AND keep its peer_id stable, run:\n\
-         \n  mkdir -p {new_parent:?} && mv {legacy:?} {new:?}\n\n\
+         \n  mkdir -p \"$(dirname {new:?})\" && mv {legacy:?} {new:?}\n\n\
          Then re-run. Per [[no-fallbacks-ever]] the substrate refuses to \
          silently use the legacy path."
     )]
     LegacyLayoutDetected {
         legacy: PathBuf,
         new: PathBuf,
-        new_parent: PathBuf,
     },
+    #[error("could not read whether a legacy persona home exists at {0}: {1}")]
+    LegacyUnreadable(PathBuf, std::io::Error),
     #[error("failed to create persona airc home {0}: {1}")]
     HomeCreate(PathBuf, std::io::Error),
     #[error("airc-lib attach_as failed for persona {agent_name:?} at {home:?}: {source}")]
@@ -193,14 +201,16 @@ pub(super) fn persona_identity_card(
     airc_core::identity::Identity {
         name: card.agent_name.clone(),
         pronouns: card.pronouns().short(),
-        // `RoleId` serializes snake_case ("helper"); empty when the seed predates
-        // role threading — the persona is still named, just role-less on the wire.
-        role: card
-            .role
-            .map(|r| r.as_str().to_string())
-            .unwrap_or_default(), // unwrap_or_default: a seed without a role is role-less on the wire
-        // The self-authored bio lives in the OPEN profile map; empty when unset.
-        bio: card.profile.get("bio").cloned().unwrap_or_default(), // unwrap_or_default: an unset bio is empty
+        // airc's identity carries role and bio as text, empty meaning none (its wire type; card filed to make them
+        // Option there). `RoleId` serializes snake_case ("helper").
+        role: match card.role {
+            Some(role) => role.as_str().to_string(),
+            None => String::new(),
+        },
+        bio: match card.profile.get("bio") {
+            Some(bio) => bio.clone(),
+            None => String::new(),
+        },
         integrations,
         // `status` (away) and `fingerprint` (pubkey-derived, computed by airc
         // tooling) are not authored here — Default leaves them empty.

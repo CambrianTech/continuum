@@ -78,7 +78,6 @@
             Err(PersonaAircRuntimeError::LegacyLayoutDetected {
                 legacy: l,
                 new,
-                new_parent,
             }) => {
                 assert_eq!(l, legacy);
                 assert_eq!(
@@ -87,10 +86,6 @@
                         .join("personas")
                         .join("maya")
                         .join("airc")
-                );
-                assert_eq!(
-                    new_parent,
-                    root.join("citizens").join("personas").join("maya")
                 );
             }
             Err(other) => panic!(
