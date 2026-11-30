@@ -1,8 +1,10 @@
-//! Repetition, a Detector (MIND-PARTS.md §8b): it hears every act of hers on `mind/acted` and says the act she last
-//! made and how many times in a row she made it, as the state `mind/fact/repeating`. An act is its repeat identity
-//! (`act_observe::act_fingerprint`, the same one her working memory reads), so the same call with the same arguments is
-//! the same act. Like EmptyAct it names no threshold: Settle decides when a run matters (§8a). The M5, 2026-11-29
-//! 23:33Z: Benchy read `airc-lib/src/subscriptions.rs` five times in two minutes, and nothing said so.
+//! Repetition, a Detector (MIND-PARTS.md §8b): it hears every act of hers on `mind/acted` and says, since she last
+//! answered, which act she has made most and how many times, as the state `mind/fact/repeating`. Recurrence, never a
+//! consecutive run: live loops cycle through two or three acts (A, B, A, B), and a detector of consecutive repeats was
+//! blind to exactly them (the speech-repetition fact learned it, `deliberation_budget::own_repetition_fact`). An act is
+//! its repeat identity (`act_observe::act_fingerprint`, the one her working memory reads). No threshold: Settle decides
+//! when it matters (§8a). The M5, 2026-11-29 23:33Z: Benchy read `airc-lib/src/subscriptions.rs` five times in two
+//! minutes, and nothing said so.
 
 use std::num::NonZeroUsize;
 
@@ -14,17 +16,16 @@ use continuum_sage::mind::{Family, MindPart, Says};
 
 use crate::cognition::act_observe::{ActReport, RunEffect};
 
-/// The act she last made and how many times in a row, said on her bus.
+/// Since she last answered, the act she has made most and how many times, said on her bus.
 pub const MIND_REPEATING: TopicName = TopicName("mind/fact/repeating");
 
-/// Her run of one act: which act, its verbs, and how many times in a row. `None` once an act of another kind (an
-/// answer, a chosen silence) ended it.
+/// Her acts since she last answered: each distinct act, its verbs and how many times she made it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepeatRun {
-    pub run: Option<Repeated>,
+    acts: Vec<Repeated>,
 }
 
-/// One act and how many times in a row she made it.
+/// One act and how many times she made it since she last answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repeated {
     pub act: Fingerprint,
@@ -33,19 +34,31 @@ pub struct Repeated {
 }
 
 impl RepeatRun {
-    /// The run after `report`: the same call again extends it, another call starts a new one, an act of another kind
-    /// ends it, and a wait or an empty act (not a different act of hers) leaves it.
+    /// The acts after `report`: a call counts toward its act; an act of another kind (an answer, a chosen silence)
+    /// ends the stretch; a wait or an empty act is not a different act of hers and leaves it.
     pub fn after(&self, report: &ActReport) -> Self {
         match report {
-            ActReport::Called { verbs, act } => match &self.run {
-                Some(run) if run.act == *act => Self { run: Some(Repeated { times: run.times.saturating_add(1), ..run.clone() }) },
-                _ => Self { run: Some(Repeated { act: *act, verbs: verbs.clone(), times: 1 }) },
-            },
+            ActReport::Called { verbs, act } => {
+                let mut acts = self.acts.clone();
+                match acts.iter_mut().find(|seen| seen.act == *act) {
+                    Some(seen) => seen.times = seen.times.saturating_add(1),
+                    None => {
+                        let first = Repeated { act: *act, verbs: verbs.clone(), times: 1 };
+                        acts.push(first);
+                    }
+                }
+                Self { acts }
+            }
             other => match other.run_effect() {
                 RunEffect::Ends => Self::default(),
                 RunEffect::Extends | RunEffect::Leaves => self.clone(),
             },
         }
+    }
+
+    /// The act she has made most since she last answered; `None` when she has called nothing since.
+    pub fn most(&self) -> Option<&Repeated> {
+        self.acts.iter().max_by_key(|seen| seen.times)
     }
 }
 
@@ -98,21 +111,28 @@ impl MindPart for Repetition {
 mod tests {
     use super::*;
 
+    fn read_fingerprint(path: &str) -> Option<Fingerprint> {
+        match read(path) {
+            ActReport::Called { act, .. } => Some(act),
+            _ => None,
+        }
+    }
+
     fn read(path: &str) -> ActReport {
         let input = format!(r#"{{"path":"{path}"}}"#);
         ActReport::Called { verbs: vec!["code/read".into()], act: Fingerprint::of([("code/read", input.as_bytes())]) }
     }
 
-    // what this catches (MIND-PARTS §8b): Benchy's five reads of one file seen by nothing, a different call counted
-    // as the same act, or a wait between two identical calls breaking the run. Five reads of one file with a deferral
-    // and an empty act among them make a run of five; another file starts a new run; an answer ends it.
+    // what this catches (MIND-PARTS §8b; the speech-repetition fact's lesson): a loop that cycles two acts (A, B, A,
+    // B) seen by nothing because no act repeats consecutively, Benchy's five reads unseen, or a wait or an empty act
+    // between two calls breaking the count. Reads of a.rs cycled with reads of b.rs, a deferral and an empty act among
+    // them: a.rs counts four, b.rs two; an answer ends the stretch.
     #[test]
-    fn the_same_call_again_extends_her_run_and_another_act_starts_or_ends_it() {
-        let reports = [read("a.rs"), read("a.rs"), ActReport::Deferred, read("a.rs"), ActReport::ThinkOnly, read("a.rs"), read("a.rs")];
+    fn a_cycling_loop_counts_each_act_since_she_last_answered() {
+        let reports = [read("a.rs"), read("b.rs"), read("a.rs"), ActReport::Deferred, read("b.rs"), ActReport::ThinkOnly, read("a.rs"), read("a.rs")];
         let run = reports.iter().fold(RepeatRun::default(), |run, report| run.after(report));
-        assert_eq!(run.run.as_ref().map(|r| r.times), Some(5), "five reads of one file, the wait and the empty act between them not counted");
-        let other = run.after(&read("b.rs"));
-        assert_eq!(other.run.as_ref().map(|r| r.times), Some(1), "another file is another act");
-        assert_eq!(run.after(&ActReport::Answered), RepeatRun::default(), "an answer ends it");
+        let most = run.most().map(|seen| (seen.act, seen.times));
+        assert_eq!(most, read_fingerprint("a.rs").map(|act| (act, 4)), "a.rs four times across a cycle, nothing consecutive required");
+        assert_eq!(run.after(&ActReport::Answered).most(), None, "an answer ends the stretch");
     }
 }

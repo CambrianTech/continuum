@@ -217,6 +217,7 @@ impl LlmDeliberationFaculty {
             working_memory: self.working_memory.as_ref(),
             room_id: Some(ws.activity_room_id),
             persona_id: Some(self.persona_id),
+            her_runs: crate::cognition::mind_parts::HerRuns::read(self.persona_id),
         };
         let mut facts = perceived;
         facts.extend(
