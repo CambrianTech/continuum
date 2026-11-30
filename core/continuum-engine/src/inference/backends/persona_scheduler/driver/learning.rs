@@ -244,7 +244,11 @@ impl Driver<'_, '_> {
             ShadowSource::Generation(dir) => self.model.load_lora(dir.join("adapter.gguf")),
         };
         let shadow = match loaded {
-            Ok(adapter) => Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: false, walk: Walk::default() },
+            // Recompute on: the backward keeps each layer's residual and recomputes the rest (fork 095ae6d89, the
+            // 5090: training graph 692 -> 277 MiB on a 1.5B and 718 -> 407 MiB on the qwen35 hybrid, losses equal,
+            // +5-15% time). Off, Atlas's step asked 19.9 GB of governed VRAM with 1.5 GB free (the M5, 2026-11-30
+            // 04:37Z) and no step committed: learning in place has to fit beside serving, and time is the cheaper lever.
+            Ok(adapter) => Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: true, walk: Walk::default() },
             Err(why) => return say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } }),
         };
         let mind = mind_of(entry.mind);
