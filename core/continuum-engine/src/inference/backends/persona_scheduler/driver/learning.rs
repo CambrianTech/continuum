@@ -426,7 +426,11 @@ impl Driver<'_, '_> {
     fn checkpoint(&mut self, seat: SeatId, into: &std::path::Path, binding: &str) {
         let outcome = match self.learning.seats.get(&seat) {
             Some(Entry { mind, phase: Phase::Seated { shadow }, .. }) => match self.engine.save_shadow(mind_of(*mind), shadow, into, binding) {
-                Ok(steps) => GenerationOutcome::Saved { into: into.to_path_buf(), steps },
+                Ok(steps) => match self.store.as_ref().map(|home| keep_optimizer_block(shadow, &gene_block_path(home.dir(), *mind, seat), into)) {
+                    Some(Err(why)) => GenerationOutcome::Refused { why: why.into() },
+                    // no home: native code holds her optimizer state, and the generation keeps what save_shadow wrote
+                    Some(Ok(())) | None => GenerationOutcome::Saved { into: into.to_path_buf(), steps },
+                },
                 Err(refusal) => GenerationOutcome::Refused { why: refusal.to_string().into() },
             },
             _ => GenerationOutcome::Refused { why: "checkpoint of a seat not seated".into() },
@@ -789,4 +793,19 @@ struct GeneBlockUnplaced {
 
 fn gene_block_path(home: &std::path::Path, mind: PersonaId, seat: SeatId) -> std::path::PathBuf {
     home.join(format!("{}.{}.opt", mind.0, seat.0))
+}
+
+/// Keep her optimizer block in the generation `into` as `optimizer.block` (MIND-PARTS §8c point 3): written through
+/// to `live`, its file, then cloned (`std::fs::copy` is a clonefile on APFS: no bytes move). A generation seat starts
+/// from that copy (`gene_block`). Called with the engine settled (`save_shadow`), so no step is writing the block.
+/// Inline for the first receipt; the flush and the clone move to a mover that says Landed or Failed, so no mind waits
+/// on the disk (UNIFIED-PAGING d3cdf5605), and a generation becomes a stamped clone of her blocks (78481b0de).
+fn keep_optimizer_block(shadow: &Shadow, live: &std::path::Path, into: &std::path::Path) -> Result<(), String> {
+    match shadow.flush_optimizer() {
+        Ok(llama::Flushed::NoBlock) => Ok(()), // native code holds her state: no file to keep
+        Ok(llama::Flushed::Written) => std::fs::copy(live, into.join("optimizer.block"))
+            .map(|_| ())
+            .map_err(|failed| format!("her optimizer block {} could not be kept in the generation: {failed}", live.display())),
+        Err(failed) => Err(format!("her optimizer block {} could not be written through: {failed}", live.display())),
+    }
 }
