@@ -435,6 +435,18 @@ graph, arena, lease, measure or admission. Each concern keeps its one owner:
    "Regions and blocks"). The pager promotes them on the lane's horizon ahead of a step her labelled rows ride (lead
    time: bytes over the measured link rate, a `prefetch` decision), the step pins them while it reads and writes
    them, and they are demoted like any cold block when no lesson is due. No lease, no seat, nothing held for a phase.
+   *How* (agreed with Cormac 2026-11-30): today `ggml_opt` allocates one static buffer per shadow itself
+   (`ggml-opt.cpp` `buf_static`: each trainable tensor's gradient accumulator and AdamW m and v, plus the loss's).
+   Instead `llama_opt_params` carries a storage provider: given the bytes, it returns her gene's block (file-backed,
+   owned by the block layer), and the fork wraps it with the device's host-pointer buffer
+   (`ggml_backend_dev_buffer_from_host_ptr`: zero copy on Metal and CPU) and never frees it. The block stays mapped for
+   the shadow's life, so the optimizer's tensors never dangle: demotion writes back and drops its resident pages
+   (msync, madvise), never unmaps, and the next step's read faults them in. The block's header holds the optimizer's
+   step count (AdamW's bias correction) and its binding; a restored block skips `ggml_graph_reset`, which would zero its
+   moments, and only a fresh one is reset. A saved generation's optimizer state is that block's file (flush, then a
+   clone beside the adapter); the gguf optimizer write, the static admission callback and the optimizer lease rows
+   go. A discrete GPU with no host-pointer buffer refuses the provider by name until pinned staging lands (Codex).
+   Validator: demote between two labelled steps, promote, step again: no fault, the same moments, the same step.
 4. *The gradient.* It accumulates in her genome object's optimizer across the steps her lesson rows ride, and commits
    at the lesson's end. Exact for attention (the context is her KV); the recurrent layers carry state forward and
    their gradient stops at a step boundary, which the validator bounds.
