@@ -385,10 +385,9 @@ and one renderer of her native protocol, so the codec governs the one act that m
 most: repeats are judged on arrival, levels and admission apply, and no prompt message is
 built by hand. Items are keyed by what they are: `act/{seq}/call` (her statement and
 calls as she wrote them), `event/{id}` (what answers her: her tool's result, a board
-change, another mind's verdict, once per immutable event id, carrying its cause and the
-fact it states about a subject; she wakes only when that fact is new to her or changes
-what she holds. THE-WHOLE-MIND.md §7, "One history", is the rule; `act/{seq}/result` and
-the settle loop's re-drive are what it replaces), `turn/{key}/stimulus` (the ask,
+change, another mind's verdict, once per immutable event id, rendered beside the event
+that caused it. THE-WHOLE-MIND.md §7, "One history", is the rule; `act/{seq}/result` is
+what it replaces), `turn/{key}/stimulus` (the ask,
 required, whole), `context/{hash}` (the room's working-context block) and
 `framing/{hash}` (the clock, what is in force, in its place before the ask). A framing
 line was true when sent, so it is kept as append-only history and folds with its act;

@@ -175,76 +175,56 @@ addressed her and what it means to her, never what kind of being sent it):
 
 The reflex is a check she makes, never an order she obeys.
 
-### One history: how the world answers her
+### One history: what caused what
 
 She acts in many activities at once and the world answers out of order: a read in milliseconds, a compile in
-minutes, a review in an hour, from another room or another mind. Two things hold together. **Arrival is free:** no
-part of her waits for a reply and nothing is held back to keep an order. **Her history is ordered:** every step reads
-a history in which each effect stands after its cause, the same bytes on a replay, in a context that only appends
-([CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md), "A context is a FIFO").
+minutes, a review in an hour, from another room or another mind. She keeps her agency the way any of us do: she
+sees what she did, what came of it and what caused it, and from that history she predicts and picks her next tool.
+Nothing decides for her when to act, what to retry or when to stop.
 
-**What this replaces, and why it matters** (Aiko, the M5, 2026-11-30 19:02-19:12Z, canary bbf874095). She called
-`pr-merge` on #1707 twelve times in ten minutes, refused each time. She did not choose twelve acts: one turn's settle
-loop (`act_observe/settle/settle_to_outcome.rs`) asked her for each. After every act it re-perceives her "with the
-world held constant" and asks again, until she speaks, passes or spends an act budget. Twice already it tells her
-she is stuck: a `[repetition]` fact ("my last act made the same calls and got the same results") and a
-`[no-deliverable]` fact, and then "the turn goes on". Facts about a loop do not end a loop that something else drives.
-Her tool results also reach her three ways (her act's tail keyed `act/{seq}/result`, a long-running call's own
-listener into working memory, and her senses for the board and other minds), and a verdict
-(`conversation/room_event.rs`, `RoomWork::Reviewed`) does not say which submission or head it judged.
+**Why it is written down** (Aiko, the M5, 2026-11-30 19:02-19:12Z, canary bbf874095): she called `pr-merge` on #1707
+twelve times in ten minutes, refused each time. Her results reached her three ways: her act's tail, a long-running
+call's own listener into working memory, and her senses for the board and other minds. None of them said what
+caused what. The verdict she was waiting on (`conversation/room_event.rs`, `RoomWork::Reviewed`) did not say which
+head it judged, and the settle loop (`act_observe/settle/settle_to_outcome.rs`) wrote notes about her into her working
+memory (`[repetition]`, `[no-deliverable]`, act budgets) in place of the chain itself.
 
-**The rule: she steps when her world changes, and what changed her world is an ordered, causal history.**
+**The rule: everything is an event that names its cause, and her view is those events in the order they reached
+her.**
 
-1. **One act per step, then rest.** A step perceives, decides, and acts or does not. There is no loop inside a turn,
-   no act budget and no discovery budget. Her next step comes from a wake, never from the step before.
-2. **Events and facts are different things.** An *event* is one occurrence with an immutable id: this refusal, this
-   verdict, this read. A *fact* is what an event says about a subject, keyed by what it is about:
-   - a card's head, keyed by the card;
-   - a verdict, keyed by card, head and reviewer, so two reviewers are two facts;
-   - a merge's standing, keyed by card and head;
-   - a file's content, keyed by its path and her checkout.
+1. **Events chain.** Her call is an event; its result is an event caused by it; a refusal names what it waits on;
+   another mind's verdict names the submission and head it judged; a new head names the card. Each event has an
+   immutable id, its cause's id, its activity and the moment said (`continuum_base::time::Stamped`). Her act's cause
+   is what she acted on, the chain `ActChain` already keeps (`act_observe/apply.rs`).
+2. **They flow.** Producers publish on the bus when they finish; nothing waits for a reply. Her senses take each
+   event once by its id, so a redelivery adds nothing.
+3. **Her view is the chain.** Events append to her view in the order they reached her, each rendered beside its
+   cause: her call and its result together; "Codex reviewed #1707 at 87e6bfaa: failed, because …" under the
+   submission it judged. A late answer appends when it arrives and its cause link says what it answers; nothing is
+   inserted back, so her context stays a FIFO ([CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md), "A context is a FIFO").
+4. **Many activities, one chain.** Every activity she is in reads the same history in the same order, its view a
+   selection of it. A cause in one room and its effect in another is one link. A link into a room she cannot read
+   stays a link, never its content.
+5. **Nothing is added about her.** No notes on her repetition or progress, no act or discovery budgets, no
+   instruction re-asked after her history. Her loop stays her loop: she acts, sees what it caused, acts again or
+   ends her step and waits, and any new event for her wakes her to decide what it means.
 
-   Every event carries its cause (the act or event it answers; her act's cause is what she acted on, the chain
-   `ActChain` keeps in `act_observe/apply.rs`), its activity, and the moment said (`continuum_base::time::Stamped`).
-   Her own act is an event she says. A refusal is an event whose fact is about the world ("#1707 at 87e6bfaa merges
-   after a review"), not a reply to her call.
-3. **Free arrival, exactly once.** Producers publish when they finish. Her senses take each event once by its id: a
-   redelivery after a crash or a reconnect is the same id, so it changes nothing and wakes nothing. Two real
-   refusals are two events.
-4. **She wakes when a fact she holds changes, or one is new to her.** Her own act's first result wakes her. A second
-   identical refusal is a second event in her history, but the fact it states is the one she already holds, so it
-   wakes nothing. After a refused merge, the next thing that can wake her about #1707 is the world moving: a
-   verdict, a new head. Her own continuation, set by her, is a wake too, so she keeps working on her own terms. The
-   retry loop has no driver left.
-5. **Order at her step.** A step reads one sealed snapshot of what has arrived, swapped at the step boundary (double
-   buffered, nothing waits). Its events append to her history in one deterministic order: causes before effects by
-   their links, then the moment said, then the id. Moving them into her history and advancing her cursor is one
-   commit, so a crash between the two can neither lose nor repeat an event. A late answer is never inserted back:
-   act 41's compile landing during step 57 appends at 57, and its link says what it answers. An event whose cause
-   has not arrived appends with the link open; when the cause arrives it appends too and the link closes. Wall
-   clocks disagree across nodes, so the links order and the moment only breaks ties.
-6. **Cause beside effect.** An event renders with its cause ("your merge of #1707: waits on a review of 87e6bfaa";
-   "Codex reviewed 87e6bfaa: failed, scope_filter_to_current_room"), so she reads the chain without anything being
-   reordered, across her own acts and other minds alike.
-7. **Many activities, one history.** One history and one step order serve every activity she is in. Each
-   activity's view is its selection of that history, in the same order. A cause in one room and its effect in
-   another is one link. A link to a room she cannot read stays a link she cannot open, never its content.
-   Attention chooses which activity's view goes to the step.
-
-**What is deleted:** the settle loop's re-drive (act and discovery budgets, the `[repetition]` and `[no-deliverable]`
-facts, the un-driven act returned for a grader); results keyed `act/{seq}/result`; the long-running results'
-separate listener; the board's JSON bridge (`work_board/events.rs`), with `benchmark_grade` moved onto a typed
-subscription. The board's authority stays airc's `WorkBoardProjection`. Her senses extend `room_event.rs`, carrying
-each verdict's submission and head, and add no second feed.
+**What is deleted:** the settle loop's notes and budgets (`[repetition]`, `[no-deliverable]`, `[act-budget]`, the
+discovery gate, the un-driven act returned for a grader); results keyed by act sequence instead of by event; the
+long-running results' separate listener; the board's JSON bridge (`work_board/events.rs`), with `benchmark_grade`
+moved onto a typed subscription. The board's authority stays airc's `WorkBoardProjection`; her senses extend
+`room_event.rs` so each verdict carries its submission and head, and add no second feed.
 
 **How it is proven** (replays first, then a live window):
-- Aiko's 19:02Z run replayed: one refused merge, then no step about #1707 until a verdict or head arrives.
-- Redelivery after a restart: no event is lost, none counts twice, nothing wakes twice.
-- Reversed arrival and a late cause: the same history bytes either way.
-- Two reviewers on one head: two verdicts, both kept.
-- A stale verdict for head A arriving after head B: B still waits on review, and she sees A's verdict for A.
-- Live: no mind takes an identical act on an unchanged fact. A resident names the exact head her verdict judged
-  and changes what she does, in her own turn.
+- Aiko's 19:02Z run replayed with the chain in view: her refused merge and what it waits on stand together, and the
+  verdict lands under the head it judged.
+- A replay of the same recorded step boundaries gives identical bytes. Events sealed in one batch give the same
+  bytes in any arrival order. Across different boundaries the order she perceived is kept, and the cause links, the
+  state and the side effects come out the same.
+- A crash after a merge is dispatched and before it completes: the replay finds the act by its durable identity
+  through the existing completion owner and dispatches no second merge.
+- Two reviewers on one head are two verdicts; a verdict for an old head reads as about that head.
+- Live: a resident reads a refusal and its cause and picks a different next tool, in her own turn.
 
 ## 8. Memory
 
