@@ -25,11 +25,14 @@ pub const HORIZON_MS: Ms = 2 * 3_600_000;
 pub struct Store {
     records: VecDeque<Record<u64>>,
     finished: u64,
+    /// This process's segment, kept since boot and said to the log with the first record heard: at boot the node's
+    /// capture writer is not started yet, and a record said then has no room.
+    unsaid: Option<Record<u64>>,
 }
 
 impl Store {
     const fn new() -> Self {
-        Self { records: VecDeque::new(), finished: 0 }
+        Self { records: VecDeque::new(), finished: 0, unsaid: None }
     }
 
     /// An empty store, for a test that loads one.
@@ -49,6 +52,9 @@ impl Store {
 
     /// A record as it happened: kept, and said to the account's log so a later process reads it back.
     fn said(&mut self, record: Record<u64>) {
+        if let Some(segment) = self.unsaid.take() {
+            log::say(&segment);
+        }
         log::say(&record);
         self.keep(record);
     }
@@ -77,7 +83,9 @@ impl Store {
 
     /// A process began serving: its segment is said, so a window that spans a restart knows its pieces.
     pub fn begin(&mut self, at: Ms, segment: Segment) {
-        self.said(Record::Segment { at, segment });
+        let record = Record::Segment { at, segment };
+        self.keep(record.clone());
+        self.unsaid = Some(record);
     }
 
     /// The account of `window`, with turns still running counted up to `now`.
