@@ -18,6 +18,9 @@ use std::hash::Hash;
 use continuum_engine::inference::engine_turn::{EngineDiverged, EngineTurn};
 use uuid::Uuid;
 
+mod part;
+pub use part::{store, Account, Coverage, Heard, Store, WindowRead, HORIZON_MS};
+
 /// Milliseconds since the epoch: the one clock every record is stamped on.
 pub type Ms = u64;
 
@@ -28,8 +31,8 @@ pub enum Record<K> {
     Began { at: Ms, turn: K, persona: Uuid },
     /// The turn finished, with what the engine measured of it.
     Finished { at: Ms, turn: K, measured: EngineTurn },
-    /// A mind's blocks moved, taking `took_ms`.
-    Swapped { at: Ms, persona: Uuid, took_ms: u64 },
+    /// A mind's blocks moved, taking `took`.
+    Swapped { at: Ms, persona: Uuid, took: std::time::Duration },
     /// Her prompt diverged inside what she held.
     Diverged { at: Ms, diverged: EngineDiverged },
 }
@@ -43,7 +46,7 @@ impl<K> Record<K> {
 }
 
 /// A half-open interval of time, `[from, to)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Window {
     pub from: Ms,
     pub to: Ms,
@@ -70,7 +73,7 @@ impl Window {
 }
 
 /// Order statistics of a measure over the window's completions: absent when nothing completed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Spread {
     pub p50: u64,
     pub p90: u64,
@@ -91,7 +94,7 @@ impl Spread {
 }
 
 /// What happened in one window.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WindowAccount {
     pub window: Window,
     /// Turns that finished inside the window (one-offs apart).
@@ -113,7 +116,7 @@ pub struct WindowAccount {
     pub generated_tokens: u64,
     /// Swaps said inside the window, and their time.
     pub swaps: usize,
-    pub swap_ms: u64,
+    pub swap: std::time::Duration,
     /// Divergences inside what she held, the tokens they rewrote, and prompts over twice what she held.
     pub divergences: usize,
     pub rewritten_tokens: u64,
@@ -160,7 +163,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
         fresh_tokens: 0,
         generated_tokens: 0,
         swaps: 0,
-        swap_ms: 0,
+        swap: std::time::Duration::ZERO,
         divergences: 0,
         rewritten_tokens: 0,
         inflations: 0,
@@ -198,9 +201,9 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
                 account.fresh_tokens += measured.fresh_tokens();
                 account.generated_tokens += measured.generated;
             }
-            Record::Swapped { took_ms, .. } => {
+            Record::Swapped { took, .. } => {
                 account.swaps += 1;
-                account.swap_ms += took_ms;
+                account.swap += *took;
             }
             Record::Diverged { diverged, .. } => {
                 account.divergences += 1;
@@ -263,19 +266,19 @@ mod tests {
         let her = Uuid::from_u128(0xa71a5);
         let records = vec![
             Record::Began { at: 10 * MIN, turn: 1u64, persona: her },
-            Record::Swapped { at: 11 * MIN, persona: her, took_ms: 534 },
+            Record::Swapped { at: 11 * MIN, persona: her, took: std::time::Duration::from_millis(534) },
             Record::Finished { at: 20 * MIN, turn: 1u64, measured: turn(her, 10 * MIN) },
         ];
         let (first, second, union) = (Window::new(0, 15 * MIN), Window::new(15 * MIN, 30 * MIN), Window::new(0, 30 * MIN));
         let (Some(first), Some(second), Some(union)) = (first, second, union) else { panic!("non-empty windows") };
         let (a, b, both) = (of(&records, first, 30 * MIN), of(&records, second, 30 * MIN), of(&records, union, 30 * MIN));
 
-        assert_eq!((a.completions, a.occupancy_ms, a.swaps, a.swap_ms, a.residents), (0, 5 * MIN, 1, 534, 1), "the first window shows her work");
+        assert_eq!((a.completions, a.occupancy_ms, a.swaps, a.swap, a.residents), (0, 5 * MIN, 1, std::time::Duration::from_millis(534), 1), "the first window shows her work");
         assert_eq!((a.unfinished_at_start, a.unfinished_at_end), (0, 1), "she is still running at its end");
         assert_eq!((b.completions, b.occupancy_ms, b.swaps, b.unfinished_at_start, b.unfinished_at_end), (1, 5 * MIN, 0, 1, 0));
         assert_eq!(both.completions, a.completions + b.completions, "exactly one completion across the union");
         assert_eq!(both.occupancy_ms, a.occupancy_ms + b.occupancy_ms, "occupancy reconciles to the union");
-        assert_eq!(both.swap_ms, a.swap_ms + b.swap_ms);
+        assert_eq!(both.swap, a.swap + b.swap);
     }
 
     // what this catches: a restart's re-prefill hidden in a total. A divergence that rewrote what she held, and a prompt

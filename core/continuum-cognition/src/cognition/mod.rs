@@ -48,6 +48,7 @@ pub use continuum_vitals::activity_gate;
 pub use continuum_vitals::turn_ingress;
 pub mod faculty_pulse;
 pub use continuum_vitals::vitals_pulse;
+pub use continuum_vitals::account;
 pub use continuum_engram::focus_policy;
 pub mod generate_recipe;
 pub mod generate_response;
