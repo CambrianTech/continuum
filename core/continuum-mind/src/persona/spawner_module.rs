@@ -49,6 +49,7 @@ use crate::runtime::service_module::{
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::any::Any;
 
 /// One row in the spawner's resolved plan: a desired persona slot for
@@ -223,6 +224,11 @@ pub struct PersonaSpawnerModule {
     /// constructor default (single Helper, matching the embedded chat
     /// recipe) serves tests/fixtures built without recipe data.
     citizens: Vec<RoleId>,
+    /// RECIPE-DECLARED room sets per role — used for reconcile-on-boot:
+    /// personas are PARTed from rooms not in their configured set.
+    /// Key = role name string; value = list of room names the role
+    /// should be subscribed to. Empty vec = subscribe to nothing (default).
+    citizen_rooms: BTreeMap<String, Vec<String>>,
     /// THE GRID ALLOCATION'S ROSTER FOR THIS NODE (card 10bba591): the seats the
     /// allocator counts here — seated + open for this owner. ONE OWNER for the lane-side
     /// bound: once the allocator daemon has published, this is it, and the warm-slot
@@ -268,6 +274,7 @@ impl PersonaSpawnerModule {
             serving_context_window: 0,
             population: 1,
             citizens: vec![RoleId::Helper],
+            citizen_rooms: BTreeMap::new(),
             grid_roster: None,
             operator_roster: OperatorRoster::on_this_host,
         }
@@ -298,6 +305,14 @@ impl PersonaSpawnerModule {
     /// slice-14 multi-role hazard.
     pub fn with_citizens(mut self, citizens: Vec<RoleId>) -> Self {
         self.citizens = citizens;
+        self
+    }
+
+    /// Inject the RECIPE-DECLARED room sets per role for reconcile-on-boot.
+    /// Key = role name string; value = list of room names the role should
+    /// be subscribed to. An empty vec means subscribe to nothing (default).
+    pub fn with_citizen_rooms(mut self, rooms: BTreeMap<String, Vec<String>>) -> Self {
+        self.citizen_rooms = rooms;
         self
     }
 

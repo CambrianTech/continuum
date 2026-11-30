@@ -215,6 +215,16 @@ pub struct CitizenRecipe {
     #[serde(default)]
     #[ts(optional)]
     pub requirement: Option<CitizenRequirement>,
+    /// The set of rooms this persona should be subscribed to at boot.
+    /// Empty (the default) means no explicit room membership — the persona
+    /// keeps whatever subscriptions it already has (resumed state). When
+    /// non-empty, the bootstrap path reconciles: subscribes to each listed
+    /// room, then PARTs any existing subscription NOT in this set. This is
+    /// the durable fix for card 9ab25e1f — personas re-homing should not
+    /// retain stale subscriptions from their prior home (e.g., a finished
+    /// activity room that later becomes fill).
+    #[serde(default)]
+    pub rooms: Vec<String>,
 }
 
 /// A role's declared lane requirement — the recipe's word on what a seat must hold

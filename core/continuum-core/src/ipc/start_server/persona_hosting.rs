@@ -165,7 +165,16 @@ pub(super) fn start_persona_host(
         ),
     ));
     let resident_roles: Vec<crate::experience::role::RoleId> =
-        resident_citizens.into_iter().map(|c| c.role).collect();
+        resident_citizens.iter().map(|c| c.role).collect();
+    // Build room config map from the full CitizenRecipe objects (rooms field).
+    use std::collections::BTreeMap;
+    let citizen_rooms: BTreeMap<String, Vec<String>> = resident_citizens
+        .iter()
+        .map(|c| {
+            let role_name = format!("{:?}", c.role);
+            (role_name.clone(), c.rooms.clone())
+        })
+        .collect();
     stretch_mark("resident_roles_and_overlay", "supervisor_construct");
     stretch_mark(
         "supervisor_construct",
@@ -175,6 +184,7 @@ pub(super) fn start_persona_host(
         crate::persona::spawner_module::PersonaSpawnerModule::new(hw_cap, tier_cat)
             .with_citizens(resident_roles)
             .with_population(persona_floor)
+            .with_citizen_rooms(citizen_rooms)
             // The boot draw's bound before any live plan: the last SETTLED lanes
             // this host served (card 7c38ff6f) — handed in once, never re-read.
             .with_remembered_lanes(
