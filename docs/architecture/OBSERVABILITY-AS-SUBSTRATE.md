@@ -216,6 +216,29 @@ tokens and prompts larger than twice what she held; refusals; learning jobs by k
 returns both accounts and typed facts on whether they match (roster, demand, time since the core started), so an
 unmatched comparison says so in its type, not in a reader's prose.
 
+**What a window must carry** (Codex's review, 2026-11-30; each reuses the owner that already holds the fact, never a
+copy):
+
+1. **Segment identity.** A window is made of segments, one per running process: build SHA and time, branch and base
+   with a digest of any uncommitted patch, the core's and the engine's artifact digests, the model, and the process
+   incarnation. A crash or a gap is a segment boundary with its coverage marked incomplete; a capture resumed after a
+   restart is deduplicated, never counted twice. Only intervals with known coverage aggregate.
+2. **Waits apart from switches.** The ready-wait (and whether it broke the lane's bound) is its own measure, apart from
+   the bind and switch time: on the 5090 at 15:34 to 15:49Z the median wait was 1.50 s against a 0.91 s switch. Prefill
+   carries its fresh and reused tokens and its elapsed time; a learning step carries its kind, context and labelled
+   rows, so steps are compared only like for like.
+3. **Memory, sampled.** The process's resident and private peak, physical GPU used and free, dedicated, shared or
+   unified memory, and paging, each with its sample coverage. A refusal carries the bytes requested, granted and short
+   at the moment of admission (the resource owner's record): a free-memory reading taken later cannot explain it.
+4. **From demand to what she said.** Each turn links to the demand that caused it and to her visible final output and
+   stop reason (the completion owner's record), so a one-off, a caller's release and a think-only act stay distinct, and
+   quality is unscored where there is no answer.
+5. **From credit to a learned step that stayed.** Credit or the source submission, then the committed optimizer step,
+   the saved generation, its reload and its first later use (the checkpoint owner's record). A measure or a release is
+   never a commit.
+
+`compare(a, b)` also compares the two windows' workload and identities and names every difference.
+
 **Consumers.** The hourly health line is `Account::of` over its hour, and each static counter in `health_ledger` is
 deleted as its line field moves. `vitals/window {from, to}` and `vitals/compare {a, b}` are the commands an agent or a
 person calls. The 15-minute run is a call, not a script.
