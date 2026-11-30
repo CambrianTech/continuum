@@ -19,6 +19,7 @@ use continuum_flow::Qos;
 
 use super::cleaner::{Seated, SEATED};
 use super::{OwnedKind, TrainingTriggerState};
+use crate::inference::engine_swap::{EngineSwap, ENGINE_SWAP};
 use crate::inference::learning::{Said, LEARNING_SAID};
 use crate::inference::llama_server::{ServingSnapshot, SERVING_TOPIC};
 use crate::resources::{Free, FREE};
@@ -36,6 +37,11 @@ pub struct Arrivals(pub u64);
 // tens). A dropped Said would leave a seat waiting, so the window must never be what bounds them.
 const SAID_WINDOW: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN.saturating_add(1_023);
 
+// derived-or-floor: a dropped swap loses nothing, since every later swap-in of hers seats her again
+// (seat_resident is idempotent), so the window only bounds what waits while a pass runs; 64 holds a
+// full rotation of a node's residents (tens) with room to spare.
+const SWAP_WINDOW: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN.saturating_add(63);
+
 /// What wakes the trainer.
 pub enum Wake {
     /// Serving changed: an engine came, went or changed.
@@ -46,6 +52,15 @@ pub enum Wake {
     Said(Said),
     /// The resource authority said what is free: a bucket held for memory may seat now.
     Free(Arc<Free>),
+    /// A mind's blocks moved on the node engine: one moved in is resident, and her continuous self
+    /// gene is seated (MIND-PARTS §8c point 0).
+    Swapped(EngineSwap),
+}
+
+impl From<Event<EngineSwap>> for Wake {
+    fn from(event: Event<EngineSwap>) -> Self {
+        Wake::Swapped(*event.value)
+    }
 }
 
 impl From<Snapshot<Free>> for Wake {
@@ -119,6 +134,8 @@ impl Component for Trainer {
         // the trainer told, so the window bounds nothing the trainer did not ask for)
         let node = continuum_sage::component::node();
         wiring.hear_on::<Said>(&node, LEARNING_SAID, SAID_WINDOW);
+        // every move of a mind's blocks; a swap-in after the first finds her seated and does nothing
+        wiring.hear_on::<EngineSwap>(&node, ENGINE_SWAP, SWAP_WINDOW);
     }
 
     async fn handle(&mut self, wake: Wake, ctx: &mut Ctx<Self>) {
@@ -132,6 +149,23 @@ impl Component for Trainer {
                 if let Err(refused) = self.state.run_operation(OwnedKind::Settle, None, async move { state.heard_from_engine(said).await }).await {
                     continuum_base::probe!(class = "training.on_engine.refused", refused = %refused, "a Said arrived as the trigger stopped; its seat is settled at shutdown");
                 }
+                ctx.need(Urgency::Content);
+                return;
+            }
+            Wake::Swapped(swap) if swap.moved_in() => {
+                let persona = swap.persona;
+                let state = Arc::clone(&self.state);
+                match self.state.run_operation(OwnedKind::Settle, None, async move { state.seat_resident(persona).await }).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(why)) => continuum_base::probe!(class = "training.on_engine.resident_seat_failed", persona = %persona, reason = %why,
+                        "her continuous seat was not told; her next swap-in tries again"),
+                    Err(refused) => continuum_base::probe!(class = "training.on_engine.refused", refused = %refused, "a swap-in arrived as the trigger stopped"),
+                }
+                ctx.need(Urgency::Content);
+                return;
+            }
+            // her blocks moved out: her continuous seat stays seated, and its shadow pages with her
+            Wake::Swapped(_) => {
                 ctx.need(Urgency::Content);
                 return;
             }

@@ -26,6 +26,13 @@ pub struct EngineSwap {
     pub took: Duration,
 }
 
+impl EngineSwap {
+    /// Whether her blocks moved into the execution stream: she is resident on this engine.
+    pub fn moved_in(&self) -> bool {
+        self.direction == Direction::In
+    }
+}
+
 impl From<Swapped> for EngineSwap {
     fn from(swapped: Swapped) -> Self {
         Self { persona: swapped.tag.mind.persona.0, direction: swapped.tag.direction, by: swapped.by, took: swapped.took }
