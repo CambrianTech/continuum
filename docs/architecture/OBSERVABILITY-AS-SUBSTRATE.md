@@ -191,6 +191,37 @@ call commands).
 
 ---
 
+## A run's account: one owner, any window (Joel, 2026-11-30)
+
+Joel, after a 15-minute before/after window on the M5 was computed with a jq script over the probe files (its window
+bounds first typed wrong by hand): "the hand calculation is the issue that needs algorithm and accounting aka object
+interfaces etc consumer". The plan's rule 3 (exact 15-minute windows, timing, memory, quality, learning) is a question
+the node answers, never a script someone writes. Today it cannot: the health ledger (`continuum-vitals::health_ledger`)
+is a set of static counters, each with its own `note_*` function, read and reset by one hourly tick, so no window but
+the last hour exists and history is gone at every read; the turn's own record (`TurnRow`) is typed in the engine and
+leaves only as probe text.
+
+**The facts are typed topics.** As `engine/swap` already is (MIND-PARTS §7): `engine/turn` carries the finished turn
+(`TurnRow` made public: prompt, reused and shared tokens, wait, switch, prefill, decode, generated, total), and
+`engine/diverged` the divergence (held, prompt, shared, rewritten). Learning jobs and stops join as the same kind of
+topic. The probe stays as narration; the value is the topic.
+
+**One owner, `Account`, in `continuum-vitals`.** A SAGE component hears those topics and writes each record to its own
+capture log (`continuum-capture`, packed fixed layouts, the decisions' path), so a window reads across a restart: the
+before/after a deploy is exactly a comparison across one.
+
+**One algorithm.** `Account::of(records, [t0, t1))` is a typed `WindowAccount`: turns and residents; total, wait,
+prefill, decode and switch as quantiles from the records (never a hand EMA); prompt, reused and fresh tokens; rewritten
+tokens and prompts larger than twice what she held; refusals; learning jobs by kind and their time. `compare(a, b)`
+returns both accounts and typed facts on whether they match (roster, demand, time since the core started), so an
+unmatched comparison says so in its type, not in a reader's prose.
+
+**Consumers.** The hourly health line is `Account::of` over its hour, and each static counter in `health_ledger` is
+deleted as its line field moves. `vitals/window {from, to}` and `vitals/compare {a, b}` are the commands an agent or a
+person calls. The 15-minute run is a call, not a script.
+
+---
+
 ## What the doctrine forbids
 
 - **Conditional observability.** Code like `if log_enabled { …
