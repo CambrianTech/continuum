@@ -171,6 +171,43 @@ graph run in it) is a block keyed by its allocator generation and backing alloca
 Its growth is consumed from a prepared claim at the scheduler's admission callback, never asked on the engine thread
 (the claim and its law are placement's).
 
+## One durable-block lifecycle (proposed, Joel 2026-11-30: "the checkpoints really might use the same SAGE memory/cache and lifecycle system as the others")
+
+A mind's KV at a stop is the only memory whose save and restore are whole: identity stamped (owner, epoch, layout,
+generation; the fork's record), checked before use (exact lengths; a typed refusal leaves the files where they are
+and she starts cold), handed over in order (settle, write, fence, msync, rename, the manifest published last as the
+commit), named by intent (the manifest says what to restore), and mapped for as long as native code views it
+(`P/preserve/mind_files.rs`, `unified_tier.rs` `Blocks::hand_over`/`restore`, `kv_home.rs`). Everything learning saves
+repeats part of that by hand and misses the rest (survey of 2026-11-30 at d1b6d581f3, `P` = the persona scheduler):
+- four formats that share no code: the saved-state envelope, the fork's record header, the gene block's `contopt2`
+  header (`gene_block.rs`), and a generation's `manifest.json` plus the gguf binding;
+- a generation's `adapter.gguf` and `optimizer.gguf` written straight into its directory, unstaged, unsynced, never
+  renamed: a torn directory is told only by a missing manifest, and eviction deletes torn and superseded alike;
+- `optimizer.gguf` written and never read; `<generation>/optimizer.block` read (`P/driver/learning.rs` gene_block) and
+  never written, so a seat from a generation always starts its optimizer fresh;
+- fresh or restore chosen by whether a copy found a file;
+- cleanup by suffix list (`preserve.rs` unreferenced), name patterns (`in_place/evict.rs`, `cleaner.rs`), `Drop` with an
+  `owned` flag, and release; the preserved directory, live KV files and `.opt` files have no eviction decision, and
+  a crash leaves `.opt` files nothing removes;
+- the saved-state digest returned on save and never checked on load; no checksum on any KV or token file.
+
+**The lifecycle, one owner in `continuum-blocks`, extracted from the stop path, not designed beside it:**
+- *Stamp*: every durable block carries one identity (owner, epoch or generation, layout fingerprint, size), the
+  fork's record header generalized; the gene block's own header goes.
+- *Intent*: Fresh, Restore or HandedOver, named by the manifest that owns the block, never inferred from a file.
+- *Restore*: the whole block checked before anything maps or resizes it, or a typed refusal with the file unchanged.
+- *Handover*: settle the device, flush (msync), fence, rename into the generation, publish the manifest last. A
+  generation is a set of blocks handed over together, exactly a mind's stop: her adapter and her optimizer state for
+  a gene, her record, KV and tokens for a mind.
+- *Cleanup*: what no published manifest names is reclaimed, under one disk-eviction decision; a torn generation (no
+  manifest) is reclaimed as torn, never mistaken for superseded.
+
+Order: the first live committed continuous step first (Cormac's continuous seat, card e9bc43cf). Then the lifecycle is
+extracted from `preserve`/`mind_files` into `continuum-blocks`, a mind's stop moves onto it unchanged (its validators
+the gate), and a gene's generation and the gene block move onto it, deleting `contopt2`, `optimizer.gguf`'s orphan
+write, the bespoke sweeps and the inferred intent. Owners: Fable (the lifecycle, a mind's stop, the gene block),
+Cormac (a generation as a handover, the trainer's sweeps).
+
 ## Other copies of us
 
 Built: each running core holds an OS file lock on its own lease file; the lock is the liveness truth, released by
