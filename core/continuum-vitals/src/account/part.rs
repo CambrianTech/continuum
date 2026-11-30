@@ -227,6 +227,20 @@ pub enum Heard {
     Memory(Event<HostFrame>),
 }
 
+impl Heard {
+    /// Which topic it came on, and its place in that topic's revisions.
+    fn revision(&self) -> continuum_flow::dataflow::InputRevision {
+        match self {
+            Self::Began(event) => event.revision,
+            Self::Unanswered(event) => event.revision,
+            Self::Turn(event) => event.revision,
+            Self::Diverged(event) => event.revision,
+            Self::Swap(event) => event.revision,
+            Self::Memory(event) => event.revision,
+        }
+    }
+}
+
 impl From<Event<Stamped<EngineBegan>>> for Heard {
     fn from(event: Event<Stamped<EngineBegan>>) -> Self {
         Self::Began(event)
@@ -263,8 +277,20 @@ impl From<Event<EngineSwap>> for Heard {
     }
 }
 
-/// The account's part on the node.
-pub struct Account;
+/// The account's part on the node: the last revision it read of each topic, so a revision it skipped (its hearing
+/// window displaced the fact before it read it) is a loss it records, never a silent gap.
+pub struct Account {
+    heard: std::collections::HashMap<continuum_flow::dataflow::TopicName, u64>,
+}
+
+/// How many revisions of a topic were skipped between the last one read and `through`; none for the first one read (what
+/// came before this process subscribed is not this window's loss).
+fn missed(last: Option<u64>, through: u64) -> u64 {
+    match last {
+        Some(last) => through.saturating_sub(last).saturating_sub(1),
+        None => 0,
+    }
+}
 
 impl Account {
     /// The account for this process: what earlier processes on this node said over the horizon is read back from its
@@ -284,7 +310,7 @@ impl Account {
             Err(error) => continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the decision class did not resolve: windows before this process are not covered"),
         }
         store.begin(now, Segment { build, pid: std::process::id() });
-        Self
+        Self { heard: std::collections::HashMap::new() }
     }
 }
 
@@ -309,7 +335,13 @@ impl Component for Account {
         // a turn and a divergence carry the moment the engine said them; a swap and a memory poll are dated as heard (their
         // owners say them as they happen, and a backlog of either is a stalled node the windows show as such)
         let heard_ms = EpochMs::now().millis();
+        let revision = heard.revision();
+        let skipped = missed(self.heard.insert(revision.topic, revision.through), revision.through);
         let mut store = store().write();
+        if skipped > 0 {
+            continuum_base::probe!(class = "vitals.account.dropped", topic = revision.topic.0, skipped, "the account's hearing window displaced facts before it read them");
+            store.keep(Record::Lost { at: heard_ms, loss: Loss::Dropped(skipped) });
+        }
         match heard {
             // a turn the engine names no request for cannot join its admission: its interval is measured back from its end
             Heard::Began(event) => {
@@ -374,7 +406,7 @@ mod tests {
     async fn a_turn_said_on_the_node_is_one_completion_in_the_account() {
         let bus = Arc::new(Bus::new());
         let mut owner = Owner::with_bus(Arc::clone(&bus), OwnerId(Uuid::new_v4()), 0);
-        let _account = owner.start(Account);
+        let _account = owner.start(Account { heard: std::collections::HashMap::new() });
         let from = EpochMs::now().millis();
         let her = Uuid::new_v4();
         say_turn(EngineTurn {
@@ -412,6 +444,16 @@ mod tests {
     }
 
     const HOUR: Ms = 3_600_000;
+
+    // what this catches (Codex's review: coverage ignored stream revision gaps): facts the hearing window displaced before
+    // the account read them, which would leave a window short while it read as whole. A skipped revision is counted; the
+    // first revision read (what came before the account subscribed) and consecutive ones are no loss.
+    #[test]
+    fn a_skipped_revision_is_a_counted_loss() {
+        assert_eq!(missed(None, 7), 0, "the first fact read: nothing before it is this account's to have heard");
+        assert_eq!(missed(Some(7), 8), 0, "the next revision");
+        assert_eq!(missed(Some(8), 12), 3, "revisions 9, 10 and 11 were displaced unread");
+    }
 
     // what this catches (Codex's review of the account): a window called whole because its oldest record precedes it,
     // while the window has not ended or a record of its time never reached the log. A closed window over records is

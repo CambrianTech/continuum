@@ -70,6 +70,8 @@ pub enum Loss {
     Unrecorded,
     /// Records in the log that did not read back at boot.
     Unread(u64),
+    /// Facts the account's hearing window displaced before it read them: the revisions it skipped on one topic.
+    Dropped(u64),
 }
 
 impl<K> Record<K> {
