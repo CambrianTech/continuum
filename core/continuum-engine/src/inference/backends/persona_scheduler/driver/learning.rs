@@ -44,8 +44,14 @@ pub(crate) struct Measuring {
     pub(crate) mind: PersonaId,
     pub(crate) shadow: ShadowSource,
     pub(crate) optimizer: Optimizer,
-    pub(crate) rows: LessonRows,
-    pub(crate) kind: SeatKind,
+    pub(crate) sized: SeatSize,
+}
+
+/// How a seat to measure is sized, by the gene it trains (`Sizing`): a trait's seat by its credit
+/// lesson rendered into rows, her continuous seat by nothing but its optimizer.
+pub(crate) enum SeatSize {
+    Continuous,
+    Trait(LessonRows),
 }
 
 /// One lesson for a seat, rendered, with its workspace admission view.
@@ -269,7 +275,12 @@ impl Driver<'_, '_> {
     }
 
     fn measure(&mut self, sized: Measuring) {
-        let Measuring { seat, mind, shadow, optimizer, rows, kind } = sized;
+        let Measuring { seat, mind, shadow, optimizer, sized } = sized;
+        // Her continuous seat sizes no lesson; its rows are the interim optimizer measure's (`load`).
+        let (kind, rows) = match sized {
+            SeatSize::Continuous => (SeatKind::Continuous, LessonRows::reply_only(std::num::NonZeroU32::MIN)),
+            SeatSize::Trait(rows) => (SeatKind::Trait, rows),
+        };
         if self.learning.seats.contains_key(&seat) {
             return say(Said::Seat { seat, state: SeatState::Kept { why: "the seat is already measured".into() } });
         }
@@ -335,7 +346,17 @@ impl Driver<'_, '_> {
             Err(why) => return say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } }),
         };
         let mind = mind_of(entry.mind);
-        let measured = self.engine.attach_shadow(mind, &shadow).and_then(|()| self.measure_within(mind, &shadow, entry.rows, fit));
+        let measured = self.engine.attach_shadow(mind, &shadow).and_then(|()| match entry.kind {
+            // Her continuous seat leases its optimizer alone: its step's graph is serving's arena, and the pace bounds
+            // its rows (Fable, 2026-11-30). Interim: the fork measures an optimizer only inside a graph measure, so
+            // this takes the optimizer rows of a 1x1 one and leases no workspace. Deleted when her shadow's moments
+            // become blocks the block layer owns, sized from the shadow itself (MIND-PARTS §8c point 3).
+            SeatKind::Continuous => {
+                let (optimizer, _measured_not_leased) = self.engine.measure_shadow(mind, &shadow, entry.rows)?;
+                Ok((optimizer, Vec::new(), entry.rows))
+            }
+            SeatKind::Trait => self.measure_within(mind, &shadow, entry.rows, fit),
+        });
         // Off the context before the shadow can be dropped; if that is not confirmed, the engine
         // holds it until a release proves it off.
         if let Err(attached) = self.engine.detach_shadow(mind) {
@@ -465,7 +486,13 @@ impl Driver<'_, '_> {
         };
         let Entry { mind, optimizer, rows, phase, kind, committed } = entry;
         let shadow = match phase {
-            Phase::Seated { shadow } => shadow,
+            Phase::Seated { shadow } if kind == SeatKind::Trait => shadow,
+            // Her continuous seat learns from her prefill as she serves, never from a credit lesson: credit trains its
+            // trait's seat (Fable, 2026-11-30: one shadow trains per step, and the step says which).
+            phase @ Phase::Seated { .. } => {
+                self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase, kind, committed });
+                return refused("a credit lesson for her continuous seat: credit trains its trait's seat".into());
+            }
             other => {
                 self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: other, kind, committed });
                 return refused("a lesson for a seat not seated".into());

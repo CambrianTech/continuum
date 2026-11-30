@@ -28,6 +28,12 @@ impl LessonRows {
         (reply <= whole).then_some(Self { reply, whole })
     }
 
+    /// A lesson sized at its reply alone, `rows` labelled rows: a continuous seat's interim
+    /// optimizer measure, whose workspace is measured and never leased.
+    pub fn reply_only(rows: NonZeroU32) -> Self {
+        Self { reply: rows, whole: rows }
+    }
+
     /// The rows it trains.
     pub fn reply(self) -> NonZeroU32 {
         self.reply

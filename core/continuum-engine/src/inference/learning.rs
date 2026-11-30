@@ -79,12 +79,29 @@ pub struct Measure {
     pub mind: PersonaId,
     pub shadow: ShadowSource,
     pub optimizer: Optimizer,
-    /// The lesson the seat is sized for (Cormac on #6255): the port renders it with her template
-    /// and sizes the workspace at the whole rendered lesson, the most a reply on it can be. A later,
-    /// longer lesson is [`StepOutcome::TooLong`].
-    pub sized_for: Lesson,
-    /// Which of her genes the seat trains: her own prefill trains her continuous seat, a credit lesson its trait.s.
-    pub kind: SeatKind,
+    pub sizing: Sizing,
+}
+
+/// Which of her genes a seat trains, and what it is sized by: a trait's seat by its credit lesson,
+/// her continuous seat by nothing a caller holds (her prefill rows are its lessons, and the driver
+/// sizes it at the labelled rows a step carries), so a continuous seat cannot carry a lesson.
+pub enum Sizing {
+    /// Her own self gene, seated when she becomes resident.
+    Continuous,
+    /// A trait's gene. The port renders `sized_for` with her template and sizes the workspace at the
+    /// whole rendered lesson, the most a reply on it can be (Cormac on #6255). A later, longer lesson
+    /// is [`StepOutcome::TooLong`].
+    Trait { sized_for: Lesson },
+}
+
+impl Sizing {
+    /// Which of her genes it trains.
+    pub fn kind(&self) -> SeatKind {
+        match self {
+            Self::Continuous => SeatKind::Continuous,
+            Self::Trait { .. } => SeatKind::Trait,
+        }
+    }
 }
 
 /// Which of her genes a seat trains (MIND-PARTS §8c): one shadow trains per step, and the step says which.

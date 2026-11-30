@@ -3,8 +3,8 @@
 //! trainer's thread, so the engine thread never renders or tokenizes.
 
 use crate::inference::backends::persona_scheduler::lesson::{self, LessonRefusal};
-use crate::inference::backends::persona_scheduler::{LearningJob, LearningLesson, LearningMeasuring};
-use crate::inference::learning::{say, speaks, LearnPort, Learning, Said, StepOutcome, Unavailable};
+use crate::inference::backends::persona_scheduler::{LearningJob, LearningLesson, LearningMeasuring, LearningSized};
+use crate::inference::learning::{say, speaks, LearnPort, Learning, Measure, Said, Sizing, StepOutcome, Unavailable};
 
 use super::LlamaCppBackend;
 
@@ -39,18 +39,22 @@ impl LearnPort for LlamaCppBackend {
                     }
                 }
             }
-            Learning::Measure(measure) => {
-                // Sized at the lesson's reply rows: the step prefills its context forward-only (no gradient)
-                // and trains only her reply, so a seat is her reply against her context, never the whole
-                // lesson from scratch (the 5090, 2026-11-26: whole-lesson sizing quoted 244 GB to 48.8 TB); its
-                // attention reads the lesson alone, never the served window (the M5 35B: 78 to 105 GB).
-                let rows = lesson::render(&measure.sized_for, |request| self.rendered_prompt(request), |text| self.model.tokenize(text, true, true).map_err(LessonRefusal::Template))
-                    .map(|rendered| rendered.rows());
+            Learning::Measure(Measure { seat, mind, shadow, optimizer, sizing }) => {
+                let sized = match sizing {
+                    // Her own self gene sizes no lesson: her prefill rows are its lessons, as she serves.
+                    Sizing::Continuous => Ok(LearningSized::Continuous),
+                    // Sized at the lesson's reply rows: the step prefills its context forward-only (no gradient)
+                    // and trains only her reply, so a seat is her reply against her context, never the whole
+                    // lesson from scratch (the 5090, 2026-11-26: whole-lesson sizing quoted 244 GB to 48.8 TB); its
+                    // attention reads the lesson alone, never the served window (the M5 35B: 78 to 105 GB).
+                    Sizing::Trait { sized_for } => lesson::render(&sized_for, |request| self.rendered_prompt(request), |text| self.model.tokenize(text, true, true).map_err(LessonRefusal::Template))
+                        .map_err(|refused| refused.to_string())
+                        .and_then(|rendered| rendered.rows().map(LearningSized::Trait).ok_or_else(|| "the lesson it is sized for renders to no rows a seat can hold".to_owned())),
+                };
                 // A render refusal goes to the driver, which alone knows whether this seat holds anything.
-                match rows {
-                    Ok(Some(rows)) => LearningJob::Measure(LearningMeasuring { seat: measure.seat, mind: measure.mind, shadow: measure.shadow, optimizer: measure.optimizer, rows, kind: measure.kind }),
-                    Ok(None) => LearningJob::Unmeasured { seat: measure.seat, why: "the lesson it is sized for renders to no rows a seat can hold".into() },
-                    Err(refused) => LearningJob::Unmeasured { seat: measure.seat, why: refused.to_string().into() },
+                match sized {
+                    Ok(sized) => LearningJob::Measure(LearningMeasuring { seat, mind, shadow, optimizer, sized }),
+                    Err(why) => LearningJob::Unmeasured { seat, why: why.into() },
                 }
             }
             told => LearningJob::Told(told),

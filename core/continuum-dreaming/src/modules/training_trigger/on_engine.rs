@@ -23,7 +23,7 @@ use super::seat_run::{Heard, NotTold, SeatRun};
 use super::{BucketKey, TrainingTriggerState};
 use crate::genome::learner::example::learn_messages;
 use crate::genome::learner::seat::{lease_memory_within, Authority, LeasedMemory, SeatRefusal};
-use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, SeatKind, ShadowSource};
+use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, ShadowSource, Sizing};
 use crate::inference::training_admission::TrainingWait;
 use crate::resources::{Ask, AskTicket, Free, LeaseGuard, ResourceKind};
 use crate::inference::learning::FreshShadow;
@@ -480,7 +480,7 @@ impl TrainingTriggerState {
         };
         let from_generation = matches!(shadow, ShadowSource::Generation(_));
         let lesson_messages = sized_for.messages.len();
-        let measure = Measure { seat: SeatId(id), mind: PersonaId(key.persona_id), shadow, optimizer: Optimizer::adamw(policy.learning_rate), sized_for, kind: SeatKind::Trait };
+        let measure = Measure { seat: SeatId(id), mind: PersonaId(key.persona_id), shadow, optimizer: Optimizer::adamw(policy.learning_rate), sizing: Sizing::Trait { sized_for } };
         let run = SeatRun::measure(port.as_ref(), measure)?;
         continuum_base::probe!(class = "training.on_engine.measure_told", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %id, from_generation, lesson_messages,
             "a seat was measured on the node engine; its Measured (or Refused) is what follows");

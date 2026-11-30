@@ -119,7 +119,7 @@ mod residents;
 mod batch;
 use step::{Before, Kind, Moved};
 use turn::{Advanced, Phase, Spent, Turn};
-pub(crate) use learning::{Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring};
+pub(crate) use learning::{Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring, SeatSize as LearningSized};
 
 use ending::{Ending, Stop, Suspension};
 pub(super) use ending::finish;

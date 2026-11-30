@@ -32,7 +32,7 @@ mod admission;
 pub(crate) use admission::Capacity;
 mod transition;
 pub(crate) mod lesson;
-pub(crate) use driver::{LearningJob, LearningLesson, LearningMeasuring};
+pub(crate) use driver::{LearningJob, LearningLesson, LearningMeasuring, LearningSized};
 
 pub use geometry::{EngineGeometry, EngineState, Incarnation, Requested};
 
