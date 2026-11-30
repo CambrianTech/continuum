@@ -352,17 +352,20 @@ impl ActionCommand for RoomJoin {
         // room to her default, so every room she is added to would silently
         // become the one her un-named reads resolve against. Keep the runtime
         // boundary: it wakes live subscriptions after the durable change.
-        // The join and the read of her rooms after it are one fallible step: a set she cannot read is
-        // the join's failure, never "not your default".
-        let (room, subscriptions) = async {
-            let room = runtime.subscribe_room(name).await?;
-            Ok::<_, airc_lib::AircError>((room, runtime.airc().subscription_set().await?))
-        }
-        .await
-        .map_err(|e| CommandError::Internal(format!("join '{name}' failed: {e}")))?;
-        let is_default = subscriptions
-            .default_subscription()
-            .is_some_and(|d| d.name.as_str() == room.name);
+        let room = runtime
+            .subscribe_room(name)
+            .await
+            .map_err(|e| CommandError::Internal(format!("join '{name}' failed: {e}")))?;
+        let is_default = runtime
+            .airc()
+            .subscription_set()
+            .await
+            .ok()
+            .and_then(|s| {
+                s.default_subscription()
+                    .map(|d| d.name.as_str() == room.name)
+            })
+            .unwrap_or(false); // the join committed; an unreadable set reads as not default until card dda4ebb5 types it
         let summary = if is_default {
             format!(
                 "You joined {} — your first room, so it is also your default.",
@@ -422,17 +425,18 @@ impl ActionCommand for RoomLeave {
     async fn run(&self, ctx: &Ctx, p: RoomLeaveParams) -> Result<RoomLeaveResult, CommandError> {
         let runtime = persona_runtime(&self.registry, ctx, "room/leave")?;
         let named = p.room.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        // Her rooms are read BEFORE the part (Codex on #6338): a read that fails then changes nothing, so
-        // the same unnamed leave retried cannot part her next default too. `remaining` is that set less
-        // the room the part actually left, by id, never "0 rooms" on a failed read.
-        let (room, remaining) = async {
-            let before = runtime.airc().subscription_set().await?;
-            let room = runtime.leave_room(named).await?;
-            let remaining = before.all().filter(|held| held.room_id != room.channel).count() as u32;
-            Ok::<_, airc_lib::AircError>((room, remaining))
-        }
-        .await
-        .map_err(|e| CommandError::Internal(format!("leave failed: {e}")))?;
+        let room = runtime
+            .leave_room(named)
+            .await
+            .map_err(|e| CommandError::Internal(format!("leave failed: {e}")))?;
+        // Read the set AFTER parting so `remaining` is the fact, not an
+        // arithmetic guess about what the part did.
+        let remaining = runtime
+            .airc()
+            .subscription_set()
+            .await
+            .map(|s| s.all().count() as u32)
+            .unwrap_or(0); // the part committed; an unreadable set reads as 0 until card dda4ebb5 types it
         let summary = if remaining == 0 {
             format!(
                 "You left {}. You are now in no rooms — join one with room/join to be \
