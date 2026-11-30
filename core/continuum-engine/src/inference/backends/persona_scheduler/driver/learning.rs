@@ -171,7 +171,13 @@ impl Driver<'_, '_> {
     /// trainer's checkpoint gate reads the progress she made serving (the fork commits inside the step and says
     /// nothing).
     pub(super) fn say_committed(&mut self, persona: PersonaId) {
-        let Some((&seat, entry)) = self.learning.seats.iter_mut().find(|(_, entry)| entry.mind == persona && entry.kind == SeatKind::Continuous) else {
+        // her seated continuous seat, the one her serving rows learn into (`learns_for`): never a measured one beside it
+        let Some((&seat, entry)) = self
+            .learning
+            .seats
+            .iter_mut()
+            .find(|(_, entry)| entry.mind == persona && entry.kind == SeatKind::Continuous && matches!(entry.phase, Phase::Seated { .. }))
+        else {
             return;
         };
         let Phase::Seated { shadow } = &entry.phase else { return };
@@ -264,6 +270,9 @@ impl Driver<'_, '_> {
         let Measuring { seat, mind, shadow, optimizer, rows, kind } = sized;
         if self.learning.seats.contains_key(&seat) {
             return say(Said::Seat { seat, state: SeatState::Kept { why: "the seat is already measured".into() } });
+        }
+        if holds_continuous(self.learning.seats.values(), mind, kind) {
+            return say(Said::Seat { seat, state: SeatState::Refused { why: "she already has a continuous seat: her serving rows learn into one shadow".into() } });
         }
         let weights = match &shadow {
             ShadowSource::Fresh(fresh) => self.model.measure_fresh_shadow(&FreshGeometry {
@@ -656,9 +665,36 @@ fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered) -> Option<LearnRep
     Some(LearnReply { mind, n_cached: i32::try_from(n_cached).ok()?, tokens, labels, restore })
 }
 
+/// Whether a new seat of `kind` for `mind` would be her second continuous seat. She has one: her serving rows learn into
+/// it (`learns_for`) and its committed steps are said from it (`say_committed`); two would split them (Codex's review: a
+/// measured second seat answered say_committed while the seated one learned).
+fn holds_continuous<'e>(seats: impl IntoIterator<Item = &'e Entry>, mind: PersonaId, kind: SeatKind) -> bool {
+    kind == SeatKind::Continuous && seats.into_iter().any(|entry| entry.mind == mind && entry.kind == SeatKind::Continuous)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches (Codex's review of #6334): a second continuous seat for one mind, measured beside her seated one,
+    // so her steps learned into one shadow and were said from the other. A trait seat beside it, or a continuous seat
+    // for another mind, is still taken.
+    #[test]
+    fn a_mind_holds_one_continuous_seat() {
+        let (her, him) = (PersonaId(uuid::Uuid::from_u128(1)), PersonaId(uuid::Uuid::from_u128(2)));
+        let entry = |mind, kind| Entry {
+            mind,
+            optimizer: Optimizer::AdamW { learning_rate: 1e-4, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 },
+            rows: LessonRows::new(std::num::NonZeroU32::MIN, std::num::NonZeroU32::MIN).expect("test: one row of one is a lesson"), // expect: a literal
+            phase: Phase::Measured { source: ShadowSource::Generation(std::path::PathBuf::from("gen")) },
+            kind,
+            committed: 0,
+        };
+        let seats = [entry(her, SeatKind::Continuous)];
+        assert!(holds_continuous(&seats, her, SeatKind::Continuous), "her second continuous seat is refused");
+        assert!(!holds_continuous(&seats, her, SeatKind::Trait), "a trait seat beside it is taken");
+        assert!(!holds_continuous(&seats, him, SeatKind::Continuous), "another mind's continuous seat is taken");
+    }
 
     // what this catches (the M5, 2026-11-27 04:28Z): a lesson of another context cutting her whole held
     // history for its own (Aiko: 226,638 held, 1 shared, her next turn prefilled all of it), while a
