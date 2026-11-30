@@ -239,6 +239,14 @@ copy):
 
 `compare(a, b)` also compares the two windows' workload and identities and names every difference.
 
+**A turn that crosses a window** (Codex's line review): a completion counts at its event time; a swap and a ready-wait
+count from their owners' events as they happen, never from the finished turn's totals; a turn's elapsed occupancy is
+attributed by the intersection of its interval with the window; and the demand still unfinished at each boundary is
+part of the account. On the 5090 one live window had 585 swaps costing 534 s and no finished resident turn: read from
+finished turns alone it showed nothing, and the next window would have been charged all 534 s. Regression: one turn
+spanning two adjacent 900 s windows reconciles to the 1,800 s union with exactly one completion, and its first window
+still shows its work.
+
 **Consumers.** The hourly health line is `Account::of` over its hour, and each static counter in `health_ledger` is
 deleted as its line field moves. `vitals/window {from, to}` and `vitals/compare {a, b}` are the commands an agent or a
 person calls. The 15-minute run is a call, not a script.
