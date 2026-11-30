@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use continuum_context::cause::{Cause, ElementId, Origin};
 use continuum_context::perceived::order::causes_first;
 use continuum_context::perceived::record::Sealed;
-use continuum_context::perceived::{Activity, Arrival, Link, Perceived, Reader, Visibility};
+use continuum_context::perceived::{Activity, Arrival, Content, Link, Perceived, Reader, Visibility};
 
 /// xorshift64*: seeded, so a seed is a scenario.
 struct Rng(u64);
@@ -302,8 +302,8 @@ fn check_end(
                 if reader == Reader::Owner {
                     last = Some(shown.position);
                 }
-                if reader == Reader::Other && shown.entry.arrival.visibility == Visibility::Private && shown.body.is_some() {
-                    return Err(broken(seed, TICKS, "private content stays hers", shown.entry.arrival.id.key()));
+                if reader == Reader::Other && shown.visibility == Visibility::Private && shown.content != Content::Private {
+                    return Err(broken(seed, TICKS, "private content stays hers", shown.id.key()));
                 }
             }
         }

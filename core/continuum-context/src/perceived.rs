@@ -113,13 +113,28 @@ pub enum Reader {
     Other,
 }
 
-/// One entry as a view shows it.
+/// One entry as a view shows it to one reader: its structure, and its content only when that reader may read it. It
+/// never carries the entry itself, so no renderer, log or serialization can reach content the reader may not read
+/// (Codex's review of slice 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shown<'h> {
     pub position: Position,
-    pub entry: &'h Entry,
-    /// `None` when the reader may not read it.
-    pub body: Option<&'h [u8]>,
+    pub id: ElementId,
+    pub step: Step,
+    pub cause: Link,
+    pub waits_on: Option<Link>,
+    pub answers: &'h [Position],
+    pub said_ms: u64,
+    pub visibility: Visibility,
+    pub content: Content<'h>,
+}
+
+/// An entry's content as one reader may see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Content<'h> {
+    Readable(&'h [u8]),
+    /// Hers alone: the reader sees that it exists and what it links to, never what it says.
+    Private,
 }
 
 /// A record that does not restore: its bytes end early or name a kind that does not exist.
@@ -158,7 +173,9 @@ impl Perceived {
             if sealed.step != Step(history.steps) {
                 return Err(Corrupt::StepOutOfOrder);
             }
-            if sealed.arrivals.iter().any(|arrival| history.at.contains_key(&arrival.id)) {
+            // Each id once, as a live offer takes it: never already held, never twice in one record.
+            let mut in_record = HashSet::with_capacity(sealed.arrivals.len());
+            if sealed.arrivals.iter().any(|arrival| history.at.contains_key(&arrival.id) || !in_record.insert(arrival.id)) {
                 return Err(Corrupt::Duplicate);
             }
             history.append(sealed.arrivals);
@@ -234,10 +251,18 @@ impl Perceived {
         self.entries.iter().enumerate().filter(move |(_, entry)| entry.arrival.activity == activity).map(
             move |(index, entry)| Shown {
                 position: Position(index as u32),
-                entry,
-                body: match (entry.arrival.visibility, reader) {
-                    (Visibility::Private, Reader::Other) => None,
-                    _ => Some(&entry.arrival.body),
+                id: entry.arrival.id,
+                step: entry.step,
+                cause: entry.cause,
+                waits_on: entry.waits_on,
+                answers: &entry.answers,
+                said_ms: entry.arrival.said_ms,
+                visibility: entry.arrival.visibility,
+                content: match (entry.arrival.visibility, reader) {
+                    (Visibility::Private, Reader::Other) => Content::Private,
+                    (Visibility::Private, Reader::Owner) | (Visibility::Shared, _) => {
+                        Content::Readable(&entry.arrival.body)
+                    }
                 },
             },
         )
@@ -293,5 +318,39 @@ mod tests {
         history.seal(None);
         assert_eq!(history.offer(arrival(1, Cause::Root(Origin::External), 0)), Offered::Redelivered);
         assert_eq!(history.entries().len(), 1);
+    }
+
+    // what this catches: a record restoring an id the live offer would have refused, twice in one step or again in a
+    // later one; restore and offer must agree on "each id once" (Codex's review of slice 1).
+    #[test]
+    fn restore_refuses_a_duplicate_within_a_record_and_across_records() {
+        let twice = record::Sealed {
+            step: Step(0),
+            arrivals: vec![arrival(1, Cause::Root(Origin::External), 0), arrival(1, Cause::Root(Origin::External), 0)],
+        };
+        assert_eq!(Perceived::restore([twice.encode().as_slice()]).map(|_| ()), Err(Corrupt::Duplicate));
+
+        let first = record::Sealed { step: Step(0), arrivals: vec![arrival(1, Cause::Root(Origin::External), 0)] };
+        let again = record::Sealed { step: Step(1), arrivals: vec![arrival(1, Cause::Root(Origin::External), 0)] };
+        let records = [first.encode(), again.encode()];
+        assert_eq!(Perceived::restore(records.iter().map(Vec::as_slice)).map(|_| ()), Err(Corrupt::Duplicate));
+    }
+
+    // what this catches: a private element's content reaching another reader through anything a view hands out,
+    // including its Debug form (a log line), not only its content field (Codex's review of slice 1).
+    #[test]
+    fn another_reader_never_receives_private_content() {
+        let mut history = Perceived::new();
+        let mut private = arrival(1, Cause::Root(Origin::External), 0);
+        private.visibility = Visibility::Private;
+        private.body = Box::from(&b"her private thought"[..]);
+        history.offer(private);
+        history.seal(None);
+        let other: Vec<Shown<'_>> = history.view(Activity::from_u128(1), Reader::Other).collect();
+        assert_eq!(other.len(), 1, "she is seen to have it");
+        assert_eq!(other[0].content, Content::Private);
+        assert!(!format!("{:?}", other[0]).contains("private thought"));
+        let hers: Vec<Shown<'_>> = history.view(Activity::from_u128(1), Reader::Owner).collect();
+        assert_eq!(hers[0].content, Content::Readable(b"her private thought"));
     }
 }
