@@ -44,10 +44,11 @@ impl WorkspaceCycle {
             .fetch_add(u64::from(m.prefill_tokens), Ordering::Relaxed)
             + u64::from(m.prefill_tokens);
         let lifetime = cached + prefill;
-        // The hour's prefix reuse, on the citizen-health line (card c119ace7): the same
-        // two numbers, folded once here — the one writer — so the receipt a human reads
-        // in the org room carries "prefix reuse NN%" without a probe query.
-        crate::cognition::health_ledger::note_generation(m.cached_tokens, m.prefill_tokens);
+        // the same split, per turn, for the prefill knee's median (card e370a673); the hour's prefix reuse is the run's
+        // account (engine/turn), never a second counter here
+        if m.cached_tokens > 0 || m.prefill_tokens > 0 {
+            continuum_engine::inference::prefill_knee::note_turn(m.cached_tokens, m.prefill_tokens);
+        }
         continuum_base::probe!(
             class = "serving.kv.reuse",
             turn_cached = m.cached_tokens,
