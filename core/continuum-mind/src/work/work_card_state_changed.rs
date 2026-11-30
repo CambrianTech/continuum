@@ -2,6 +2,8 @@ use super::*;
 
 pub(crate) use crate::persona::operator_peer::{persona_airc, persona_runtime};
 
+use crate::persona::work_board::horizon::{bounded_board_horizon_for_card, BoardReadTimedOut, DEFAULT_BOARD_HORIZON_TIMEOUT_MS};
+
 pub(super) fn priority_str(p: Priority) -> &'static str {
     match p {
         Priority::P0 => "p0",
@@ -27,15 +29,7 @@ pub(super) async fn resolve_card_id(
     airc: &std::sync::Arc<airc_lib::Airc>,
     s: &str,
 ) -> Result<WorkCardId, CommandError> {
-    // Fast path: a full id needs no board read.
-    let shown = shown::<WorkCardId>(s)?;
-    if let Some(id) = shown.full() {
-        return Ok(id);
-    }
-    let horizon = board_horizon(airc)
-        .await
-        .map_err(|e| CommandError::Internal(format!("board read for id resolution: {e}")))?;
-    resolve_card_id_in_boards(&horizon, s)
+    resolve_id(airc, s).await
 }
 
 /// Resolve against an already-read view, so reading a card need not fold the
@@ -68,17 +62,68 @@ pub(super) async fn resolve_claim_id(
     airc: &std::sync::Arc<airc_lib::Airc>,
     s: &str,
 ) -> Result<ClaimId, CommandError> {
+    resolve_claim_id_inner(airc, s).await
+}
+
+/// Generic bounded id resolution shared by [`resolve_card_id`] and [`resolve_claim_id`].
+/// Uses `bounded_board_horizon_for_card` with a 5-second timeout (card d535b9df):
+/// - Measures each room's board read duration, warns if >500ms
+/// - Returns `BoardReadTimedOut` on timeout so the CLI can report *why* it failed
+/// - Deduplicates what was previously two copies of: full-id fast path → bounded horizon → resolve_in
+async fn resolve_id<T>(
+    airc: &std::sync::Arc<airc_lib::Airc>,
+    s: &str,
+) -> Result<T, CommandError>
+where
+    T: ShownKind + Clone,
+{
+    let shown = shown::<T>(s)?;
+    if let Some(id) = shown.full() {
+        return Ok(id);
+    }
+    match bounded_board_horizon_for_card(airc, None, DEFAULT_BOARD_HORIZON_TIMEOUT_MS).await {
+        Ok(horizon) => {
+            // Reconstruct the full Shown so we can call resolve_in.
+            let shown_full = Shown::from(id);
+            shown_full.resolve_in(&horizon)
+                .map_err(|e| match refused::<T>(&horizon, s, e) { _ => CommandError::Invalid(e.to_string()) })
+        }
+        Err(BoardReadTimedOut { waited_ms }) => {
+            tracing::error!(waited_ms = waited_ms, "id resolution timed out — board horizon did not return within {} ms", waited_ms);
+            Err(CommandError::Internal(format!(
+                "board read for id resolution timed out after {} ms — a subscribed room's board did not respond; retry the operation",
+                waited_ms
+            )))
+        }
+    }
+}
+
+/// Generic bounded claim resolution with enhanced error hint.
+async fn resolve_claim_id_inner(
+    airc: &std::sync::Arc<airc_lib::Airc>,
+    s: &str,
+) -> Result<ClaimId, CommandError> {
     let shown = shown::<ClaimId>(s)?;
     if let Some(id) = shown.full() {
         return Ok(id);
     }
-    let horizon = board_horizon(airc)
-        .await
-        .map_err(|e| CommandError::Internal(format!("board read for claim resolution: {e}")))?;
-    shown.resolve_in(&horizon).map_err(|e| match refused::<ClaimId>(&horizon, s, e) {
-        CommandError::Invalid(why) => CommandError::Invalid(claim_gone_hint(why)),
-        other => other,
-    })
+    match bounded_board_horizon_for_card(airc, None, DEFAULT_BOARD_HORIZON_TIMEOUT_MS).await {
+        Ok(horizon) => {
+            let shown_full = Shown::from(id);
+            shown_full.resolve_in(&horizon)
+                .map_err(|e| match refused::<ClaimId>(&horizon, s, e) {
+                    CommandError::Invalid(why) => CommandError::Invalid(claim_gone_hint(why)),
+                    other => other,
+                })
+        }
+        Err(BoardReadTimedOut { waited_ms }) => {
+            tracing::error!(waited_ms = waited_ms, "claim resolution timed out — board horizon did not return within {} ms", waited_ms);
+            Err(CommandError::Internal(format!(
+                "board read for claim resolution timed out after {} ms — a subscribed room's board did not respond; if this was your claim it may have expired (re-claim the card to retry)",
+                waited_ms
+            )))
+        }
+    }
 }
 
 /// A claim id that resolves to nothing on a readable board has one dominant cause the
