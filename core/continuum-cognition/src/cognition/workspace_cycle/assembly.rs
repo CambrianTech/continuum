@@ -14,8 +14,10 @@ impl WorkspaceCycle {
             cycle_counter: std::sync::atomic::AtomicU64::new(0),
             token_sink: parking_lot::Mutex::new(None),
             faculty_pulse: Arc::new(super::super::faculty_pulse::FacultyPulse::new()),
-            kv_cached_tokens: std::sync::atomic::AtomicU64::new(0),
             kv_prefill_tokens: std::sync::atomic::AtomicU64::new(0),
+            hosting_state: parking_lot::Mutex::new(
+                super::persona_workspace::rehome::HostingState::Local,
+            ),
         }
     }
 

@@ -114,6 +114,12 @@ pub struct WorkspaceCycle {
     /// [`TurnMetrics`] and then dropped at turn end, and the ONLY consumer that ever
     /// turned it into a number was the eval harness. Components green, wiring to the
     /// place it matters absent — the shape that produced `[no reporters]`.
-    kv_cached_tokens: std::sync::atomic::AtomicU64,
     kv_prefill_tokens: std::sync::atomic::AtomicU64,
+    /// Persona hosting state — Local (normal), Migrating (host-loss migration in progress),
+    /// or Remote (bound to another node). Initialized to Local. The rehome reconciler
+    /// and presence heartbeat timeout both write through [`set_hosting_state`](Self::set_hosting_state);
+    /// the persona's honest-UX surface reads via [`hosting_state`](Self::hosting_state).
+    hosting_state: parking_lot::Mutex<
+        super::persona_workspace::rehome::HostingState,
+    >,
 }

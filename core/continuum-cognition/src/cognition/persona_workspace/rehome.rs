@@ -24,6 +24,18 @@ pub enum RehomeReason {
     WindowChanged,
 }
 
+/// Where a persona's mind is currently resident — used for honest UX.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostingState {
+    /// This node runs the persona's full cognition cycle (the normal case).
+    #[default]
+    Local,
+    /// The host was lost; the persona is migrating to another live node.
+    Migrating,
+    /// This persona is bound to a remote node and does not run here.
+    Remote,
+}
+
 impl RehomeReason {
     fn of(binding: &ModelBinding, model: &str, context_window: u32) -> Option<Self> {
         if binding.requested_model() != model {
