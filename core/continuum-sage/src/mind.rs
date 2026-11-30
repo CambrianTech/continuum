@@ -4,7 +4,10 @@
 //! frame is stamped with her owner id and epoch by the engine), rest and wake with her, her need folded from her
 //! parts', and one reach per topic across all of her parts, checked when a part starts.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, Weak};
+
+use parking_lot::RwLock;
 
 use continuum_flow::dataflow::{OwnerId, TopicName};
 
@@ -89,16 +92,39 @@ pub struct Part {
     pub says: &'static [Says],
 }
 
-/// The owner of one mind's parts, on her own bus. Dropping it stops them all, newest first.
+/// The owner of one mind's parts, on her own bus. Dropping it stops them all, newest first, and her bus stops being
+/// found by her id.
 pub struct Mind {
     owner: Owner,
+    id: OwnerId,
     parts: Vec<Part>,
 }
 
+/// A second owner refused for a mind that already runs one: one mind, one bus, one owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlreadyRunning(pub OwnerId);
+
+/// Every running mind's bus by her id, for exactly as long as her owner lives (added by `Mind::new`, removed when it
+/// drops): what a part of her outside this crate (her deliberation in cognition) uses to say on her bus.
+fn running() -> &'static RwLock<HashMap<OwnerId, Weak<Bus>>> {
+    static RUNNING: OnceLock<RwLock<HashMap<OwnerId, Weak<Bus>>>> = OnceLock::new();
+    RUNNING.get_or_init(RwLock::default)
+}
+
+/// Her bus while her owner runs; `None` when she is not running here.
+pub fn bus_of(id: OwnerId) -> Option<Arc<Bus>> {
+    running().read().get(&id).and_then(Weak::upgrade)
+}
+
 impl Mind {
-    /// Her owner on `bus`, as `id` in `epoch` (a restart is a new epoch).
-    pub fn new(bus: Arc<Bus>, id: OwnerId, epoch: u64) -> Self {
-        Self { owner: Owner::with_bus(bus, id, epoch), parts: Vec::new() }
+    /// Her owner on `bus`, as `id` in `epoch` (a restart is a new epoch). Refused while another owner of her runs.
+    pub fn new(bus: Arc<Bus>, id: OwnerId, epoch: u64) -> Result<Self, AlreadyRunning> {
+        let mut running = running().write();
+        if running.get(&id).and_then(Weak::upgrade).is_some() {
+            return Err(AlreadyRunning(id));
+        }
+        running.insert(id, Arc::downgrade(&bus));
+        Ok(Self { owner: Owner::with_bus(bus, id, epoch), id, parts: Vec::new() })
     }
 
     /// Start `part` as one of hers; refused, with nothing started, when it says a topic another of her parts
@@ -145,6 +171,12 @@ impl Mind {
     }
 }
 
+impl Drop for Mind {
+    fn drop(&mut self) {
+        running().write().remove(&self.id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,10 +216,24 @@ mod tests {
     // nothing started; the parts she runs are only the first.
     #[tokio::test]
     async fn a_topic_has_one_reach_across_her_parts() {
-        let mut mind = Mind::new(Arc::new(Bus::new()), OwnerId(uuid::Uuid::from_u128(7)), 1);
+        let mut mind = Mind::new(Arc::new(Bus::new()), OwnerId(uuid::Uuid::from_u128(7)), 1).expect("test: the first owner of this mind");
         assert!(mind.start(Sees).is_ok(), "the first part to say a topic sets its reach");
         let refused = mind.start(AlsoSees).err();
         assert_eq!(refused, Some(ReachConflict { topic: SEEN, part: "also-sees", reach: Reach::Public, said_by: "sees", said_at: Reach::Her }));
         assert_eq!(mind.parts().iter().map(|part| (part.name, part.family)).collect::<Vec<_>>(), vec![("sees", Family::Sense)]);
+    }
+
+    // what this catches: a part outside sage (her deliberation) finding a dead mind's bus, or two owners of one mind
+    // each with its own bus. Her bus is found by her id exactly while her owner runs; a second owner is refused; once
+    // the owner drops she is not found, and a new owner of her is accepted.
+    #[tokio::test]
+    async fn her_bus_is_found_by_her_id_exactly_while_her_owner_runs() {
+        let id = OwnerId(uuid::Uuid::from_u128(8));
+        let mind = Mind::new(Arc::new(Bus::new()), id, 1).expect("test: the first owner");
+        assert!(bus_of(id).is_some(), "found while she runs");
+        assert_eq!(Mind::new(Arc::new(Bus::new()), id, 2).err(), Some(AlreadyRunning(id)), "one owner per mind");
+        drop(mind);
+        assert!(bus_of(id).is_none(), "not found once her owner dropped");
+        assert!(Mind::new(Arc::new(Bus::new()), id, 2).is_ok(), "a new owner of her once the old is gone");
     }
 }

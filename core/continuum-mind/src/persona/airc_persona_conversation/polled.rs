@@ -293,6 +293,10 @@ impl AircPersonaConversation {
                         continuum_base::probe!(class = "mind.feed.unbooted", persona = %persona, topic = conflict.topic.0, part = conflict.part, said_by = conflict.said_by, "two of her parts say one topic at different reaches; her senses did not start");
                         return None;
                     }
+                    Err(crate::persona::senses::Unstarted::AlreadyRunning(running)) => {
+                        continuum_base::probe!(class = "mind.feed.unbooted", persona = %persona, owner = %running.0 .0, "another owner of her mind already runs in this process; her senses did not start again");
+                        return None;
+                    }
                 }
             }
         }

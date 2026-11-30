@@ -24,7 +24,7 @@ use std::sync::{Arc, LazyLock};
 use continuum_base::time::EpochMs;
 use continuum_flow::dataflow::{OwnerId, Reader, TopicName};
 use continuum_sage::component::{Bus, Key, Need, Taken, Teller};
-use continuum_sage::mind::{Mind, ReachConflict};
+use continuum_sage::mind::{AlreadyRunning, Mind, ReachConflict};
 use parking_lot::RwLock;
 
 use uuid::Uuid;
@@ -113,17 +113,25 @@ impl Handle {
     }
 }
 
-/// Why her parts did not start: a topic of hers already has a writer, or two of her parts say one topic at
-/// different reaches.
+/// Why her parts did not start: a topic of hers already has a writer, two of her parts say one topic at
+/// different reaches, or another owner of her mind already runs.
 #[derive(Debug)]
 pub enum Unstarted {
     Taken(Taken),
     Reach(ReachConflict),
+    /// Another owner of her mind already runs in this process.
+    AlreadyRunning(AlreadyRunning),
 }
 
 impl From<Taken> for Unstarted {
     fn from(taken: Taken) -> Self {
         Self::Taken(taken)
+    }
+}
+
+impl From<AlreadyRunning> for Unstarted {
+    fn from(running: AlreadyRunning) -> Self {
+        Self::AlreadyRunning(running)
     }
 }
 
@@ -209,7 +217,7 @@ pub fn start(
         resume_pending,
         served_due: None,
     };
-    let mut parts = Mind::new(Arc::clone(&bus), OwnerId(persona), now);
+    let mut parts = Mind::new(Arc::clone(&bus), OwnerId(persona), now)?;
     // Her senses first, so they are listening before her thread hands anything on.
     let senses = parts.start(senses)?;
     let thread = parts.start(thread)?;
