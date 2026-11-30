@@ -328,6 +328,11 @@ where
         self.tier.save(mind, shadow, into, binding)
     }
 
+    /// The optimizer steps `shadow` has committed, her serving steps' lessons included.
+    pub fn shadow_committed(&mut self, mind: MindId, shadow: &T::Shadow) -> Result<u64, TierRefusal> {
+        self.tier.committed(mind, shadow)
+    }
+
     /// Retain a shadow on the tier with the lease that pays for its optimizer.
     pub fn retain_shadow(&mut self, shadow: &T::Shadow, lease: T::Lease) -> Result<(), T::Lease> {
         self.tier.retain(shadow, lease)

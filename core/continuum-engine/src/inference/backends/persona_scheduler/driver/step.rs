@@ -145,7 +145,10 @@ impl Driver<'_, '_> {
             self.engine.settle()?;
             let took = stepping.elapsed();
             match labelled {
-                Some(newest) => self.learning.pace().learned(len, newest.min(u32::try_from(len).map_err(|_| TurnError::TooLong)?), took),
+                Some(newest) => {
+                    self.learning.pace().learned(len, newest.min(u32::try_from(len).map_err(|_| TurnError::TooLong)?), took);
+                    self.say_committed(turn.id);
+                }
                 None => self.learning.pace().served(len, took),
             }
             self.record(|her| her.tokens.append(chunk))?;
@@ -157,6 +160,9 @@ impl Driver<'_, '_> {
         }
         let at = i32::try_from(len - 1).map_err(|_| TurnError::TooLong)?;
         let token = self.engine.tier().sample(&mut turn.req.sampler, at)?;
+        if labelled.is_some() {
+            self.say_committed(turn.id);
+        }
         self.record(|her| her.tokens.append(chunk))?;
         self.report_footprint(turn.id, turn.one_off);
         let pos = Pos::try_from(end).map_err(|_| TurnError::TooLong)?;

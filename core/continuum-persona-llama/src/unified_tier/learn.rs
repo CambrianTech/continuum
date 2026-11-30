@@ -66,6 +66,11 @@ impl Learns for UnifiedTier<'_, '_> {
         Ok((measured.optimizer, measured.workspace))
     }
 
+    fn committed(&mut self, mind: MindId, shadow: &Shadow) -> Result<u64, TierRefusal> {
+        let steps = Learner::new(self.ctx).committed(shadow);
+        u64::try_from(steps).map_err(|_| reported(mind, "the engine counted a negative step count for her shadow", steps))
+    }
+
     fn save(&mut self, mind: MindId, shadow: &Shadow, into: &Path, binding: &str) -> Result<u64, TierRefusal> {
         self.settle()?;
         Learner::new(self.ctx).save_generation(&shadow.adapter, into, binding).map_err(|refusal| reported(mind, "the engine could not save the generation", refusal))

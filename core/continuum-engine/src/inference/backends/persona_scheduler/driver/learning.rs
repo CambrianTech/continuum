@@ -22,7 +22,7 @@ use super::Driver;
 mod pace;
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
 use crate::inference::learning::{
-    say, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome,
+    say, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatKind, SeatState, ShadowSource, StepId, StepOutcome,
 };
 
 /// What reaches the driver: every verb as told, except a lesson, which arrives rendered.
@@ -45,6 +45,7 @@ pub(crate) struct Measuring {
     pub(crate) shadow: ShadowSource,
     pub(crate) optimizer: Optimizer,
     pub(crate) rows: LessonRows,
+    pub(crate) kind: SeatKind,
 }
 
 /// One lesson for a seat, rendered, with its workspace admission view.
@@ -100,7 +101,7 @@ impl Learning {
     /// she holds no seated shadow. Each row counts 1 (the fork.s unweighted loss) until her relevance reaches the step.
     pub(super) fn learns_for(&self, persona: PersonaId) -> Option<continuum_persona_llama::Learns> {
         self.seats.values().find_map(|entry| match &entry.phase {
-            Phase::Seated { shadow } if entry.mind == persona => {
+            Phase::Seated { shadow } if entry.mind == persona && entry.kind == SeatKind::Continuous => {
                 Some(continuum_persona_llama::Learns { shadow: Arc::clone(shadow), weight: 1.0, newest: self.pace.newest() })
             }
             _ => None,
@@ -145,6 +146,9 @@ struct Entry {
     optimizer: Optimizer,
     rows: LessonRows,
     phase: Phase,
+    kind: SeatKind,
+    /// The optimizer steps her shadow had committed when the engine last said so.
+    committed: u64,
 }
 
 enum Phase {
@@ -162,6 +166,25 @@ fn mind_of(persona: PersonaId) -> MindId {
 }
 
 impl Driver<'_, '_> {
+    /// After a prefill step of hers that learned: say her continuous seat's committed steps when they moved, so the
+    /// trainer's checkpoint gate reads the progress she made serving (the fork commits inside the step and says
+    /// nothing).
+    pub(super) fn say_committed(&mut self, persona: PersonaId) {
+        let Some((&seat, entry)) = self.learning.seats.iter_mut().find(|(_, entry)| entry.mind == persona && entry.kind == SeatKind::Continuous) else {
+            return;
+        };
+        let Phase::Seated { shadow } = &entry.phase else { return };
+        match self.engine.shadow_committed(mind_of(persona), shadow) {
+            Ok(steps) if steps > entry.committed => {
+                entry.committed = steps;
+                say(Said::Committed { seat, steps });
+            }
+            Ok(_) => {}
+            Err(refusal) => continuum_base::probe!(class = "learning.committed_unread", persona = %persona.0, refusal = %refusal,
+                "her continuous seat's committed steps could not be read"),
+        }
+    }
+
     /// Work the oldest waiting job. `go_on` says whether no turn waits.
     pub(super) fn learn_next(&mut self, go_on: &mut dyn FnMut() -> bool) {
         // timed whole: the lane's background class counts it as service and learns a job's cost
@@ -215,7 +238,7 @@ impl Driver<'_, '_> {
     }
 
     fn measure(&mut self, sized: Measuring) {
-        let Measuring { seat, mind, shadow, optimizer, rows } = sized;
+        let Measuring { seat, mind, shadow, optimizer, rows, kind } = sized;
         if self.learning.seats.contains_key(&seat) {
             return say(Said::Seat { seat, state: SeatState::Kept { why: "the seat is already measured".into() } });
         }
@@ -231,7 +254,7 @@ impl Driver<'_, '_> {
         };
         match weights {
             Ok(weights) => {
-                self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: Phase::Measured { source: shadow } });
+                self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: Phase::Measured { source: shadow }, kind, committed: 0 });
                 say(Said::Seat { seat, state: SeatState::Measured { weights } });
             }
             Err(refusal) => say(Said::Seat { seat, state: SeatState::Refused { why: refusal.to_string().into() } }),
@@ -390,18 +413,18 @@ impl Driver<'_, '_> {
         let Some(entry) = self.learning.seats.remove(&seat) else {
             return refused("a lesson for a seat never seated".into());
         };
-        let Entry { mind, optimizer, rows, phase } = entry;
+        let Entry { mind, optimizer, rows, phase, kind, committed } = entry;
         let shadow = match phase {
             Phase::Seated { shadow } => shadow,
             other => {
-                self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: other });
+                self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: other, kind, committed });
                 return refused("a lesson for a seat not seated".into());
             }
         };
         // Taken out while she learns (binding her needs the whole driver); put back whatever happens.
         let (outcome, quarantined) = self.learn_seated(Seated { mind, rows, shadow: &shadow, rendered: &rendered }, admission, go_on);
         let phase = if quarantined.is_some() { Phase::Quarantined { shadow, retained: true } } else { Phase::Seated { shadow } };
-        self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase });
+        self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase, kind, committed });
         if let Some(why) = quarantined {
             say(Said::Seat { seat, state: SeatState::Quarantined { why } });
         }
