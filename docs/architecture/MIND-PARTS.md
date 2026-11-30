@@ -267,7 +267,7 @@ Today one function holds the whole loop: `act_observe/settle/settle_to_outcome.r
 whose "teacher" text is fed back as a tool result, and the loop grants another generation. So a run of empty acts
 is a loop the substrate hides, never something she perceives. Step 3 replaces it with four objects:
 
-1. **`ActOutcome`**, one typed classification of an act, from the two that exist today: `EmissionStop`
+1. **`ActReport`** (`act_observe::ActReport`; the name `ActOutcome` is taken by a tool batch's result), one typed classification of an act, from the two that exist today: `EmissionStop`
    (`working_set/emission.rs`: landed, cut in the think or the answer, think budget, unanswered) and the
    loop's `SettleStep` (spoke, acted, would act, refused for capacity, deferred). Variants: `Answered`,
    `Called { verb, landed }`, `ThinkOnly`, `Cut { in: Think | Answer }`, `Nameless`, `Refused(Refusal)`.
@@ -280,7 +280,7 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
 3. **Settle**, a decide use case (`cases::settle`, §8a). Situation: the facts, her budget left, whether she is
    addressed, her salience. Actions: act, act with the fact rendered in her view, rest, say she is stuck to the
    room she is in. Envelope: an exhausted budget rests; a refusal for capacity waits on its owner's event,
-   never a timer. Baseline policy: today's loop. Outcome: the next act's `ActOutcome` (did it land a call or an
+   never a timer. Baseline policy: today's loop. Outcome: the next act's `ActReport` (did it land a call or an
    answer) and its cost.
 4. **The fact in her view.** What the teacher text said becomes a perception the View keeper appends (§8,
    point 4): she reads "three acts in a row said nothing" as part of what she perceives, in the bytes she was sent.
@@ -370,7 +370,7 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
    `airc-lib/src/subscriptions.rs` five times in two minutes).
 
 Codex on this section (2026-11-29 23:40Z):
-- `ActOutcome` keeps a deferral, a would-act and a capacity refusal distinct from an empty act, so waiting on a seat
+- `ActReport` keeps a deferral, a would-act and a capacity refusal distinct from an empty act, so waiting on a seat
   or on a pending call never counts toward `EmptyAct` and never spends a retry.
 - Every detector input and every next-act credit is bound to her mind, the attempt and the call's handle. A
   completion that arrives after a cancel neither dispatches again nor counts as another act.

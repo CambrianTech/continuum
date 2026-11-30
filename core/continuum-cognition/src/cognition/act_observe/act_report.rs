@@ -1,0 +1,130 @@
+//! What one act of hers was, typed once (MIND-PARTS.md §8b): the one classification Deliberation says on
+//! `mind/acted`, which EmptyAct, Repetition and Settle hear. It is read from the settle step the loop already
+//! produces. The reserved notes the faculty writes for an act that carried no call (`ReportedNote`: think-only, cut,
+//! nameless) are decoded here into their own variants, so an answerless act is never a call and a wait is never an
+//! empty act (Codex on §8b: a deferral, a withheld act and a capacity refusal stay distinct from an empty one).
+
+use super::types::SettleStep;
+use crate::cognition::tool_executor::command_executor::ReportedNote;
+
+/// Where a generation cut at its output limit was when the cap fell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutIn {
+    /// Inside her thinking: nothing she chose to say or call.
+    Thought,
+    /// Inside her answer: she was saying or calling something.
+    Answer,
+}
+
+/// What one act of hers was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActReport {
+    /// She spoke.
+    Answered,
+    /// She called these verbs and they were carried out.
+    Called { verbs: Vec<String> },
+    /// She called these verbs and they could not be carried out (no hands, an executor error).
+    Unfulfilled { verbs: Vec<String> },
+    /// She thought and said nothing, with no call in her thinking.
+    ThinkOnly,
+    /// The generation reached its output limit.
+    Cut(CutIn),
+    /// She wrote a call's arguments with no tool name.
+    Nameless,
+    /// She chose silence, in her own words when she gave them.
+    Passed { reason: Option<String> },
+    /// She chose to act and the turn's budget held it back: not an act, not empty.
+    Withheld,
+    /// Nothing was dispatched; her input is still pending: a wait, not an act.
+    Deferred,
+    /// Her input exceeds what the prompt can hold: a refusal, not an act.
+    CapacityRefused,
+    /// The model call itself failed: no verdict, never a chosen silence.
+    InferenceFailed,
+}
+
+impl ActReport {
+    /// What `step` was.
+    pub fn of(step: &SettleStep) -> Self {
+        match step {
+            SettleStep::Spoke(_) => Self::Answered,
+            SettleStep::Acted { calls, .. } => match notes_only(calls) {
+                Some(note) => Self::from(note),
+                None => Self::Called { verbs: verbs(calls) },
+            },
+            SettleStep::ActUnfulfilled { calls, .. } => Self::Unfulfilled { verbs: verbs(calls) },
+            SettleStep::WouldAct { .. } => Self::Withheld,
+            SettleStep::Passed { reason } => Self::Passed { reason: reason.clone() },
+            SettleStep::DeferredBeforeDispatch => Self::Deferred,
+            SettleStep::CapacityRefused { .. } => Self::CapacityRefused,
+            SettleStep::InferenceFailed { .. } => Self::InferenceFailed,
+        }
+    }
+
+    /// Whether this act said and did nothing she chose: what EmptyAct counts. A wait, a refusal or a failure of the
+    /// model is never one of hers.
+    pub fn is_empty_act(&self) -> bool {
+        matches!(self, Self::ThinkOnly | Self::Cut(CutIn::Thought) | Self::Nameless)
+    }
+}
+
+impl From<ReportedNote> for ActReport {
+    fn from(note: ReportedNote) -> Self {
+        match note {
+            ReportedNote::ThinkOnly => Self::ThinkOnly,
+            ReportedNote::ThoughtCut => Self::Cut(CutIn::Thought),
+            ReportedNote::CutAtLimit => Self::Cut(CutIn::Answer),
+            ReportedNote::NamelessArgs => Self::Nameless,
+        }
+    }
+}
+
+/// The note the calls report when every one of them is a reported note (the faculty writes one note alone).
+fn notes_only(calls: &[crate::ai::types::ToolCall]) -> Option<ReportedNote> {
+    let mut notes = calls.iter().map(|call| ReportedNote::of(&call.name));
+    let first = notes.next()??;
+    notes.all(|note| note == Some(first)).then_some(first)
+}
+
+/// The verbs she called that are real calls, never a reported note.
+fn verbs(calls: &[crate::ai::types::ToolCall]) -> Vec<String> {
+    calls.iter().filter(|call| ReportedNote::of(&call.name).is_none()).map(|call| &call.name).cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(name: &str) -> crate::ai::types::ToolCall {
+        crate::ai::types::ToolCall { id: format!("id-{name}"), name: name.to_string(), input: serde_json::json!({}) }
+    }
+
+    // what this catches (MIND-PARTS §8b; Codex on it): an answerless act read as a call (the reserved notes
+    // ride in as calls named tools/<...>), or a wait read as an empty act. Each note is its own report and
+    // counts as empty; a deferral, a withheld act, a capacity refusal and a failed model never do; a real call
+    // beside a note is a call of only the real verbs.
+    #[test]
+    fn a_note_is_its_own_report_and_a_wait_is_never_an_empty_act() {
+        let acted = |names: &[&str]| SettleStep::Acted { calls: names.iter().map(|n| call(n)).collect(), intent: String::new() };
+        for (note, report) in [
+            (ReportedNote::ThinkOnly, ActReport::ThinkOnly),
+            (ReportedNote::ThoughtCut, ActReport::Cut(CutIn::Thought)),
+            (ReportedNote::CutAtLimit, ActReport::Cut(CutIn::Answer)),
+            (ReportedNote::NamelessArgs, ActReport::Nameless),
+        ] {
+            assert_eq!(ActReport::of(&acted(&[note.name()])), report, "{note:?}");
+        }
+        assert!(ActReport::ThinkOnly.is_empty_act() && ActReport::Nameless.is_empty_act() && ActReport::Cut(CutIn::Thought).is_empty_act());
+        assert!(!ActReport::Cut(CutIn::Answer).is_empty_act(), "a cut inside her answer was saying something");
+        assert_eq!(ActReport::of(&acted(&["code/read"])), ActReport::Called { verbs: vec!["code/read".into()] });
+        assert_eq!(
+            ActReport::of(&acted(&["code/read", ReportedNote::ThinkOnly.name()])),
+            ActReport::Called { verbs: vec!["code/read".into()] },
+            "a real call beside a note is the real call"
+        );
+        for wait in [SettleStep::DeferredBeforeDispatch, SettleStep::InferenceFailed { error: "x".into() }] {
+            assert!(!ActReport::of(&wait).is_empty_act(), "{wait:?} is not one of her empty acts");
+        }
+        assert!(!ActReport::Withheld.is_empty_act() && !ActReport::CapacityRefused.is_empty_act());
+    }
+}

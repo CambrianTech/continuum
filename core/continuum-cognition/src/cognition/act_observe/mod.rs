@@ -38,6 +38,8 @@ pub(crate) use observation::call_args;
 pub use observation::{extract_paths, ActOutcome, ActStatus, Observation, ToolOutput, ToolVerb};
 
 mod types;
+mod act_report;
+pub use act_report::{ActReport, CutIn};
 pub use types::{SettleOutcome, SettleStep};
 
 mod apply;
