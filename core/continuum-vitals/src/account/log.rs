@@ -222,9 +222,10 @@ pub(super) fn encode(record: &Record<TurnKey>) -> Vec<u8> {
             out.turn(turn);
             out.uuid(*persona);
         }
-        Record::Lost { at, loss } => {
+        Record::Lost { since, at, loss } => {
             out.u8(LOST);
             out.u64(*at);
+            out.u64(*since);
             out.loss(*loss);
         }
     }
@@ -290,7 +291,7 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
         MEMORY => Record::Memory { at, free: b.u64()?, ours: b.maybe()? },
         BEGAN => Record::Began { at, turn: b.turn(key)?, persona: b.uuid()? },
         UNANSWERED => Record::Unanswered { at, turn: b.turn(key)?, persona: b.uuid()? },
-        LOST => Record::Lost { at, loss: b.loss()? },
+        LOST => Record::Lost { at, since: b.u64()?, loss: b.loss()? },
         _ => return Err(Malformed),
     })
 }
@@ -391,9 +392,9 @@ mod tests {
             Record::Began { at: 7, turn: TurnKey::Request(Arc::from("req-1")), persona: her },
             Record::Unanswered { at: 8, turn: TurnKey::Request(Arc::from("req-1")), persona: her },
             Record::Finished { at: 9, turn: TurnKey::Request(Arc::from("req-2")), measured: turn(her) },
-            Record::Lost { at: 10, loss: crate::account::Loss::Unrecorded },
-            Record::Lost { at: 11, loss: crate::account::Loss::Unread(2) },
-            Record::Lost { at: 12, loss: crate::account::Loss::Dropped(3) },
+            Record::Lost { since: 10, at: 10, loss: crate::account::Loss::Unrecorded },
+            Record::Lost { since: 0, at: 11, loss: crate::account::Loss::Unread(2) },
+            Record::Lost { since: 6, at: 12, loss: crate::account::Loss::Dropped(3) },
         ];
         for record in &records {
             let bytes = encode(record);
@@ -416,7 +417,7 @@ mod tests {
             Record::Finished { at: 61_000, turn: TurnKey::Arrival(0), measured: turn(her) },
             // her next turn stalls through the restart, and the account had missed facts before it: both outlive the process
             Record::Began { at: 90_000, turn: TurnKey::Request(Arc::from("stalled")), persona: her },
-            Record::Lost { at: 100_000, loss: crate::account::Loss::Dropped(2) },
+            Record::Lost { since: 61_000, at: 100_000, loss: crate::account::Loss::Dropped(2) },
         ];
         for record in &said {
             let Ok([slot]) = delivery.reserve::<1>() else { panic!("an inline place") };

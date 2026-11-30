@@ -45,7 +45,7 @@ pub enum Record<K> {
     /// A host memory poll: free physical bytes, and this process's footprint (`None` where the OS gave none).
     Memory { at: Ms, free: u64, ours: Option<u64> },
     /// Something the account should hold is not in it: a window over this time is not whole.
-    Lost { at: Ms, loss: Loss },
+    Lost { since: Ms, at: Ms, loss: Loss },
 }
 
 /// What joins a turn's admission to its end: the request it served when the engine names one, else the order its finish
@@ -97,6 +97,11 @@ impl Window {
 
     pub fn contains(&self, at: Ms) -> bool {
         self.from <= at && at < self.to
+    }
+
+    /// Whether the closed span `[since, at]` touches the window: a loss over it leaves the window short.
+    pub fn overlaps(&self, since: Ms, at: Ms) -> bool {
+        since < self.to && at >= self.from
     }
 
     /// How much of `[start, end)` lies inside the window.

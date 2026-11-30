@@ -76,7 +76,7 @@ impl Store {
     fn said(&mut self, record: Record<TurnKey>) {
         for held in std::mem::take(&mut self.unsaid) {
             if let Err(log::Unrecorded) = log::say(&held) {
-                self.keep(Record::Lost { at: held.at(), loss: Loss::Unrecorded });
+                self.keep(Record::Lost { since: held.at(), at: held.at(), loss: Loss::Unrecorded });
             }
         }
         let at = record.at();
@@ -84,7 +84,7 @@ impl Store {
         self.keep(record);
         // a record the log never took is held here, so a window over it in this process is whole but a later one is not
         if let Err(log::Unrecorded) = unrecorded {
-            self.keep(Record::Lost { at, loss: Loss::Unrecorded });
+            self.keep(Record::Lost { since: at, at, loss: Loss::Unrecorded });
         }
     }
 
@@ -148,7 +148,7 @@ impl Store {
             gaps.push(Gap::Open(now));
         }
         gaps.extend(self.records.iter().filter_map(|record| match record {
-            Record::Lost { at, loss } if window.contains(*at) => Some(Gap::Lost(*loss)),
+            Record::Lost { since, at, loss } if window.overlaps(*since, *at) => Some(Gap::Lost(*loss)),
             _ => None,
         }));
         let coverage = Coverage { gaps };
@@ -265,6 +265,18 @@ impl Heard {
             Self::Memory(event) => event.revision,
         }
     }
+
+    /// When its producer said it: a stamped fact's own time, else `heard_ms` (a swap and a memory poll are not stamped
+    /// yet, so their time is when the account heard them).
+    fn produced(&self, heard_ms: Ms) -> Ms {
+        match self {
+            Self::Began(event) => event.value.said_ms,
+            Self::Unanswered(event) => event.value.said_ms,
+            Self::Turn(event) => event.value.said_ms,
+            Self::Diverged(event) => event.value.said_ms,
+            Self::Swap(_) | Self::Memory(_) => heard_ms,
+        }
+    }
 }
 
 impl From<Event<Stamped<EngineBegan>>> for Heard {
@@ -306,7 +318,7 @@ impl From<Event<EngineSwap>> for Heard {
 /// The account's part on the node: the last revision it read of each topic, so a revision it skipped (its hearing
 /// window displaced the fact before it read it) is a loss it records, never a silent gap.
 pub struct Account {
-    heard: std::collections::HashMap<continuum_flow::dataflow::TopicName, u64>,
+    heard: std::collections::HashMap<continuum_flow::dataflow::TopicName, (u64, Ms)>,
 }
 
 /// How many revisions of a topic were skipped between the last one read and `through`; none for the first one read (what
@@ -329,7 +341,7 @@ impl Account {
                 Ok(0) => {}
                 Ok(unread) => {
                     continuum_base::probe!(class = "vitals.account.unread", unread, "account records in the log did not read: a window over them misses them");
-                    store.held_until_heard(Record::Lost { at: now, loss: Loss::Unread(unread as u64) });
+                    store.held_until_heard(Record::Lost { since: now.saturating_sub(HORIZON_MS), at: now, loss: Loss::Unread(unread as u64) });
                 }
                 Err(error) => continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the account's log did not read: windows before this process are not covered"),
             },
@@ -362,11 +374,19 @@ impl Component for Account {
         // owners say them as they happen, and a backlog of either is a stalled node the windows show as such)
         let heard_ms = EpochMs::now().millis();
         let revision = heard.revision();
-        let skipped = missed(self.heard.insert(revision.topic, revision.through), revision.through);
+        let produced = heard.produced(heard_ms);
+        let last = self.heard.insert(revision.topic, (revision.through, produced));
+        let skipped = missed(last.map(|(through, _)| through), revision.through);
         let mut store = store().write();
         if skipped > 0 {
             continuum_base::probe!(class = "vitals.account.dropped", topic = revision.topic.0, skipped, "the account's hearing window displaced facts before it read them");
-            store.said(Record::Lost { at: heard_ms, loss: Loss::Dropped(skipped) });
+            // the displaced facts were said between the last one confirmed on this topic and this one: every window over
+            // that span is short (Codex: a loss dated only at dequeue left the window before it reading whole)
+            let since = match last {
+                Some((_, confirmed)) => confirmed,
+                None => produced,
+            };
+            store.said(Record::Lost { since, at: produced, loss: Loss::Dropped(skipped) });
         }
         match heard {
             // a turn the engine names no request for cannot join its admission: its interval is measured back from its end
@@ -494,10 +514,28 @@ mod tests {
         let Some(closed) = Window::new(HOUR, 2 * HOUR) else { panic!("a window") };
         assert!(store.read(closed, 3 * HOUR).coverage.whole(), "records before it, ended, nothing lost");
         assert_eq!(store.read(closed, HOUR + 5).coverage.gaps, vec![Gap::Open(HOUR + 5)], "it ends after now");
-        store.keep(Record::Lost { at: HOUR + 2, loss: Loss::Unrecorded });
+        store.keep(Record::Lost { since: HOUR + 2, at: HOUR + 2, loss: Loss::Unrecorded });
         assert_eq!(store.read(closed, 3 * HOUR).coverage.gaps, vec![Gap::Lost(Loss::Unrecorded)]);
         let Some(earlier) = Window::new(0, 1) else { panic!("a window") };
         assert!(store.read(earlier, 3 * HOUR).coverage.whole(), "a loss outside the window is not this window's gap");
+    }
+
+    // what this catches (Codex's third pass: a loss dated only when it was heard left the window before it reading whole):
+    // facts displaced between one confirmed at 14 minutes and the next at 16 leave both adjacent windows short; a window
+    // outside that span is whole.
+    #[test]
+    fn a_drop_between_two_windows_leaves_both_short() {
+        const MIN: Ms = 60_000;
+        let mut store = Store::new_for_test();
+        store.keep(Record::Memory { at: 0, free: 1, ours: None });
+        store.keep(Record::Lost { since: 14 * MIN, at: 16 * MIN, loss: Loss::Dropped(2) });
+        let read = |store: &mut Store, from, to| match Window::new(from, to) {
+            Some(window) => store.read(window, HOUR).coverage.gaps,
+            None => panic!("a window"),
+        };
+        assert_eq!(read(&mut store, 0, 15 * MIN), vec![Gap::Lost(Loss::Dropped(2))], "the window it began in");
+        assert_eq!(read(&mut store, 15 * MIN, 30 * MIN), vec![Gap::Lost(Loss::Dropped(2))], "the window it ended in");
+        assert!(read(&mut store, 30 * MIN, 45 * MIN).is_empty(), "a window after it is whole");
     }
 
     // what this catches (Codex's review: Sahar had been running past the two-hour horizon, and pruning her admission made
