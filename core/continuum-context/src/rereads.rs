@@ -309,7 +309,7 @@ mod tests {
     }
 
     fn read(seq: u128, path: &str, body: &str) -> Item<String> {
-        let act = Act { fingerprint: Fingerprint::of([("code/read", path.as_bytes())]), effect: ToolEffect::Observes };
+        let act = Act { fingerprint: Fingerprint::of([("code/read", path.as_bytes())]), effect: ToolEffect::Observes, refused: None };
         Item::rendered(ElementId::from_u128(seq), Cause::Unrecorded, seq.to_string(), body.to_owned(), Content::Hashed(ContentHash::of(body))).with_act(act)
     }
 

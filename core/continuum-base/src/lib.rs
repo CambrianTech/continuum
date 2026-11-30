@@ -16,6 +16,7 @@ pub mod probe;
 pub mod probed;
 pub mod probe_writes;
 pub mod repo_id;
+pub mod refusal_key;
 pub mod reserved_rooms;
 pub mod secrets;
 pub mod shell_portable;
