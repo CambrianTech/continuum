@@ -406,6 +406,38 @@ Validator first: replay the M5's 2026-11-29 session where 18 of Atlas's 19 turns
 must reproduce the run, and a policy that says she is stuck after the run the detector reports must end it, scored
 on her next acts' outcomes.
 
+## 8c. Learning in place (Joel, 2026-11-30: "It is wrong of so much memory. Should be in place")
+
+**What runs today, measured** (the M5, 05:33Z, `learning.seat.measured`, 31d07af361): zero committed steps. A step is a
+separate *seat* (#6255): its own lease, its own graph over the whole reply, and a second serving arena priced beside
+the one the context holds. Optimizer state 12 MB; asked workspace 3.7 GB for a 7-row reply (3.18 GB of it the
+duplicated serving arena) up to 17.1 GB for a 2,134-row reply (about 6-9 MB per reply row, the whole reply in one
+backward graph). It never fits beside four residents, so the engine refuses it (`would_cut_her_context`).
+
+**The design.** Learning is her own step, on what she already holds:
+1. *Her lesson is her KV.* The context of a reply she is learning from is already computed in her blocks. A learn
+   chunk forwards and backwards only labelled reply rows, attending to her held KV; nothing is re-read or copied.
+2. *A learn chunk is a step like a prefill chunk.* Its row count comes from the same chunk curve, sized so its
+   training graph fits the compute arena serving already holds: no second arena, no lease. The only memory learning
+   adds is her LoRA and its optimizer state (12 MB measured).
+3. *Gradient accumulates across chunks; the optimizer commits at the reply's end.* Exact for attention (the context
+   is her KV); the recurrent layers carry their state forward and their gradient stops at a chunk boundary
+   (truncated), an approximation the validator bounds.
+4. *The Learner is a MindPart.* It hears her reviewed turns (the credit the trainer already stages), offers learn
+   chunks with their need, and hears each chunk's outcome (loss, committed steps). The lane interleaves them with
+   decodes like any step, a duty cycle on her slot set by measured cost: no seat, no admission, no refusal for
+   memory, never a cut to her context.
+
+**Deletes:** the seat lease and its admission, the second-arena pricing (`llama-context-opt-measure.cpp`'s serving
+arena beside a retained learning graph), the whole-reply measure and the lesson-row shrinking loop
+(`driver/learning.rs` `measure_within`).
+
+**Validator first:** on the 0.8B hybrid, the same lesson learned whole-reply and in chunks at three chunk sizes:
+loss curves within run-to-run spread, and each chunk's peak memory within the serving arena. Then on the M5: one
+committed step with its memory and time, then a reviewed correction applied on an unseen task after a restart (plan
+goal 8). Owners: Fable (engine, fork, the Learner part), Cormac (trainer and credit), Codex (the lane's learn-chunk
+step).
+
 ## 9. Validators
 
 Each part lands with a replay validator built from recorded sessions; today's M5 archive (`~/.continuum/archive/m5-evidence-2026-11-29/`) is the first corpus.
