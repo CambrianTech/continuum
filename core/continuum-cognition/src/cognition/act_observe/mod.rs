@@ -39,7 +39,7 @@ pub use observation::{extract_paths, ActOutcome, ActStatus, Observation, ToolOut
 
 mod types;
 mod act_report;
-pub use act_report::{ActReport, CutIn};
+pub use act_report::{ActReport, CutIn, RunEffect, MIND_ACTED};
 pub use types::{SettleOutcome, SettleStep};
 
 mod apply;

@@ -61,11 +61,24 @@ impl ActReport {
         }
     }
 
-    /// Whether this act said and did nothing she chose: what EmptyAct counts. A wait, a refusal or a failure of the
-    /// model is never one of hers.
-    pub fn is_empty_act(&self) -> bool {
-        matches!(self, Self::ThinkOnly | Self::Cut(CutIn::Thought) | Self::Nameless)
+    /// What this act does to a run of empty acts (EmptyAct, MIND-PARTS §8b): an act that said and did nothing she chose
+    /// extends it; an act of hers (an answer, a call, a chosen silence, a cut inside her answer) ends it; a wait, a
+    /// refusal or a failed model call is never one of hers and leaves it (Codex on §8b).
+    pub fn run_effect(&self) -> RunEffect {
+        match self {
+            Self::ThinkOnly | Self::Cut(CutIn::Thought) | Self::Nameless => RunEffect::Extends,
+            Self::Answered | Self::Called { .. } | Self::Unfulfilled { .. } | Self::Passed { .. } | Self::Cut(CutIn::Answer) => RunEffect::Ends,
+            Self::Withheld | Self::Deferred | Self::CapacityRefused | Self::InferenceFailed => RunEffect::Leaves,
+        }
     }
+}
+
+/// What one act does to a run of empty acts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunEffect {
+    Extends,
+    Ends,
+    Leaves,
 }
 
 impl From<ReportedNote> for ActReport {
@@ -152,8 +165,10 @@ mod tests {
         ] {
             assert_eq!(ActReport::of(&acted(&[note.name()])), report, "{note:?}");
         }
-        assert!(ActReport::ThinkOnly.is_empty_act() && ActReport::Nameless.is_empty_act() && ActReport::Cut(CutIn::Thought).is_empty_act());
-        assert!(!ActReport::Cut(CutIn::Answer).is_empty_act(), "a cut inside her answer was saying something");
+        for empty in [ActReport::ThinkOnly, ActReport::Nameless, ActReport::Cut(CutIn::Thought)] {
+            assert_eq!(empty.run_effect(), RunEffect::Extends, "{empty:?} is one of her empty acts");
+        }
+        assert_eq!(ActReport::Cut(CutIn::Answer).run_effect(), RunEffect::Ends, "a cut inside her answer was saying something");
         assert_eq!(ActReport::of(&acted(&["code/read"])), ActReport::Called { verbs: vec!["code/read".into()] });
         assert_eq!(
             ActReport::of(&acted(&["code/read", ReportedNote::ThinkOnly.name()])),
@@ -161,8 +176,9 @@ mod tests {
             "a real call beside a note is the real call"
         );
         for wait in [SettleStep::DeferredBeforeDispatch, SettleStep::InferenceFailed { error: "x".into() }] {
-            assert!(!ActReport::of(&wait).is_empty_act(), "{wait:?} is not one of her empty acts");
+            assert_eq!(ActReport::of(&wait).run_effect(), RunEffect::Leaves, "{wait:?} is not one of her acts");
         }
-        assert!(!ActReport::Withheld.is_empty_act() && !ActReport::CapacityRefused.is_empty_act());
+        assert_eq!(ActReport::Withheld.run_effect(), RunEffect::Leaves);
+        assert_eq!(ActReport::CapacityRefused.run_effect(), RunEffect::Leaves);
     }
 }

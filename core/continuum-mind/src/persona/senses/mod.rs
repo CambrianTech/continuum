@@ -221,6 +221,8 @@ pub fn start(
     // Her senses first, so they are listening before her thread hands anything on.
     let senses = parts.start(senses)?;
     let thread = parts.start(thread)?;
+    // her first Detector: it hears her acts on mind/acted and says her run of empty ones
+    parts.start(crate::cognition::mind_parts::EmptyAct::new(&bus)?)?;
     // Her channel digest; absent where no runtime registry exists to page her room from (a test).
     if let Some(registry) = crate::persona::PersonaAircRuntimeRegistry::try_global() {
         parts.start(digest::Digest {

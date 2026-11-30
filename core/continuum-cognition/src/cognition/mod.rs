@@ -55,6 +55,7 @@ pub(crate) mod generation_drop;
 pub mod inference_session;
 pub mod introspect_commands;
 pub mod genome_slot;
+pub mod mind_parts;
 pub mod llm_deliberation_faculty;
 pub(crate) mod context_streams;
 pub mod tool_surface;
