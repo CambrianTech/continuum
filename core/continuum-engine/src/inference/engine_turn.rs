@@ -19,21 +19,8 @@ pub const ENGINE_TURN: TopicName = TopicName("engine/turn");
 /// The node topic every prompt that diverged inside what its mind held is said on.
 pub const ENGINE_DIVERGED: TopicName = TopicName("engine/diverged");
 
-/// A fact with the moment the engine said it, in milliseconds since the epoch, so a consumer attributes it to when it
-/// happened, never to when a backlog let it be heard (Codex's review of the account: a dequeue stamp moved events
-/// across 900 s windows).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stamped<T> {
-    pub said_ms: u64,
-    pub fact: T,
-}
-
-impl<T> Stamped<T> {
-    /// `fact`, said now.
-    pub fn now(fact: T) -> Self {
-        Self { said_ms: continuum_base::time::EpochMs::now().millis(), fact }
-    }
-}
+/// Every fact here is said with its moment: the one envelope, below every producer.
+pub use continuum_base::time::Stamped;
 
 /// Why nothing she held could be reused: each is a named cause, never a silent re-prefill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

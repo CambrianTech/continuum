@@ -146,11 +146,11 @@ pub const HOST_MEMORY: continuum_flow::dataflow::TopicName = continuum_flow::dat
 /// Publish one poll's frame: kept as the latest, and said on the node's bus.
 pub(super) fn publish_host(frame: HostFrame) {
     *CURRENT_HOST.lock() = Some(frame);
-    type Said = Result<parking_lot::Mutex<continuum_flow::dataflow::Emitter<HostFrame>>, continuum_sage::component::Taken>;
+    type Said = Result<parking_lot::Mutex<continuum_flow::dataflow::Emitter<continuum_base::time::Stamped<HostFrame>>>, continuum_sage::component::Taken>;
     static NODE: std::sync::OnceLock<Said> = std::sync::OnceLock::new();
-    match NODE.get_or_init(|| continuum_sage::component::node().emitter::<HostFrame>(HOST_MEMORY).map(parking_lot::Mutex::new)) {
+    match NODE.get_or_init(|| continuum_sage::component::node().emitter::<continuum_base::time::Stamped<HostFrame>>(HOST_MEMORY).map(parking_lot::Mutex::new)) {
         Ok(emitter) => {
-            emitter.lock().emit(frame);
+            emitter.lock().emit(continuum_base::time::Stamped::now(frame));
         }
         Err(taken) => continuum_base::probe!(class = "memory.host.unsaid", topic = taken.0 .0, "another writer holds system/memory: the frame is the latest only"),
     }

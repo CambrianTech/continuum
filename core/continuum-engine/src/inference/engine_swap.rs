@@ -34,9 +34,9 @@ impl From<Swapped> for EngineSwap {
 
 /// The node's one emitter of `engine/swap`: every driver this process starts says on it, so a driver that starts
 /// again keeps the same stream.
-fn emitter() -> &'static Result<Mutex<Emitter<EngineSwap>>, Taken> {
-    static NODE: OnceLock<Result<Mutex<Emitter<EngineSwap>>, Taken>> = OnceLock::new();
-    NODE.get_or_init(|| node().emitter::<EngineSwap>(ENGINE_SWAP).map(Mutex::new))
+fn emitter() -> &'static Result<Mutex<Emitter<continuum_base::time::Stamped<EngineSwap>>>, Taken> {
+    static NODE: OnceLock<Result<Mutex<Emitter<continuum_base::time::Stamped<EngineSwap>>>, Taken>> = OnceLock::new();
+    NODE.get_or_init(|| node().emitter::<continuum_base::time::Stamped<EngineSwap>>(ENGINE_SWAP).map(Mutex::new))
 }
 
 /// Say `swap` on the node's bus, with its probe.
@@ -51,7 +51,7 @@ pub fn say(swap: EngineSwap) {
     );
     match emitter() {
         Ok(emitter) => {
-            emitter.lock().emit(swap);
+            emitter.lock().emit(continuum_base::time::Stamped::now(swap));
         }
         Err(taken) => continuum_base::probe!(
             class = "engine.swap.unsaid",

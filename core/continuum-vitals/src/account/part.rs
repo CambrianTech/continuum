@@ -249,8 +249,8 @@ pub enum Heard {
     Unanswered(Event<Stamped<EngineUnanswered>>),
     Turn(Event<Stamped<EngineTurn>>),
     Diverged(Event<Stamped<EngineDiverged>>),
-    Swap(Event<EngineSwap>),
-    Memory(Event<HostFrame>),
+    Swap(Event<Stamped<EngineSwap>>),
+    Memory(Event<Stamped<HostFrame>>),
 }
 
 impl Heard {
@@ -266,15 +266,15 @@ impl Heard {
         }
     }
 
-    /// When its producer said it: a stamped fact's own time, else `heard_ms` (a swap and a memory poll are not stamped
-    /// yet, so their time is when the account heard them).
-    fn produced(&self, heard_ms: Ms) -> Ms {
+    /// When its producer said it: every fact the account hears is stamped.
+    fn produced(&self) -> Ms {
         match self {
             Self::Began(event) => event.value.said_ms,
             Self::Unanswered(event) => event.value.said_ms,
             Self::Turn(event) => event.value.said_ms,
             Self::Diverged(event) => event.value.said_ms,
-            Self::Swap(_) | Self::Memory(_) => heard_ms,
+            Self::Swap(event) => event.value.said_ms,
+            Self::Memory(event) => event.value.said_ms,
         }
     }
 }
@@ -291,8 +291,8 @@ impl From<Event<Stamped<EngineUnanswered>>> for Heard {
     }
 }
 
-impl From<Event<HostFrame>> for Heard {
-    fn from(event: Event<HostFrame>) -> Self {
+impl From<Event<Stamped<HostFrame>>> for Heard {
+    fn from(event: Event<Stamped<HostFrame>>) -> Self {
         Self::Memory(event)
     }
 }
@@ -309,8 +309,8 @@ impl From<Event<Stamped<EngineDiverged>>> for Heard {
     }
 }
 
-impl From<Event<EngineSwap>> for Heard {
-    fn from(event: Event<EngineSwap>) -> Self {
+impl From<Event<Stamped<EngineSwap>>> for Heard {
+    fn from(event: Event<Stamped<EngineSwap>>) -> Self {
         Self::Swap(event)
     }
 }
@@ -363,18 +363,16 @@ impl Component for Account {
         let node = node();
         wiring.hear_on::<Stamped<EngineTurn>>(&node, ENGINE_TURN, window);
         wiring.hear_on::<Stamped<EngineDiverged>>(&node, ENGINE_DIVERGED, window);
-        wiring.hear_on::<EngineSwap>(&node, ENGINE_SWAP, window);
-        wiring.hear_on::<HostFrame>(&node, HOST_MEMORY, window);
+        wiring.hear_on::<Stamped<EngineSwap>>(&node, ENGINE_SWAP, window);
+        wiring.hear_on::<Stamped<HostFrame>>(&node, HOST_MEMORY, window);
         wiring.hear_on::<Stamped<EngineBegan>>(&node, ENGINE_TURN_BEGAN, window);
         wiring.hear_on::<Stamped<EngineUnanswered>>(&node, ENGINE_TURN_UNANSWERED, window);
     }
 
     async fn handle(&mut self, heard: Heard, _ctx: &mut Ctx<Self>) {
-        // a turn and a divergence carry the moment the engine said them; a swap and a memory poll are dated as heard (their
-        // owners say them as they happen, and a backlog of either is a stalled node the windows show as such)
-        let heard_ms = EpochMs::now().millis();
+        // every fact is dated by the moment its producer said it, never by when a backlog let it be heard
         let revision = heard.revision();
-        let produced = heard.produced(heard_ms);
+        let produced = heard.produced();
         let last = self.heard.insert(revision.topic, (revision.through, produced));
         let skipped = missed(last.map(|(through, _)| through), revision.through);
         let mut store = store().write();
@@ -409,15 +407,16 @@ impl Component for Account {
             }
             Heard::Diverged(event) => store.said(Record::Diverged { at: event.value.said_ms, diverged: event.value.fact }),
             Heard::Swap(event) => {
-                let swap = *event.value;
-                store.said(Record::Swapped { at: heard_ms, persona: swap.persona, took: swap.took });
+                let swap = event.value.fact;
+                store.said(Record::Swapped { at: event.value.said_ms, persona: swap.persona, took: swap.took });
             }
             Heard::Memory(event) => {
-                let ours = match event.value.ours {
+                let frame = event.value.fact;
+                let ours = match frame.ours {
                     Reading::Measured(bytes) => Some(bytes),
                     Reading::Unavailable => None,
                 };
-                store.said(Record::Memory { at: heard_ms, free: event.value.free, ours });
+                store.said(Record::Memory { at: event.value.said_ms, free: frame.free, ours });
             }
         }
     }
