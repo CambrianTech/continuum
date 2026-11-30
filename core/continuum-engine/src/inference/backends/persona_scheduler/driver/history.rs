@@ -13,8 +13,11 @@ pub(super) struct History {
     /// The tokens her blocks hold: written only through `append`, `push` and `cut`, so `revision` sees every change.
     held: Vec<i32>,
     revision: Revision,
-    /// View end, latest learned prefix, and earliest still-valid learned prefix.
-    kept: [Option<KeptCheckpoint>; 3],
+    /// View end, the view end before it, latest learned prefix, and earliest still-valid learned prefix. The previous
+    /// view end bounds what a rewrite before her newest view end costs to one act: with only the newest, Atlas's
+    /// 991-token rewrite rewound him to his 11,246-token head and he re-prefilled 168k tokens (the M5, 2026-11-30
+    /// 03:15:35Z, `persona.engine.diverged`).
+    kept: [Option<KeptCheckpoint>; 4],
 }
 
 /// Her checkpoint and what makes it valid: she held exactly `held[..end]` under `basis` when it was
@@ -183,23 +186,34 @@ impl History {
         self.kept[snapshot.slot] = Some(snapshot.checkpoint);
     }
     fn slot(&mut self, kind: Boundary) -> &mut Option<KeptCheckpoint> {
-        let [view, learned, _] = &mut self.kept;
+        let [view, _, learned, _] = &mut self.kept;
         match kind {
             Boundary::View => view,
             Boundary::Learned => learned,
         }
     }
+    /// The buffer her next `kind` checkpoint at `end` is taken into. A view end past her current one keeps the current
+    /// one as her previous view end and reuses the one before it; a learned prefix past the latest keeps the latest
+    /// as the earliest while it is the earlier of the two.
     pub(super) fn capture_buffer(
         &mut self,
         kind: Boundary,
         end: usize,
     ) -> Option<llama::PersonaCheckpoint> {
-        if let Boundary::Learned = kind {
-            let [_, latest, earliest] = &mut self.kept;
-            if latest.as_ref().is_some_and(|prior| {
-                prior.end < end && earliest.as_ref().is_none_or(|s| prior.end < s.end)
-            }) {
-                std::mem::swap(latest, earliest);
+        match kind {
+            Boundary::View => {
+                let [view, previous, ..] = &mut self.kept;
+                if view.as_ref().is_some_and(|current| current.end < end) {
+                    std::mem::swap(view, previous);
+                }
+            }
+            Boundary::Learned => {
+                let [_, _, latest, earliest] = &mut self.kept;
+                if latest.as_ref().is_some_and(|prior| {
+                    prior.end < end && earliest.as_ref().is_none_or(|s| prior.end < s.end)
+                }) {
+                    std::mem::swap(latest, earliest);
+                }
             }
         }
         self.slot(kind)
@@ -257,5 +271,31 @@ mod tests {
         let unchanged = history.revision();
         history.append(&[]);
         assert_eq!(history.revision(), unchanged, "appending nothing is not a change");
+    }
+
+    // what this catches (the M5, 2026-11-30 03:15:35Z): a rewrite just before her newest view end rewinding her past
+    // every act to her head, because only the newest view end was kept (Atlas: 991 tokens rewritten, 168k re-prefilled).
+    // Two view ends are kept: a change between them rewinds to the earlier, a cut below both keeps neither, and a third
+    // view end reuses the oldest buffer, so she never holds more than two.
+    #[test]
+    fn a_rewrite_before_her_newest_view_end_rewinds_one_act_not_to_her_head() {
+        let basis = Basis::default();
+        let mut history = History::from((0..100).collect::<Vec<i32>>());
+        let mut view_at = |history: &mut History, end: usize| {
+            let captured = history.capture_buffer(Boundary::View, end);
+            assert!(captured.is_some(), "a checkpoint buffer for her view end at {end}");
+            if let Some(blocks) = captured {
+                history.save(Boundary::View, blocks, end, &basis);
+            }
+        };
+        view_at(&mut history, 40);
+        view_at(&mut history, 80);
+        assert_eq!(history.deepest(), Some(80));
+        assert_eq!(history.deepest_at_or_below(60), Some(40), "a rewrite at 60 rewinds to her previous view end");
+        view_at(&mut history, 90);
+        let views: Vec<usize> = history.kept[..2].iter().flatten().map(|kept| kept.end).collect();
+        assert_eq!(views, [90, 80], "the newest and the one before it, the oldest's buffer reused");
+        history.cut(70);
+        assert_eq!(history.deepest(), None, "a cut below both drops both");
     }
 }
