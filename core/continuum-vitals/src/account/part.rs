@@ -35,11 +35,14 @@ pub struct Store {
     /// This process's segment, kept apart from the records so pruning by age never loses who is serving (Codex: a
     /// window two hours on read Whole with no segment named).
     current: Option<(Ms, Segment)>,
+    /// Admissions pruned past the horizon whose turn had not ended: her demand stays in every window until her end is
+    /// pruned in turn (Codex: Sahar had been running past the two-hour horizon).
+    open: Vec<Record<TurnKey>>,
 }
 
 impl Store {
     const fn new() -> Self {
-        Self { records: VecDeque::new(), finished: 0, unsaid: None, current: None }
+        Self { records: VecDeque::new(), finished: 0, unsaid: None, current: None, open: Vec::new() }
     }
 
     /// An empty store, for a test that loads one.
@@ -52,9 +55,21 @@ impl Store {
     fn keep(&mut self, record: Record<TurnKey>) {
         let horizon = record.at().saturating_sub(HORIZON_MS);
         while self.records.front().is_some_and(|oldest| oldest.at() < horizon) {
-            self.records.pop_front();
+            let Some(oldest) = self.records.pop_front() else { break };
+            match &oldest {
+                // an admission whose turn has not ended stays open: her demand is still in every window
+                Record::Began { turn, .. } if !self.records.iter().any(|later| ends(later, turn)) => self.open.push(oldest),
+                // her end pruned in turn: her admission goes with it
+                Record::Finished { turn, .. } | Record::Unanswered { turn, .. } => self.open.retain(|began| !matches!(began, Record::Began { turn: open, .. } if open == turn)),
+                _ => {}
+            }
         }
         self.records.push_back(record);
+    }
+
+    /// Every record the account holds: the open admissions pruned past the horizon, then the records.
+    fn all(&self) -> Vec<Record<TurnKey>> {
+        self.open.iter().chain(self.records.iter()).cloned().collect()
     }
 
     /// A record as it happened: kept, and said to the account's log so a later process reads it back.
@@ -113,7 +128,7 @@ impl Store {
 
     /// The account of `window`, with turns still running counted up to `now`.
     pub fn window(&mut self, window: Window, now: Ms) -> WindowAccount {
-        of(self.records.make_contiguous(), window, now)
+        of(&self.all(), window, now)
     }
 
     /// The account of `window` with how much of it the store covers.
@@ -156,7 +171,8 @@ impl Store {
                 (*at, (*segment).clone(), Window::new((*at).max(window.from), end))
             })
             .collect();
-        let records = self.records.make_contiguous();
+        let records = self.all();
+        let records = records.as_slice();
         let segments = parts
             .into_iter()
             .filter_map(|(began, segment, part)| part.map(|part| SegmentRead { began, segment, roster: of(records, part, now).roster }))
@@ -209,6 +225,11 @@ pub struct SegmentRead {
     pub began: Ms,
     pub segment: Segment,
     pub roster: Vec<uuid::Uuid>,
+}
+
+/// Whether `record` is `turn`'s end, with an answer or without one.
+fn ends(record: &Record<TurnKey>, turn: &TurnKey) -> bool {
+    matches!(record, Record::Finished { turn: ended, .. } | Record::Unanswered { turn: ended, .. } if ended == turn)
 }
 
 /// The node's one store.
@@ -472,6 +493,20 @@ mod tests {
         assert_eq!(store.read(closed, 3 * HOUR).coverage.gaps, vec![Gap::Lost(Loss::Unrecorded)]);
         let Some(earlier) = Window::new(0, 1) else { panic!("a window") };
         assert!(store.read(earlier, 3 * HOUR).coverage.whole(), "a loss outside the window is not this window's gap");
+    }
+
+    // what this catches (Codex's review: Sahar had been running past the two-hour horizon, and pruning her admission made
+    // her stalled turn vanish): a turn still open when its admission is pruned shows its work in every window after.
+    #[test]
+    fn a_turn_open_past_the_horizon_still_shows_its_work() {
+        let mut store = Store::new_for_test();
+        let sahar = TurnKey::Request(std::sync::Arc::from("sahar-turn"));
+        store.keep(Record::Began { at: 0, turn: sahar, persona: uuid::Uuid::from_u128(0x5a4a) });
+        store.keep(Record::Memory { at: 3 * HOUR, free: 1, ours: None });
+        assert!(!store.records.iter().any(|record| matches!(record, Record::Began { .. })), "her admission is past the horizon");
+        let Some(window) = Window::new(3 * HOUR - 60_000, 3 * HOUR) else { panic!("a window") };
+        let account = store.read(window, 3 * HOUR).account;
+        assert_eq!((account.occupancy_ms, account.residents, account.unfinished_at_start, account.unfinished_at_end), (60_000, 1, 1, 1));
     }
 
     // what this catches (Codex's review: pruning by age dropped the process's start, so a window two hours on read with

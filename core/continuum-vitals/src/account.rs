@@ -205,8 +205,23 @@ impl MemoryWindow {
 /// One turn's interval: from its admission to its finish, or open while it runs.
 struct Span {
     persona: Uuid,
-    began: Ms,
+    /// Her admission, when it was heard.
+    admitted: Option<Ms>,
+    /// Her measured length back from her finish, when she finished with an answer.
+    measured_from: Option<Ms>,
     finished: Option<Ms>,
+}
+
+impl Span {
+    fn of(persona: Uuid) -> Self {
+        Self { persona, admitted: None, measured_from: None, finished: None }
+    }
+
+    /// When she began: her admission when heard, else her measured length back from her finish, else her end (an
+    /// unanswered turn whose admission came before the records has no length). Whatever order the records came in.
+    fn began(&self) -> Option<Ms> {
+        self.admitted.or(self.measured_from).or(self.finished)
+    }
 }
 
 /// The account of `window` from `records` (any order). `now` closes a turn still running when the records end.
@@ -214,17 +229,18 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
     let mut spans: HashMap<K, Span> = HashMap::new();
     for record in records {
         match record {
+            // each end of a turn is kept as it is heard, in any order (Codex's review: an end heard before its begin on
+            // another topic's queue measured nothing)
             Record::Began { at, turn, persona } => {
-                spans.entry(turn.clone()).or_insert(Span { persona: *persona, began: *at, finished: None });
+                spans.entry(turn.clone()).or_insert_with(|| Span::of(*persona)).admitted = Some(*at);
             }
             Record::Finished { at, turn, measured } => {
-                // a finish whose admission came before the records: its start is its measured length back from its end
-                let span = spans.entry(turn.clone()).or_insert(Span { persona: measured.persona, began: at.saturating_sub(measured.total_ms), finished: None });
+                let span = spans.entry(turn.clone()).or_insert_with(|| Span::of(measured.persona));
+                span.measured_from = Some(at.saturating_sub(measured.total_ms));
                 span.finished = Some(*at);
             }
-            // an end with no answer closes the turn's interval; one whose admission came before the records has no length
             Record::Unanswered { at, turn, persona } => {
-                spans.entry(turn.clone()).or_insert(Span { persona: *persona, began: *at, finished: None }).finished = Some(*at);
+                spans.entry(turn.clone()).or_insert_with(|| Span::of(*persona)).finished = Some(*at);
             }
             Record::Swapped { .. } | Record::Diverged { .. } | Record::Segment { .. } | Record::Memory { .. } | Record::Lost { .. } => {}
         }
@@ -257,17 +273,18 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
 
     let mut residents = std::collections::HashSet::new();
     for span in spans.values() {
+        let Some(began) = span.began() else { continue };
         // a turn still running is open up to now
         let end = match span.finished {
             Some(finished) => finished,
-            None => now.max(span.began),
+            None => now.max(began),
         };
-        let inside = window.overlap(span.began, end);
+        let inside = window.overlap(began, end);
         if inside > 0 {
             account.occupancy_ms += inside;
             residents.insert(span.persona);
         }
-        let running_at = |t: Ms| span.began < t && span.finished.is_none_or(|finished| finished > t);
+        let running_at = |t: Ms| began < t && span.finished.is_none_or(|finished| finished > t);
         account.unfinished_at_start += usize::from(running_at(window.from));
         account.unfinished_at_end += usize::from(running_at(window.to));
     }
@@ -469,6 +486,17 @@ mod tests {
         let refused = vec![Record::Began { at: 10 * MIN, turn: 1u64, persona: her }, Record::Unanswered { at: 12 * MIN, turn: 1u64, persona: her }];
         let c = of(&refused, first, 20 * MIN);
         assert_eq!((c.occupancy_ms, c.unanswered, c.completions, c.unfinished_at_end), (2 * MIN, 1, 0, 0));
+    }
+
+    // what this catches (Codex's review: an end heard before its begin, on another topic's queue, measured nothing): a
+    // turn's begin and end are each kept as heard, so [unanswered at 10, began at 1] is nine minutes of her work.
+    #[test]
+    fn a_turn_is_measured_whatever_order_its_ends_are_heard_in() {
+        let her = Uuid::from_u128(0x5a4a);
+        let reversed = vec![Record::Unanswered { at: 10 * MIN, turn: 1u64, persona: her }, Record::Began { at: MIN, turn: 1u64, persona: her }];
+        let Some(window) = Window::new(0, 15 * MIN) else { panic!("a window") };
+        let account = of(&reversed, window, 20 * MIN);
+        assert_eq!((account.occupancy_ms, account.unanswered, account.unfinished_at_end), (9 * MIN, 1, 0));
     }
 
     // what this catches (the M5's 16:11 vs 16:32Z windows, 2026-11-30: 4 residents against 3, the second just after a
