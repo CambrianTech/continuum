@@ -205,9 +205,12 @@ them.**
 1. **One seam.** Her tool's result, a long-running job landing, a verdict, a new head, a message: each is an element
    with its `ElementId` and `Cause`, entering through her senses. A redelivered id adds nothing. What changes and is
    read when needed (identity cards, presence) is keyed state, not an element, and wakes no one.
-2. **A refusal is an outcome, and it links to what it waits on.** A refused call changed nothing, whatever its tool
-   declares: the refusal is the producer's evidence of that. So the same request refused for the same reason is a
-   repeat under §6 invariant 4. The refusal also links to what it waits on (the submission whose review it needs), so
+2. **A refusal is an outcome, and it links to what it waits on.** A call its producer refused before any effect
+   (a typed precondition refusal, confirmed to have mutated nothing) changed nothing, whatever its tool declares. So
+   the same request refused with the same typed reason and the same dependency (the exact head it waits on) is a
+   repeat under §6 invariant 4. Human-readable text is never compared. An error after dispatch, or after a partial
+   write, is not such a refusal even with the same wording: its outcome stays unresolved until the completion owner
+   reconciles it by the act's durable id. The refusal also links to what it waits on (the submission whose review it needs), so
    the answer, when it lands, renders as the answer to her refused act. A verdict names the submission and head it
    judged.
 3. **Perception order, sealed at her step.** What arrives while she works waits in her pending set and joins her
