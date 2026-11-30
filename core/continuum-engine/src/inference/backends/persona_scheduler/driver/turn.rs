@@ -42,6 +42,8 @@ pub(super) struct Spent {
     /// Her once-only transitions: first frame started, first native progress.
     pub(super) milestones: transition::Milestones,
     pub(super) reused: usize,
+    /// This turn checkpointed a view end past her previous one: unanswered, it takes it back (`Driver::withdraw_view`).
+    pub(super) advanced_view: bool,
     pub(super) shared_prefix_tokens: usize,
     /// How her prefill started: append, rewind, or the restart's reason.
     pub(super) start: &'static str,

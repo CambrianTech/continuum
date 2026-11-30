@@ -59,6 +59,7 @@ impl Driver<'_, '_> {
                 TokenEvent::Done(Self::facts(&turn, tokens_generated, end))
             }
             unanswered => {
+                self.withdraw_view(&turn);
                 let reason = unanswered.reason();
                 self.transition(&turn, transition::At::Refused { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), reason: reason.clone() });
                 TokenEvent::Error(reason)
@@ -66,6 +67,25 @@ impl Driver<'_, '_> {
         };
         self.finish_one_off(&turn);
         self.emit.send(emit::Out::End { answer: turn.answer, event });
+    }
+
+    /// An unanswered resident `turn` takes back the view end it checkpointed (`History::withdraw_view`), wherever she is:
+    /// on the Core or parked. After the M5's 04:08Z restart every mind's first turn re-prefilled whole (Benchy 22,576,
+    /// Atlas 48,479 tokens): the stop cut each one's turn in flight, its tail never joined her view, and the view end
+    /// handed over was that turn's, past where her next prompt diverged.
+    fn withdraw_view(&mut self, turn: &Turn) {
+        let Some(end) = turn.boundaries.view else { return };
+        if turn.one_off || !turn.spent.advanced_view {
+            return;
+        }
+        match self.engine.active_mut().filter(|her| her.id() == turn.id) {
+            Some(her) => her.parts_mut().tokens.withdraw_view(end),
+            None => {
+                if let Some(her) = self.parked.get_mut(&turn.id) {
+                    her.parts_mut().tokens.withdraw_view(end);
+                }
+            }
+        }
     }
 
     /// Acknowledge a stop: its native suspend result as it is, with what the records of the turns it

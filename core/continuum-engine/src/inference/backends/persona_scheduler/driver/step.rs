@@ -104,6 +104,7 @@ impl Driver<'_, '_> {
     pub(super) fn keep_checkpoint(&mut self, turn: &mut Turn, kind: Boundary, end: usize) -> Result<(), TurnError> {
         let taking = Instant::now();
         let history = &mut self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts_mut().tokens;
+        let advances = matches!(kind, Boundary::View) && history.view_end().is_none_or(|current| current < end);
         let Some(mut blocks) = history.capture_buffer(kind, end) else {
             continuum_base::probe!(class = "persona.engine.checkpoint_allocation_failed", persona = %turn.id.0,
                 expected_end = end as u64, "native checkpoint buffer allocation failed");
@@ -113,6 +114,7 @@ impl Driver<'_, '_> {
         match self.engine.checkpoint_active(&mut blocks) {
             Ok(pos) if pos as usize + 1 == end => {
                 self.record(|her| her.tokens.save(kind, blocks, end, &turn.basis))?;
+                turn.spent.advanced_view |= advances;
             }
             Ok(pos) => continuum_base::probe!(class = "persona.engine.checkpoint_misaligned", persona = %turn.id.0,
                 expected_end = end as u64, native_position = i64::from(pos), "discarded misaligned native checkpoint"),

@@ -168,6 +168,21 @@ impl History {
     pub(super) fn deepest_at_or_below(&self, end: usize) -> Option<usize> {
         self.kept.iter().flatten().map(|kept| kept.end).filter(|&at| at <= end).max()
     }
+    /// Her view end now, when she keeps one.
+    pub(super) fn view_end(&self) -> Option<usize> {
+        let [view, ..] = &self.kept;
+        view.as_ref().map(|kept| kept.end)
+    }
+
+    /// A turn whose view ended at `end` ended without an answer: its tail never joined her view (cognition keeps a tail
+    /// only for an answered prompt, `verdict/contribute.rs` `view_served`), so its view end is not hers. Her previous
+    /// view end, her last answered act's, is her view end again; any other view end is left as it is.
+    pub(super) fn withdraw_view(&mut self, end: usize) {
+        let [view, previous, ..] = &mut self.kept;
+        if view.as_ref().is_some_and(|kept| kept.end == end) {
+            *view = previous.take();
+        }
+    }
     pub(super) fn deepest(&self) -> Option<usize> {
         self.kept.iter().flatten().map(|s| s.end).max()
     }
@@ -295,6 +310,10 @@ mod tests {
         view_at(&mut history, 90);
         let views: Vec<usize> = history.kept[..2].iter().flatten().map(|kept| kept.end).collect();
         assert_eq!(views, [90, 80], "the newest and the one before it, the oldest's buffer reused");
+        history.withdraw_view(85);
+        assert_eq!(history.view_end(), Some(90), "another turn's view end is left as it is");
+        history.withdraw_view(90);
+        assert_eq!(history.view_end(), Some(80), "an unanswered turn's view end goes; her last answered one is her view end");
         history.cut(70);
         assert_eq!(history.deepest(), None, "a cut below both drops both");
     }
