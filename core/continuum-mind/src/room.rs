@@ -422,11 +422,13 @@ impl ActionCommand for RoomLeave {
     async fn run(&self, ctx: &Ctx, p: RoomLeaveParams) -> Result<RoomLeaveResult, CommandError> {
         let runtime = persona_runtime(&self.registry, ctx, "room/leave")?;
         let named = p.room.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        // Read the set AFTER parting so `remaining` is the fact, not an arithmetic guess about what
-        // the part did; the part and that read are one fallible step, never "0 rooms" on a failed read.
+        // Her rooms are read BEFORE the part (Codex on #6338): a read that fails then changes nothing, so
+        // the same unnamed leave retried cannot part her next default too. `remaining` is that set less
+        // the room the part actually left, by id, never "0 rooms" on a failed read.
         let (room, remaining) = async {
+            let before = runtime.airc().subscription_set().await?;
             let room = runtime.leave_room(named).await?;
-            let remaining = runtime.airc().subscription_set().await?.all().count() as u32;
+            let remaining = before.all().filter(|held| held.room_id != room.channel).count() as u32;
             Ok::<_, airc_lib::AircError>((room, remaining))
         }
         .await
