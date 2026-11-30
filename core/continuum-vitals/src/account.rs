@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 mod log;
 mod part;
-pub use part::{store, Account, Coverage, Heard, SegmentRead, Store, WindowRead, HORIZON_MS};
+pub use part::{store, Account, Coverage, Gap, Heard, SegmentRead, Store, WindowRead, HORIZON_MS};
 pub use log::ACCOUNT_OWNER;
 
 
@@ -34,6 +34,8 @@ pub enum Record<K> {
     Began { at: Ms, turn: K, persona: Uuid },
     /// The turn finished, with what the engine measured of it.
     Finished { at: Ms, turn: K, measured: EngineTurn },
+    /// The turn ended without an answer: refused, failed, or her caller hung up.
+    Unanswered { at: Ms, turn: K, persona: Uuid },
     /// A mind's blocks moved, taking `took`.
     Swapped { at: Ms, persona: Uuid, took: std::time::Duration },
     /// Her prompt diverged inside what she held.
@@ -42,6 +44,16 @@ pub enum Record<K> {
     Segment { at: Ms, segment: Segment },
     /// A host memory poll: free physical bytes, and this process's footprint (`None` where the OS gave none).
     Memory { at: Ms, free: u64, ours: Option<u64> },
+    /// Something the account should hold is not in it: a window over this time is not whole.
+    Lost { at: Ms, loss: Loss },
+}
+
+/// What joins a turn's admission to its end: the request it served when the engine names one, else the order its finish
+/// was heard in (such a turn's interval is its measured length back from its end).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TurnKey {
+    Request(std::sync::Arc<str>),
+    Arrival(u64),
 }
 
 /// One process's run: the build it runs and its process id.
@@ -51,10 +63,19 @@ pub struct Segment {
     pub pid: u32,
 }
 
+/// What the account is missing, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum Loss {
+    /// A record the capture writer had no room for: a later process reading the log will not see it.
+    Unrecorded,
+    /// Records in the log that did not read back at boot.
+    Unread(u64),
+}
+
 impl<K> Record<K> {
     pub fn at(&self) -> Ms {
         match self {
-            Record::Began { at, .. } | Record::Finished { at, .. } | Record::Swapped { at, .. } | Record::Diverged { at, .. } | Record::Segment { at, .. } | Record::Memory { at, .. } => *at,
+            Record::Began { at, .. } | Record::Finished { at, .. } | Record::Unanswered { at, .. } | Record::Swapped { at, .. } | Record::Diverged { at, .. } | Record::Segment { at, .. } | Record::Memory { at, .. } | Record::Lost { at, .. } => *at,
         }
     }
 }
@@ -114,6 +135,8 @@ pub struct WindowAccount {
     /// Turns that finished inside the window (one-offs apart).
     pub completions: usize,
     pub one_off_completions: usize,
+    /// Turns that ended inside the window without an answer.
+    pub unanswered: usize,
     /// Minds with a turn running at any moment of the window.
     pub residents: usize,
     /// Who they were, in order.
@@ -197,7 +220,11 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
                 let span = spans.entry(turn.clone()).or_insert(Span { persona: measured.persona, began: at.saturating_sub(measured.total_ms), finished: None });
                 span.finished = Some(*at);
             }
-            Record::Swapped { .. } | Record::Diverged { .. } | Record::Segment { .. } | Record::Memory { .. } => {}
+            // an end with no answer closes the turn's interval; one whose admission came before the records has no length
+            Record::Unanswered { at, turn, persona } => {
+                spans.entry(turn.clone()).or_insert(Span { persona: *persona, began: *at, finished: None }).finished = Some(*at);
+            }
+            Record::Swapped { .. } | Record::Diverged { .. } | Record::Segment { .. } | Record::Memory { .. } | Record::Lost { .. } => {}
         }
     }
 
@@ -205,6 +232,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
         window,
         completions: 0,
         one_off_completions: 0,
+        unanswered: 0,
         residents: 0,
         roster: Vec::new(),
         occupancy_ms: 0,
@@ -269,7 +297,8 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
                 account.inflations += usize::from(diverged.prompt_tokens > diverged.held_tokens.saturating_mul(2));
             }
             Record::Memory { at, free, ours } => polls.push((*at, *free, *ours)),
-            Record::Began { .. } | Record::Segment { .. } => {}
+            Record::Unanswered { .. } => account.unanswered += 1,
+            Record::Began { .. } | Record::Segment { .. } | Record::Lost { .. } => {}
         }
     }
     account.total_ms = Spread::of(total);
@@ -325,7 +354,7 @@ pub fn compare(before: WindowRead, after: WindowRead) -> Comparison {
         mismatches.push(Mismatch::Length { before: a.window.millis(), after: b.window.millis() });
     }
     for (side, read) in [(Side::Before, &before), (Side::After, &after)] {
-        if read.coverage != Coverage::Whole {
+        if !read.coverage.whole() {
             mismatches.push(Mismatch::Uncovered(side));
         }
         if read.segments.len() > 1 {
@@ -424,6 +453,22 @@ mod tests {
         assert_eq!(account.unfinished_at_end, 1);
     }
 
+    // what this catches (Codex's review: an ongoing stalled turn showed no work until it completed): a turn admitted and
+    // not yet finished shows its work in the window it began in and the next one up to now, running at their edges; a turn
+    // that ended without an answer closes its interval and counts as unanswered, never as a completion.
+    #[test]
+    fn a_running_turn_shows_its_work_before_it_finishes_and_an_unanswered_one_closes() {
+        let her = Uuid::from_u128(0x5a4a);
+        let stalled = vec![Record::Began { at: 10 * MIN, turn: 1u64, persona: her }];
+        let (Some(first), Some(second)) = (Window::new(0, 15 * MIN), Window::new(15 * MIN, 30 * MIN)) else { panic!("windows") };
+        let (a, b) = (of(&stalled, first, 20 * MIN), of(&stalled, second, 20 * MIN));
+        assert_eq!((a.occupancy_ms, a.residents, a.completions, a.unfinished_at_end), (5 * MIN, 1, 0, 1), "her work shows while she runs");
+        assert_eq!((b.occupancy_ms, b.unfinished_at_start), (5 * MIN, 1), "the next window, up to now");
+        let refused = vec![Record::Began { at: 10 * MIN, turn: 1u64, persona: her }, Record::Unanswered { at: 12 * MIN, turn: 1u64, persona: her }];
+        let c = of(&refused, first, 20 * MIN);
+        assert_eq!((c.occupancy_ms, c.unanswered, c.completions, c.unfinished_at_end), (2 * MIN, 1, 0, 0));
+    }
+
     // what this catches (the M5's 16:11 vs 16:32Z windows, 2026-11-30: 4 residents against 3, the second just after a
     // cold start): a before/after read as like for like when the rosters differ or a window is not wholly covered. The
     // comparison names each difference; two windows with the same roster, length and coverage name none.
@@ -437,9 +482,9 @@ mod tests {
         ];
         let (Some(first), Some(second)) = (Window::new(0, 15 * MIN), Window::new(15 * MIN, 30 * MIN)) else { panic!("windows") };
         let read = |window, coverage| WindowRead { account: of(&both, window, 30 * MIN), coverage, segments: Vec::new() };
-        let unmatched = compare(read(first, Coverage::Whole), read(second, Coverage::From(15 * MIN + 1)));
+        let unmatched = compare(read(first, Coverage::WHOLE), read(second, Coverage { gaps: vec![Gap::Before(15 * MIN + 1)] }));
         assert_eq!(unmatched.mismatches, vec![Mismatch::Roster { only_before: vec![him], only_after: vec![] }, Mismatch::Uncovered(Side::After)]);
-        let same = compare(read(first, Coverage::Whole), read(first, Coverage::Whole));
+        let same = compare(read(first, Coverage::WHOLE), read(first, Coverage::WHOLE));
         assert!(same.mismatches.is_empty(), "{:?}", same.mismatches);
     }
 }

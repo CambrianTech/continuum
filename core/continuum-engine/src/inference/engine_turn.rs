@@ -19,6 +19,22 @@ pub const ENGINE_TURN: TopicName = TopicName("engine/turn");
 /// The node topic every prompt that diverged inside what its mind held is said on.
 pub const ENGINE_DIVERGED: TopicName = TopicName("engine/diverged");
 
+/// A fact with the moment the engine said it, in milliseconds since the epoch, so a consumer attributes it to when it
+/// happened, never to when a backlog let it be heard (Codex's review of the account: a dequeue stamp moved events
+/// across 900 s windows).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamped<T> {
+    pub said_ms: u64,
+    pub fact: T,
+}
+
+impl<T> Stamped<T> {
+    /// `fact`, said now.
+    pub fn now(fact: T) -> Self {
+        Self { said_ms: continuum_base::time::EpochMs::now().millis(), fact }
+    }
+}
+
 /// Why nothing she held could be reused: each is a named cause, never a silent re-prefill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Miss {
@@ -125,7 +141,7 @@ fn emit<T: Send + Sync + 'static>(slot: &'static OnceLock<Result<Mutex<Emitter<T
 
 /// Say a finished `turn` on the node's bus, with its probe.
 pub fn say_turn(turn: EngineTurn) {
-    static NODE: OnceLock<Result<Mutex<Emitter<EngineTurn>>, Taken>> = OnceLock::new();
+    static NODE: OnceLock<Result<Mutex<Emitter<Stamped<EngineTurn>>>, Taken>> = OnceLock::new();
     continuum_base::probe!(
         class = "persona.engine.turn",
         request = ?turn.request.as_ref().map(RequestId::as_str),
@@ -155,12 +171,43 @@ pub fn say_turn(turn: EngineTurn) {
         total_ms = turn.total_ms,
         "persona engine turn"
     );
-    emit(&NODE, ENGINE_TURN, turn);
+    emit(&NODE, ENGINE_TURN, Stamped::now(turn));
+}
+
+/// The node topic a turn's admission to the engine is said on: her demand begins.
+pub const ENGINE_TURN_BEGAN: TopicName = TopicName("engine/turn/began");
+
+/// The node topic a turn that ended without an answer (refused, failed, or her caller hung up) is said on. Every admitted
+/// turn ends on this or on `engine/turn`.
+pub const ENGINE_TURN_UNANSWERED: TopicName = TopicName("engine/turn/unanswered");
+
+/// Which turn, whose: what joins a turn's admission to its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineBegan {
+    pub request: Option<RequestId>,
+    pub persona: Uuid,
+    pub one_off: bool,
+}
+
+/// Say a turn's admission on the node's bus (its probe is the transition's own).
+pub fn say_began(began: EngineBegan) {
+    static NODE: OnceLock<Result<Mutex<Emitter<Stamped<EngineBegan>>>, Taken>> = OnceLock::new();
+    emit(&NODE, ENGINE_TURN_BEGAN, Stamped::now(began));
+}
+
+/// A turn that ended without an answer: its own type, so a listener of both topics tells them apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineUnanswered(pub EngineBegan);
+
+/// Say a turn's end without an answer on the node's bus (its probe is the transition's own).
+pub fn say_unanswered(ended: EngineBegan) {
+    static NODE: OnceLock<Result<Mutex<Emitter<Stamped<EngineUnanswered>>>, Taken>> = OnceLock::new();
+    emit(&NODE, ENGINE_TURN_UNANSWERED, Stamped::now(EngineUnanswered(ended)));
 }
 
 /// Say a divergence on the node's bus; `around` is the narration (the words on each side), for the probe only.
 pub fn say_diverged(diverged: EngineDiverged, around: Around<'_>) {
-    static NODE: OnceLock<Result<Mutex<Emitter<EngineDiverged>>, Taken>> = OnceLock::new();
+    static NODE: OnceLock<Result<Mutex<Emitter<Stamped<EngineDiverged>>>, Taken>> = OnceLock::new();
     continuum_base::probe!(
         class = "persona.engine.diverged",
         persona = %diverged.persona,
@@ -173,7 +220,7 @@ pub fn say_diverged(diverged: EngineDiverged, around: Around<'_>) {
         prompt_after = ?around.prompt_after,
         "her prompt diverged inside what she holds: everything after this point is prefilled again"
     );
-    emit(&NODE, ENGINE_DIVERGED, diverged);
+    emit(&NODE, ENGINE_DIVERGED, Stamped::now(diverged));
 }
 
 /// The words on each side of a divergence, for a person reading the probe.

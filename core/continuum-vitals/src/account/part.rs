@@ -8,7 +8,9 @@ use std::sync::LazyLock;
 
 use continuum_base::time::EpochMs;
 use continuum_engine::inference::engine_swap::{EngineSwap, ENGINE_SWAP};
-use continuum_engine::inference::engine_turn::{EngineDiverged, EngineTurn, ENGINE_DIVERGED, ENGINE_TURN};
+use continuum_engine::inference::engine_turn::{
+    EngineBegan, EngineDiverged, EngineTurn, EngineUnanswered, Stamped, ENGINE_DIVERGED, ENGINE_TURN, ENGINE_TURN_BEGAN, ENGINE_TURN_UNANSWERED,
+};
 use continuum_flow::dataflow::Event;
 use continuum_kernel::resources::Reading;
 use continuum_kernel::system_resources::memory_pressure::{HostFrame, HOST_MEMORY};
@@ -16,7 +18,7 @@ use continuum_flow::Qos;
 use continuum_sage::component::{node, Component, Ctx, Wiring};
 use parking_lot::RwLock;
 
-use super::{log, of, Ms, Record, Segment, Window, WindowAccount};
+use super::{log, of, Loss, Ms, Record, Segment, TurnKey, Window, WindowAccount};
 
 /// How far back the store keeps records: two health hours, so a window and the baseline it is compared with are both
 /// held (the health line closes one hour; a comparison reads the hour before it).
@@ -25,16 +27,19 @@ pub const HORIZON_MS: Ms = 2 * 3_600_000;
 /// The node's records over the horizon, oldest first. A finished turn is keyed by its order of arrival: no turn's begin
 /// is said yet, so each finish starts its own interval at its measured length back from its end.
 pub struct Store {
-    records: VecDeque<Record<u64>>,
+    records: VecDeque<Record<TurnKey>>,
     finished: u64,
     /// This process's segment, kept since boot and said to the log with the first record heard: at boot the node's
     /// capture writer is not started yet, and a record said then has no room.
-    unsaid: Option<Record<u64>>,
+    unsaid: Option<Record<TurnKey>>,
+    /// This process's segment, kept apart from the records so pruning by age never loses who is serving (Codex: a
+    /// window two hours on read Whole with no segment named).
+    current: Option<(Ms, Segment)>,
 }
 
 impl Store {
     const fn new() -> Self {
-        Self { records: VecDeque::new(), finished: 0, unsaid: None }
+        Self { records: VecDeque::new(), finished: 0, unsaid: None, current: None }
     }
 
     /// An empty store, for a test that loads one.
@@ -44,7 +49,7 @@ impl Store {
     }
 
     /// Keep `record`, and let go of every record older than the horizon before it.
-    fn keep(&mut self, record: Record<u64>) {
+    fn keep(&mut self, record: Record<TurnKey>) {
         let horizon = record.at().saturating_sub(HORIZON_MS);
         while self.records.front().is_some_and(|oldest| oldest.at() < horizon) {
             self.records.pop_front();
@@ -53,18 +58,33 @@ impl Store {
     }
 
     /// A record as it happened: kept, and said to the account's log so a later process reads it back.
-    fn said(&mut self, record: Record<u64>) {
+    fn said(&mut self, record: Record<TurnKey>) {
         if let Some(segment) = self.unsaid.take() {
-            log::say(&segment);
+            if let Err(log::Unrecorded) = log::say(&segment) {
+                self.keep(Record::Lost { at: segment.at(), loss: Loss::Unrecorded });
+            }
         }
-        log::say(&record);
+        let at = record.at();
+        let unrecorded = log::say(&record);
         self.keep(record);
+        // a record the log never took is held here, so a window over it in this process is whole but a later one is not
+        if let Err(log::Unrecorded) = unrecorded {
+            self.keep(Record::Lost { at, loss: Loss::Unrecorded });
+        }
     }
 
-    /// The next finished turn's key.
-    fn next_turn(&mut self) -> u64 {
+    /// A key for a turn the engine named no request for: the order it was heard in.
+    fn next_turn(&mut self) -> TurnKey {
         self.finished += 1;
-        self.finished - 1
+        TurnKey::Arrival(self.finished - 1)
+    }
+
+    /// The key of the turn that served `request`, or the next arrival when it has none.
+    fn turn_of(&mut self, request: Option<&continuum_engine::inference::backends::persona_scheduler::RequestId>) -> TurnKey {
+        match request {
+            Some(request) => TurnKey::Request(std::sync::Arc::from(request.as_str())),
+            None => self.next_turn(),
+        }
     }
 
     /// Read back the log's records over the horizon before `now`: what earlier processes on this node said. Returns
@@ -85,6 +105,7 @@ impl Store {
 
     /// A process began serving: its segment is said, so a window that spans a restart knows its pieces.
     pub fn begin(&mut self, at: Ms, segment: Segment) {
+        self.current = Some((at, segment.clone()));
         let record = Record::Segment { at, segment };
         self.keep(record.clone());
         self.unsaid = Some(record);
@@ -97,16 +118,32 @@ impl Store {
 
     /// The account of `window` with how much of it the store covers.
     pub fn read(&mut self, window: Window, now: Ms) -> WindowRead {
-        let coverage = match self.records.front().map(Record::at) {
-            None => Coverage::Nothing,
-            Some(oldest) if oldest <= window.from => Coverage::Whole,
-            Some(oldest) => Coverage::From(oldest),
-        };
+        let mut gaps = Vec::new();
+        match self.records.front().map(Record::at) {
+            None => gaps.push(Gap::Empty),
+            Some(oldest) if oldest > window.from => gaps.push(Gap::Before(oldest)),
+            Some(_) => {}
+        }
+        if window.to > now {
+            gaps.push(Gap::Open(now));
+        }
+        gaps.extend(self.records.iter().filter_map(|record| match record {
+            Record::Lost { at, loss } if window.contains(*at) => Some(Gap::Lost(*loss)),
+            _ => None,
+        }));
+        let coverage = Coverage { gaps };
         // the processes that served inside the window: each segment from its start to the next one's
-        let starts: Vec<(Ms, &Segment)> = self.records.iter().filter_map(|record| match record {
+        let mut starts: Vec<(Ms, &Segment)> = self.records.iter().filter_map(|record| match record {
             Record::Segment { at, segment } => Some((*at, segment)),
             _ => None,
         }).collect();
+        // this process serves from its start however old: pruned from the records, it still begins the newest segment
+        if let Some((at, segment)) = &self.current {
+            if !starts.iter().any(|(began, _)| began == at) {
+                starts.push((*at, segment));
+                starts.sort_by_key(|(began, _)| *began);
+            }
+        }
         // each segment's part of the window, from its start (or the window's) to the next segment's (or the window's end)
         let parts: Vec<(Ms, Segment, Option<Window>)> = starts
             .iter()
@@ -128,15 +165,33 @@ impl Store {
     }
 }
 
-/// How much of a window the store's records cover.
+/// How much of a window the account holds: whole only with no gap (Codex's review: whole was the oldest timestamp
+/// alone, ignoring a window that has not ended and records lost to the log).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Coverage {
+    pub gaps: Vec<Gap>,
+}
+
+impl Coverage {
+    /// No gap: every record of the window is in the account.
+    pub const WHOLE: Coverage = Coverage { gaps: Vec::new() };
+
+    pub fn whole(&self) -> bool {
+        self.gaps.is_empty()
+    }
+}
+
+/// One way a window is not whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-pub enum Coverage {
-    /// Records reach back past the window's start (this process may still have started inside it).
-    Whole,
+pub enum Gap {
+    /// The account holds no record at all.
+    Empty,
     /// The oldest record held is from this time, inside the window: what came before is not in the account.
-    From(Ms),
-    /// The store holds no record.
-    Nothing,
+    Before(Ms),
+    /// The window ends after now: what is still to come is not in it.
+    Open(Ms),
+    /// A record of the window's time is missing, and why.
+    Lost(Loss),
 }
 
 /// A window's account and its coverage, as a command returns it.
@@ -164,10 +219,24 @@ pub fn store() -> &'static RwLock<Store> {
 
 /// What wakes the account: one of the engine's typed facts.
 pub enum Heard {
-    Turn(Event<EngineTurn>),
-    Diverged(Event<EngineDiverged>),
+    Began(Event<Stamped<EngineBegan>>),
+    Unanswered(Event<Stamped<EngineUnanswered>>),
+    Turn(Event<Stamped<EngineTurn>>),
+    Diverged(Event<Stamped<EngineDiverged>>),
     Swap(Event<EngineSwap>),
     Memory(Event<HostFrame>),
+}
+
+impl From<Event<Stamped<EngineBegan>>> for Heard {
+    fn from(event: Event<Stamped<EngineBegan>>) -> Self {
+        Self::Began(event)
+    }
+}
+
+impl From<Event<Stamped<EngineUnanswered>>> for Heard {
+    fn from(event: Event<Stamped<EngineUnanswered>>) -> Self {
+        Self::Unanswered(event)
+    }
 }
 
 impl From<Event<HostFrame>> for Heard {
@@ -176,14 +245,14 @@ impl From<Event<HostFrame>> for Heard {
     }
 }
 
-impl From<Event<EngineTurn>> for Heard {
-    fn from(event: Event<EngineTurn>) -> Self {
+impl From<Event<Stamped<EngineTurn>>> for Heard {
+    fn from(event: Event<Stamped<EngineTurn>>) -> Self {
         Self::Turn(event)
     }
 }
 
-impl From<Event<EngineDiverged>> for Heard {
-    fn from(event: Event<EngineDiverged>) -> Self {
+impl From<Event<Stamped<EngineDiverged>>> for Heard {
+    fn from(event: Event<Stamped<EngineDiverged>>) -> Self {
         Self::Diverged(event)
     }
 }
@@ -206,7 +275,10 @@ impl Account {
         match continuum_capture::capture::decision_class() {
             Ok(class) => match store.load(&class, now) {
                 Ok(0) => {}
-                Ok(unread) => continuum_base::probe!(class = "vitals.account.unread", unread, "account records in the log did not read: a window over them misses them"),
+                Ok(unread) => {
+                    continuum_base::probe!(class = "vitals.account.unread", unread, "account records in the log did not read: a window over them misses them");
+                    store.keep(Record::Lost { at: now, loss: Loss::Unread(unread as u64) });
+                }
                 Err(error) => continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the account's log did not read: windows before this process are not covered"),
             },
             Err(error) => continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the decision class did not resolve: windows before this process are not covered"),
@@ -225,32 +297,49 @@ impl Component for Account {
         // a fact is kept from the moment it is heard; each window holds what one busy minute of the node says
         let window = NonZeroUsize::MIN.saturating_add(1_023);
         let node = node();
-        wiring.hear_on::<EngineTurn>(&node, ENGINE_TURN, window);
-        wiring.hear_on::<EngineDiverged>(&node, ENGINE_DIVERGED, window);
+        wiring.hear_on::<Stamped<EngineTurn>>(&node, ENGINE_TURN, window);
+        wiring.hear_on::<Stamped<EngineDiverged>>(&node, ENGINE_DIVERGED, window);
         wiring.hear_on::<EngineSwap>(&node, ENGINE_SWAP, window);
         wiring.hear_on::<HostFrame>(&node, HOST_MEMORY, window);
+        wiring.hear_on::<Stamped<EngineBegan>>(&node, ENGINE_TURN_BEGAN, window);
+        wiring.hear_on::<Stamped<EngineUnanswered>>(&node, ENGINE_TURN_UNANSWERED, window);
     }
 
     async fn handle(&mut self, heard: Heard, _ctx: &mut Ctx<Self>) {
-        // stamped as heard: the topic is said as the engine measures, so its delay is the queue's, not the fact's
-        let at = EpochMs::now().millis();
+        // a turn and a divergence carry the moment the engine said them; a swap and a memory poll are dated as heard (their
+        // owners say them as they happen, and a backlog of either is a stalled node the windows show as such)
+        let heard_ms = EpochMs::now().millis();
         let mut store = store().write();
         match heard {
-            Heard::Turn(event) => {
-                let turn = store.next_turn();
-                store.said(Record::Finished { at, turn, measured: event.value.as_ref().clone() });
+            // a turn the engine names no request for cannot join its admission: its interval is measured back from its end
+            Heard::Began(event) => {
+                if let Some(request) = &event.value.fact.request {
+                    let turn = store.turn_of(Some(request));
+                    store.keep(Record::Began { at: event.value.said_ms, turn, persona: event.value.fact.persona });
+                }
             }
-            Heard::Diverged(event) => store.said(Record::Diverged { at, diverged: *event.value }),
+            Heard::Unanswered(event) => {
+                let EngineUnanswered(ended) = &event.value.fact;
+                if let Some(request) = &ended.request {
+                    let turn = store.turn_of(Some(request));
+                    store.keep(Record::Unanswered { at: event.value.said_ms, turn, persona: ended.persona });
+                }
+            }
+            Heard::Turn(event) => {
+                let turn = store.turn_of(event.value.fact.request.as_ref());
+                store.said(Record::Finished { at: event.value.said_ms, turn, measured: event.value.fact.clone() });
+            }
+            Heard::Diverged(event) => store.said(Record::Diverged { at: event.value.said_ms, diverged: event.value.fact }),
             Heard::Swap(event) => {
                 let swap = *event.value;
-                store.said(Record::Swapped { at, persona: swap.persona, took: swap.took });
+                store.said(Record::Swapped { at: heard_ms, persona: swap.persona, took: swap.took });
             }
             Heard::Memory(event) => {
                 let ours = match event.value.ours {
                     Reading::Measured(bytes) => Some(bytes),
                     Reading::Unavailable => None,
                 };
-                store.said(Record::Memory { at, free: event.value.free, ours });
+                store.said(Record::Memory { at: heard_ms, free: event.value.free, ours });
             }
         }
     }
@@ -320,5 +409,39 @@ mod tests {
         let Some(window) = Window::new(from, now + 1) else { panic!("a window around the turn") };
         let account = store().write().window(window, now);
         assert_eq!((account.completions, account.residents, account.fresh_tokens, account.generated_tokens), (1, 1, 27_364 - 26_432, 321));
+    }
+
+    const HOUR: Ms = 3_600_000;
+
+    // what this catches (Codex's review of the account): a window called whole because its oldest record precedes it,
+    // while the window has not ended or a record of its time never reached the log. A closed window over records is
+    // whole; one ending after now is Open; one holding a lost record names the loss; an empty store is Empty.
+    #[test]
+    fn a_window_is_whole_only_when_it_has_ended_and_lost_nothing() {
+        let mut store = Store::new_for_test();
+        let Some(empty) = Window::new(HOUR, 2 * HOUR) else { panic!("a window") };
+        assert_eq!(store.read(empty, 3 * HOUR).coverage.gaps, vec![Gap::Empty]);
+        store.keep(Record::Memory { at: 0, free: 1, ours: None });
+        store.keep(Record::Memory { at: HOUR + 1, free: 1, ours: None });
+        let Some(closed) = Window::new(HOUR, 2 * HOUR) else { panic!("a window") };
+        assert!(store.read(closed, 3 * HOUR).coverage.whole(), "records before it, ended, nothing lost");
+        assert_eq!(store.read(closed, HOUR + 5).coverage.gaps, vec![Gap::Open(HOUR + 5)], "it ends after now");
+        store.keep(Record::Lost { at: HOUR + 2, loss: Loss::Unrecorded });
+        assert_eq!(store.read(closed, 3 * HOUR).coverage.gaps, vec![Gap::Lost(Loss::Unrecorded)]);
+        let Some(earlier) = Window::new(0, 1) else { panic!("a window") };
+        assert!(store.read(earlier, 3 * HOUR).coverage.whole(), "a loss outside the window is not this window's gap");
+    }
+
+    // what this catches (Codex's review: pruning by age dropped the process's start, so a window two hours on read with
+    // no segment named): this process's segment is named in every window it served, however long ago it began.
+    #[test]
+    fn this_process_is_named_in_a_window_after_its_start_is_pruned() {
+        let mut store = Store::new_for_test();
+        store.begin(0, Segment { build: "9e04041b79".into(), pid: 11_685 });
+        store.keep(Record::Memory { at: 3 * HOUR, free: 1, ours: None });
+        assert!(!store.records.iter().any(|record| matches!(record, Record::Segment { .. })), "its record is past the horizon");
+        let Some(window) = Window::new(3 * HOUR - 60_000, 3 * HOUR + 1) else { panic!("a window") };
+        let read = store.read(window, 4 * HOUR);
+        assert_eq!(read.segments.iter().map(|s| (s.began, s.segment.build.as_str())).collect::<Vec<_>>(), vec![(0, "9e04041b79")]);
     }
 }

@@ -12,7 +12,7 @@ use continuum_engine::inference::engine_turn::{EngineDiverged, EngineTurn, Miss,
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 use uuid::Uuid;
 
-use super::{Ms, Record, Segment};
+use super::{Ms, Record, Segment, TurnKey};
 
 /// The node's account log's owner: one fixed id, so its log is found across restarts ("run-account" + 1).
 pub const ACCOUNT_OWNER: Uuid = Uuid::from_u128(0x7275_6e2d_6163_636f_756e_7400_0000_0001);
@@ -165,13 +165,13 @@ pub(super) fn encode<K>(record: &Record<K>) -> Vec<u8> {
             out.maybe(*ours);
         }
         // a turn's admission is not said yet: nothing writes one
-        Record::Began { .. } => {}
+        Record::Began { .. } | Record::Unanswered { .. } | Record::Lost { .. } => {}
     }
     out.0
 }
 
 /// A record read back, keyed by `key` when it is a finished turn.
-pub(super) fn decode(bytes: &[u8], key: u64) -> Result<Record<u64>, Malformed> {
+pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malformed> {
     let mut b = In(bytes);
     let tag = b.u8()?;
     let at: Ms = b.u64()?;
@@ -230,17 +230,27 @@ pub(super) fn decode(bytes: &[u8], key: u64) -> Result<Record<u64>, Malformed> {
     })
 }
 
-/// Say `record` to the node's capture writer: it never waits on the disk; a record with no room is lost loudly by the
-/// writer.
-pub(super) fn say<K>(record: &Record<K>) {
+/// The capture writer had no room for a record: a later process reading the log will not see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Unrecorded;
+
+/// Say `record` to the node's capture writer: it never waits on the disk. A record kind the log does not keep is said
+/// as nothing.
+pub(super) fn say<K>(record: &Record<K>) -> Result<(), Unrecorded> {
     let bytes = encode(record);
     if bytes.is_empty() {
-        return;
+        return Ok(());
     }
     let delivery = Delivery::Node;
     match delivery.reserve::<1>() {
-        Ok([slot]) => delivery.deliver(CaptureRecord { owner: ACCOUNT_OWNER, kind: FrameKind::AccountRecord, header: Vec::new(), runs: vec![Arc::from(bytes)], captured_at_ms: record.at() }, slot),
-        Err(_) => continuum_base::probe!(class = "vitals.account.unrecorded", "an account record had no room in the capture writer: a later window misses it"),
+        Ok([slot]) => {
+            delivery.deliver(CaptureRecord { owner: ACCOUNT_OWNER, kind: FrameKind::AccountRecord, header: Vec::new(), runs: vec![Arc::from(bytes)], captured_at_ms: record.at() }, slot);
+            Ok(())
+        }
+        Err(_) => {
+            continuum_base::probe!(class = "vitals.account.unrecorded", "an account record had no room in the capture writer: a later window misses it");
+            Err(Unrecorded)
+        }
     }
 }
 
@@ -306,8 +316,8 @@ mod tests {
     #[test]
     fn every_record_reads_back_as_it_was_written() {
         let her = Uuid::from_u128(0x8044);
-        let records: Vec<Record<u64>> = vec![
-            Record::Finished { at: 1, turn: 0, measured: turn(her) },
+        let records: Vec<Record<TurnKey>> = vec![
+            Record::Finished { at: 1, turn: TurnKey::Arrival(0), measured: turn(her) },
             Record::Swapped { at: 2, persona: her, took: Duration::new(3, 24_000) },
             Record::Diverged { at: 3, diverged: EngineDiverged { persona: her, held_tokens: 15_287, prompt_tokens: 127_505, shared_tokens: 9_713 } },
             Record::Segment { at: 4, segment: crate::account::Segment { build: "eda68d6943".into(), pid: 52_885 } },
@@ -316,8 +326,8 @@ mod tests {
         ];
         for record in &records {
             let bytes = encode(record);
-            assert_eq!(decode(&bytes, 0).as_ref(), Ok(record), "{record:?}");
-            assert_eq!(decode(&bytes[..bytes.len() - 1], 0), Err(Malformed), "a truncated record is refused");
+            assert_eq!(decode(&bytes, TurnKey::Arrival(0)).as_ref(), Ok(record), "{record:?}");
+            assert_eq!(decode(&bytes[..bytes.len() - 1], TurnKey::Arrival(0)), Err(Malformed), "a truncated record is refused");
         }
     }
 
@@ -330,9 +340,9 @@ mod tests {
         let class = fixture_class(dir.path());
         let delivery = Delivery::inline(fixture_class(dir.path()));
         let her = Uuid::from_u128(0x75ec);
-        let said: Vec<Record<u64>> = vec![
+        let said: Vec<Record<TurnKey>> = vec![
             Record::Segment { at: 1_000, segment: crate::account::Segment { build: "d28726b1c3".into(), pid: 1 } },
-            Record::Finished { at: 61_000, turn: 0, measured: turn(her) },
+            Record::Finished { at: 61_000, turn: TurnKey::Arrival(0), measured: turn(her) },
         ];
         for record in &said {
             let Ok([slot]) = delivery.reserve::<1>() else { panic!("an inline place") };
