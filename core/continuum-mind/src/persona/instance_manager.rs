@@ -72,7 +72,7 @@ use std::pin::Pin;
 /// Set up by continuum-core at bootstrap time so instance_manager.rs never imports
 /// from activity/ (which would create an `activity <-> persona` module-level cycle).
 pub type SpawnHomeFn = Box<
-    dyn Fn(&Airc, &str) -> Pin<Box<dyn Future<Output = Result<RoomId, CommandError>> + Send>> + Send,
+    dyn Fn(&Airc, &str) -> Pin<Box<dyn Future<Output = Result<RoomId, CommandError>> + Send>> + Send + Sync,
 >;
 
 /// Compact info about a registered persona — what the IPC surface
