@@ -369,6 +369,31 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
    mind (SHARED-RESOURCES.md). (The M5, 2026-11-29 23:33Z: Benchy read
    `airc-lib/src/subscriptions.rs` five times in two minutes).
 
+**Hands on today's code, in two slices** (2026-11-30). What exists: an act's batch runs inline
+(`tool_executor::ToolExecutor::execute_native_batch`), except verbs on a hand-kept list (`act_observe/apply.rs`
+`is_long_running`), which go to `CommandExecutor::dispatch_background`: a bare `tokio::spawn` that says one
+`command:completed` at the end, folded into her working memory by a per-persona listener (`dispatch_listener.rs`).
+No progress, no stall, no cancel, and nothing between dispatch and landing that she or a part can hear.
+
+- *Slice 1, the parent, no behaviour change.* In `continuum-sage`, beside `decide`: `Ctx::run(future, into)`, the
+  async twin of `Ctx::off` (a future runs off the component's worker and its result returns as an input); and
+  `call`: the `Call` parent trait (`type Params; type Progress; type Landed; const VERB_OF`, `run(params,
+  progress: Progress<P>) -> Result<Landed, CallError>`), `CallEvent<P, L>` (`Started`, `Progress(P)`, `Landed(L)`,
+  `Failed(CallError)`, `Stalled { quiet_for }`, `PastDeadline`), and `CallPart<C>`, the one SAGE component that runs
+  one call: it says each event on `mind/task/<handle>`, re-arms a quiet timer on each progress past the verb's
+  measured quiet gap (`decide::Window` of that verb's gaps and durations, one per verb on the node, a learned value
+  with the measured default), and stops when the call ends; dropping it cancels the call. The command leaf
+  (`CommandCall`: a command path and its params in, a `CommandResult` out) runs `CommandExecutor::dispatch`.
+  Every committed call of a batch starts as a `CommandCall` on her `Mind`. A foreground call's batch still waits
+  for its `Landed` (heard on her bus by handle, never a oneshot), and `dispatch_background` becomes starting the
+  same part, so `dispatch_listener` hears `CallEvent::Landed` instead of `command:completed`. Deletes the bare spawn
+  and the listener's own completion matching. Gate: the act's results and her view are byte-identical on the
+  existing tests, and every call on the M5 says `Started` and `Landed` with its duration.
+- *Slice 2, her act stops waiting.* Her pending calls become a `Source` of her view (status, time so far, latest
+  progress, in the tail that may change; a landing appends). Settle hears `Stalled`, `PastDeadline` and `Landed` and
+  decides (wait, cancel, work around); `is_long_running` and the foreground/background split are deleted, since
+  every call is a handle and waiting is her decision.
+
 Codex on this section (2026-11-29 23:40Z):
 - `ActReport` keeps a deferral, a would-act and a capacity refusal distinct from an empty act, so waiting on a seat
   or on a pending call never counts toward `EmptyAct` and never spends a retry.
