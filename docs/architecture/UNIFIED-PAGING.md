@@ -202,6 +202,14 @@ repeats part of that by hand and misses the rest (survey of 2026-11-30 at d1b6d5
 - *Cleanup*: what no published manifest names is reclaimed, under one disk-eviction decision; a torn generation (no
   manifest) is reclaimed as torn, never mistaken for superseded.
 
+**Moving memory is parallel workers' work, never the engine thread's** (Joel, 2026-11-30: "a parallelized worker
+problem, which is how we built the others"). The engine thread only fences: it settles the device and hands the
+block's handle over, then steps on. Flush, clone or rename, the manifest's publish, the sweep, promotion and demotion
+(madvise, prefetch) run on movers, SAGE parts using `Ctx::off`/`run` in parallel across blocks, each saying Landed or
+Failed as an event. Only a reader of a block still in flight waits, on that block's fence: a step that labels her rows
+waits on her gene block's promotion, scheduled ahead on the lane's horizon like her KV. Today's checkpoint (settle,
+the gguf writes, flush, copy, all on the engine thread) is the first thing this replaces.
+
 Order: the first live committed continuous step first (Cormac's continuous seat, card e9bc43cf). Then the lifecycle is
 extracted from `preserve`/`mind_files` into `continuum-blocks`, a mind's stop moves onto it unchanged (its validators
 the gate), and a gene's generation and the gene block move onto it, deleting `contopt2`, `optimizer.gguf`'s orphan
