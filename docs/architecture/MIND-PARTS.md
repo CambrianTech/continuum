@@ -250,6 +250,15 @@ her work. The outcome is the system's service to her, as for the lane ([[no-harn
 work). A part's first policy is the baseline it replaces (today's inline rule), so landing a part changes no
 behaviour until a learned policy beats it in replay.
 
+**Many policies race, A through Z** (Joel: "good fits for our awesome algo from before and even a/b/.../z trialing.
+And since each mind part can just emit and subscribe this is going to allow a lot of information to learn from").
+A part's policies race through `continuum-contest`, as the chunk case's baseline and calibrated policies do today:
+any number of arms, each inside the case's envelope, and its sequential differentiator decides when one has
+measurably won on her receipts, so a trial ends as soon as the evidence does. Every part says what it did on the
+bus, so each decision's situation is already captured from everything her parts publish (her calls and their
+histories, her facts, her acts and their outcomes), and a new policy is tried on that history without changing the
+part that produced it.
+
 ## 8b. Step 3 on today's code
 
 Today one function holds the whole loop: `act_observe/settle/settle_to_outcome.rs` (852 lines), driven by
