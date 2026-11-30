@@ -191,15 +191,19 @@ impl Driver<'_, '_> {
     fn gene_block(&self, mind: PersonaId, seat: SeatId, source: &ShadowSource) -> Result<Option<llama::OptimizerStore>, String> {
         let Some(home) = &self.store else { return Ok(None) };
         let path = gene_block_path(home.dir(), mind, seat);
-        if let ShadowSource::Generation(dir) = source {
-            let saved = dir.join("optimizer.block");
-            match std::fs::copy(&saved, &path) {
-                Ok(_) => {}
-                Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {} // a generation saved before blocks: fresh
-                Err(failed) => return Err(format!("her saved optimizer block {} could not be copied: {failed}", saved.display())),
+        let gene = match source {
+            ShadowSource::Fresh(_) => continuum_persona_llama::GeneBlock::fresh(&path),
+            ShadowSource::Generation(dir) => {
+                let saved = dir.join("optimizer.block");
+                match std::fs::copy(&saved, &path) {
+                    Ok(_) => continuum_persona_llama::GeneBlock::restore(&path),
+                    // a generation saved before blocks carries its weights only: its optimizer starts fresh
+                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => continuum_persona_llama::GeneBlock::fresh(&path),
+                    Err(failed) => return Err(format!("her saved optimizer block {} could not be copied: {failed}", saved.display())),
+                }
             }
-        }
-        let block: Box<dyn llama::OptimizerStorage> = Box::new(continuum_persona_llama::GeneBlock::at(&path));
+        };
+        let block: Box<dyn llama::OptimizerStorage> = Box::new(gene);
         Ok(Some(Box::new(std::sync::Mutex::new(block))))
     }
 

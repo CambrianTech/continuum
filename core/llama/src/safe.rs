@@ -22,7 +22,7 @@ pub use held::{BufferHeld, Held, Unaccounted};
 mod learn;
 mod optimizer_slots;
 pub use optimizer_slots::{OptimizerLease, Role, Slot};
-pub use learn::{BufferType, Finished, FreshGeometry, Label, ShadowMeasure, LearnRefusal, LearnRun, Learner, MemoryRole, MemoryRow, Optimizer, OptimizerBlock, OptimizerStorage, OptimizerStore, Progress, Recovered, Refused, Reply, ReplyAdmission, Shadow, Walk};
+pub use learn::{BufferType, Finished, FreshGeometry, Label, ShadowMeasure, LearnRefusal, LearnRun, Learner, MemoryRole, MemoryRow, Flushed, Optimizer, OptimizerBlock, OptimizerStorage, OptimizerStore, Progress, Recovered, Refused, Reply, ReplyAdmission, Shadow, Walk};
 mod persona;
 pub use persona::{BindRefusal, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal};
 mod decode_refusal;

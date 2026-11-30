@@ -31,7 +31,7 @@ mod shadow;
 pub use shadow::{FreshGeometry, ShadowMeasure};
 mod lesson;
 mod storage;
-pub use storage::{OptimizerBlock, OptimizerStorage, OptimizerStore};
+pub use storage::{Flushed, OptimizerBlock, OptimizerStorage, OptimizerStore};
 
 use super::*;
 
