@@ -197,7 +197,9 @@
 
         fn lesson() -> Lesson {
             Lesson {
-                messages: vec![serde_json::json!({"role": "user", "content": "What is the capital of Kansas?"}), serde_json::json!({"role": "assistant", "content": "Topeka."})],
+                // her framing is the system message her prompt carries: with none, the template adds its own default
+                // and the lesson would share one token with what she holds (WouldCutHerContext since #6286)
+                messages: vec![serde_json::json!({"role": "system", "content": "You are Benchy."}), serde_json::json!({"role": "user", "content": "What is the capital of Kansas?"}), serde_json::json!({"role": "assistant", "content": "Topeka."})],
                 tools: None,
             }
         }
@@ -228,7 +230,7 @@
                 let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler");
                 backend.submit_for_persona(allocation, Some(her), TurnPrompt { text, stable_prefix: None, urgency: continuum_sage::component::Urgency::Want, request: None }, 8, sampler, &[], &[])
             };
-            let prompt = "<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
+            let prompt = "<|im_start|>system\nYou are Benchy.<|im_end|>\n<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
             turn(prompt).expect("test: her turn submits").collect().await.expect("test: her first turn answers");
 
             let seat = SeatId(uuid::Uuid::new_v4());

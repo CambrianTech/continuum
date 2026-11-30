@@ -3905,12 +3905,16 @@ name = "continuum-vitals"
 version = "0.1.0"
 dependencies = [
  "continuum-base",
+ "continuum-capture",
  "continuum-engine",
  "continuum-experience",
+ "continuum-flow",
  "continuum-kernel",
+ "continuum-sage",
  "dashmap",
  "parking_lot",
  "serde",
+ "tempfile",
  "tokio",
  "tracing",
  "uuid",
