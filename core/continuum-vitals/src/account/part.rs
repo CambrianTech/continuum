@@ -10,6 +10,8 @@ use continuum_base::time::EpochMs;
 use continuum_engine::inference::engine_swap::{EngineSwap, ENGINE_SWAP};
 use continuum_engine::inference::engine_turn::{EngineDiverged, EngineTurn, ENGINE_DIVERGED, ENGINE_TURN};
 use continuum_flow::dataflow::Event;
+use continuum_kernel::resources::Reading;
+use continuum_kernel::system_resources::memory_pressure::{HostFrame, HOST_MEMORY};
 use continuum_flow::Qos;
 use continuum_sage::component::{node, Component, Ctx, Wiring};
 use parking_lot::RwLock;
@@ -165,6 +167,13 @@ pub enum Heard {
     Turn(Event<EngineTurn>),
     Diverged(Event<EngineDiverged>),
     Swap(Event<EngineSwap>),
+    Memory(Event<HostFrame>),
+}
+
+impl From<Event<HostFrame>> for Heard {
+    fn from(event: Event<HostFrame>) -> Self {
+        Self::Memory(event)
+    }
 }
 
 impl From<Event<EngineTurn>> for Heard {
@@ -219,6 +228,7 @@ impl Component for Account {
         wiring.hear_on::<EngineTurn>(&node, ENGINE_TURN, window);
         wiring.hear_on::<EngineDiverged>(&node, ENGINE_DIVERGED, window);
         wiring.hear_on::<EngineSwap>(&node, ENGINE_SWAP, window);
+        wiring.hear_on::<HostFrame>(&node, HOST_MEMORY, window);
     }
 
     async fn handle(&mut self, heard: Heard, _ctx: &mut Ctx<Self>) {
@@ -234,6 +244,13 @@ impl Component for Account {
             Heard::Swap(event) => {
                 let swap = *event.value;
                 store.said(Record::Swapped { at, persona: swap.persona, took: swap.took });
+            }
+            Heard::Memory(event) => {
+                let ours = match event.value.ours {
+                    Reading::Measured(bytes) => Some(bytes),
+                    Reading::Unavailable => None,
+                };
+                store.said(Record::Memory { at, free: event.value.free, ours });
             }
         }
     }

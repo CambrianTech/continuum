@@ -40,6 +40,8 @@ pub enum Record<K> {
     Diverged { at: Ms, diverged: EngineDiverged },
     /// A process began serving: what built it and which process it is, so a window across a restart knows its pieces.
     Segment { at: Ms, segment: Segment },
+    /// A host memory poll: free physical bytes, and this process's footprint (`None` where the OS gave none).
+    Memory { at: Ms, free: u64, ours: Option<u64> },
 }
 
 /// One process's run: the build it runs and its process id.
@@ -52,7 +54,7 @@ pub struct Segment {
 impl<K> Record<K> {
     pub fn at(&self) -> Ms {
         match self {
-            Record::Began { at, .. } | Record::Finished { at, .. } | Record::Swapped { at, .. } | Record::Diverged { at, .. } | Record::Segment { at, .. } => *at,
+            Record::Began { at, .. } | Record::Finished { at, .. } | Record::Swapped { at, .. } | Record::Diverged { at, .. } | Record::Segment { at, .. } | Record::Memory { at, .. } => *at,
         }
     }
 }
@@ -135,6 +137,44 @@ pub struct WindowAccount {
     pub divergences: usize,
     pub rewritten_tokens: u64,
     pub inflations: usize,
+    /// The host's memory over the window, from its polls; `None` when no poll fell inside it.
+    pub memory: Option<MemoryWindow>,
+}
+
+/// The host's memory over a window, from the polls inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct MemoryWindow {
+    pub polls: usize,
+    /// The longest stretch of the window with no poll, its edges included: the samples' coverage. A poll every 2 s
+    /// reads ~2,000 ms here; a stretch with none (a stalled monitor, a stopped process) reads as its length.
+    pub largest_gap_ms: u64,
+    /// The least free physical memory any poll read.
+    pub free_min: u64,
+    /// This process's largest footprint, and the polls that could not read it.
+    pub ours_peak: Option<u64>,
+    pub ours_unread: usize,
+}
+
+impl MemoryWindow {
+    fn of(mut polls: Vec<(Ms, u64, Option<u64>)>, window: Window, now: Ms) -> Option<Self> {
+        polls.sort_unstable_by_key(|(at, _, _)| *at);
+        let free_min = polls.iter().map(|(_, free, _)| *free).min()?;
+        let end = window.to.min(now.max(window.from));
+        let mut largest_gap_ms = 0;
+        let mut last = window.from;
+        for (at, _, _) in &polls {
+            largest_gap_ms = largest_gap_ms.max(at.saturating_sub(last));
+            last = *at;
+        }
+        largest_gap_ms = largest_gap_ms.max(end.saturating_sub(last));
+        Some(Self {
+            polls: polls.len(),
+            largest_gap_ms,
+            free_min,
+            ours_peak: polls.iter().filter_map(|(_, _, ours)| *ours).max(),
+            ours_unread: polls.iter().filter(|(_, _, ours)| ours.is_none()).count(),
+        })
+    }
 }
 
 /// One turn's interval: from its admission to its finish, or open while it runs.
@@ -157,7 +197,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
                 let span = spans.entry(turn.clone()).or_insert(Span { persona: measured.persona, began: at.saturating_sub(measured.total_ms), finished: None });
                 span.finished = Some(*at);
             }
-            Record::Swapped { .. } | Record::Diverged { .. } | Record::Segment { .. } => {}
+            Record::Swapped { .. } | Record::Diverged { .. } | Record::Segment { .. } | Record::Memory { .. } => {}
         }
     }
 
@@ -182,6 +222,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
         divergences: 0,
         rewritten_tokens: 0,
         inflations: 0,
+        memory: None,
     };
 
     let mut residents = std::collections::HashSet::new();
@@ -202,6 +243,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
     }
 
     let (mut total, mut prefill, mut decode) = (Vec::new(), Vec::new(), Vec::new());
+    let mut polls: Vec<(Ms, u64, Option<u64>)> = Vec::new();
     for record in records.iter().filter(|record| window.contains(record.at())) {
         match record {
             Record::Finished { measured, .. } if measured.one_off => account.one_off_completions += 1,
@@ -226,12 +268,14 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
                 account.rewritten_tokens += diverged.rewritten_tokens();
                 account.inflations += usize::from(diverged.prompt_tokens > diverged.held_tokens.saturating_mul(2));
             }
+            Record::Memory { at, free, ours } => polls.push((*at, *free, *ours)),
             Record::Began { .. } | Record::Segment { .. } => {}
         }
     }
     account.total_ms = Spread::of(total);
     account.prefill_ms = Spread::of(prefill);
     account.decode_ms = Spread::of(decode);
+    account.memory = MemoryWindow::of(polls, window, now);
     account.roster = residents.into_iter().collect();
     account.roster.sort_unstable();
     account.residents = account.roster.len();

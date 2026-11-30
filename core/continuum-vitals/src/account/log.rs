@@ -25,6 +25,7 @@ const FINISHED: u8 = 1;
 const SWAPPED: u8 = 2;
 const DIVERGED: u8 = 3;
 const SEGMENT: u8 = 4;
+const MEMORY: u8 = 5;
 
 struct Out(Vec<u8>);
 
@@ -157,6 +158,12 @@ pub(super) fn encode<K>(record: &Record<K>) -> Vec<u8> {
             out.u64(segment.build.len() as u64);
             out.0.extend_from_slice(segment.build.as_bytes());
         }
+        Record::Memory { at, free, ours } => {
+            out.u8(MEMORY);
+            out.u64(*at);
+            out.u64(*free);
+            out.maybe(*ours);
+        }
         // a turn's admission is not said yet: nothing writes one
         Record::Began { .. } => {}
     }
@@ -218,6 +225,7 @@ pub(super) fn decode(bytes: &[u8], key: u64) -> Result<Record<u64>, Malformed> {
             let pid = u32::try_from(b.u64()?).map_err(|_| Malformed)?;
             Record::Segment { at, segment: Segment { build: b.text()?, pid } }
         }
+        MEMORY => Record::Memory { at, free: b.u64()?, ours: b.maybe()? },
         _ => return Err(Malformed),
     })
 }
@@ -303,6 +311,8 @@ mod tests {
             Record::Swapped { at: 2, persona: her, took: Duration::new(3, 24_000) },
             Record::Diverged { at: 3, diverged: EngineDiverged { persona: her, held_tokens: 15_287, prompt_tokens: 127_505, shared_tokens: 9_713 } },
             Record::Segment { at: 4, segment: crate::account::Segment { build: "eda68d6943".into(), pid: 52_885 } },
+            Record::Memory { at: 5, free: 44_530_230_886, ours: Some(22_533 * 1_048_576) },
+            Record::Memory { at: 6, free: 1, ours: None },
         ];
         for record in &records {
             let bytes = encode(record);
