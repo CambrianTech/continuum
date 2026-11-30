@@ -12,7 +12,7 @@ use continuum_engine::inference::engine_turn::{EngineDiverged, EngineTurn, Miss,
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 use uuid::Uuid;
 
-use super::{Ms, Record, Segment, TurnKey};
+use super::{Loss, Ms, Record, Segment, TurnKey};
 
 /// The node's account log's owner: one fixed id, so its log is found across restarts ("run-account" + 1).
 pub const ACCOUNT_OWNER: Uuid = Uuid::from_u128(0x7275_6e2d_6163_636f_756e_7400_0000_0001);
@@ -26,6 +26,14 @@ const SWAPPED: u8 = 2;
 const DIVERGED: u8 = 3;
 const SEGMENT: u8 = 4;
 const MEMORY: u8 = 5;
+const BEGAN: u8 = 6;
+const UNANSWERED: u8 = 7;
+const LOST: u8 = 8;
+
+/// A turn key in the log: a request's id as its text, or an arrival (a turn the engine named no request for), whose
+/// number is the process's own and is given afresh when read back.
+const KEY_REQUEST: u8 = 1;
+const KEY_ARRIVAL: u8 = 2;
 
 struct Out(Vec<u8>);
 
@@ -48,6 +56,32 @@ impl Out {
             None => {
                 self.u8(0);
                 self.u64(0);
+            }
+        }
+    }
+    fn turn(&mut self, key: &TurnKey) {
+        match key {
+            TurnKey::Request(id) => {
+                self.u8(KEY_REQUEST);
+                self.u64(id.len() as u64);
+                self.0.extend_from_slice(id.as_bytes());
+            }
+            TurnKey::Arrival(_) => self.u8(KEY_ARRIVAL),
+        }
+    }
+    fn loss(&mut self, loss: Loss) {
+        match loss {
+            Loss::Unrecorded => {
+                self.u8(0);
+                self.u64(0);
+            }
+            Loss::Unread(n) => {
+                self.u8(1);
+                self.u64(n);
+            }
+            Loss::Dropped(n) => {
+                self.u8(2);
+                self.u64(n);
             }
         }
     }
@@ -86,6 +120,23 @@ impl In<'_> {
         let len = usize::try_from(self.u64()?).map_err(|_| Malformed)?;
         String::from_utf8(self.take(len)?.to_vec()).map_err(|_| Malformed)
     }
+    /// A turn key: a request's id as written, or `arrival` (the reading process's own number) for one with none.
+    fn turn(&mut self, arrival: TurnKey) -> Result<TurnKey, Malformed> {
+        match self.u8()? {
+            KEY_REQUEST => Ok(TurnKey::Request(std::sync::Arc::from(self.text()?))),
+            KEY_ARRIVAL => Ok(arrival),
+            _ => Err(Malformed),
+        }
+    }
+    fn loss(&mut self) -> Result<Loss, Malformed> {
+        let (code, n) = (self.u8()?, self.u64()?);
+        match code {
+            0 => Ok(Loss::Unrecorded),
+            1 => Ok(Loss::Unread(n)),
+            2 => Ok(Loss::Dropped(n)),
+            _ => Err(Malformed),
+        }
+    }
 }
 
 fn start_code(start: Option<Start>) -> u8 {
@@ -116,12 +167,13 @@ fn start_of(code: u8) -> Result<Option<Start>, Malformed> {
 }
 
 /// One record's bytes. A finished turn's request id is not kept: the account joins turns by their interval, not by id.
-pub(super) fn encode<K>(record: &Record<K>) -> Vec<u8> {
+pub(super) fn encode(record: &Record<TurnKey>) -> Vec<u8> {
     let mut out = Out(Vec::with_capacity(256));
     match record {
-        Record::Finished { at, measured: t, .. } => {
+        Record::Finished { at, turn, measured: t } => {
             out.u8(FINISHED);
             out.u64(*at);
+            out.turn(turn);
             out.uuid(t.persona);
             out.u8(u8::from(t.one_off));
             out.u8(start_code(t.start));
@@ -164,8 +216,17 @@ pub(super) fn encode<K>(record: &Record<K>) -> Vec<u8> {
             out.u64(*free);
             out.maybe(*ours);
         }
-        // a turn's admission is not said yet: nothing writes one
-        Record::Began { .. } | Record::Unanswered { .. } | Record::Lost { .. } => {}
+        Record::Began { at, turn, persona } | Record::Unanswered { at, turn, persona } => {
+            out.u8(if matches!(record, Record::Began { .. }) { BEGAN } else { UNANSWERED });
+            out.u64(*at);
+            out.turn(turn);
+            out.uuid(*persona);
+        }
+        Record::Lost { at, loss } => {
+            out.u8(LOST);
+            out.u64(*at);
+            out.loss(*loss);
+        }
     }
     out.0
 }
@@ -177,6 +238,7 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
     let at: Ms = b.u64()?;
     Ok(match tag {
         FINISHED => {
+            let key = b.turn(key)?;
             let persona = b.uuid()?;
             let one_off = b.flag()?;
             let start = start_of(b.u8()?)?;
@@ -226,6 +288,9 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
             Record::Segment { at, segment: Segment { build: b.text()?, pid } }
         }
         MEMORY => Record::Memory { at, free: b.u64()?, ours: b.maybe()? },
+        BEGAN => Record::Began { at, turn: b.turn(key)?, persona: b.uuid()? },
+        UNANSWERED => Record::Unanswered { at, turn: b.turn(key)?, persona: b.uuid()? },
+        LOST => Record::Lost { at, loss: b.loss()? },
         _ => return Err(Malformed),
     })
 }
@@ -236,7 +301,7 @@ pub(super) struct Unrecorded;
 
 /// Say `record` to the node's capture writer: it never waits on the disk. A record kind the log does not keep is said
 /// as nothing.
-pub(super) fn say<K>(record: &Record<K>) -> Result<(), Unrecorded> {
+pub(super) fn say(record: &Record<TurnKey>) -> Result<(), Unrecorded> {
     let bytes = encode(record);
     if bytes.is_empty() {
         return Ok(());
@@ -323,6 +388,12 @@ mod tests {
             Record::Segment { at: 4, segment: crate::account::Segment { build: "eda68d6943".into(), pid: 52_885 } },
             Record::Memory { at: 5, free: 44_530_230_886, ours: Some(22_533 * 1_048_576) },
             Record::Memory { at: 6, free: 1, ours: None },
+            Record::Began { at: 7, turn: TurnKey::Request(Arc::from("req-1")), persona: her },
+            Record::Unanswered { at: 8, turn: TurnKey::Request(Arc::from("req-1")), persona: her },
+            Record::Finished { at: 9, turn: TurnKey::Request(Arc::from("req-2")), measured: turn(her) },
+            Record::Lost { at: 10, loss: crate::account::Loss::Unrecorded },
+            Record::Lost { at: 11, loss: crate::account::Loss::Unread(2) },
+            Record::Lost { at: 12, loss: crate::account::Loss::Dropped(3) },
         ];
         for record in &records {
             let bytes = encode(record);
@@ -343,6 +414,9 @@ mod tests {
         let said: Vec<Record<TurnKey>> = vec![
             Record::Segment { at: 1_000, segment: crate::account::Segment { build: "d28726b1c3".into(), pid: 1 } },
             Record::Finished { at: 61_000, turn: TurnKey::Arrival(0), measured: turn(her) },
+            // her next turn stalls through the restart, and the account had missed facts before it: both outlive the process
+            Record::Began { at: 90_000, turn: TurnKey::Request(Arc::from("stalled")), persona: her },
+            Record::Lost { at: 100_000, loss: crate::account::Loss::Dropped(2) },
         ];
         for record in &said {
             let Ok([slot]) = delivery.reserve::<1>() else { panic!("an inline place") };
@@ -350,9 +424,11 @@ mod tests {
         }
         let mut next = Store::new_for_test();
         assert!(matches!(next.load(&class, 120_000), Ok(0)), "every record reads");
-        let Some(window) = Window::new(0, 120_000) else { panic!("a window") };
+        let Some(window) = Window::new(1_000, 120_000) else { panic!("a window") };
         let read = next.read(window, 120_000);
         assert_eq!((read.account.completions, read.account.residents), (1, 1));
+        assert_eq!(read.account.unfinished_at_end, 1, "her stalled turn is still running after the restart");
+        assert_eq!(read.coverage.gaps, vec![crate::account::Gap::Lost(crate::account::Loss::Dropped(2))], "the known gap survives the restart");
         assert_eq!(read.segments.iter().map(|s| (s.began, s.segment.build.as_str(), s.roster.clone())).collect::<Vec<_>>(), vec![(1_000, "d28726b1c3", vec![her])]);
     }
 }

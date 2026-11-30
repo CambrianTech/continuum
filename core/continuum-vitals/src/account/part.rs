@@ -29,9 +29,9 @@ pub const HORIZON_MS: Ms = 2 * 3_600_000;
 pub struct Store {
     records: VecDeque<Record<TurnKey>>,
     finished: u64,
-    /// This process's segment, kept since boot and said to the log with the first record heard: at boot the node's
+    /// Records of this process's boot (its segment, a loss found reading the log), said to the log with the first record heard: at boot the node's
     /// capture writer is not started yet, and a record said then has no room.
-    unsaid: Option<Record<TurnKey>>,
+    unsaid: Vec<Record<TurnKey>>,
     /// This process's segment, kept apart from the records so pruning by age never loses who is serving (Codex: a
     /// window two hours on read Whole with no segment named).
     current: Option<(Ms, Segment)>,
@@ -42,7 +42,7 @@ pub struct Store {
 
 impl Store {
     const fn new() -> Self {
-        Self { records: VecDeque::new(), finished: 0, unsaid: None, current: None, open: Vec::new() }
+        Self { records: VecDeque::new(), finished: 0, unsaid: Vec::new(), current: None, open: Vec::new() }
     }
 
     /// An empty store, for a test that loads one.
@@ -74,9 +74,9 @@ impl Store {
 
     /// A record as it happened: kept, and said to the account's log so a later process reads it back.
     fn said(&mut self, record: Record<TurnKey>) {
-        if let Some(segment) = self.unsaid.take() {
-            if let Err(log::Unrecorded) = log::say(&segment) {
-                self.keep(Record::Lost { at: segment.at(), loss: Loss::Unrecorded });
+        for held in std::mem::take(&mut self.unsaid) {
+            if let Err(log::Unrecorded) = log::say(&held) {
+                self.keep(Record::Lost { at: held.at(), loss: Loss::Unrecorded });
             }
         }
         let at = record.at();
@@ -118,12 +118,17 @@ impl Store {
         Ok(unread + malformed)
     }
 
+    /// A record of this process's boot, kept now and said with the first record heard (the capture writer starts after
+    /// the account).
+    fn held_until_heard(&mut self, record: Record<TurnKey>) {
+        self.keep(record.clone());
+        self.unsaid.push(record);
+    }
+
     /// A process began serving: its segment is said, so a window that spans a restart knows its pieces.
     pub fn begin(&mut self, at: Ms, segment: Segment) {
         self.current = Some((at, segment.clone()));
-        let record = Record::Segment { at, segment };
-        self.keep(record.clone());
-        self.unsaid = Some(record);
+        self.held_until_heard(Record::Segment { at, segment });
     }
 
     /// The account of `window`, with turns still running counted up to `now`.
@@ -324,7 +329,7 @@ impl Account {
                 Ok(0) => {}
                 Ok(unread) => {
                     continuum_base::probe!(class = "vitals.account.unread", unread, "account records in the log did not read: a window over them misses them");
-                    store.keep(Record::Lost { at: now, loss: Loss::Unread(unread as u64) });
+                    store.held_until_heard(Record::Lost { at: now, loss: Loss::Unread(unread as u64) });
                 }
                 Err(error) => continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the account's log did not read: windows before this process are not covered"),
             },
@@ -361,21 +366,21 @@ impl Component for Account {
         let mut store = store().write();
         if skipped > 0 {
             continuum_base::probe!(class = "vitals.account.dropped", topic = revision.topic.0, skipped, "the account's hearing window displaced facts before it read them");
-            store.keep(Record::Lost { at: heard_ms, loss: Loss::Dropped(skipped) });
+            store.said(Record::Lost { at: heard_ms, loss: Loss::Dropped(skipped) });
         }
         match heard {
             // a turn the engine names no request for cannot join its admission: its interval is measured back from its end
             Heard::Began(event) => {
                 if let Some(request) = &event.value.fact.request {
                     let turn = store.turn_of(Some(request));
-                    store.keep(Record::Began { at: event.value.said_ms, turn, persona: event.value.fact.persona });
+                    store.said(Record::Began { at: event.value.said_ms, turn, persona: event.value.fact.persona });
                 }
             }
             Heard::Unanswered(event) => {
                 let EngineUnanswered(ended) = &event.value.fact;
                 if let Some(request) = &ended.request {
                     let turn = store.turn_of(Some(request));
-                    store.keep(Record::Unanswered { at: event.value.said_ms, turn, persona: ended.persona });
+                    store.said(Record::Unanswered { at: event.value.said_ms, turn, persona: ended.persona });
                 }
             }
             Heard::Turn(event) => {
