@@ -225,7 +225,7 @@ pub fn start(
     parts.start(crate::cognition::mind_parts::EmptyAct::new(&bus)?)?;
     parts.start(crate::cognition::mind_parts::Repetition::new(&bus)?)?;
     // Settle, in shadow mode: it decides on each act and says its choice; nothing acts on it yet
-    parts.start(crate::cognition::mind_parts::SettlePart::new(&bus)?)?;
+    parts.start(crate::cognition::mind_parts::SettlePart::new(&bus, &crate::cognition::mind_parts::settle_log(persona))?)?;
     // Her channel digest; absent where no runtime registry exists to page her room from (a test).
     if let Some(registry) = crate::persona::PersonaAircRuntimeRegistry::try_global() {
         parts.start(digest::Digest {

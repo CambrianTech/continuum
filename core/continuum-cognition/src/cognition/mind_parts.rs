@@ -29,4 +29,4 @@ impl HerRuns {
 }
 
 mod settle;
-pub use settle::{Settle, SettleAction, SettleOutcome, SettlePart, SettleSituation, MIND_SETTLE_ACT};
+pub use settle::{settle_log, settle_owner, Settle, SettleAction, SettleOutcome, SettlePart, SettleSituation, MIND_SETTLE_ACT};
