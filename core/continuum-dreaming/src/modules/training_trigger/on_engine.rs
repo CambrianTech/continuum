@@ -813,3 +813,7 @@ impl TrainingTriggerState {
 
 #[cfg(test)]
 mod tests;
+
+#[path = "on_engine/resident.rs"]
+mod resident;
+pub(crate) use resident::CONTINUOUS_TRAIT;
