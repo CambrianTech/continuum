@@ -426,8 +426,11 @@ graph, arena, lease, measure or admission. Each concern keeps its one owner:
    batch; the unlabelled rows run as they do today. The forward is the step's own; the backward reads her held KV as
    the lesson's context, so nothing is re-read or copied, and the step's activations live in the one compute arena
    serving holds, with recompute on (095ae6d89).
-3. *Her memory.* What learning adds is her genome's shadow and its optimizer state (12 MB measured), claimed through
-   the one authority (SHARED-RESOURCES.md) as part of her genome object, never a lease of its own.
+3. *Her memory, streamed, never reserved* (Joel: "streamed in not reserved"). What learning adds is her gene's shadow
+   and its optimizer moments (12 MB measured): blocks of the one block layer keyed by her gene (UNIFIED-PAGING.md,
+   "Regions and blocks"). The pager promotes them on the lane's horizon ahead of a step her labelled rows ride (lead
+   time: bytes over the measured link rate, a `prefetch` decision), the step pins them while it reads and writes
+   them, and they are demoted like any cold block when no lesson is due. No lease, no seat, nothing held for a phase.
 4. *The gradient.* It accumulates in her genome object's optimizer across the steps her lesson rows ride, and commits
    at the lesson's end. Exact for attention (the context is her KV); the recurrent layers carry state forward and
    their gradient stops at a step boundary, which the validator bounds.

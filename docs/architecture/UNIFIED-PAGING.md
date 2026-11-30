@@ -84,9 +84,11 @@ pub struct Pin<'b>(..);                                                // while 
 ```
 
 A block's key is its consumer's type (a mind, a model shard, an expert, a gene), never an enum in the floor crate,
-which would make it depend on the crates above it. A block is pinned while device work reads it. Some blocks are
-held by their owner and never placed: a seated learner's shadow and optimizer state stay put for the whole seat,
-counted against the tier's budget.
+which would make it depend on the crates above it. A block is pinned while device work reads it, and only then.
+Nothing is reserved for a phase of work: a gene's learning state (its shadow adapter and its optimizer moments,
+keyed by the gene) is an ordinary block, streamed to the device ahead of the steps her labelled rows ride, pinned
+while one reads it, and demoted when none is due, exactly as her KV is (MIND-PARTS §8c; Joel, 2026-11-30: "streamed
+in not reserved").
 
 ## Links and transfers
 
