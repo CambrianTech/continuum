@@ -14,7 +14,7 @@ use continuum_flow::Qos;
 use continuum_sage::component::{node, Component, Ctx, Wiring};
 use parking_lot::RwLock;
 
-use super::{of, Ms, Record, Window, WindowAccount};
+use super::{log, of, Ms, Record, Segment, Window, WindowAccount};
 
 /// How far back the store keeps records: two health hours, so a window and the baseline it is compared with are both
 /// held (the health line closes one hour; a comparison reads the hour before it).
@@ -32,6 +32,12 @@ impl Store {
         Self { records: VecDeque::new(), finished: 0 }
     }
 
+    /// An empty store, for a test that loads one.
+    #[cfg(test)]
+    pub(crate) const fn new_for_test() -> Self {
+        Self::new()
+    }
+
     /// Keep `record`, and let go of every record older than the horizon before it.
     fn keep(&mut self, record: Record<u64>) {
         let horizon = record.at().saturating_sub(HORIZON_MS);
@@ -41,10 +47,37 @@ impl Store {
         self.records.push_back(record);
     }
 
-    fn finished(&mut self, at: Ms, measured: EngineTurn) {
-        let turn = self.finished;
+    /// A record as it happened: kept, and said to the account's log so a later process reads it back.
+    fn said(&mut self, record: Record<u64>) {
+        log::say(&record);
+        self.keep(record);
+    }
+
+    /// The next finished turn's key.
+    fn next_turn(&mut self) -> u64 {
         self.finished += 1;
-        self.keep(Record::Finished { at, turn, measured });
+        self.finished - 1
+    }
+
+    /// Read back the log's records over the horizon before `now`: what earlier processes on this node said. Returns
+    /// how many records did not read.
+    pub fn load(&mut self, class: &continuum_kernel::system_resources::disk_reporters::ClassWriter, now: Ms) -> Result<usize, continuum_capture::capture_log::LogError> {
+        let mut malformed = 0;
+        let mut read = Vec::new();
+        let unread = log::load(class, now.saturating_sub(HORIZON_MS), |bytes| read.push(bytes.to_vec()))?;
+        for bytes in read {
+            let key = self.next_turn();
+            match log::decode(&bytes, key) {
+                Ok(record) => self.keep(record),
+                Err(log::Malformed) => malformed += 1,
+            }
+        }
+        Ok(unread + malformed)
+    }
+
+    /// A process began serving: its segment is said, so a window that spans a restart knows its pieces.
+    pub fn begin(&mut self, at: Ms, segment: Segment) {
+        self.said(Record::Segment { at, segment });
     }
 
     /// The account of `window`, with turns still running counted up to `now`.
@@ -59,7 +92,13 @@ impl Store {
             Some(oldest) if oldest <= window.from => Coverage::Whole,
             Some(oldest) => Coverage::From(oldest),
         };
-        WindowRead { account: self.window(window, now), coverage }
+        // the processes that served inside the window: each segment from its start to the next one's
+        let starts: Vec<(Ms, &Segment)> = self.records.iter().filter_map(|record| match record {
+            Record::Segment { at, segment } => Some((*at, segment)),
+            _ => None,
+        }).collect();
+        let segments = starts.iter().enumerate().filter(|(i, (at, _))| *at < window.to && starts.get(i + 1).is_none_or(|(next, _)| *next > window.from)).map(|(_, (at, segment))| (*at, (*segment).clone())).collect();
+        WindowRead { account: self.window(window, now), coverage, segments }
     }
 }
 
@@ -79,6 +118,8 @@ pub enum Coverage {
 pub struct WindowRead {
     pub account: WindowAccount,
     pub coverage: Coverage,
+    /// The processes that served inside the window, each with when it began: more than one means a restart inside it.
+    pub segments: Vec<(Ms, Segment)>,
 }
 
 /// The node's one store.
@@ -115,6 +156,25 @@ impl From<Event<EngineSwap>> for Heard {
 /// The account's part on the node.
 pub struct Account;
 
+impl Account {
+    /// The account for this process: what earlier processes on this node said over the horizon is read back from its
+    /// log, then this process's segment begins under `build`.
+    pub fn start(build: String) -> Self {
+        let now = EpochMs::now().millis();
+        let mut store = store().write();
+        match continuum_capture::capture::decision_class() {
+            Ok(class) => match store.load(&class, now) {
+                Ok(0) => {}
+                Ok(unread) => continuum_base::probe!(class = "vitals.account.unread", unread, "account records in the log did not read: a window over them misses them"),
+                Err(error) => continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the account's log did not read: windows before this process are not covered"),
+            },
+            Err(error) => continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the decision class did not resolve: windows before this process are not covered"),
+        }
+        store.begin(now, Segment { build, pid: std::process::id() });
+        Self
+    }
+}
+
 impl Component for Account {
     type Input = Heard;
     const NAME: &'static str = "account";
@@ -134,11 +194,14 @@ impl Component for Account {
         let at = EpochMs::now().millis();
         let mut store = store().write();
         match heard {
-            Heard::Turn(event) => store.finished(at, event.value.as_ref().clone()),
-            Heard::Diverged(event) => store.keep(Record::Diverged { at, diverged: *event.value }),
+            Heard::Turn(event) => {
+                let turn = store.next_turn();
+                store.said(Record::Finished { at, turn, measured: event.value.as_ref().clone() });
+            }
+            Heard::Diverged(event) => store.said(Record::Diverged { at, diverged: *event.value }),
             Heard::Swap(event) => {
                 let swap = *event.value;
-                store.keep(Record::Swapped { at, persona: swap.persona, took: swap.took });
+                store.said(Record::Swapped { at, persona: swap.persona, took: swap.took });
             }
         }
     }

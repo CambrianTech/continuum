@@ -18,8 +18,10 @@ use std::hash::Hash;
 use continuum_engine::inference::engine_turn::{EngineDiverged, EngineTurn};
 use uuid::Uuid;
 
+mod log;
 mod part;
 pub use part::{store, Account, Coverage, Heard, Store, WindowRead, HORIZON_MS};
+pub use log::ACCOUNT_OWNER;
 
 
 /// Milliseconds since the epoch: the one clock every record is stamped on.
@@ -36,12 +38,21 @@ pub enum Record<K> {
     Swapped { at: Ms, persona: Uuid, took: std::time::Duration },
     /// Her prompt diverged inside what she held.
     Diverged { at: Ms, diverged: EngineDiverged },
+    /// A process began serving: what built it and which process it is, so a window across a restart knows its pieces.
+    Segment { at: Ms, segment: Segment },
+}
+
+/// One process's run: the build it runs and its process id.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Segment {
+    pub build: String,
+    pub pid: u32,
 }
 
 impl<K> Record<K> {
     pub fn at(&self) -> Ms {
         match self {
-            Record::Began { at, .. } | Record::Finished { at, .. } | Record::Swapped { at, .. } | Record::Diverged { at, .. } => *at,
+            Record::Began { at, .. } | Record::Finished { at, .. } | Record::Swapped { at, .. } | Record::Diverged { at, .. } | Record::Segment { at, .. } => *at,
         }
     }
 }
@@ -144,7 +155,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
                 let span = spans.entry(turn.clone()).or_insert(Span { persona: measured.persona, began: at.saturating_sub(measured.total_ms), finished: None });
                 span.finished = Some(*at);
             }
-            Record::Swapped { .. } | Record::Diverged { .. } => {}
+            Record::Swapped { .. } | Record::Diverged { .. } | Record::Segment { .. } => {}
         }
     }
 
@@ -212,7 +223,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
                 account.rewritten_tokens += diverged.rewritten_tokens();
                 account.inflations += usize::from(diverged.prompt_tokens > diverged.held_tokens.saturating_mul(2));
             }
-            Record::Began { .. } => {}
+            Record::Began { .. } | Record::Segment { .. } => {}
         }
     }
     account.total_ms = Spread::of(total);
@@ -231,6 +242,8 @@ pub enum Mismatch {
     Length { before: u64, after: u64 },
     /// A window's records do not cover it whole.
     Uncovered(Side),
+    /// More than one process served inside a window: it holds a restart.
+    Restarted(Side),
     /// A window ends with turns still running or starts with turns already running, which the other does not.
     Unfinished { before: (usize, usize), after: (usize, usize) },
 }
@@ -264,6 +277,9 @@ pub fn compare(before: WindowRead, after: WindowRead) -> Comparison {
     for (side, read) in [(Side::Before, &before), (Side::After, &after)] {
         if read.coverage != Coverage::Whole {
             mismatches.push(Mismatch::Uncovered(side));
+        }
+        if read.segments.len() > 1 {
+            mismatches.push(Mismatch::Restarted(side));
         }
     }
     let edges = |account: &WindowAccount| (account.unfinished_at_start, account.unfinished_at_end);
@@ -370,7 +386,7 @@ mod tests {
             Record::Finished { at: 16 * MIN, turn: 3u64, measured: turn(her, MIN / 2) },
         ];
         let (Some(first), Some(second)) = (Window::new(0, 15 * MIN), Window::new(15 * MIN, 30 * MIN)) else { panic!("windows") };
-        let read = |window, coverage| WindowRead { account: of(&both, window, 30 * MIN), coverage };
+        let read = |window, coverage| WindowRead { account: of(&both, window, 30 * MIN), coverage, segments: Vec::new() };
         let unmatched = compare(read(first, Coverage::Whole), read(second, Coverage::From(15 * MIN + 1)));
         assert_eq!(unmatched.mismatches, vec![Mismatch::Residents { before: 2, after: 1 }, Mismatch::Uncovered(Side::After)]);
         let same = compare(read(first, Coverage::Whole), read(first, Coverage::Whole));

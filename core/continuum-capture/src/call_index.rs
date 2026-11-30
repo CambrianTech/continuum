@@ -123,7 +123,7 @@ impl CallIndex {
                         self.calls.entry(key).or_default().incomplete = Some(placed);
                     }
                     // a decision frame lives in a decision log, never a call's: nothing to index here
-                    FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal => {}
+                    FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal | FrameKind::AccountRecord => {}
                 }
             }
             self.read.insert(generation, from + entries.len() as u32);

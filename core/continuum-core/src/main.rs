@@ -521,7 +521,7 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     let mut node_parts = continuum_sage::component::Owner::of_node(continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), 0);
     continuum_core::system_resources::disk_relief::start_on(&mut node_parts);
     // the run's account: it hears the engine's typed topics from boot, so every window of this process is covered
-    node_parts.start(continuum_core::cognition::account::Account);
+    node_parts.start(continuum_core::cognition::account::Account::start(env!("CONTINUUM_BUILD_GIT_SHA").to_string()));
 
     // Start IPC server in background thread FIRST (creates socket immediately).
     // The thread publishes `ipc::subscribe_ready()`'s watch once the Unix

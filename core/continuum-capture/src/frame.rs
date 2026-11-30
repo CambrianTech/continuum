@@ -34,6 +34,9 @@ pub enum FrameKind {
     PackedIssued = 7,
     /// A decision's outcome in its use case's fixed layout.
     PackedTerminal = 8,
+    /// One record of a run's account (continuum-vitals account): a turn, a swap, a divergence or a segment's start, in
+    /// its fixed little-endian layout in the frame's one run.
+    AccountRecord = 9,
 }
 
 impl FrameKind {
@@ -47,6 +50,7 @@ impl FrameKind {
             6 => Ok(Self::DecisionWindow),
             7 => Ok(Self::PackedIssued),
             8 => Ok(Self::PackedTerminal),
+            9 => Ok(Self::AccountRecord),
             other => Err(FrameError::UnknownKind(other)),
         }
     }
@@ -232,8 +236,8 @@ mod tests {
 
         assert!(matches!(decode(&out[..used - 1]), Err(FrameError::Short { .. })), "a cut-off frame is a truncated tail");
         let mut unknown = out[..used].to_vec();
-        unknown[4] = 9;
-        assert!(matches!(decode(&unknown), Err(FrameError::UnknownKind(9))));
+        unknown[4] = 200; // a kind byte no layout writes
+        assert!(matches!(decode(&unknown), Err(FrameError::UnknownKind(200))));
         let mut padded = out[..used].to_vec();
         let longer = (u32::from_le_bytes([padded[0], padded[1], padded[2], padded[3]]) + 1).to_le_bytes();
         padded[..4].copy_from_slice(&longer);
