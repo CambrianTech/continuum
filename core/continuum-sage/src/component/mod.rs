@@ -35,7 +35,7 @@ mod wiring;
 mod worker;
 
 pub use bus::{node, Bus, Key, Taken};
-pub use ctx::Ctx;
+pub use ctx::{Ctx, Inbox, Panicked};
 pub use delivered::Delivered;
 pub use known::{Known, LastSeen, Novelty, Seen};
 pub use need::{need_key, Need, Urgency, NEED};
