@@ -10,11 +10,12 @@
 //! (Codex on §8b: a trace proves parity; a changed policy is proven in a live window).
 
 use std::num::NonZeroUsize;
+use std::time::{Duration, Instant};
 
 use continuum_flow::dataflow::{Event, Publisher, TopicName};
 use continuum_flow::Qos;
 use continuum_sage::component::{Bus, Component, Ctx, Key, Taken, Wiring};
-use continuum_sage::decide::{Baseline, Decided, Decider, DecisionId, Gate, UseCase};
+use continuum_sage::decide::{Baseline, Decided, Decider, DecisionId, Fraction, Gate, Measured, UseCase, Window};
 use continuum_sage::mind::{Family, MindPart, Says};
 
 use super::{EmptyRun, RepeatRun};
@@ -30,6 +31,9 @@ pub struct SettleSituation {
     pub empty_acts: u32,
     /// How many times she has made the act she repeats most since she last answered.
     pub repeats: u32,
+    /// Nothing reached her for longer than her longest recent gap between acts: the quiet tick (Joel: "you can
+    /// easily add a clock or tick if no other stimuli exists").
+    pub quiet: bool,
 }
 
 /// Her next step.
@@ -58,9 +62,13 @@ impl UseCase for Settle {
     type Outcome = SettleOutcome;
     const NAME: &'static str = "settle";
 
-    /// Today's choice first, so `Baseline` is today's loop; every action is open to a learned policy.
-    fn envelope(_: &SettleSituation, admissible: &mut Vec<SettleAction>) -> Gate<SettleAction> {
-        admissible.extend([SettleAction::Act, SettleAction::Rest, SettleAction::SayStuck]);
+    /// Today's choice first, so `Baseline` is today's loop: after an act she acts again, and on a quiet tick she waits.
+    /// Every action is open to a learned policy.
+    fn envelope(situation: &SettleSituation, admissible: &mut Vec<SettleAction>) -> Gate<SettleAction> {
+        match situation.quiet {
+            false => admissible.extend([SettleAction::Act, SettleAction::Rest, SettleAction::SayStuck]),
+            true => admissible.extend([SettleAction::Rest, SettleAction::Act, SettleAction::SayStuck]),
+        }
         Gate::Choose
     }
 
@@ -73,10 +81,13 @@ impl UseCase for Settle {
     }
 }
 
-/// The part: her runs, the open decision, and where it says its choice.
+/// The part: her runs, her pace, the open decision, and where it says its choice.
 pub struct SettlePart {
     empty: EmptyRun,
     repeating: RepeatRun,
+    /// Her recent gaps between acts, in seconds: the quiet tick fires past the longest of them.
+    gaps: Window,
+    last_act: Option<Instant>,
     decider: Decider<Settle>,
     open: Option<DecisionId>,
     said: Publisher<SettleAction>,
@@ -85,11 +96,14 @@ pub struct SettlePart {
 impl SettlePart {
     /// Settle on her `bus` with the baseline policy; refused when another writer holds its topic.
     pub fn new(bus: &Bus) -> Result<Self, Taken> {
-        // the decisions it keeps for its policy to learn from: one per act of hers since the oldest still open
+        // the decisions it keeps for its policy to learn from, and the gaps it measures her pace on
         let memory = NonZeroUsize::MIN.saturating_add(63);
+        let pace = NonZeroUsize::MIN.saturating_add(31);
         Ok(Self {
             empty: EmptyRun::default(),
             repeating: RepeatRun::default(),
+            gaps: Window::new(pace),
+            last_act: None,
             decider: Decider::new(Box::new(Baseline), memory),
             open: None,
             said: bus.publisher::<SettleAction>(MIND_SETTLE_ACT, Key::ONE)?,
@@ -97,13 +111,40 @@ impl SettlePart {
     }
 
     /// The situation her runs make now.
-    fn situation(&self) -> SettleSituation {
+    fn situation(&self, quiet: bool) -> SettleSituation {
         // no call since she last answered is no repeat: a count of zero, not an unknown
         let repeats = match self.repeating.most() {
             Some(most) => most.times,
             None => 0,
         };
-        SettleSituation { empty_acts: self.empty.acts, repeats }
+        SettleSituation { empty_acts: self.empty.acts, repeats, quiet }
+    }
+
+    /// Decide on `situation` and say the choice; the decision stays open until her next act closes it.
+    fn decide(&mut self, situation: &SettleSituation, read: &[continuum_flow::dataflow::InputRevision], ctx: &mut Ctx<Self>) {
+        match self.decider.decide(situation, read) {
+            Decided::Act(id, action) => {
+                self.open = Some(id);
+                ctx.publish(&mut self.said, action);
+            }
+            // its envelope never defers
+            Decided::Defer(..) => {}
+            // one decision is open at a time, closed by her next act: a full ring is a defect, said
+            Decided::Full { open } => continuum_base::probe!(class = "mind.settle.full", open = ?open, "every Settle record holds an open decision: her acts are not closing them"),
+        }
+    }
+
+    /// An act of hers just landed: measure the gap since the last, and arm the quiet tick past her longest recent gap
+    /// (replacing the last one). Before she has a gap to measure there is no tick.
+    fn paced(&mut self, now: Instant, ctx: &mut Ctx<Self>) {
+        if let Some(last) = self.last_act.replace(now) {
+            self.gaps.observe(now.duration_since(last).as_secs_f64());
+        }
+        // the longest gap in her recent window: the whole distribution (fraction one), never a fraction tuned by hand
+        let longest = Fraction::of(1.0).map(|whole| self.gaps.quantile(whole));
+        if let Some(Measured::Value(secs)) = longest {
+            ctx.after(Key::ONE, Duration::from_secs_f64(secs), Settling::Quiet);
+        }
     }
 }
 
@@ -116,17 +157,21 @@ fn outcome_of(report: &ActReport) -> Option<SettleOutcome> {
     }
 }
 
-/// One of her acts, as heard on `mind/acted`.
-pub struct Heard(Event<ActReport>);
+/// What wakes Settle: one of her acts as heard on `mind/acted`, or the quiet tick when nothing reached her for longer
+/// than her longest recent gap.
+pub enum Settling {
+    Heard(Event<ActReport>),
+    Quiet,
+}
 
-impl From<Event<ActReport>> for Heard {
+impl From<Event<ActReport>> for Settling {
     fn from(event: Event<ActReport>) -> Self {
-        Self(event)
+        Self::Heard(event)
     }
 }
 
 impl Component for SettlePart {
-    type Input = Heard;
+    type Input = Settling;
     const NAME: &'static str = "settle";
     const QOS: Qos = Qos::Utility;
 
@@ -134,23 +179,26 @@ impl Component for SettlePart {
         wiring.hear::<ActReport>(crate::cognition::act_observe::MIND_ACTED, NonZeroUsize::MIN.saturating_add(15));
     }
 
-    async fn handle(&mut self, Heard(event): Heard, ctx: &mut Ctx<Self>) {
-        let report = event.value.as_ref();
-        let Some(outcome) = outcome_of(report) else { return };
-        if let Some(open) = self.open.take() {
-            self.decider.outcome(open, outcome);
-        }
-        self.empty = self.empty.after(report);
-        self.repeating = self.repeating.after(report);
-        match self.decider.decide(&self.situation(), &[event.revision]) {
-            Decided::Act(id, action) => {
-                self.open = Some(id);
-                ctx.publish(&mut self.said, action);
+    async fn handle(&mut self, input: Settling, ctx: &mut Ctx<Self>) {
+        match input {
+            Settling::Heard(event) => {
+                let report = event.value.as_ref();
+                let Some(outcome) = outcome_of(report) else { return };
+                if let Some(open) = self.open.take() {
+                    self.decider.outcome(open, outcome);
+                }
+                self.empty = self.empty.after(report);
+                self.repeating = self.repeating.after(report);
+                self.paced(Instant::now(), ctx);
+                let situation = self.situation(false);
+                self.decide(&situation, &[event.revision], ctx);
             }
-            // its envelope never defers
-            Decided::Defer(..) => {}
-            // one decision is open at a time, closed by her next act: a full ring is a defect, said
-            Decided::Full { open } => continuum_base::probe!(class = "mind.settle.full", open = ?open, "every Settle record holds an open decision: her acts are not closing them"),
+            // nothing reached her: decide on the quiet; the open decision, if any, waits for her next act
+            Settling::Quiet if self.open.is_none() => {
+                let situation = self.situation(true);
+                self.decide(&situation, &[], ctx);
+            }
+            Settling::Quiet => {}
         }
     }
 }
@@ -166,15 +214,17 @@ mod tests {
     use crate::cognition::act_observe::CutIn;
 
     // what this catches (MIND-PARTS §8a, Codex on §8b): a shadow Settle that changes behaviour (its baseline must be
-    // today's choice, act again, whatever the runs), a wait that closes a decision as if she acted, or an outcome
+    // today's choice: act again after an act, wait on a quiet tick), a wait that closes a decision as if she acted, or an outcome
     // read the wrong way round. Baseline acts again on any situation; an empty act is a decision that did not land,
     // a call one that did; a deferral is no outcome.
     #[test]
     fn baseline_is_todays_loop_and_her_next_act_is_the_outcome() {
         let mut decider = Decider::<Settle>::new(Box::new(Baseline), NonZeroUsize::MIN.saturating_add(7));
-        for situation in [SettleSituation::default(), SettleSituation { empty_acts: 18, repeats: 5 }] {
+        for situation in [SettleSituation::default(), SettleSituation { empty_acts: 18, repeats: 5, quiet: false }] {
             assert!(matches!(decider.decide(&situation, &[]), Decided::Act(_, SettleAction::Act)), "{situation:?}: today's loop acts again");
         }
+        let quiet = SettleSituation { empty_acts: 0, repeats: 0, quiet: true };
+        assert!(matches!(decider.decide(&quiet, &[]), Decided::Act(_, SettleAction::Rest)), "on a quiet tick today she waits");
         assert_eq!(outcome_of(&ActReport::ThinkOnly), Some(SettleOutcome { landed: false }));
         assert_eq!(outcome_of(&ActReport::Cut(CutIn::Answer)), Some(SettleOutcome { landed: true }));
         assert_eq!(outcome_of(&ActReport::Answered), Some(SettleOutcome { landed: true }));
