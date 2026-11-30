@@ -220,7 +220,10 @@ them.**
    what it answers. Nothing is inserted back, so her context stays a FIFO.
 4. **Many activities, one chain.** Every activity she is in reads the same history in the same order, its view a
    selection of it. A room is a chat: her view of it holds every line said in it, whoever it is addressed to, as
-   everyone else's does. Being addressed feeds her salience (what wakes her); it never decides what she sees. A cause in one room and its effect in another is one link. A link into a room she cannot read
+   everyone else's does. Being addressed is one input to her amygdala, and how much it weighs is learned from her own
+experience, as a person learns whose words and which mentions matter; it never decides what she sees, and no fixed
+rule sets it (today `TurnAttention::for_message(mentioned, sender_is_human)` in `cognition/workspace/cause.rs` is
+such a rule). A cause in one room and its effect in another is one link. A link into a room she cannot read
    stays a link, never its content.
 5. **Nothing is added about her.** No notes on her repetition or progress, no act or discovery budgets, no instruction
    re-asked after her history. Her loop stays her loop: she acts, sees what it caused, acts again or ends her step and
