@@ -192,13 +192,19 @@ memory (`[repetition]`, `[no-deliverable]`, act budgets) in place of the chain i
 **The rule: everything is an event that names its cause, and her view is those events in the order they reached
 her.**
 
-1. **Events chain.** Her call is an event; its result is an event caused by it; a refusal names what it waits on;
+1. **Events chain.** Her call is an event; its result is an event caused by it; a refusal links to what it waits on
+   (the submission whose review it needs), so the answer, when it lands, renders as the answer to her refused act;
    another mind's verdict names the submission and head it judged; a new head names the card. Each event has an
    immutable id, its cause's id, its activity and the moment said (`continuum_base::time::Stamped`). Her act's cause
    is what she acted on, the chain `ActChain` already keeps (`act_observe/apply.rs`).
 2. **They flow.** Producers publish on the bus when they finish; nothing waits for a reply. Her senses take each
-   event once by its id, so a redelivery adds nothing.
-3. **Her view is the chain.** Events append to her view in the order they reached her, each rendered beside its
+   event once by its id, so a redelivery adds nothing. What changes and is read when needed (identity cards,
+   presence) is keyed state, not an event, and wakes no one.
+3. **Her view is the chain.** Events append to her view in the order she perceived them: what arrives while she
+   works waits in her pending set and joins her history when her step ends, after her act, because she decided
+   without it (ordering by the moment said would show a verdict that landed mid-step before her act, as if she had
+   read it and ignored it). Within one sealed batch the order is causes first, then the moment said, then the id.
+   Each event renders beside its
    cause: her call and its result together; "Codex reviewed #1707 at 87e6bfaa: failed, because …" under the
    submission it judged. A late answer appends when it arrives and its cause link says what it answers; nothing is
    inserted back, so her context stays a FIFO ([CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md), "A context is a FIFO").
@@ -207,7 +213,12 @@ her.**
    stays a link, never its content.
 5. **Nothing is added about her.** No notes on her repetition or progress, no act or discovery budgets, no
    instruction re-asked after her history. Her loop stays her loop: she acts, sees what it caused, acts again or
-   ends her step and waits, and any new event for her wakes her to decide what it means.
+   ends her step and waits. Every new event in an activity she is in is offered to her reflex (her salience, her
+   own part, §7), which decides whether it is worth a step, the same way a line addressed to her is.
+
+The situations played out against these rules, with what she reads in each, are on the design page linked from the
+PR (#6341). One question stays open: how much of her other activities each activity's view carries beyond a
+one-line handle to a cross-room cause.
 
 **What is deleted:** the settle loop's notes and budgets (`[repetition]`, `[no-deliverable]`, `[act-budget]`, the
 discovery gate, the un-driven act returned for a grader); results keyed by act sequence instead of by event; the
