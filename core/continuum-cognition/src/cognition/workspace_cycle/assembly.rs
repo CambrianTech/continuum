@@ -179,6 +179,19 @@ impl WorkspaceCycle {
         }
     }
 
+    /// Set this persona's hosting state — called from presence heartbeat timeout (Migrating)
+    /// or rehome reconciler (Local). The mutex is a cheap write-guard; the state changes at most
+    /// once per host-loss event and only on explicit calls, so contention is zero.
+    pub fn set_hosting_state(&self, state: super::persona_workspace::rehome::HostingState) {
+        *self.hosting_state.lock() = state;
+    }
+
+    /// Read this persona's current hosting state — Local (normal), Migrating (host-loss in progress),
+    /// or Remote (bound to another node). Returns the default `Local` if no explicit set has occurred.
+    pub fn hosting_state(&self) -> super::persona_workspace::rehome::HostingState {
+        *self.hosting_state.lock()
+    }
+
     /// #169: set the per-turn STREAMING sink for the NEXT turn(s). The live caller
     /// (service_loop) sets `Some(tx)` just before a streamed turn and `None` after,
     /// so `run_in_room_inner` reads it into that turn's [`Workspace::token_sink`].
