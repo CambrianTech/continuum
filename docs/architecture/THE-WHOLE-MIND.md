@@ -175,6 +175,71 @@ addressed her and what it means to her, never what kind of being sent it):
 
 The reflex is a check she makes, never an order she obeys.
 
+### One history: how the world answers her
+
+She acts in many activities at once and the world answers out of order: a read returns in milliseconds, a compile in
+minutes, a review in an hour, from another room, from another mind. Two things must hold together. **Arrival is free:**
+no part of her waits for a reply, and nothing is held back to keep an order. **Her history is ordered:** each step reads
+a history in which every effect stands after its cause, the same bytes on a replay, and a context that only appends
+([CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md), "A context is a FIFO").
+
+What breaks this today (Aiko, the M5, 2026-11-30 19:02-19:12Z, canary bbf874095): she called `pr-merge` on #1707
+twelve times in ten minutes. Each time her newest input was the same 522 characters, the same refusal, and her view
+counted `repeats=0`, because a result is keyed `act/{seq}/result` and each act has a new `seq`. Her next input equalled
+her last, so she repeated the act. The verdict that would have changed it reaches her as a `RoomWork::Reviewed` fact
+(`continuum-cognition/src/cognition/conversation/room_event.rs`) that does not say which submission or head it judged,
+and her refusal was never tied to the card at all. Her tool results reach her three ways: a foreground call's result
+rides her act's tail, a long-running call's result streams into working memory through its own listener
+(`act_observe/apply.rs`), and the board and other minds arrive through her senses. Nothing relates the three.
+
+**The rule: everything that answers her is a fact on one seam, ordered by cause when she reads it.**
+
+1. **A fact.** Whatever reaches her (her tool's result, a board change, a reply, a background job landing, another
+   mind's verdict) is a typed fact with:
+   - **its key:** what it is about (this card's head, this file, this room's thread, this verb with these arguments).
+     Never the act or call that produced it.
+   - **its cause:** the id of the fact or act it answers. Her act's cause is what she acted on, the chain `ActChain`
+     already keeps (`act_observe/apply.rs`).
+   - **its activity**, and **the moment it was said** (`continuum_base::time::Stamped`).
+
+   Her own act is a fact she says. A refusal is a fact about the world ("#1707 merges after a review of 87e6bfaa"),
+   keyed to the card, not a reply to her call.
+2. **Free arrival.** Producers publish whenever they finish. Her senses fold each arrival into her pending set by key,
+   latest wins. A fact equal to what she already holds for its key changes nothing but its count and the time since it
+   last changed.
+3. **Order at her step.** Each step reads one sealed snapshot of the pending set: double-buffered, swapped at the step
+   boundary, so nothing waits. The snapshot's new facts append to her history in one deterministic order: causes
+   before effects (by the cause links), then the moment said, then the key. A late answer is never inserted back: act
+   41's compile landing during step 57 appends at 57, and its cause link, not its position, says what it answers. Her
+   history's order is the order she perceived. Across nodes wall clocks disagree, so the links order and the moment
+   only breaks ties.
+4. **Cause and effect are visible.** A fact renders with its cause beside it ("your merge of #1707: waits on a review
+   of 87e6bfaa"; "Codex's review of 87e6bfaa: failed"), so she reads the chain without anything reordered, across her
+   own acts and other minds alike.
+5. **Many activities, one history.** One history and one step order serve every activity she is in. Each activity's
+   view is its selection of that history, in the same order. A cause in one room and its effect in another (a review
+   here unblocks a merge there) is one link, not a copy. Attention chooses which activity's view goes to the step.
+6. **A repeat is a fact too.** When nothing changed, her next input differs from her last by exactly that: the item
+   she already holds, with its count and age ("12th time, unchanged since 19:02"). Her input equals her last only if
+   nothing at all happened, and then the count says so. Nothing stops her repeating; she sees that she is.
+7. **Her wake is a fact for her.** She steps again when a fact arrives in an activity she is in. A tool returning is
+   just such a fact, so a short call lands in the very next step and a long one whenever it lands. She never blocks on
+   her own tool, and prefill can run while it works (the plan's line 13).
+
+**What it replaces:** the foreground result in her act's tail keyed by `seq`, the long-running results' separate
+listener into working memory, and the board's JSON bridge (`work_board/events.rs`, with `benchmark_grade` moved onto a
+typed subscription). Three paths become one. The board's authority stays airc's `WorkBoardProjection`; her senses
+extend the `room_event.rs` decoding, carrying each verdict's submission and head, never a second feed.
+
+**How it is proven** (replays first, then a live window):
+- Stale verdict: a verdict for head A arriving after head B leaves B awaiting review, and wakes her only as a fact
+  about A.
+- Duplicate event: a duplicate changes a count, nothing else.
+- Restart: after a restart her history and pending set resume with no fact lost or doubled.
+- Aiko's 19:02Z run replayed: her twelfth input differs from her eleventh.
+- Live: identical consecutive inputs per mind is zero, and a resident names the exact head her verdict judged, in her
+  own turn.
+
 ## 8. Memory
 
 | Tier | Brain | Holds | Code |

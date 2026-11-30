@@ -384,8 +384,11 @@ framing, an empty room's world state) is one `Source`
 and one renderer of her native protocol, so the codec governs the one act that matters
 most: repeats are judged on arrival, levels and admission apply, and no prompt message is
 built by hand. Items are keyed by what they are: `act/{seq}/call` (her statement and
-calls as she wrote them), `act/{seq}/result` (the engine's tool results, cause
-`Of(call)`, with the act's identity and outcome hash), `turn/{key}/stimulus` (the ask,
+calls as she wrote them), `fact/{key}` (what answers her: her tool's result, a board
+change, another mind's verdict, keyed by what it is about and never by the act that
+produced it, cause `Of(call)` or the fact it answers; a fact equal to the one she holds
+is a repeat with its count and age, never a new element. THE-WHOLE-MIND.md §7, "One
+history", is the rule; `act/{seq}/result` is what it replaces), `turn/{key}/stimulus` (the ask,
 required, whole), `context/{hash}` (the room's working-context block) and
 `framing/{hash}` (the clock, what is in force, in its place before the ask). A framing
 line was true when sent, so it is kept as append-only history and folds with its act;
