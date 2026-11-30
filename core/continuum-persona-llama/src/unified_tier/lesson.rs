@@ -49,8 +49,20 @@ impl UnifiedTier<'_, '_> {
         }
         if !self.training.as_ref().is_some_and(|selected| Arc::ptr_eq(selected, &learns.shadow)) {
             self.settle()?;
-            self.ctx.set_loras(&[(learns.shadow.adapter.as_ref(), 1.0)]).map_err(|message| reported(mind, "the engine refused her shadow", message))?;
-            Learner::new(self.ctx).select(&learns.shadow).map_err(|refusal| reported(mind, "the engine could not train her shadow", refusal))?;
+            // the shadow selected before is not, whatever happens next: a refusal below must never leave its name over
+            // another's attachment (Codex's review: A, then a refused B, then A trained against B's attachment, and a
+            // release of B skipped its detach)
+            self.training = None;
+            let selected = self
+                .ctx
+                .set_loras(&[(learns.shadow.adapter.as_ref(), 1.0)])
+                .map_err(|message| reported(mind, "the engine refused her shadow", message))
+                .and_then(|()| Learner::new(self.ctx).select(&learns.shadow).map_err(|refusal| reported(mind, "the engine could not train her shadow", refusal)));
+            if let Err(refusal) = selected {
+                // nothing half-attached stays: the context serves under its stable genes until a selection succeeds
+                self.ctx.clear_loras().map_err(|message| reported(mind, "the engine kept a shadow it could not train", message))?;
+                return Err(refusal);
+            }
             self.training = Some(Arc::clone(&learns.shadow));
         }
         Ok(Some((mind, learns)))
