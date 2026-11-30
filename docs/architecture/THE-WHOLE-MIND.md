@@ -216,6 +216,20 @@ her.**
    ends her step and waits. Every new event in an activity she is in is offered to her reflex (her salience, her
    own part, §7), which decides whether it is worth a step, the same way a line addressed to her is.
 
+**The live history is the recording.** Each sealed batch (its step boundary, its events with ids and causes, and the
+hash of the view each activity rendered from it) is written durably as one record, in the same commit that advances
+her cursor. That one record serves four uses:
+- **Recovery:** a restart resumes exactly at the last sealed batch.
+- **Replay:** any live run replays through the same seal and view code, because the simulator's input is this record
+  format.
+- **Checking:** the simulator's invariants run on the live record as it is written, as a component that reports a
+  violation when it happens.
+- **Model replay:** a step's view hash lets `cognition/replay` rerun that step on the model, with the old view or a new
+  one.
+
+Her mind room's records keep their structure (ids, causes, timing, boundaries) where the checks can read it; their
+content stays in her own sealed store.
+
 The situations played out against these rules, with what she reads in each, are on the design page linked from the
 PR (#6341). One question stays open: how much of her other activities each activity's view carries beyond a
 one-line handle to a cross-room cause.
