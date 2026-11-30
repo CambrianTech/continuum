@@ -184,7 +184,49 @@ pub(super) fn apply_edit(content: &str, edit_mode: &EditMode) -> Result<String, 
             Ok(result)
         }
         // Each edit applies to the result of the one before; the caller checks the final result once.
-        EditMode::Batch { edits } => edits.iter().try_fold(content.to_string(), |text, edit| apply_edit(&text, edit)),
+        EditMode::Batch { edits } => {
+            let mut leaves: Vec<&EditMode> = Vec::new();
+            fn collect_leaves(edits: &[&EditMode], out: &mut Vec<&EditMode>) {
+                for e in *edits {
+                    if let EditMode::Batch { edits } = e {
+                        // flatten nested batches
+                        let flat: Vec<&EditMode> = edits.iter().collect();
+                        collect_leaves(&flat, out);
+                    } else {
+                        out.push(e);
+                    }
+                }
+            }
+            let batch_refs: Vec<&EditMode> = edits.iter().collect();
+            collect_leaves(&batch_refs, &mut leaves);
+
+            // Sort by start-line descending so applying bottom-to-top doesn't shift positions of remaining edits.
+            let mut sorted: Vec<&EditMode> = leaves.clone();
+            sorted.sort_by(|a, b| {
+                let a_pos = edit_start_line(a);
+                let b_pos = edit_start_line(b);
+                b_pos.cmp(&a_pos)
+            });
+
+            // Validate no overlapping ranges on the ORIGINAL content.
+            for i in 0..sorted.len() {
+                for j in (i + 1)..sorted.len() {
+                    let a_range = edit_line_range(sorted[i], content);
+                    let b_range = edit_line_range(sorted[j], content);
+                    if let (Some(a), Some(b)) = (a_range, b_range) {
+                        if ranges_overlap(&a, &b) {
+                            return Err(FileEngineError::EditFailed(format!(
+                                "Overlapping edits in batch: line range {:?} overlaps with {:?}",
+                                a, b
+                            )));
+                        }
+                    }
+                }
+            }
+
+            // Apply sequentially bottom-to-top.
+            sorted.into_iter().try_fold(content.to_string(), |text, edit| apply_edit(&text, edit))
+        }
     }
 }
 
