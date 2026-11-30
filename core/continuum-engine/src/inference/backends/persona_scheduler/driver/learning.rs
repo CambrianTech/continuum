@@ -99,13 +99,14 @@ pub(super) struct Learning {
 impl Learning {
     /// What her next prefill step learns: into her seated shadow, her newest rows at the measured pace. `None` while
     /// she holds no seated shadow. Each row counts 1 (the fork.s unweighted loss) until her relevance reaches the step.
-    pub(super) fn learns_for(&self, persona: PersonaId) -> Option<continuum_persona_llama::Learns> {
-        self.seats.values().find_map(|entry| match &entry.phase {
-            Phase::Seated { shadow } if entry.mind == persona && entry.kind == SeatKind::Continuous => {
-                Some(continuum_persona_llama::Learns { shadow: Arc::clone(shadow), weight: 1.0, newest: self.pace.newest() })
-            }
+    pub(super) fn learns_for(&mut self, persona: PersonaId) -> Option<continuum_persona_llama::Learns> {
+        let shadow = self.seats.values().find_map(|entry| match &entry.phase {
+            Phase::Seated { shadow } if entry.mind == persona && entry.kind == SeatKind::Continuous => Some(Arc::clone(shadow)),
             _ => None,
-        })
+        })?;
+        // one prefill step in the cycle learns (`pace.rs`): the others serve only
+        let newest = self.pace.this_step()?;
+        Some(continuum_persona_llama::Learns { shadow, weight: 1.0, newest })
     }
 
     pub(super) fn pace(&mut self) -> &mut pace::LearnPace {
