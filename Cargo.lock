@@ -81,7 +81,7 @@ dependencies = [
 [[package]]
 name = "airc-blobs"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "serde",
  "sha2",
@@ -91,7 +91,7 @@ dependencies = [
 [[package]]
 name = "airc-bus"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "airc-core",
  "airc-diagnostics",
@@ -109,7 +109,7 @@ dependencies = [
 [[package]]
 name = "airc-core"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "libc",
  "serde",
@@ -121,7 +121,7 @@ dependencies = [
 [[package]]
 name = "airc-diagnostics"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "serde",
  "serde_json",
@@ -131,7 +131,7 @@ dependencies = [
 [[package]]
 name = "airc-identity"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "airc-core",
  "airc-protocol",
@@ -144,7 +144,7 @@ dependencies = [
 [[package]]
 name = "airc-ipc"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "airc-core",
  "airc-protocol",
@@ -159,7 +159,7 @@ dependencies = [
 [[package]]
 name = "airc-lib"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "airc-blobs",
  "airc-bus",
@@ -198,7 +198,7 @@ dependencies = [
 [[package]]
 name = "airc-protocol"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "airc-core",
  "chacha20poly1305",
@@ -217,7 +217,7 @@ dependencies = [
 [[package]]
 name = "airc-relay"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "airc-core",
  "airc-protocol",
@@ -234,7 +234,7 @@ dependencies = [
 [[package]]
 name = "airc-store"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "airc-bus",
  "airc-core",
@@ -273,7 +273,7 @@ dependencies = [
 [[package]]
 name = "airc-transport"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "airc-core",
  "airc-diagnostics",
@@ -298,7 +298,7 @@ dependencies = [
 [[package]]
 name = "airc-trust"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "airc-core",
  "airc-protocol",
@@ -309,7 +309,7 @@ dependencies = [
 [[package]]
 name = "airc-wire"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "airc-bus",
  "airc-core",
@@ -323,7 +323,7 @@ dependencies = [
 [[package]]
 name = "airc-work"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "airc-blobs",
  "airc-core",
@@ -337,7 +337,7 @@ dependencies = [
 [[package]]
 name = "airc-work-store"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=25f9755acce04e28819a997cd1be63fde48080f5#25f9755acce04e28819a997cd1be63fde48080f5"
+source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
 dependencies = [
  "airc-core",
  "airc-store",
