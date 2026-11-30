@@ -95,7 +95,8 @@ mod tests {
         assert_eq!(run, EmptyRun { acts: 3 }, "three empty acts; the deferral and the failed call are not hers");
         assert_eq!(run.after(&ActReport::Withheld), run, "a withheld act leaves it");
         assert_eq!(run.after(&ActReport::CapacityRefused), run, "a capacity refusal leaves it");
-        assert_eq!(run.after(&ActReport::Called { verbs: vec!["code/read".into()] }), EmptyRun::default(), "a call she made ends it");
+        let called = ActReport::Called { verbs: vec!["code/read".into()], act: continuum_context::cause::Fingerprint::of([("code/read", br#"{"path":"a.rs"}"#.as_slice())]) };
+        assert_eq!(run.after(&called), EmptyRun::default(), "a call she made ends it");
         assert_eq!(run.after(&ActReport::Answered), EmptyRun::default(), "an answer ends it");
         assert_eq!(run.after(&ActReport::Cut(CutIn::Answer)), EmptyRun::default(), "a cut inside her answer was saying something");
     }

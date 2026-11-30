@@ -22,7 +22,7 @@ pub enum ActReport {
     /// She spoke.
     Answered,
     /// She called these verbs and they were carried out.
-    Called { verbs: Vec<String> },
+    Called { verbs: Vec<String>, act: continuum_context::cause::Fingerprint },
     /// She called these verbs and they could not be carried out (no hands, an executor error).
     Unfulfilled { verbs: Vec<String> },
     /// She thought and said nothing, with no call in her thinking.
@@ -50,7 +50,7 @@ impl ActReport {
             SettleStep::Spoke(_) => Self::Answered,
             SettleStep::Acted { calls, .. } => match notes_only(calls) {
                 Some(note) => Self::from(note),
-                None => Self::Called { verbs: verbs(calls) },
+                None => Self::Called { verbs: verbs(calls), act: fingerprint(real(calls)) },
             },
             SettleStep::ActUnfulfilled { calls, .. } => Self::Unfulfilled { verbs: verbs(calls) },
             SettleStep::WouldAct { .. } => Self::Withheld,
@@ -92,6 +92,15 @@ impl From<ReportedNote> for ActReport {
     }
 }
 
+/// An act's repeat identity (CONTINUUM-ENGINE §5 invariant 4): each real call resolved through the dispatch seam to the
+/// command that runs, fingerprinted with its canonical arguments. The one owner of that identity: her working-memory
+/// ledger and Repetition both read it, so the same act is the same act to every part of her.
+pub(crate) fn fingerprint<'a>(calls: impl IntoIterator<Item = &'a crate::ai::types::ToolCall>) -> continuum_context::cause::Fingerprint {
+    let resolved: Vec<(String, Vec<u8>)> =
+        calls.into_iter().map(|call| (crate::ai::tool_dialect::resolve_wire_name(&call.name), call.canonical_input())).collect();
+    continuum_context::cause::Fingerprint::of(resolved.iter().map(|(command, input)| (command.as_str(), input.as_slice())))
+}
+
 /// The note the calls report when every one of them is a reported note (the faculty writes one note alone).
 fn notes_only(calls: &[crate::ai::types::ToolCall]) -> Option<ReportedNote> {
     let mut notes = calls.iter().map(|call| ReportedNote::of(&call.name));
@@ -99,9 +108,14 @@ fn notes_only(calls: &[crate::ai::types::ToolCall]) -> Option<ReportedNote> {
     notes.all(|note| note == Some(first)).then_some(first)
 }
 
+/// Her real calls, never a reported note.
+fn real(calls: &[crate::ai::types::ToolCall]) -> impl Iterator<Item = &crate::ai::types::ToolCall> {
+    calls.iter().filter(|call| ReportedNote::of(&call.name).is_none())
+}
+
 /// The verbs she called that are real calls, never a reported note.
 fn verbs(calls: &[crate::ai::types::ToolCall]) -> Vec<String> {
-    calls.iter().filter(|call| ReportedNote::of(&call.name).is_none()).map(|call| &call.name).cloned().collect()
+    real(calls).map(|call| &call.name).cloned().collect()
 }
 
 /// The topic on her bus every act of hers is said on (Public: her tools, the health line and the desktop may hear it).
@@ -169,12 +183,10 @@ mod tests {
             assert_eq!(empty.run_effect(), RunEffect::Extends, "{empty:?} is one of her empty acts");
         }
         assert_eq!(ActReport::Cut(CutIn::Answer).run_effect(), RunEffect::Ends, "a cut inside her answer was saying something");
-        assert_eq!(ActReport::of(&acted(&["code/read"])), ActReport::Called { verbs: vec!["code/read".into()] });
-        assert_eq!(
-            ActReport::of(&acted(&["code/read", ReportedNote::ThinkOnly.name()])),
-            ActReport::Called { verbs: vec!["code/read".into()] },
-            "a real call beside a note is the real call"
-        );
+        let read = ActReport::of(&acted(&["code/read"]));
+        assert!(matches!(&read, ActReport::Called { verbs, .. } if verbs == &["code/read".to_string()]), "{read:?}");
+        assert_eq!(read, ActReport::of(&acted(&["code/read", ReportedNote::ThinkOnly.name()])), "a real call beside a note is the real call, the same act");
+        assert_ne!(read, ActReport::of(&acted(&["code/search"])), "another verb is another act");
         for wait in [SettleStep::DeferredBeforeDispatch, SettleStep::InferenceFailed { error: "x".into() }] {
             assert_eq!(ActReport::of(&wait).run_effect(), RunEffect::Leaves, "{wait:?} is not one of her acts");
         }

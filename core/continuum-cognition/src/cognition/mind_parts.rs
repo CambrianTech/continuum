@@ -3,3 +3,6 @@
 
 mod empty_act;
 pub use empty_act::{EmptyAct, EmptyRun, MIND_EMPTY_RUN};
+
+mod repetition;
+pub use repetition::{RepeatRun, Repeated, Repetition, MIND_REPEATING};

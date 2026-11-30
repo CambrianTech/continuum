@@ -477,6 +477,6 @@ fn act_identity(acts: &[crate::cognition::act_observe::Observation]) -> Option<c
     let effect = continuum_base::tool_effect::ToolEffect::of_calls(
         calls.iter().map(|(command, _)| crate::sdk_codegen::ext::effect_of(command)),
     )?;
-    let fingerprint = continuum_context::cause::Fingerprint::of(calls.iter().map(|(command, input)| (command.as_str(), input.as_slice())));
+    let fingerprint = crate::cognition::act_observe::act_fingerprint(acts.iter().map(|act| &act.call));
     Some(continuum_context::cause::Act { fingerprint, effect })
 }
