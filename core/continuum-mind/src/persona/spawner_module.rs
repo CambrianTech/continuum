@@ -223,6 +223,9 @@ pub struct PersonaSpawnerModule {
     /// constructor default (single Helper, matching the embedded chat
     /// recipe) serves tests/fixtures built without recipe data.
     citizens: Vec<RoleId>,
+    /// RECIPE-DECLARED room sets per role — used for reconcile-on-boot:
+    /// personas are PARTed from rooms not in their configured set.
+    citizen_rooms: BTreeMap<String, Vec<String>>,
     /// THE GRID ALLOCATION'S ROSTER FOR THIS NODE (card 10bba591): the seats the
     /// allocator counts here — seated + open for this owner. ONE OWNER for the lane-side
     /// bound: once the allocator daemon has published, this is it, and the warm-slot
@@ -268,6 +271,7 @@ impl PersonaSpawnerModule {
             serving_context_window: 0,
             population: 1,
             citizens: vec![RoleId::Helper],
+            citizen_rooms: BTreeMap::new(),
             grid_roster: None,
             operator_roster: OperatorRoster::on_this_host,
         }
@@ -832,3 +836,12 @@ pub async fn bootstrap_planned(
 
 #[cfg(test)]
 mod tests;
+use std::collections::BTreeMap;
+
+    /// Inject the RECIPE-DECLARED room sets per role for reconcile-on-boot.
+    /// Key = role name string; value = list of room names the role should
+    /// be subscribed to. An empty vec means subscribe to nothing (default).
+    pub fn with_citizen_rooms(mut self, rooms: BTreeMap<String, Vec<String>>) -> Self {
+        self.citizen_rooms = rooms;
+        self
+    }

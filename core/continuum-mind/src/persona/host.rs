@@ -366,14 +366,14 @@ impl PersonaSpawnSupervisor {
         let plans = self.filter_by_backoff(plans);
 
         let mut summary = BootSummary::default();
+
+        // RECONCILE ROOM MEMBERSHIP (card 9ab25e1f): before hosting, ensure each
+        // persona is only subscribed to rooms declared in the recipe for their role.
+        // Registry entries exist after bootstrap_planned, so airc handles are available.
+        self.reconcile_rooms(&plans).await;
+
         self.host_plans(plans, tool_command_executor, &mut summary)
             .await;
-
-        // RECONCILE ROOM MEMBERSHIP (card 9ab25e1f): after personas are hosted,
-        // ensure each is only subscribed to rooms declared in the recipe for their
-        // role. Personas that were previously subscribed to other rooms (from prior
-        // boots or operator actions) are PARTed — this implements durable room sets.
-        self.reconcile_rooms(&plans).await;
 
         // A pass that composed nothing is a no-op and says so at debug, never at
         // info. The supervisor stays resident and re-runs on EVERY serving edge
@@ -460,10 +460,11 @@ impl PersonaSpawnSupervisor {
     ) {
         let citizen_rooms = &self.spawner.citizen_rooms;
         for plan in plans {
-            // Look up this persona's runtime to get their airc handle
-            let Ok(runtime) = self.registry.get(plan.instance.persona_id).await else {
+            // Look up this persona's runtime to get their airc handle.
+            // registry.get returns Option (not Future), keyed by UUID peer_id.
+            let Some(runtime) = self.registry.get(plan.instance.peer_id.as_uuid()) else {
                 tracing::debug!(
-                    persona_id = %plan.instance.persona_id,
+                    persona_id = %plan.instance.peer_id,
                     "reconcile_rooms: persona not found in registry, skipping"
                 );
                 continue;
@@ -472,32 +473,32 @@ impl PersonaSpawnSupervisor {
 
             // Look up the configured room set for this role
             let role_name = format!("{:?}", plan.role);
-            let Ok(configured_rooms) = citizen_rooms.get(&role_name).cloned() else {
+            let Some(configured_rooms) = citizen_rooms.get(&role_name).cloned() else {
                 continue; // no config for this role — skip
             };
 
             // Get current subscriptions and PART rooms not in configured set
             let Ok(current_subs) = airc_handle.subscription_set().await else {
                 tracing::warn!(
-                    persona_id = %plan.instance.persona_id,
+                    persona_id = %plan.instance.peer_id,
                     "reconcile_rooms: failed to read subscription set"
                 );
                 continue;
             };
 
-            for sub in &current_subs {
+            for sub in current_subs.all() {
                 if !configured_rooms.contains(&sub.name) {
                     // This room is not in the configured set — PART it
                     tracing::info!(
-                        persona_id = %plan.instance.persona_id,
-                        agent_name = %plan.instance.agent_name(),
+                        persona_id = %plan.instance.peer_id,
+                        agent_name = %plan.instance.agent_name,
                         role = %role_name,
                         room = sub.name,
                         "reconcile_rooms: PARTing persona from unconfigured room"
                     );
                     if let Err(e) = airc_handle.part_channel(Some(&sub.name)).await {
                         tracing::warn!(
-                            persona_id = %plan.instance.persona_id,
+                            persona_id = %plan.instance.peer_id,
                             room = sub.name,
                             error = %e,
                             "reconcile_rooms: failed to PART from room"
