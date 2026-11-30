@@ -20,4 +20,3 @@ export const chatWidgetStyles = [
   mobileCallStyles,
   universeStyles,
 ];
-];

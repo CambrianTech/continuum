@@ -4,14 +4,12 @@
  * Reuses the same `LiveContentBody` data but recomposes it into TikTok's five-zone
  * layout:
  *   (1) FULL-BLEED media — zero chrome around tiles; they fill the screen.
- *   (2) TOP RAIL overlay — host chip (avatar+name) left, viewer stack + count right,
- *       close button; our `live-head` becomes this rail with gradient fade.
+ *   (2) TOP RAIL overlay — host chip (avatar+name) left, viewer stack + count right;
+ *       our `live-head` becomes this rail with gradient fade.
  *   (3) HUD CHIP ROW under the top rail — ranking/league/goal meters / event cards;
  *       maps to our vitals and activity chips (caption line + controls badge).
  *   (4) BOTTOM-LEFT CHAT TICKER overlay — newest-at-bottom rows with avatar,
  *       level/badge chips, colored names; JOIN/SYSTEM events inline as ticker rows.
- *       Replaces the caption strip when there are messages, otherwise shows the
- *       live caption line.
  *   (5) BOTTOM BAR — comment input + gift/share/effects floating buttons; our controls
  *       bar repositioned here with a compact layout.
  *
@@ -24,8 +22,6 @@ import { html, nothing, type TemplateResult } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import type { LiveContentBody, LiveParticipantVM } from '@continuum/patterns';
 import {
-  fireLiveCameraToggle,
-  fireLiveCaptionsToggle,
   fireLiveFaceToggle,
   fireLiveMediaAsk,
   fireLiveMicToggle,
@@ -172,7 +168,7 @@ function buildTicker(body: LiveContentBody): TickerEntry[] {
   // Join events for participants.
   if (body.participants.length > 0 && entries.length < 10) {
     const last = body.participants[body.participants.length - 1];
-    if (!entries.some((e) => e.name === last.name)) {
+    if (last && !entries.some((e) => e.name === last.name)) {
       entries.push({ type: 'join', text: `${last.name} joined`, kind: last.kind });
     }
   }
@@ -184,7 +180,7 @@ function chatTicker(body: LiveContentBody): TemplateResult {
   const entries = buildTicker(body);
   if (entries.length === 0) return html`<div class="mt-ticker mt-empty">no messages yet</div>`;
 
-  return html`<div class="mt-ticker" role=log aria-label="chat ticker">
+  return html`<div class="mt-ticker" role="log" aria-label="chat ticker">
     ${repeat(entries, (e) => e.type + '-' + e.text + '-' + e.name, (entry) => {
       const color = entry.kind === 'human' ? '#3fb950' : entry.kind === 'system' ? '#8b949e' : '#58a6ff';
       return html`<div class="mt-ticker-row mt-type-${entry.type}">
@@ -212,7 +208,7 @@ function bottomBar(body: LiveContentBody): TemplateResult {
       ${cc.micAvailable
         ? controlBtn({ glyph: '���', label: 'mic', enabled: true, on: cc.micOn, onClick: (e) => fireLiveMicToggle(e) })
         : nothing}
-      ${controlBtn({ glyph: '���', label: 'leave', enabled: true, danger: true, onClick: (e) => fireLiveFaceToggle(e, false) })}
+      ${controlBtn({ glyph: '���', label: 'leave call', enabled: true, danger: true, onClick: (e) => fireLiveFaceToggle(e, false) })}
     </div>
   </div>`;
 }
@@ -231,6 +227,7 @@ function controlBtn(opts: {
     data-danger=${opts.danger ? '' : nothing}
     ?disabled=${!opts.enabled}
     title=${opts.title ?? opts.label}
+    aria-label=${opts.label}
     @click=${opts.enabled && opts.onClick ? opts.onClick : nothing}>${opts.glyph}</button>`;
 }
 
@@ -306,15 +303,7 @@ const mediaAskCard = (ask: NonNullable<LiveContentBody['mediaAsk']>): TemplateRe
       : html`<div class="mt-media-title">Use your ${what}?</div>
           <div class="mt-media-body">Citizens ${ask.kind === 'camera' ? 'see you' : 'hear you'}. Your video stays on this grid — never recorded.</div>
           <div class="mt-media-actions">
-            <button class="mt-btn-continue" @click=${(e) => fireLiveMediaAsk(e, 'dismiss')}>OK</button>
+            <button class="mt-btn-continue" @click=${(e: Event) => fireLiveMediaAsk(e, 'dismiss')}>OK</button>
           </div>`}
   </div>`;
 };
-
-// ---------------------------------------------------------------------------
-// Audio sinks — hidden autoplaying tracks for other participants' audio.
-// ---------------------------------------------------------------------------
-
-function audioSinks(body: LiveContentBody): TemplateResult[] {
-  return (body.lkAudioSenders ?? []).map((id) => html`<audio data-lk-audio=${id} autoplay></audio>`);
-}
