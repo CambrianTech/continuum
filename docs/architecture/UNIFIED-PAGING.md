@@ -210,6 +210,18 @@ Failed as an event. Only a reader of a block still in flight waits, on that bloc
 waits on her gene block's promotion, scheduled ahead on the lane's horizon like her KV. Today's checkpoint (settle,
 the gguf writes, flush, copy, all on the engine thread) is the first thing this replaces.
 
+**No encoding a reader does not need** (Joel, 2026-11-30: "avoid any needless tokenization or serialization at all
+costs; think of why you even need it"). A block's bytes stay its consumer's layout from where they live to where they
+are read; an encoding exists only at a boundary outside us that demands one (a gene published off the node). So:
+- her adapter's A/B tensors are a mapped block like her optimizer state, and a generation is a clone of her blocks:
+  no `adapter.gguf` re-encode per checkpoint; gguf only when a gene is published;
+- `optimizer.gguf` is deleted (written, never read); the optimizer block's file is the state;
+- a generation's identity is the binary stamp above, not `manifest.json`; the saved-state JSON envelope moves to it
+  too; text is rendered only for a reader that displays it;
+- a lesson from her own turns names a span of her token history, never her turns re-rendered with her template and
+  re-tokenized; text and a tokenizer only for a credit whose tokens she never held;
+- already right: her prefill's labels are a span of her prompt's shared tokens; a stop's tokens file is raw i32.
+
 Order: the first live committed continuous step first (Cormac's continuous seat, card e9bc43cf). Then the lifecycle is
 extracted from `preserve`/`mind_files` into `continuum-blocks`, a mind's stop moves onto it unchanged (its validators
 the gate), and a gene's generation and the gene block move onto it, deleting `contopt2`, `optimizer.gguf`'s orphan
