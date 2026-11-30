@@ -201,14 +201,9 @@ pub(super) fn persona_identity_card(
     airc_core::identity::Identity {
         name: card.agent_name.clone(),
         pronouns: card.pronouns().short(),
-        // `RoleId` serializes snake_case ("helper"); empty when the seed predates
-        // role threading — the persona is still named, just role-less on the wire.
-        role: card
-            .role
-            .map(|r| r.as_str().to_string())
-            .unwrap_or_default(),
-        // The self-authored bio lives in the OPEN profile map; empty when unset.
-        bio: card.profile.get("bio").cloned().unwrap_or_default(),
+        // airc's identity carries role and bio as labels, absent meaning none. `RoleId` serializes snake_case ("helper").
+        role: card.role.and_then(|role| airc_core::identity::Label::new(role.as_str())),
+        bio: card.profile.get("bio").and_then(|bio| airc_core::identity::Label::new(bio.as_str())),
         integrations,
         // `status` (away) and `fingerprint` (pubkey-derived, computed by airc
         // tooling) are not authored here — Default leaves them empty.

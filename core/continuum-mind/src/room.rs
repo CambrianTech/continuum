@@ -144,14 +144,8 @@ impl ActionCommand for RoomMembers {
                         .as_ref()
                         .map(|i| i.pronouns.clone())
                         .filter(|s| !s.is_empty()),
-                    role: identity
-                        .as_ref()
-                        .map(|i| i.role.clone())
-                        .filter(|s| !s.is_empty()),
-                    bio: identity
-                        .as_ref()
-                        .map(|i| i.bio.clone())
-                        .filter(|s| !s.is_empty()),
+                    role: identity.as_ref().and_then(|i| i.role.as_ref()).map(|role| role.as_str().to_owned()),
+                    bio: identity.as_ref().and_then(|i| i.bio.as_ref()).map(|bio| bio.as_str().to_owned()),
                     runtime: c.runtime,
                     availability: c.availability.map(|a| format!("{a:?}").to_lowercase()),
                     last_seen_secs_ago: now_ms.saturating_sub(c.last_seen_ms) / 1000,

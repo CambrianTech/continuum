@@ -267,7 +267,8 @@ impl PersonaConversation for AircPersonaConversation {
     }
 
     async fn next_message(&mut self) -> Result<Option<IncomingMessage>, String> {
-        self.next_message_inner(true, true).await
+        // boxed once per message: the inner read nests airc's futures past the compiler's layout depth inline (airc 25f9755a)
+        Box::pin(self.next_message_inner(true, true)).await
     }
 
     async fn perceive_ready(
@@ -280,7 +281,7 @@ impl PersonaConversation for AircPersonaConversation {
                         .to_string(),
                 );
             }
-            match self.next_message_inner(false, false).await? {
+            match Box::pin(self.next_message_inner(false, false)).await? {
                 Some(message) => self.perceived_backlog.push_back(Arc::new(message)),
                 None => break,
             }

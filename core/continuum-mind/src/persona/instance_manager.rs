@@ -329,11 +329,11 @@ impl PersonaBirth {
                     .get("pronouns")
                     .cloned()
                     .unwrap_or_else(|| card.pronouns().subject.to_string());
-                identity.role = card
-                    .role
-                    .map(|r| format!("continuum-persona-{}", r.as_str()))
-                    .unwrap_or_else(|| "continuum-persona".to_string());
-                identity.bio = bio;
+                identity.role = airc_core::identity::Label::new(match card.role {
+                    Some(role) => format!("continuum-persona-{}", role.as_str()),
+                    None => "continuum-persona".to_string(),
+                });
+                identity.bio = airc_core::identity::Label::new(bio);
                 identity.integrations.insert(
                     "continuum_persona_id".to_string(),
                     card.persona_id.to_string(),
