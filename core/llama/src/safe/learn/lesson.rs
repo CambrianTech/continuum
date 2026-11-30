@@ -24,6 +24,11 @@ impl Learner<'_, '_> {
         params.workspace_admission = None;
         params.workspace_admission_data = std::ptr::null_mut();
         params.walk_exact = false;
+        // her optimizer state in her gene's block when she has one (`storage.rs`), else native code allocates it
+        if let Some(store) = &shadow.storage {
+            params.static_storage = Some(super::storage::give);
+            params.static_storage_data = std::ptr::from_ref(&**store).cast_mut().cast::<c_void>();
+        }
         if unsafe { sys::llama_opt_init(self.ctx.as_ptr(), self.ctx.model.as_ptr(), params) } {
             Ok(())
         } else {

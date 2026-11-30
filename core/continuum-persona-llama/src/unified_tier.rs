@@ -27,6 +27,8 @@ mod genes;
 mod graphs;
 mod learn;
 mod lesson;
+mod gene_block;
+pub use gene_block::GeneBlock;
 pub use kv_home::KvHome;
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};

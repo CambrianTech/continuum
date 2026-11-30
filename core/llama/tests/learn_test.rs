@@ -83,6 +83,7 @@ fn a_reply_trains_her_shadow_and_leaves_her_sequence_as_it_was() {
         optimizer: Optimizer::AdamW { learning_rate: 5e-3, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 },
         recompute: false,
         walk: Walk::default(),
+        storage: None,
     };
     let charged = Arc::new(AtomicU64::new(0));
     let mut learner = Learner::new(&mut ctx);

@@ -185,6 +185,24 @@ impl Driver<'_, '_> {
         }
     }
 
+    /// Her shadow's optimizer block (MIND-PARTS §8c point 3): a file in this engine's home, mapped by the block layer
+    /// for the optimizer's life. A generation that saved one starts from its copy (a clone on APFS: no bytes move).
+    /// `None` on a node with no home: native code allocates her optimizer state, and it lives only as long as the engine.
+    fn gene_block(&self, mind: PersonaId, seat: SeatId, source: &ShadowSource) -> Result<Option<llama::OptimizerStore>, String> {
+        let Some(home) = &self.store else { return Ok(None) };
+        let path = gene_block_path(home.dir(), mind, seat);
+        if let ShadowSource::Generation(dir) = source {
+            let saved = dir.join("optimizer.block");
+            match std::fs::copy(&saved, &path) {
+                Ok(_) => {}
+                Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {} // a generation saved before blocks: fresh
+                Err(failed) => return Err(format!("her saved optimizer block {} could not be copied: {failed}", saved.display())),
+            }
+        }
+        let block: Box<dyn llama::OptimizerStorage> = Box::new(continuum_persona_llama::GeneBlock::at(&path));
+        Ok(Some(Box::new(std::sync::Mutex::new(block))))
+    }
+
     /// Work the oldest waiting job. `go_on` says whether no turn waits.
     pub(super) fn learn_next(&mut self, go_on: &mut dyn FnMut() -> bool) {
         // timed whole: the lane's background class counts it as service and learns a job's cost
@@ -291,7 +309,13 @@ impl Driver<'_, '_> {
             // 5090: training graph 692 -> 277 MiB on a 1.5B and 718 -> 407 MiB on the qwen35 hybrid, losses equal,
             // +5-15% time). Off, Atlas's step asked 19.9 GB of governed VRAM with 1.5 GB free (the M5, 2026-11-30
             // 04:37Z) and no step committed: learning in place has to fit beside serving, and time is the cheaper lever.
-            Ok(adapter) => Arc::new(Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: true, walk: Walk::default() }),
+            Ok(adapter) => {
+                let storage = match self.gene_block(entry.mind, seat, &source) {
+                    Ok(storage) => storage,
+                    Err(why) => return say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } }),
+                };
+                Arc::new(Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: true, walk: Walk::default(), storage })
+            }
             Err(why) => return say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } }),
         };
         let mind = mind_of(entry.mind);
@@ -404,6 +428,16 @@ impl Driver<'_, '_> {
         }
         // The last native reference goes before the trainer hears nothing remains.
         drop(shadow);
+        // her live optimizer block goes with the seat: what lasts is the generation a checkpoint cloned from it
+        if let Some(home) = &self.store {
+            let path = gene_block_path(home.dir(), entry.mind, seat);
+            if let Err(kept) = std::fs::remove_file(&path) {
+                if kept.kind() != std::io::ErrorKind::NotFound {
+                    continuum_base::probe!(class = "learning.gene_block_kept", path = %path.display(), error = %kept,
+                        "a released seat's optimizer block stays on disk");
+                }
+            }
+        }
         say(Said::Seat { seat, state: SeatState::Released });
     }
 
@@ -671,4 +705,9 @@ mod tests {
         assert_eq!(reply.labels, vec![Label::Target(50), Label::Unlabelled]);
         assert_eq!(reply.restore, vec![3, 50, 7]);
     }
+}
+
+/// Her live optimizer block for one seat, in the engine's home.
+fn gene_block_path(home: &std::path::Path, mind: PersonaId, seat: SeatId) -> std::path::PathBuf {
+    home.join(format!("{}.{}.opt", mind.0, seat.0))
 }
