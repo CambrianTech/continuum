@@ -1,0 +1,303 @@
+//! A run's account (docs/architecture/OBSERVABILITY-AS-SUBSTRATE.md, "A run's account"): the node's one owner of what
+//! happened in a window of time, computed from typed records by one algorithm, never by a hand script over probe text
+//! (Joel, 2026-11-30: "the hand calculation is the issue that needs algorithm and accounting aka object interfaces etc
+//! consumer").
+//!
+//! A turn that crosses a window is attributed by its events and its interval, never by its completion alone (Codex's
+//! line review): a completion counts at its event time, a swap and a ready-wait count when their owners say them, a
+//! turn's occupancy counts by the intersection of its interval with the window, and the demand still unfinished at each
+//! boundary is part of the account. On the 5090 one live window had 585 swaps costing 534 s and no finished resident
+//! turn: read from finished turns alone it showed nothing.
+//!
+//! The algorithm is generic over the key that joins a turn's start to its end, so the live wiring and a test run the
+//! same code.
+
+use std::collections::HashMap;
+use std::hash::Hash;
+
+use continuum_engine::inference::engine_turn::{EngineDiverged, EngineTurn};
+use uuid::Uuid;
+
+/// Milliseconds since the epoch: the one clock every record is stamped on.
+pub type Ms = u64;
+
+/// One typed fact, stamped with when it happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Record<K> {
+    /// A turn of `persona` was admitted: her demand begins.
+    Began { at: Ms, turn: K, persona: Uuid },
+    /// The turn finished, with what the engine measured of it.
+    Finished { at: Ms, turn: K, measured: EngineTurn },
+    /// A mind's blocks moved, taking `took_ms`.
+    Swapped { at: Ms, persona: Uuid, took_ms: u64 },
+    /// Her prompt diverged inside what she held.
+    Diverged { at: Ms, diverged: EngineDiverged },
+}
+
+impl<K> Record<K> {
+    pub fn at(&self) -> Ms {
+        match self {
+            Record::Began { at, .. } | Record::Finished { at, .. } | Record::Swapped { at, .. } | Record::Diverged { at, .. } => *at,
+        }
+    }
+}
+
+/// A half-open interval of time, `[from, to)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub from: Ms,
+    pub to: Ms,
+}
+
+impl Window {
+    /// The window, or `None` when it holds no time.
+    pub fn new(from: Ms, to: Ms) -> Option<Self> {
+        (from < to).then_some(Self { from, to })
+    }
+
+    pub fn contains(&self, at: Ms) -> bool {
+        self.from <= at && at < self.to
+    }
+
+    /// How much of `[start, end)` lies inside the window.
+    fn overlap(&self, start: Ms, end: Ms) -> u64 {
+        end.min(self.to).saturating_sub(start.max(self.from))
+    }
+
+    pub fn millis(&self) -> u64 {
+        self.to - self.from
+    }
+}
+
+/// Order statistics of a measure over the window's completions: absent when nothing completed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spread {
+    pub p50: u64,
+    pub p90: u64,
+    pub count: usize,
+}
+
+impl Spread {
+    fn of(mut values: Vec<u64>) -> Option<Self> {
+        if values.is_empty() {
+            return None;
+        }
+        values.sort_unstable();
+        let last = values.len() - 1;
+        // the order statistic at q tenths of the way, clamped to the last value: always inside a non-empty list
+        let at = |q_tenths: usize| values.get((values.len() * q_tenths / 10).min(last)).copied();
+        Some(Self { p50: at(5)?, p90: at(9)?, count: values.len() })
+    }
+}
+
+/// What happened in one window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowAccount {
+    pub window: Window,
+    /// Turns that finished inside the window (one-offs apart).
+    pub completions: usize,
+    pub one_off_completions: usize,
+    /// Minds with a turn running at any moment of the window.
+    pub residents: usize,
+    /// Turn time inside the window: each turn's interval intersected with it, finished or not.
+    pub occupancy_ms: u64,
+    /// Turns begun before the window and still running at its start; turns running at its end.
+    pub unfinished_at_start: usize,
+    pub unfinished_at_end: usize,
+    pub total_ms: Option<Spread>,
+    pub prefill_ms: Option<Spread>,
+    pub decode_ms: Option<Spread>,
+    pub prompt_tokens: u64,
+    pub reused_tokens: u64,
+    pub fresh_tokens: u64,
+    pub generated_tokens: u64,
+    /// Swaps said inside the window, and their time.
+    pub swaps: usize,
+    pub swap_ms: u64,
+    /// Divergences inside what she held, the tokens they rewrote, and prompts over twice what she held.
+    pub divergences: usize,
+    pub rewritten_tokens: u64,
+    pub inflations: usize,
+}
+
+/// One turn's interval: from its admission to its finish, or open while it runs.
+struct Span {
+    persona: Uuid,
+    began: Ms,
+    finished: Option<Ms>,
+}
+
+/// The account of `window` from `records` (any order). `now` closes a turn still running when the records end.
+pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) -> WindowAccount {
+    let mut spans: HashMap<K, Span> = HashMap::new();
+    for record in records {
+        match record {
+            Record::Began { at, turn, persona } => {
+                spans.entry(turn.clone()).or_insert(Span { persona: *persona, began: *at, finished: None });
+            }
+            Record::Finished { at, turn, measured } => {
+                // a finish whose admission came before the records: its start is its measured length back from its end
+                let span = spans.entry(turn.clone()).or_insert(Span { persona: measured.persona, began: at.saturating_sub(measured.total_ms), finished: None });
+                span.finished = Some(*at);
+            }
+            Record::Swapped { .. } | Record::Diverged { .. } => {}
+        }
+    }
+
+    let mut account = WindowAccount {
+        window,
+        completions: 0,
+        one_off_completions: 0,
+        residents: 0,
+        occupancy_ms: 0,
+        unfinished_at_start: 0,
+        unfinished_at_end: 0,
+        total_ms: None,
+        prefill_ms: None,
+        decode_ms: None,
+        prompt_tokens: 0,
+        reused_tokens: 0,
+        fresh_tokens: 0,
+        generated_tokens: 0,
+        swaps: 0,
+        swap_ms: 0,
+        divergences: 0,
+        rewritten_tokens: 0,
+        inflations: 0,
+    };
+
+    let mut residents = std::collections::HashSet::new();
+    for span in spans.values() {
+        // a turn still running is open up to now
+        let end = match span.finished {
+            Some(finished) => finished,
+            None => now.max(span.began),
+        };
+        let inside = window.overlap(span.began, end);
+        if inside > 0 {
+            account.occupancy_ms += inside;
+            residents.insert(span.persona);
+        }
+        let running_at = |t: Ms| span.began < t && span.finished.is_none_or(|finished| finished > t);
+        account.unfinished_at_start += usize::from(running_at(window.from));
+        account.unfinished_at_end += usize::from(running_at(window.to));
+    }
+    account.residents = residents.len();
+
+    let (mut total, mut prefill, mut decode) = (Vec::new(), Vec::new(), Vec::new());
+    for record in records.iter().filter(|record| window.contains(record.at())) {
+        match record {
+            Record::Finished { measured, .. } if measured.one_off => account.one_off_completions += 1,
+            Record::Finished { measured, .. } => {
+                account.completions += 1;
+                total.push(measured.total_ms);
+                prefill.push(measured.prefill_ms);
+                decode.push(measured.decode_ms);
+                account.prompt_tokens += measured.prompt_tokens;
+                account.reused_tokens += measured.reused_tokens;
+                account.fresh_tokens += measured.fresh_tokens();
+                account.generated_tokens += measured.generated;
+            }
+            Record::Swapped { took_ms, .. } => {
+                account.swaps += 1;
+                account.swap_ms += took_ms;
+            }
+            Record::Diverged { diverged, .. } => {
+                account.divergences += 1;
+                account.rewritten_tokens += diverged.rewritten_tokens();
+                account.inflations += usize::from(diverged.prompt_tokens > diverged.held_tokens.saturating_mul(2));
+            }
+            Record::Began { .. } => {}
+        }
+    }
+    account.total_ms = Spread::of(total);
+    account.prefill_ms = Spread::of(prefill);
+    account.decode_ms = Spread::of(decode);
+    account
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use continuum_engine::inference::engine_turn::{Miss, Start};
+
+    fn turn(persona: Uuid, total_ms: u64) -> EngineTurn {
+        EngineTurn {
+            request: None,
+            persona,
+            one_off: false,
+            prompt_tokens: 1_000,
+            reused_tokens: 900,
+            shared_prefix_tokens: 900,
+            start: Some(Start::Append),
+            boundary: None,
+            learned_boundary: None,
+            checkpoint_ms: 0,
+            wait_ms: Some(0),
+            longest_service_gap_ms: 0,
+            switches: 0,
+            switch_ms: 0,
+            prefill_ms: 100,
+            decode_ms: total_ms - 100,
+            forward_ms: 0,
+            graphs_reused: 0,
+            batched: 0,
+            batch_offered: 0,
+            batch_chosen: 0,
+            gpu_ms: 0,
+            sample_ms: 0,
+            generated: 50,
+            total_ms,
+        }
+    }
+
+    const MIN: Ms = 60_000;
+
+    // what this catches (Codex's line review of the account, 2026-11-30): a turn crossing a window charged wholly to the
+    // window it finishes in, and a window with work but no finished turn reading as empty. One turn runs from minute 10
+    // to minute 20 across two adjacent 15-minute windows with a swap in the first: the first window shows its work (5
+    // minutes of occupancy, the swap, the turn unfinished at its end) and no completion; the second shows the other 5
+    // minutes and the one completion; together they reconcile to the 30-minute union.
+    #[test]
+    fn a_turn_crossing_two_windows_shows_its_work_in_both_and_completes_once() {
+        let her = Uuid::from_u128(0xa71a5);
+        let records = vec![
+            Record::Began { at: 10 * MIN, turn: 1u64, persona: her },
+            Record::Swapped { at: 11 * MIN, persona: her, took_ms: 534 },
+            Record::Finished { at: 20 * MIN, turn: 1u64, measured: turn(her, 10 * MIN) },
+        ];
+        let (first, second, union) = (Window::new(0, 15 * MIN), Window::new(15 * MIN, 30 * MIN), Window::new(0, 30 * MIN));
+        let (Some(first), Some(second), Some(union)) = (first, second, union) else { panic!("non-empty windows") };
+        let (a, b, both) = (of(&records, first, 30 * MIN), of(&records, second, 30 * MIN), of(&records, union, 30 * MIN));
+
+        assert_eq!((a.completions, a.occupancy_ms, a.swaps, a.swap_ms, a.residents), (0, 5 * MIN, 1, 534, 1), "the first window shows her work");
+        assert_eq!((a.unfinished_at_start, a.unfinished_at_end), (0, 1), "she is still running at its end");
+        assert_eq!((b.completions, b.occupancy_ms, b.swaps, b.unfinished_at_start, b.unfinished_at_end), (1, 5 * MIN, 0, 1, 0));
+        assert_eq!(both.completions, a.completions + b.completions, "exactly one completion across the union");
+        assert_eq!(both.occupancy_ms, a.occupancy_ms + b.occupancy_ms, "occupancy reconciles to the union");
+        assert_eq!(both.swap_ms, a.swap_ms + b.swap_ms);
+    }
+
+    // what this catches: a restart's re-prefill hidden in a total. A divergence that rewrote what she held, and a prompt
+    // sent at over twice what she held (the M5 at 16:36Z: held 15,287, sent 127,505), are counted as such; a finished
+    // turn's fresh tokens are its prompt less what it reused; a turn still running is open up to `now`.
+    #[test]
+    fn rewrites_inflations_and_fresh_tokens_are_counted_and_a_running_turn_is_open() {
+        let her = Uuid::from_u128(0x8044);
+        let mut restarted = turn(her, MIN);
+        restarted.start = Some(Start::Restart(Miss::Diverged));
+        restarted.reused_tokens = 9_713;
+        restarted.prompt_tokens = 127_505;
+        let records = vec![
+            Record::Diverged { at: MIN, diverged: EngineDiverged { persona: her, held_tokens: 15_287, prompt_tokens: 127_505, shared_tokens: 9_713 } },
+            Record::Finished { at: 2 * MIN, turn: 7u64, measured: restarted },
+            Record::Began { at: 3 * MIN, turn: 8u64, persona: her },
+        ];
+        let Some(window) = Window::new(0, 5 * MIN) else { panic!("a window") };
+        let account = of(&records, window, 4 * MIN);
+        assert_eq!((account.divergences, account.rewritten_tokens, account.inflations), (1, 5_574, 1));
+        assert_eq!(account.fresh_tokens, 127_505 - 9_713);
+        assert_eq!(account.occupancy_ms, MIN + MIN, "the finished minute and the running one up to now");
+        assert_eq!(account.unfinished_at_end, 1);
+    }
+}
