@@ -261,7 +261,7 @@ impl PersonaBirth {
             .home()
             .parent()
             .map(|p| p.join("seed.json"))
-            .unwrap_or_else(|| runtime.home().join("seed.json"));
+            .unwrap_or_else(|| runtime.home().join("seed.json")); // a home at a filesystem root keeps its seed inside it
         if let Err(e) = ensure_seed(
             &seed_path,
             runtime.persona_id(),
@@ -316,7 +316,7 @@ impl PersonaBirth {
                     // A card minted before role threading (#199 later slice)
                     // carries no role — an honest generic line beats an empty
                     // bio (the "devoid of all info" citizen this slice kills).
-                    .unwrap_or_else(|| {
+                    .unwrap_or_else(|| { // a role-less card: an honest generic bio, never an empty one
                         format!(
                             "I'm {}, a continuum persona living on this grid. My role card \
                              hasn't been threaded yet — talk to me and find out what I do.",
@@ -328,12 +328,12 @@ impl PersonaBirth {
                     .profile
                     .get("pronouns")
                     .cloned()
-                    .unwrap_or_else(|| card.pronouns().subject.to_string());
-                identity.role = card
-                    .role
-                    .map(|r| format!("continuum-persona-{}", r.as_str()))
-                    .unwrap_or_else(|| "continuum-persona".to_string());
-                identity.bio = bio;
+                    .unwrap_or_else(|| card.pronouns().subject.to_string()); // her authored pronouns win; else her card's own
+                identity.role = airc_core::identity::Label::new(match card.role {
+                    Some(role) => format!("continuum-persona-{}", role.as_str()),
+                    None => "continuum-persona".to_string(),
+                });
+                identity.bio = airc_core::identity::Label::new(bio);
                 identity.integrations.insert(
                     "continuum_persona_id".to_string(),
                     card.persona_id.to_string(),
@@ -404,7 +404,7 @@ impl PersonaBirth {
         // `persona/spawn` command). Best-effort: skip silently if the bus isn't
         // installed yet (a boot-only window); the birth already succeeded.
         if let Some(bus) = self.bus.get() {
-            match serde_json::to_value(&info) {
+            match serde_json::to_value(&info) { // boundary: the event bus's JSON payload, forwarded to clients over IPC
                 Ok(payload) => bus.publish_async_only(PERSONA_BORN_EVENT, payload),
                 Err(e) => tracing::warn!(error = %e, "failed to serialize persona:born payload"),
             }
