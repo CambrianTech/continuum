@@ -37,6 +37,7 @@ impl Drop for AbortOnDrop {
 /// freshly woken persona reads as present through her first few cadence
 /// cycles, short enough that a persona that dies right after boot ages off
 /// the board instead of showing Busy forever.
+// derived-or-floor: the manager-hat lease default it matches (15 min), not a measurement: a board liveness window
 pub(super) const RESUME_AVAILABILITY_TTL_MS: u64 = 900_000;
 
 /// Errors that can occur during persona airc-runtime bootstrap.

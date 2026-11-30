@@ -290,7 +290,7 @@ fn summarize_rooms(rooms: &[RoomListEntry]) -> String {
         .iter()
         .find(|r| r.is_default)
         .map(|r| format!(" Your default room is {}.", r.name))
-        .unwrap_or_default();
+        .unwrap_or_default(); // no default room: the sentence names none, and nothing is hidden
     format!(
         "You belong to {} room(s): {}.{focus}",
         rooms.len(),
@@ -342,8 +342,8 @@ impl ActionCommand for RoomJoin {
         let name = p.room.trim();
         if name.is_empty() {
             return Err(CommandError::Invalid(
-                "room/join needs a room NAME (e.g. `academy`). Use room/list to see \
-                 the rooms you are already in."
+                "joining needs a room NAME (e.g. `academy`); listing your rooms shows \
+                 the ones you are already in."
                     .to_string(),
             ));
         }
@@ -356,16 +356,14 @@ impl ActionCommand for RoomJoin {
             .subscribe_room(name)
             .await
             .map_err(|e| CommandError::Internal(format!("join '{name}' failed: {e}")))?;
-        let is_default = runtime
+        let subscriptions = runtime
             .airc()
             .subscription_set()
             .await
-            .ok()
-            .and_then(|s| {
-                s.default_subscription()
-                    .map(|d| d.name.as_str() == room.name)
-            })
-            .unwrap_or(false);
+            .map_err(|e| CommandError::Internal(format!("joined '{name}' but could not read her rooms: {e}")))?;
+        let is_default = subscriptions
+            .default_subscription()
+            .is_some_and(|d| d.name.as_str() == room.name);
         let summary = if is_default {
             format!(
                 "You joined {} — your first room, so it is also your default.",
@@ -436,7 +434,7 @@ impl ActionCommand for RoomLeave {
             .subscription_set()
             .await
             .map(|s| s.all().count() as u32)
-            .unwrap_or(0);
+            .map_err(|e| CommandError::Internal(format!("left the room but could not read her rooms: {e}")))?;
         let summary = if remaining == 0 {
             format!(
                 "You left {}. You are now in no rooms — join one with room/join to be \
