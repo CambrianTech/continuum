@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 mod log;
 mod part;
-pub use part::{store, Account, Coverage, Heard, Store, WindowRead, HORIZON_MS};
+pub use part::{store, Account, Coverage, Heard, SegmentRead, Store, WindowRead, HORIZON_MS};
 pub use log::ACCOUNT_OWNER;
 
 
@@ -114,6 +114,8 @@ pub struct WindowAccount {
     pub one_off_completions: usize,
     /// Minds with a turn running at any moment of the window.
     pub residents: usize,
+    /// Who they were, in order.
+    pub roster: Vec<Uuid>,
     /// Turn time inside the window: each turn's interval intersected with it, finished or not.
     pub occupancy_ms: u64,
     /// Turns begun before the window and still running at its start; turns running at its end.
@@ -164,6 +166,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
         completions: 0,
         one_off_completions: 0,
         residents: 0,
+        roster: Vec::new(),
         occupancy_ms: 0,
         unfinished_at_start: 0,
         unfinished_at_end: 0,
@@ -229,15 +232,17 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
     account.total_ms = Spread::of(total);
     account.prefill_ms = Spread::of(prefill);
     account.decode_ms = Spread::of(decode);
-    account.residents = residents.len();
+    account.roster = residents.into_iter().collect();
+    account.roster.sort_unstable();
+    account.residents = account.roster.len();
     account
 }
 
 /// Why two windows are not a like-for-like comparison: each is named, so an unmatched comparison says so in its type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum Mismatch {
-    /// Different numbers of minds ran.
-    Residents { before: usize, after: usize },
+    /// Different minds ran: those only in the window before, and those only after.
+    Roster { only_before: Vec<Uuid>, only_after: Vec<Uuid> },
     /// The windows are not the same length.
     Length { before: u64, after: u64 },
     /// A window's records do not cover it whole.
@@ -268,8 +273,9 @@ pub struct Comparison {
 pub fn compare(before: WindowRead, after: WindowRead) -> Comparison {
     let (a, b) = (&before.account, &after.account);
     let mut mismatches = Vec::new();
-    if a.residents != b.residents {
-        mismatches.push(Mismatch::Residents { before: a.residents, after: b.residents });
+    if a.roster != b.roster {
+        let only = |x: &[Uuid], y: &[Uuid]| x.iter().filter(|mind| !y.contains(mind)).copied().collect::<Vec<_>>();
+        mismatches.push(Mismatch::Roster { only_before: only(&a.roster, &b.roster), only_after: only(&b.roster, &a.roster) });
     }
     if a.window.millis() != b.window.millis() {
         mismatches.push(Mismatch::Length { before: a.window.millis(), after: b.window.millis() });
@@ -388,7 +394,7 @@ mod tests {
         let (Some(first), Some(second)) = (Window::new(0, 15 * MIN), Window::new(15 * MIN, 30 * MIN)) else { panic!("windows") };
         let read = |window, coverage| WindowRead { account: of(&both, window, 30 * MIN), coverage, segments: Vec::new() };
         let unmatched = compare(read(first, Coverage::Whole), read(second, Coverage::From(15 * MIN + 1)));
-        assert_eq!(unmatched.mismatches, vec![Mismatch::Residents { before: 2, after: 1 }, Mismatch::Uncovered(Side::After)]);
+        assert_eq!(unmatched.mismatches, vec![Mismatch::Roster { only_before: vec![him], only_after: vec![] }, Mismatch::Uncovered(Side::After)]);
         let same = compare(read(first, Coverage::Whole), read(first, Coverage::Whole));
         assert!(same.mismatches.is_empty(), "{:?}", same.mismatches);
     }

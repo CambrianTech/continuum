@@ -333,6 +333,6 @@ mod tests {
         let Some(window) = Window::new(0, 120_000) else { panic!("a window") };
         let read = next.read(window, 120_000);
         assert_eq!((read.account.completions, read.account.residents), (1, 1));
-        assert_eq!(read.segments.iter().map(|(at, s)| (*at, s.build.as_str())).collect::<Vec<_>>(), vec![(1_000, "d28726b1c3")]);
+        assert_eq!(read.segments.iter().map(|s| (s.began, s.segment.build.as_str(), s.roster.clone())).collect::<Vec<_>>(), vec![(1_000, "d28726b1c3", vec![her])]);
     }
 }

@@ -105,8 +105,24 @@ impl Store {
             Record::Segment { at, segment } => Some((*at, segment)),
             _ => None,
         }).collect();
-        let segments = starts.iter().enumerate().filter(|(i, (at, _))| *at < window.to && starts.get(i + 1).is_none_or(|(next, _)| *next > window.from)).map(|(_, (at, segment))| (*at, (*segment).clone())).collect();
-        WindowRead { account: self.window(window, now), coverage, segments }
+        // each segment's part of the window, from its start (or the window's) to the next segment's (or the window's end)
+        let parts: Vec<(Ms, Segment, Option<Window>)> = starts
+            .iter()
+            .enumerate()
+            .map(|(i, (at, segment))| {
+                let end = match starts.get(i + 1) {
+                    Some((next, _)) => (*next).min(window.to),
+                    None => window.to,
+                };
+                (*at, (*segment).clone(), Window::new((*at).max(window.from), end))
+            })
+            .collect();
+        let records = self.records.make_contiguous();
+        let segments = parts
+            .into_iter()
+            .filter_map(|(began, segment, part)| part.map(|part| SegmentRead { began, segment, roster: of(records, part, now).roster }))
+            .collect();
+        WindowRead { account: of(records, window, now), coverage, segments }
     }
 }
 
@@ -126,8 +142,16 @@ pub enum Coverage {
 pub struct WindowRead {
     pub account: WindowAccount,
     pub coverage: Coverage,
-    /// The processes that served inside the window, each with when it began: more than one means a restart inside it.
-    pub segments: Vec<(Ms, Segment)>,
+    /// The processes that served inside the window, oldest first: more than one means a restart inside it.
+    pub segments: Vec<SegmentRead>,
+}
+
+/// One process's part of a window: when it began, what it ran, and the minds it served there.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SegmentRead {
+    pub began: Ms,
+    pub segment: Segment,
+    pub roster: Vec<uuid::Uuid>,
 }
 
 /// The node's one store.
