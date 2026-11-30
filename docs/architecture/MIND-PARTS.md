@@ -418,6 +418,10 @@ backward graph). It never fits beside four residents, so the engine refuses it (
 "It has to be centralized and use standard and duplication violates the architecture. It's in place minimal overhead
 for learning. Modified llama"). Nothing learning-only runs beside serving: no seat, no learn step type, no second
 graph, arena, lease, measure or admission. Each concern keeps its one owner:
+0. *The continuous verb is her own prefill with labels on* (Joel, 2026-11-20): prediction error on what she
+   perceives, weighted by her relevance (`label_weight`), so the forward is the one serving already runs and only the
+   backward over labelled rows is extra. A course or a reviewed correction (the dedicated mode) rides the same batch
+   as rows of its own; both are the same mechanism.
 1. *The batch.* Labelled rows ride the lane's ordinary batch beside the decode and prefill rows of every mind, each
    row carrying its sequence and, when it is a lesson row, its label and weight (`llama_batch`'s label fields). The
    lane's cost model decides how many labelled rows ride a step, the same decision it makes for prefill rows (the
