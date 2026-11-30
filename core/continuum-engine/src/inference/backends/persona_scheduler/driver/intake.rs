@@ -109,12 +109,11 @@ impl Driver<'_, '_> {
     /// pipeline, her files written and moved (preserve/mind_files.rs). Her entry names them; it is
     /// published with the stop's manifest.
     pub(super) fn preserve(&mut self, id: PersonaId, store: &mut preserve::Preserved, generation: preserve::Generation) -> Result<preserve::PreservedMind, PreserveError> {
+        // Saved exactly as a swap leaves her: everything she holds, never rewound to a checkpoint first. Her blocks are
+        // exact through her last token (mid-prefill too), and her next turn's reuse rewinds to the checkpoint handed
+        // over only when her prompt no longer holds them. The rewind cost Atlas a 31-minute prefill at the M5's 03:54Z
+        // stop and his whole 175k context at 03:16Z: he resumed at his 11,246-token head both times.
         self.switch_to(id, false)?;
-        let end = self.engine.active_mut().and_then(|her| her.parts().tokens.deepest());
-        if let Some(end) = end {
-            self.rewind_to_checkpoint(end)?;
-            self.record(|her| her.tokens.cut(end))?;
-        }
         if self.engine.retire_active()?.is_some() {
             self.retire_previous()?;
         }
