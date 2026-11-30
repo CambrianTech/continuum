@@ -26,7 +26,9 @@ mod genes;
 
 mod graphs;
 mod learn;
+mod lesson;
 pub use kv_home::KvHome;
+pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
 pub use learn::LearnReply;
@@ -170,6 +172,8 @@ pub struct UnifiedTier<'c, 'm> {
     order: batch::RowOrder,
     /// A decode graph kept for each mind it serves, and whom its stream serves now (fork #170).
     graphs: KeptGraphs,
+    /// The shadow the context trains (the fork selects one): the last lesson.s, kept selected across steps.
+    training: Option<Arc<llama::Shadow>>,
 }
 
 impl<'c, 'm> UnifiedTier<'c, 'm> {
@@ -184,7 +188,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         }
         let streams = vec![None; ctx.n_seq_max() as usize]; // u32 to usize: lossless on every target this runs on
         let stream_genes = vec![None; streams.len()];
-        Self { ctx, streams, last_rebind: None, in_flight: None, stream_genes, home, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new() }
+        Self { ctx, streams, last_rebind: None, in_flight: None, stream_genes, home, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), training: None }
     }
 
     /// What the context holds now, per allocator (UNIFIED-PAGING.md, slice 3b).
@@ -381,6 +385,8 @@ pub struct Step {
     /// The gene set she decodes under. The tier applies it only when it differs from the set
     /// already on the context, and only for her: no step is decoded under another mind's genes.
     pub genes: Genes,
+    /// Her rows of this step learn (`lesson.rs`): `None` serves them only.
+    pub learns: Option<Learns>,
 }
 
 /// The tokens of a step, named, never copied: the one token she just sampled, or a span of her

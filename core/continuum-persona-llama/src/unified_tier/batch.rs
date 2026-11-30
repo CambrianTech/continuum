@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use continuum_persona_engine::persona::MindId;
 use continuum_persona_engine::residency::{Execute, Native, TierRefusal};
-use llama::Pos;
+use llama::{Label, Pos};
 
 use super::{refused, stream_at, Decoded, Step, UnifiedTier, TIER};
 
@@ -62,23 +62,50 @@ impl UnifiedTier<'_, '_> {
         if u32::try_from(total).map_or(true, |total| total > self.ctx.n_batch()) {
             return Err(refused(first, "a step longer than the engine's batch"));
         }
+        let lesson = self.lesson_of(steps)?;
         self.order_rows(steps);
         // one batch, sized to the engine's and refilled each step: never allocated per step
         self.batch.clear();
         let mut row = 0i32; // the engine's batch index of the next token pushed; the total fits the batch (checked above)
+        let mut labelled = 0u32; // her lesson's rows in this step
         for &at in &self.order.by_stream {
             let (mind, step) = steps[at];
             let seq = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?.seq();
             let tokens = step.tokens.as_slice();
             let last = tokens.len() - 1; // checked non-empty above
+            // her newest rows learn: the sampled row serves only, so the labelled ones end before it
+            let learnable_end = if step.logits_at_end { last } else { tokens.len() };
+            let learns_from = match &step.learns {
+                Some(learns) => learnable_end.saturating_sub(learns.newest.get() as usize), // u32 to usize: lossless
+                None => learnable_end, // no row of hers learns
+            };
             for (i, &token) in tokens.iter().enumerate() {
                 let pos = step.from.advanced(i).map_err(|_| refused(mind, "a step past what a sequence can address"))?;
                 self.order.engine_row[self.order.caller_from[at] + i] = row;
-                self.batch.push(token, pos, &[seq], step.logits_at_end && i == last);
+                let wants_logits = step.logits_at_end && i == last;
+                match (&step.learns, step.tokens.next_after(i)) {
+                    // a row whose logits she samples serves only: its output is hers, not a loss's
+                    (Some(learns), Label::Target(next)) if !wants_logits && i >= learns_from => {
+                        self.batch.push_labelled(token, pos, seq, Label::Target(next), learns.weight);
+                        labelled += 1;
+                    }
+                    _ => self.batch.push(token, pos, &[seq], wants_logits),
+                }
                 row += 1;
             }
         }
-        self.ctx.decode(&self.batch).map_err(|message| {
+        let lesson = match (lesson, std::num::NonZeroU32::new(labelled)) {
+            (Some((mind, _)), Some(rows)) => {
+                self.open_lesson(mind, rows)?;
+                Some(mind)
+            }
+            _ => None,
+        };
+        let decoded = self.ctx.decode(&self.batch);
+        if let (Err(_), Some(mind)) = (&decoded, lesson) {
+            self.cancel_lesson(mind)?;
+        }
+        decoded.map_err(|message| {
             // The refusal says what the engine held when it refused (the M5, 2026-11-21: a cold 26-36k replay
             // prefill refused with no KV slot ~31 s in; the cause is not yet known).
             let occupied: Vec<(usize, Option<MindId>, Option<Pos>)> =

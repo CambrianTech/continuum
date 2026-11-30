@@ -61,7 +61,7 @@ fn arm(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], bat
         let _landed = tier.begin(id, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
         let mut pos = Pos::ZERO;
         for chunk in prompt.chunks(2048) {
-            tier.submit(id, Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: true, genes: Arc::clone(&genes) }).map_err(|e| e.to_string())?;
+            tier.submit(id, Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: true, genes: Arc::clone(&genes), learns: None }).map_err(|e| e.to_string())?;
             pos = pos.advanced(chunk.len()).map_err(|e| e.to_string())?;
         }
         tier.settle().map_err(|e| e.to_string())?;
@@ -72,7 +72,7 @@ fn arm(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], bat
     let started = Instant::now();
     for &token in forced {
         let steps: Vec<(MindId, Step)> =
-            held.iter().map(|(id, _, pos, genes)| (*id, Step { tokens: Tokens::One(token), from: *pos, logits_at_end: true, genes: Arc::clone(genes) })).collect();
+            held.iter().map(|(id, _, pos, genes)| (*id, Step { tokens: Tokens::One(token), from: *pos, logits_at_end: true, genes: Arc::clone(genes), learns: None })).collect();
         let mut row = Vec::with_capacity(minds);
         if batched {
             let refs: Vec<(MindId, &Step)> = steps.iter().map(|(id, step)| (*id, step)).collect();

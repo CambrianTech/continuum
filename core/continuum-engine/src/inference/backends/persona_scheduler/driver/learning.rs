@@ -18,6 +18,8 @@ use continuum_persona_llama::LearnReply;
 use llama::{Finished, FreshGeometry, Label, Optimizer, ReplyAdmission, Shadow, Walk};
 
 use super::Driver;
+
+mod pace;
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
 use crate::inference::learning::{
     say, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome,
@@ -89,9 +91,26 @@ impl Job {
 pub(super) struct Learning {
     seats: HashMap<SeatId, Entry>,
     waiting: VecDeque<Job>,
+    /// How many of her newest prefill rows learn in a step (`pace.rs`).
+    pace: pace::LearnPace,
 }
 
 impl Learning {
+    /// What her next prefill step learns: into her seated shadow, her newest rows at the measured pace. `None` while
+    /// she holds no seated shadow. Each row counts 1 (the fork.s unweighted loss) until her relevance reaches the step.
+    pub(super) fn learns_for(&self, persona: PersonaId) -> Option<continuum_persona_llama::Learns> {
+        self.seats.values().find_map(|entry| match &entry.phase {
+            Phase::Seated { shadow } if entry.mind == persona => {
+                Some(continuum_persona_llama::Learns { shadow: Arc::clone(shadow), weight: 1.0, newest: self.pace.newest() })
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn pace(&mut self) -> &mut pace::LearnPace {
+        &mut self.pace
+    }
+
     pub(super) fn queue(&mut self, job: Job) {
         self.waiting.push_back(job);
     }
@@ -130,11 +149,12 @@ struct Entry {
 
 enum Phase {
     Measured { source: ShadowSource },
-    Loaded { shadow: Shadow },
-    Seated { shadow: Shadow },
+    Loaded { shadow: Arc<Shadow> },
+    /// Her prefill rows learn into it as she serves (`learns_for`), and the tier holds it while it trains.
+    Seated { shadow: Arc<Shadow> },
     /// Held until a release proves it gone: a detach, a reply's restoration or a release was not
     /// confirmed, so the shadow may still be attached and, when `retained`, holds an optimizer.
-    Quarantined { shadow: Shadow, retained: bool },
+    Quarantined { shadow: Arc<Shadow>, retained: bool },
 }
 
 fn mind_of(persona: PersonaId) -> MindId {
@@ -248,7 +268,7 @@ impl Driver<'_, '_> {
             // 5090: training graph 692 -> 277 MiB on a 1.5B and 718 -> 407 MiB on the qwen35 hybrid, losses equal,
             // +5-15% time). Off, Atlas's step asked 19.9 GB of governed VRAM with 1.5 GB free (the M5, 2026-11-30
             // 04:37Z) and no step committed: learning in place has to fit beside serving, and time is the cheaper lever.
-            Ok(adapter) => Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: true, walk: Walk::default() },
+            Ok(adapter) => Arc::new(Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: true, walk: Walk::default() }),
             Err(why) => return say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } }),
         };
         let mind = mind_of(entry.mind);
@@ -477,7 +497,7 @@ impl Driver<'_, '_> {
                 let last = *rendered.tokens.get(shared - 1).ok_or("the shared prefix is past the lesson")?;
                 let at = llama::Pos::try_from(shared - 1).map_err(|_| "a prefix past what a sequence can address".to_string())?;
                 self.engine
-                    .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::One(last), from: at, logits_at_end: false, genes: Arc::clone(&genes) })
+                    .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::One(last), from: at, logits_at_end: false, genes: Arc::clone(&genes), learns: None })
                     .map_err(|why| why.to_string())?;
                 self.engine.settle().map_err(|why| why.to_string())?;
             }
@@ -494,7 +514,7 @@ impl Driver<'_, '_> {
             let end = last_context.min(pos + self.batch.get());
             let at = llama::Pos::try_from(pos).map_err(|_| "a lesson longer than a sequence can address".to_string())?;
             self.engine
-                .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&context), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(&genes) })
+                .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&context), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(&genes), learns: None })
                 .map_err(|why| why.to_string())?;
             self.engine.settle().map_err(|why| why.to_string())?;
             self.record(|her| her.tokens.append(&context[pos..end])).map_err(|why| why.to_string())?;

@@ -8,6 +8,7 @@
 //! against the base weights, never another mind's genes left applied.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
 use continuum_persona_engine::residency::{Execute, Learns, Native, TierRefusal};
@@ -54,6 +55,7 @@ impl Learns for UnifiedTier<'_, '_> {
 
     fn detach(&mut self, mind: MindId) -> Result<(), TierRefusal> {
         self.settle()?;
+        self.training = None; // off the context: her labelled rows train nothing until a lesson selects a shadow again
         self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take the shadow off", message))
     }
 
@@ -74,6 +76,11 @@ impl Learns for UnifiedTier<'_, '_> {
     }
 
     fn release(&mut self, mind: MindId, shadow: &Shadow) -> Result<Box<dyn OptimizerLease>, TierRefusal> {
+        if self.training.as_ref().is_some_and(|training| std::ptr::eq(Arc::as_ptr(training), shadow)) {
+            self.settle()?;
+            self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take her shadow off", message))?;
+            self.training = None;
+        }
         Learner::new(self.ctx).release_shadow(&shadow.adapter).map_err(|refusal| reported(mind, "the engine kept her shadow's optimizer", refusal))
     }
 

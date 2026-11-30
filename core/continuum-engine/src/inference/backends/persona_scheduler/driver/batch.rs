@@ -61,7 +61,7 @@ impl Driver<'_, '_> {
     fn decode_together(&mut self, turns: &mut [Turn], going: &[(usize, i32, Pos, usize)], results: &mut Vec<(usize, Result<Advanced, TurnError>)>) {
         let steps: Vec<(PersonaId, Step)> = going
             .iter()
-            .map(|&(at, token, pos, _)| (turns[at].id, Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&turns[at].genes) }))
+            .map(|&(at, token, pos, _)| (turns[at].id, Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&turns[at].genes), learns: None }))
             .collect();
         let work: Vec<(PersonaId, &Step)> = steps.iter().map(|(id, step)| (*id, step)).collect();
         let forward = Instant::now();

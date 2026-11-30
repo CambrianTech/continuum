@@ -500,8 +500,23 @@ impl Batch {
                 *seq_slot.add(i) = sid;
             }
             *self.inner.logits.add(idx) = i8::from(want_logits);
+            // an ordinary row trains nothing, whatever a labelled row left in this slot at an earlier step
+            *self.inner.label.add(idx) = -1;
         }
         self.inner.n_tokens += 1;
+    }
+
+    /// Append a labelled row (MIND-PARTS §8c): `token` at `pos` in `seq`, whose next token should have been
+    /// `label`, counting `weight` in the open lesson's loss (`Learner::open_lesson`).
+    pub fn push_labelled(&mut self, token: i32, pos: super::Pos, seq: i32, label: super::Label, weight: f32) {
+        self.push(token, pos, &[seq], false);
+        let idx = (self.inner.n_tokens - 1) as usize; // the row just pushed
+        // SAFETY: llama_batch_init allocated label and label_weight for every slot (the fork's
+        // llama_batch_init_impl); push checked idx is within capacity.
+        unsafe {
+            *self.inner.label.add(idx) = label.native();
+            *self.inner.label_weight.add(idx) = weight;
+        }
     }
 
     /// Reset an `allocated` batch to empty.

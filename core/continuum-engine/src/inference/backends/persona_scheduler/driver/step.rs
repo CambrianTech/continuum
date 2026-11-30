@@ -136,9 +136,18 @@ impl Driver<'_, '_> {
         let last = end == turn.prompt.len();
         let from = Pos::try_from(pos).map_err(|_| TurnError::TooLong)?;
         let len = chunk.len();
-        self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes) })?;
+        // her own prefill with labels on, when she holds a seated shadow (MIND-PARTS §8c): her newest rows at the pace
+        let learns = self.learning.learns_for(turn.id);
+        let labelled = learns.as_ref().map(|learns| learns.newest.get());
+        let stepping = Instant::now();
+        self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes), learns })?;
         if !last {
             self.engine.settle()?;
+            let took = stepping.elapsed();
+            match labelled {
+                Some(newest) => self.learning.pace().learned(len, newest.min(u32::try_from(len).map_err(|_| TurnError::TooLong)?), took),
+                None => self.learning.pace().served(len, took),
+            }
             self.record(|her| her.tokens.append(chunk))?;
             if let Some(kind) = turn.boundaries.at(end) {
                 self.keep_checkpoint(turn, kind, end)?;
@@ -163,7 +172,7 @@ impl Driver<'_, '_> {
         };
         let forward = Instant::now();
         let reused_before = self.engine.tier().graphs_reused();
-        self.engine.submit(Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&turn.genes) })?;
+        self.engine.submit(Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&turn.genes), learns: None })?;
         turn.spent.forward += forward.elapsed();
         turn.spent.graphs_reused += self.engine.tier().graphs_reused().saturating_sub(reused_before);
         self.record(|her| her.tokens.push(token))?;

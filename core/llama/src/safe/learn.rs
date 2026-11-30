@@ -29,6 +29,7 @@ mod memory;
 pub use memory::{MemoryRole, MemoryRow};
 mod shadow;
 pub use shadow::{FreshGeometry, ShadowMeasure};
+mod lesson;
 
 use super::*;
 
@@ -82,7 +83,7 @@ pub enum Label {
 }
 
 impl Label {
-    fn native(self) -> i32 {
+    pub(super) fn native(self) -> i32 {
         match self {
             Self::Target(token) => token,
             Self::Unlabelled => -1,
