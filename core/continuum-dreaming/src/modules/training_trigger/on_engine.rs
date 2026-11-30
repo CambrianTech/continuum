@@ -81,6 +81,19 @@ struct EngineSeat {
     weights: Vec<MemoryRow>,
 }
 
+/// What [`TrainingTriggerState::begin_seat`] starts a seat from: its bucket, the newest generation to
+/// resume (none for a fresh shadow), the learning policy, how it is sized, and its provenance.
+pub(super) struct BeginSeat<'a> {
+    pub(super) key: &'a BucketKey,
+    pub(super) generation: Option<&'a super::durable::LearnCheckpoint>,
+    pub(super) policy: crate::genome::learner::policy::LearnPolicy,
+    pub(super) sizing: Sizing,
+    pub(super) signature: Option<crate::genome::signature::GeneSignature>,
+    pub(super) persona_name: String,
+    /// The positions the generation commits: the floor every lesson starts at.
+    pub(super) checkpointed: HashMap<Uuid, u32>,
+}
+
 /// A generation the engine saved: where, how many optimizer steps it holds, and the positions it
 /// commits.
 struct Saved {
@@ -466,8 +479,21 @@ impl TrainingTriggerState {
         let Some((_, sized_for)) = next_lesson(rows, &checkpointed, &HashMap::new()) else {
             return Ok(()); // everything pending is already in her newest generation
         };
+        let lesson_messages = sized_for.messages.len();
+        let begin = BeginSeat { key, generation: generation.as_ref(), policy, sizing: Sizing::Trait { sized_for }, signature, persona_name: first.persona_name.clone(), checkpointed };
+        let seat = self.begin_seat(port, begin)?;
+        continuum_base::probe!(class = "training.on_engine.measure_told", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %seat.0, lesson_messages,
+            "a trait seat was measured on the node engine; its Measured (or Refused) is what follows");
+        Ok(())
+    }
+
+    /// Tell the engine to measure a seat for `begin.key` and hold it: its shadow is the bucket's newest
+    /// generation when it has one, else a fresh one of the policy's geometry. The one place a seat starts,
+    /// for a trait's credit and for her continuous self gene alike.
+    pub(super) fn begin_seat(&self, port: &Arc<dyn LearnPort>, begin: BeginSeat<'_>) -> Result<SeatId, OnEngineError> {
+        let BeginSeat { key, generation, policy, sizing, signature, persona_name, checkpointed } = begin;
         let id = Uuid::new_v4();
-        let shadow = match &generation {
+        let shadow = match generation {
             Some(generation) => ShadowSource::Generation(PathBuf::from(&generation.path)),
             None => ShadowSource::Fresh(FreshShadow {
                 name: format!("{}-{}.gguf", bucket_stem(key), id.simple()),
@@ -478,17 +504,13 @@ impl TrainingTriggerState {
                 seed: id.as_u128() as u32, // a seed per shadow; the truncation keeps 32 of its random bits
             }),
         };
-        let from_generation = matches!(shadow, ShadowSource::Generation(_));
-        let lesson_messages = sized_for.messages.len();
-        let measure = Measure { seat: SeatId(id), mind: PersonaId(key.persona_id), shadow, optimizer: Optimizer::adamw(policy.learning_rate), sizing: Sizing::Trait { sized_for } };
+        let measure = Measure { seat: SeatId(id), mind: PersonaId(key.persona_id), shadow, optimizer: Optimizer::adamw(policy.learning_rate), sizing };
         let run = SeatRun::measure(port.as_ref(), measure)?;
-        continuum_base::probe!(class = "training.on_engine.measure_told", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %id, from_generation, lesson_messages,
-            "a seat was measured on the node engine; its Measured (or Refused) is what follows");
         let seat = EngineSeat {
             key: key.clone(),
             run,
             signature,
-            persona_name: first.persona_name.clone(),
+            persona_name,
             binding: Arc::from(format!("{}:{}:{}", key.persona_id, key.trait_kind, key.base_model)),
             checkpointed,
             names: VecDeque::new(),
@@ -496,7 +518,7 @@ impl TrainingTriggerState {
             weights: Vec::new(),
         };
         self.on_engine.seats.lock().insert(SeatId(id), seat);
-        Ok(())
+        Ok(SeatId(id))
     }
 
     /// What the engine said about one of the trainer's seats: its next act, under the bucket's gate.
