@@ -29,23 +29,24 @@ impl Driver<'_, '_> {
         if can_learn && her.parts().genome == basis && turn.boundaries.view.is_some_and(|view| shared < view) {
             turn.boundaries.learned = Some(shared);
         }
+        use crate::inference::engine_turn::Start;
         let (from, start) = match decided {
-            reuse::Reuse::Append { from } => (from, "append"),
+            reuse::Reuse::Append { from } => (from, Start::Append),
             reuse::Reuse::Rewind { from } => match self.rewind_to_checkpoint(from) {
-                Ok(()) => (from, "rewind"),
+                Ok(()) => (from, Start::Rewind),
                 Err(error) => {
                     continuum_base::probe!(class = "persona.engine.rewind_failed", persona = %turn.id.0, checkpoint_end = from as u64,
                         shared_tokens = shared as u64, error = %error, "native rewind failed; turn must prefill");
-                    (0, "rewind_refused")
+                    (0, Start::RewindRefused)
                 }
             },
-            reuse::Reuse::Restart(miss) => (0, miss.reason()),
+            reuse::Reuse::Restart(miss) => (0, Start::Restart(miss)),
         };
         let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
         her.parts_mut().tokens.cut(from);
         her.parts_mut().genome = basis.applied(if turn.one_off { basis::Holder::OneOff } else { basis::Holder::Resident(turn.id.0) });
         turn.spent.reused = from;
-        turn.spent.start = start;
+        turn.spent.start = Some(start);
         Ok(from)
     }
 }

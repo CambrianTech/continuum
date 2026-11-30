@@ -45,8 +45,8 @@ pub(super) struct Spent {
     /// This turn checkpointed a view end past her previous one: unanswered, it takes it back (`Driver::withdraw_view`).
     pub(super) advanced_view: bool,
     pub(super) shared_prefix_tokens: usize,
-    /// How her prefill started: append, rewind, or the restart's reason.
-    pub(super) start: &'static str,
+    /// How her prefill started; `None` until her bind decides it.
+    pub(super) start: Option<crate::inference::engine_turn::Start>,
     pub(super) checkpoint_ms: u64,
     pub(super) first_step: Option<std::time::Duration>,
     pub(super) longest_gap: std::time::Duration,

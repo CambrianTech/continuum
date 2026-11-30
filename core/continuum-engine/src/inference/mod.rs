@@ -60,6 +60,7 @@ pub mod lane_registry;
 pub mod weights_stamp;
 pub mod applied_basis;
 pub mod engine_swap;
+pub mod engine_turn;
 pub mod engine_residency;
 pub mod learning;
 pub mod llama_server;

@@ -21,9 +21,9 @@ impl Driver<'_, '_> {
         }
     }
 
-    pub(super) fn row(turn: &Turn, generated: usize) -> record::TurnRow {
+    pub(super) fn row(turn: &Turn, generated: usize) -> crate::inference::engine_turn::EngineTurn {
         let ms = record::whole_ms;
-        record::TurnRow {
+        crate::inference::engine_turn::EngineTurn {
             request: turn.req.request.clone(),
             persona: turn.id.0,
             one_off: turn.one_off,

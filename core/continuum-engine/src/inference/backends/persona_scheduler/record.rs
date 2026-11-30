@@ -45,77 +45,10 @@ pub(super) enum Fact {
     /// A mind's blocks moved (a swap), as the engine timed it.
     Swap(continuum_persona_engine::engine::Swapped),
     /// A turn ended with an answer.
-    Turn(TurnRow),
+    Turn(crate::inference::engine_turn::EngineTurn),
     /// Answered once every fact sent before it has been written: the stage is FIFO, so a stop
     /// acknowledges only after its last turns' records are written.
     Barrier(tokio::sync::oneshot::Sender<()>),
-}
-
-/// One finished turn: where her seconds went. Built by the engine from its own counters (no work),
-/// written here.
-pub(super) struct TurnRow {
-    /// The submitted request this turn served, so its completion joins its transitions by identity.
-    pub request: Option<super::RequestId>,
-    pub persona: uuid::Uuid,
-    pub one_off: bool,
-    pub prompt_tokens: u64,
-    pub reused_tokens: u64,
-    pub shared_prefix_tokens: u64,
-    pub start: &'static str,
-    pub boundary: Option<u64>,
-    pub learned_boundary: Option<u64>,
-    pub checkpoint_ms: u64,
-    pub wait_ms: Option<u64>,
-    pub longest_service_gap_ms: u64,
-    pub switches: u64,
-    pub switch_ms: u64,
-    pub prefill_ms: u64,
-    pub decode_ms: u64,
-    pub forward_ms: u64,
-    pub graphs_reused: u64,
-    /// Her tokens decoded in a batch step with other minds.
-    pub batched: u64,
-    /// Lane decisions while she ran that offered her a batch, and that chose one.
-    pub batch_offered: u64,
-    pub batch_chosen: u64,
-    pub gpu_ms: u64,
-    pub sample_ms: u64,
-    pub generated: u64,
-    pub total_ms: u64,
-}
-
-impl TurnRow {
-    fn write(self) {
-        continuum_base::probe!(
-            class = "persona.engine.turn",
-            request = ?self.request.as_ref().map(super::RequestId::as_str),
-            persona = %self.persona,
-            one_off = self.one_off,
-            prompt_tokens = self.prompt_tokens,
-            reused_tokens = self.reused_tokens,
-            shared_prefix_tokens = self.shared_prefix_tokens,
-            start = self.start,
-            boundary = ?self.boundary,
-            learned_boundary = ?self.learned_boundary,
-            checkpoint_ms = self.checkpoint_ms,
-            wait_ms = ?self.wait_ms,
-            longest_service_gap_ms = self.longest_service_gap_ms,
-            switches = self.switches,
-            switch_ms = self.switch_ms,
-            prefill_ms = self.prefill_ms,
-            decode_ms = self.decode_ms,
-            forward_ms = self.forward_ms,
-            graphs_reused = self.graphs_reused,
-            batched = self.batched,
-            batch_offered = self.batch_offered,
-            batch_chosen = self.batch_chosen,
-            gpu_ms = self.gpu_ms,
-            sample_ms = self.sample_ms,
-            generated = self.generated,
-            total_ms = self.total_ms,
-            "persona engine turn"
-        );
-    }
 }
 
 pub(super) struct Record {
@@ -181,8 +114,8 @@ impl Stage for Record {
             // A window is one turn: from the last turn's end through this one's last step, so the
             // idle gap before her turn counts against the share as much as the work in it.
             Fact::Transition(transition) => transition.write(self.incarnation),
-            Fact::Turn(row) => {
-                row.write();
+            Fact::Turn(turn) => {
+                crate::inference::engine_turn::say_turn(turn);
                 self.close_window(self.last_end);
             }
             Fact::Barrier(written) => {
