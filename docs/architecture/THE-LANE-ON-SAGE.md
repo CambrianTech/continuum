@@ -193,6 +193,14 @@ separate entry. Gate: no resident with a non-`Content` need waits past her bound
 the horizon while hosted; acts per resident-hour and turn p50 against the 14:07-14:22Z baseline (Aiko: 483 s turn,
 674 switches, 33 tok/s prefill at 246k).
 
+Codex's review (14:27Z): one intake-owned resident entry with a typed preparation state preceding the executable
+`Turn`, Turn's invariants kept; the horizon and the executable view are derived from that entry, never a second
+candidate queue. A pending render ages and gets preparation priority but cannot win an engine step until executable.
+The renderer stays in mind and publishes a typed prepared result through the existing intake with resident and
+generation identity; changes coalesce; a completion is stale after a replacement or unhost and is rejected; her
+eligibility age survives preparation; the lane advances another prepared resident while one renders; each prepared
+generation is consumed once. Measured from eligibility to useful completion, rendering and switches included.
+
 ## How a change is judged
 
 By how long each resident waits between her own acts at the live roster, prefill included, and her turn time: never
