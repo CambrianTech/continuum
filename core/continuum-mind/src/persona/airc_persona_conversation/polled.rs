@@ -36,18 +36,12 @@ impl MindFeed {
         };
         // Turn budget 0: the awareness strip's context share is unread until the
         // loop's Wake consumer composes it, so it reports 0 rather than a guess.
-        let now = EpochMs::now().millis();
-        let (mut region, _strip) = crate::persona::perception_region::PerceptionRegion::boot(
-            airc_core::PeerId::from_uuid(persona),
-            &dir,
-            0,
-            now,
-        );
+        let mut region = crate::persona::perception_region::PerceptionRegion::boot(airc_core::PeerId::from_uuid(persona), &dir, 0);
         // Her private continuation is never in mind-state.json; it is sealed in her mind
         // store (PRIVACY-OF-THOUGHT.md sink 10). Restore it when no open one was saved.
         if region.continuation().is_none() {
             if let Some(private) = crate::persona::mind_store::sealed_continuation(persona) {
-                region.restore_private_continuation(private, now);
+                region.restore_private_continuation(private);
             }
         }
         Some(Self { booted: Some(region), senses: None })

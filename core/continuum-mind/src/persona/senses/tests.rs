@@ -91,13 +91,13 @@ struct Kimi {
 impl Kimi {
     fn start(me: Uuid) -> Self {
         let dir = tempfile::tempdir().expect("a temp dir"); // JUSTIFIED: a test without a temp dir has nothing to run on
-        let (mut region, _strip) = PerceptionRegion::boot(PeerId::from_uuid(me), dir.path(), 1_000, 0);
+        let mut region = PerceptionRegion::boot(PeerId::from_uuid(me), dir.path(), 1_000);
         let home = dir.path().to_path_buf();
         std::mem::forget(dir);
         region.note_human(HUMAN);
         region.seed_her_cards(vec![CARD]);
         region.join(ROOM_A, "career-wrangler");
-        region.set_dial(AttentionDial::default(), 0);
+        region.set_dial(AttentionDial::default());
         let resident = super::start(me, "Kimi", region, None).expect("a fresh mind's calling topic is unclaimed"); // JUSTIFIED: her bus is new here, so nothing has claimed it
         let calling = resident.handle().calling();
         Self { resident, calling, home }

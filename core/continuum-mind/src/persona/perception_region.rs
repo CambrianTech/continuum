@@ -27,7 +27,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use airc_core::PeerId;
-use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::cognition::attention::{AttentionDial, Continuation};
@@ -155,7 +154,9 @@ pub struct PerceptionRegion {
     reviews: BTreeMap<Uuid, Uuid>,
     state: MindState,
     views: BTreeMap<Uuid, ActivityView>,
-    strip: watch::Sender<AwarenessSnapshot>,
+    /// Something she perceives moved since her strip was last taken ([`Self::take_moved`]): her
+    /// senses build and publish the strip only then, never per event (THE-WHOLE-MIND law 10).
+    moved: bool,
     turn_budget_tokens: u32,
     resumed: bool,
 }
@@ -163,7 +164,7 @@ pub struct PerceptionRegion {
 impl PerceptionRegion {
     /// Boot: load her durable state from `peer_dir`. If a continuation was saved,
     /// the first [`wake_for`](Self::wake_for) is `Wake::Resume`.
-    pub fn boot(me: PeerId, peer_dir: &Path, turn_budget_tokens: u32, now_ms: u64) -> (Self, watch::Receiver<AwarenessSnapshot>) {
+    pub fn boot(me: PeerId, peer_dir: &Path, turn_budget_tokens: u32) -> Self {
         let state = MindState::load(peer_dir);
         let resumed = state.continuation.is_none();
         if !resumed {
@@ -174,12 +175,7 @@ impl PerceptionRegion {
                 "a saved continuation: her first wake continues it"
             );
         }
-        let snapshot = awareness::fold(Vec::new(), state.continuation.clone(), state.dial, turn_budget_tokens, now_ms);
-        let (strip, rx) = watch::channel(snapshot);
-        (
-            Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), strip, turn_budget_tokens, resumed },
-            rx,
-        )
+        Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), moved: true, turn_budget_tokens, resumed }
     }
 
     /// Her cards as the board holds them when she joins: every card she owns that has not settled,
@@ -227,6 +223,7 @@ impl PerceptionRegion {
     /// A membership (an activity she is in). Idempotent; named so the strip can
     /// say "career-wrangler", not an id.
     pub fn join(&mut self, activity: Uuid, name: impl Into<String>) {
+        self.mark_moved();
         self.views.entry(activity).or_insert_with(|| ActivityView {
             name: name.into(),
             digest: None,
@@ -252,6 +249,7 @@ impl PerceptionRegion {
 
     /// She left an activity: its line leaves the strip; her cursor is kept.
     pub fn leave(&mut self, activity: Uuid) {
+        self.mark_moved();
         self.views.remove(&activity);
     }
 
@@ -331,7 +329,12 @@ impl PerceptionRegion {
     /// Fold what just arrived (`fresh`) into the activity's pending salience. Never a rescan of the
     /// bounded view: a line the bound let go still counts at the level it reached (law 10).
     fn recompute(&mut self, activity: Uuid, fresh: ActivityDelta<'_>, now_ms: u64) -> Option<Wake> {
-        let reviews_of_mine: Vec<Uuid> = self.reviews.iter().filter(|(_, of)| self.held_cards.contains(of)).map(|(review, _)| *review).collect();
+        // Only board facts read the reviews of her cards: a line of speech builds nothing here.
+        let reviews_of_mine: Vec<Uuid> = if fresh.board.is_empty() {
+            Vec::new()
+        } else {
+            self.reviews.iter().filter(|(_, of)| self.held_cards.contains(of)).map(|(review, _)| *review).collect()
+        };
         let me = Me { peer_id: self.me, humans: &self.humans, held_cards: &self.held_cards, reviews_of_mine: &reviews_of_mine };
         let expectation = self
             .state
@@ -340,10 +343,13 @@ impl PerceptionRegion {
             .filter(|c| c.activity == activity)
             .and_then(|c| c.expectation.as_ref());
         let view = self.views.get_mut(&activity)?;
+        let before = view.salience.level;
         view.salience.absorb(salience::salience(&fresh, &me, expectation, now_ms), UNPERCEIVED_CAP);
         let salience = view.salience.clone();
-        self.publish(now_ms);
+        self.mark_moved();
         let admitted = self.state.dial.admits(salience.level);
+        // Said when the activity's level moves, never per arrival: a live room's flood is one line here.
+        if salience.level != before {
         continuum_base::probe!(
             class = if admitted { "mind.perceive.wake" } else { "mind.perceive.quiet" },
             persona = %self.me,
@@ -353,6 +359,7 @@ impl PerceptionRegion {
             dial = ?self.state.dial.depth,
             "an activity's delta against her dial"
         );
+        }
         admitted.then_some(Wake::Perceive { activity, salience })
     }
 
@@ -385,6 +392,7 @@ impl PerceptionRegion {
     /// room digest above her cursor); the region only knows how many lines
     /// ([`pending_speech`](Self::pending_speech)) and how loud.
     pub fn take_board(&mut self, activity: Uuid) -> Vec<BoardChange> {
+        self.mark_moved();
         self.views.get_mut(&activity).map(|v| std::mem::take(&mut v.board)).unwrap_or_default()
     }
 
@@ -408,7 +416,7 @@ impl PerceptionRegion {
     pub fn continuation_due_ms(&self) -> Option<u64> {
         self.state.continuation.as_ref().and_then(|c| c.expectation.as_ref()).and_then(|e| e.by_ms)
     }
-    pub fn perceived(&mut self, activity: Uuid, cursor: &ActivityCursor, now_ms: u64) {
+    pub fn perceived(&mut self, activity: Uuid, cursor: &ActivityCursor) {
         self.state.perceived(activity, cursor);
         if let Some(view) = self.views.get_mut(&activity) {
             view.speech.clear();
@@ -416,31 +424,31 @@ impl PerceptionRegion {
             view.overflow = 0;
             view.salience = Salience::QUIET;
         }
-        self.publish(now_ms);
+        self.mark_moved();
     }
 
     /// Her act: what she is working on and what she expects next.
-    pub fn set_continuation(&mut self, continuation: Option<Continuation>, now_ms: u64) {
+    pub fn set_continuation(&mut self, continuation: Option<Continuation>) {
         continuum_base::probe!(class = "mind.continuation.written", persona = %self.me, present = continuation.is_some(), "written by her act");
         self.state.continuation = continuation;
-        self.publish(now_ms);
+        self.mark_moved();
     }
 
     /// Boot: her private continuation, read back sealed from her mind store
     /// (`mind_room::sealed_continuation`). Restored exactly like a saved open one: her
     /// first wake is `Wake::Resume`, so her private thread continues after a restart.
-    pub fn restore_private_continuation(&mut self, continuation: Continuation, now_ms: u64) {
+    pub fn restore_private_continuation(&mut self, continuation: Continuation) {
         continuum_base::probe!(class = "mind.resume", persona = %self.me, private = true, "a sealed private continuation: her first wake continues it");
         self.state.continuation = Some(continuation);
         self.resumed = false;
-        self.publish(now_ms);
+        self.mark_moved();
     }
 
     /// Her act: how wide the door is.
-    pub fn set_dial(&mut self, dial: AttentionDial, now_ms: u64) {
+    pub fn set_dial(&mut self, dial: AttentionDial) {
         continuum_base::probe!(class = "mind.dial.set", persona = %self.me, depth = ?dial.depth, pass = ?dial.pass, "set by her act");
         self.state.dial = dial;
-        self.publish(now_ms);
+        self.mark_moved();
     }
 
     pub fn continuation(&self) -> Option<&Continuation> {
@@ -505,17 +513,14 @@ impl PerceptionRegion {
         awareness::fold(lines, self.state.continuation.clone(), self.state.dial, self.turn_budget_tokens, now_ms)
     }
 
-    fn publish(&self, now_ms: u64) {
-        let snapshot = self.snapshot(now_ms);
-        continuum_base::probe!(
-            class = "mind.load",
-            persona = %self.me,
-            live = snapshot.load.live_activities,
-            unread = snapshot.load.unread_total,
-            context_share = snapshot.load.context_share,
-            "shown to her, never a cap"
-        );
-        let _ = self.strip.send(snapshot); // no receiver = nobody rendering yet; not an error
+    /// What she perceives moved: her strip is built again when her senses next take it.
+    fn mark_moved(&mut self) {
+        self.moved = true;
+    }
+
+    /// Whether anything moved since the last take, clearing the mark.
+    pub fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
     }
 }
 
@@ -560,7 +565,7 @@ mod tests {
         SpeechLine::from_event(event, PeerId::from_uuid(ME))
     }
 
-    fn region() -> (PerceptionRegion, watch::Receiver<AwarenessSnapshot>) {
+    fn region() -> PerceptionRegion {
         region_with_saved(None)
     }
 
@@ -570,12 +575,11 @@ mod tests {
     #[test]
     fn a_restored_private_continuation_resumes_her_first_wake() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut r, _rx) = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000, 0);
+        let mut r = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000);
         assert_ne!(r.wake_for(1), Some(Wake::Resume), "nothing saved, nothing to resume");
         let mind = crate::cognition::mind_room::mind_room_id(ME);
         r.restore_private_continuation(
             Continuation { activity: mind, note: "a private plan".into(), expectation: None, written_at_ms: 1 },
-            2,
         );
         assert_eq!(r.continuation().map(|c| c.activity), Some(mind));
         assert_eq!(r.wake_for(3), Some(Wake::Resume), "her private thread continues after a restart");
@@ -587,11 +591,10 @@ mod tests {
     #[test]
     fn a_private_continuation_is_never_written_to_her_mind_state() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut r, _rx) = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000, 0);
+        let mut r = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000);
         let mind = crate::cognition::mind_room::mind_room_id(ME);
         r.set_continuation(
             Some(Continuation { activity: mind, note: "a private plan".into(), expectation: None, written_at_ms: 1 }),
-            1,
         );
         r.save(dir.path(), 2).unwrap();
         assert_eq!(r.continuation().map(|c| c.activity), Some(mind), "she still holds it");
@@ -603,7 +606,6 @@ mod tests {
         assert!(MindState::load(dir.path()).continuation.is_none(), "no continuation on disk");
         r.set_continuation(
             Some(Continuation { activity: A, note: "an open plan".into(), expectation: None, written_at_ms: 3 }),
-            3,
         );
         r.save(dir.path(), 4).unwrap();
         assert_eq!(MindState::load(dir.path()).continuation.map(|c| c.note), Some("an open plan".to_string()));
@@ -611,19 +613,19 @@ mod tests {
 
     /// Boot from a peer dir that holds `saved` (a prior sitting's continuation), so
     /// Resume means what it means in production: a continuation read from disk.
-    fn region_with_saved(saved: Option<Continuation>) -> (PerceptionRegion, watch::Receiver<AwarenessSnapshot>) {
+    fn region_with_saved(saved: Option<Continuation>) -> PerceptionRegion {
         let dir = tempfile::tempdir().unwrap();
         if let Some(c) = saved {
             let mut m = MindState::default();
             m.continuation = Some(c);
             m.save(dir.path(), 0).unwrap();
         }
-        let (mut r, rx) = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000, 0);
+        let mut r = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000);
         r.note_human(JOEL);
         r.join(A, "career-wrangler");
         r.join(B, "cambriantech");
         std::mem::forget(dir);
-        (r, rx)
+        r
     }
 
     // what this catches: the consumer's double-turn guard and the view's drain. A human's
@@ -632,12 +634,12 @@ mod tests {
     // line cannot start a second turn, and its view is emptied.
     #[test]
     fn a_room_she_took_in_is_no_longer_pending() {
-        let (mut r, _rx) = region_with_saved(None);
+        let mut r = region_with_saved(None);
         let _ = r.wake_for(0);
         r.observe_speech(B, line(&event(B, JOEL, airc_core::MentionTarget::All, 3, "how is it going?")), 12);
         assert!(r.is_pending(B), "a human's unread line in B is pending");
         assert!(!r.is_pending(A), "nothing arrived in A");
-        r.perceived(B, &ActivityCursor { chat_lamport: 3, chat_event_id: None, views: Default::default() }, 13);
+        r.perceived(B, &ActivityCursor { chat_lamport: 3, chat_event_id: None, views: Default::default() });
         assert!(!r.is_pending(B), "taken in: no second turn from the same line");
     }
 
@@ -649,15 +651,15 @@ mod tests {
     // line. A per-room turn cannot pass this test.
     #[test]
     fn she_knows_both_activities_and_wakes_only_past_her_dial() {
-        let (mut r, rx) = region_with_saved(Some(Continuation { activity: A, note: "next: run the suite".into(), expectation: None, written_at_ms: 0 }));
-        r.set_dial(AttentionDial::deep(), 0);
+        let mut r = region_with_saved(Some(Continuation { activity: A, note: "next: run the suite".into(), expectation: None, written_at_ms: 0 }));
+        r.set_dial(AttentionDial::deep());
         assert_eq!(r.wake_for(1), Some(Wake::Resume), "first wake after boot continues her saved state");
         assert_eq!(r.wake_for(2), None, "Resume fires once");
 
         r.observe_speech(A, line(&event(A, PEER, airc_core::MentionTarget::All, 1, "working")), 10);
         let wake = r.observe_speech(B, line(&event(B, PEER, airc_core::MentionTarget::All, 2, "hi all")), 11);
         assert_eq!(wake, None, "a peer's line in B under Deep does not wake her");
-        let snap = rx.borrow().clone();
+        let snap = r.snapshot(0);
         assert_eq!(snap.load.live_activities, 2);
         assert_eq!(snap.load.unread_total, 2, "awareness is total even when the door is shut");
         assert!(snap.render_lines()[0].contains("next: run the suite"));
@@ -666,7 +668,7 @@ mod tests {
         assert_eq!(wake, None, "Addressed does not pass Deep either");
         assert_eq!(r.wake_for(13), None);
 
-        r.set_dial(AttentionDial::default(), 14);
+        r.set_dial(AttentionDial::default());
         match r.wake_for(15) {
             Some(Wake::Perceive { activity, salience }) => {
                 assert_eq!(activity, B);
@@ -675,10 +677,10 @@ mod tests {
             other => panic!("Normal admits a human in B: {other:?}"),
         }
         // She looks at B; her cursor there moves; A is still unread and still hers.
-        r.perceived(B, &ActivityCursor { chat_lamport: 3, chat_event_id: None, views: Default::default() }, 16);
+        r.perceived(B, &ActivityCursor { chat_lamport: 3, chat_event_id: None, views: Default::default() });
         assert_eq!(r.cursor(B).unwrap().chat_lamport, 3);
         assert!(r.cursor(A).is_none(), "a turn that did not look at A leaves A unread");
-        assert_eq!(rx.borrow().lines.iter().find(|l| l.activity == A).unwrap().unread, 1);
+        assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).unwrap().unread, 1);
     }
 
     // what this catches: the three-job signal reaching the wake. A failed verdict on
@@ -687,11 +689,11 @@ mod tests {
     // with nothing new wakes her as Continuation.
     #[test]
     fn surprise_passes_a_deep_dial_and_her_own_deadline_wakes_her() {
-        let (mut r, _rx) = region();
+        let mut r = region();
         let card = Uuid::from_u128(0x9);
         r.note_human(JOEL);
         r.seed_her_cards(vec![card]);
-        r.set_dial(AttentionDial::deep(), 0);
+        r.set_dial(AttentionDial::deep());
         r.set_continuation(
             Some(Continuation {
                 activity: A,
@@ -699,7 +701,6 @@ mod tests {
                 expectation: Some(Expectation { text: "review passes".into(), by_ms: Some(1_000), verdict: Some(ExpectedVerdict::Passed) }),
                 written_at_ms: 0,
             }),
-            0,
         );
         assert_eq!(r.wake_for(2), None, "a fresh boot has nothing to resume; nothing yet, not due");
         assert_eq!(r.wake_for(1_001), Some(Wake::Continuation), "her deadline passed with nothing new");
@@ -720,7 +721,7 @@ mod tests {
     // region never holds their text (the turn pages it from the one truth).
     #[test]
     fn the_loop_drains_board_changes_once_and_counts_speech() {
-        let (mut r, _rx) = region();
+        let mut r = region();
         r.note_human(JOEL);
         r.seed_her_cards(vec![Uuid::from_u128(0x9)]);
         r.observe_board(A, vec![BoardChange::Moved { card_id: Uuid::from_u128(0x9), by: PEER }], 1);
@@ -730,7 +731,7 @@ mod tests {
         assert_eq!(taken.len(), 1);
         assert!(r.take_board(A).is_empty(), "handed over once");
         assert_eq!(r.pending_speech(A), 1, "speech is counted, not drained by take_board");
-        r.perceived(A, &ActivityCursor { chat_lamport: 1, chat_event_id: None, views: Default::default() }, 3);
+        r.perceived(A, &ActivityCursor { chat_lamport: 1, chat_event_id: None, views: Default::default() });
         assert_eq!(r.pending_speech(A), 0);
     }
 
@@ -739,13 +740,13 @@ mod tests {
     // recency, every replayed room would look like it just spoke.
     #[test]
     fn an_untimed_event_does_not_set_recency() {
-        let (mut r, rx) = region();
+        let mut r = region();
         let mut e = event(A, PEER, airc_core::MentionTarget::All, 1, "old");
         e.occurred_at_ms = 0;
         r.observe_speech(A, line(&e), 50);
-        assert_eq!(rx.borrow().lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, 0);
+        assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, 0);
         r.observe_speech(A, line(&event(A, PEER, airc_core::MentionTarget::All, 2, "new")), 60);
-        assert_eq!(rx.borrow().lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, 1_002);
+        assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, 1_002);
     }
 
     // what this catches: the 2026-10-04 leak — a view growing with every line in a room
@@ -754,7 +755,7 @@ mod tests {
     #[test]
     fn an_unperceived_view_is_bounded_and_counts_what_it_let_go() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let (mut r, _rx) = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000, 0);
+        let mut r = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000);
         r.join(A, "a");
         let n = UNPERCEIVED_CAP as u64 + 10;
         for i in 0..n {
@@ -764,7 +765,7 @@ mod tests {
         assert_eq!(view.speech.len(), UNPERCEIVED_CAP / 2 + 9, "halved at the cap, then one per line");
         assert_eq!(view.overflow, (UNPERCEIVED_CAP as u64 + 1) - (UNPERCEIVED_CAP as u64 / 2));
         assert_eq!(view.speech.last().map(|l| l.occurred_at_ms), Some(1_000 + n - 1), "the newest line is kept");
-        r.perceived(A, &ActivityCursor { chat_lamport: n, chat_event_id: None, views: Default::default() }, 9_000);
+        r.perceived(A, &ActivityCursor { chat_lamport: n, chat_event_id: None, views: Default::default() });
         let view = r.views.get(&A).expect("the view");
         assert!(view.speech.is_empty() && view.overflow == 0, "perceiving the activity clears the view and the count");
     }
@@ -778,7 +779,7 @@ mod tests {
     #[test]
     fn her_surprise_is_a_number_with_its_counts_and_only_her_expectations_move_it() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let (mut r, rx) = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000, 0);
+        let mut r = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000);
         r.join(A, "career-wrangler");
         let mine = Uuid::from_u128(0x9);
         let theirs = Uuid::from_u128(0x10);
@@ -794,7 +795,6 @@ mod tests {
                 expectation: Some(Expectation { text: "review passes".into(), by_ms: None, verdict: Some(ExpectedVerdict::Passed) }),
                 written_at_ms: 0,
             }),
-            6,
         );
         r.observe_board(A, vec![BoardChange::Reviewed { card_id: mine, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::new_v4() }], 10);
         r.observe_board(A, vec![BoardChange::Reviewed { card_id: theirs, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::new_v4() }], 11);
@@ -803,9 +803,9 @@ mod tests {
         let t = r.views[&A].surprise;
         assert_eq!((t.contradicted, t.confirmed), (1, 1), "one contradicted, one confirmed; theirs and Unknown count nothing");
         assert_eq!(t.s(), Some(0.5));
-        let strip = rx.borrow().render_lines().join("\n");
+        let strip = r.snapshot(0).render_lines().join("\n");
         assert!(strip.contains("surprise 0.50 (1 of 2 expectations contradicted)"), "{strip}");
-        r.perceived(A, &ActivityCursor { chat_lamport: 99, chat_event_id: None, views: Default::default() }, 20);
+        r.perceived(A, &ActivityCursor { chat_lamport: 99, chat_event_id: None, views: Default::default() });
         assert_eq!(r.views[&A].surprise.s(), Some(0.5), "perceiving clears news, never her record");
         // what this catches (2026-10-06, Joel's no-replay rule): the same review delivered
         // again (a replayed gap, a re-sent event) does not move her number, which gates

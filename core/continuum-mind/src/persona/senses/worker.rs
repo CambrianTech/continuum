@@ -101,22 +101,27 @@ impl Component for Senses {
                 self.region.link_reviews(standing.review_links);
                 // What opened while she was away is perceived now, through the one path a live
                 // opening takes, so salience judges it the same way.
+                // One fold per room, never per review: a room's openings arrive as one delta.
+                let mut by_room: std::collections::BTreeMap<Uuid, Vec<_>> = std::collections::BTreeMap::new();
                 for (room, opened) in standing.open_reviews {
+                    by_room.entry(room).or_default().push(opened);
+                }
+                for (room, openings) in by_room {
                     if self.region.is_in(room) {
-                        self.region.observe_board(room, vec![opened], now);
+                        self.region.observe_board(room, openings, now);
                     }
                 }
             }
-            Sensed::Perceived { room, cursor } => self.region.perceived(room, &cursor, now),
+            Sensed::Perceived { room, cursor } => self.region.perceived(room, &cursor),
             Sensed::Continuation { continuation, dir, saved } => {
-                self.region.set_continuation(continuation, now);
+                self.region.set_continuation(continuation);
                 self.served_due = None;
                 let outcome = self.region.save(&dir, now);
                 if saved.send(outcome).is_err() {
                     continuum_base::probe!(class = "mind.senses.unanswered", persona = %self.persona, "her continuation was set; the act that asked is gone");
                 }
             }
-            Sensed::Dial(dial) => self.region.set_dial(dial, now),
+            Sensed::Dial(dial) => self.region.set_dial(dial),
             Sensed::Took(wake) => match wake {
                 Wake::Resume => self.resume_pending = false,
                 Wake::Continuation => self.served_due = self.region.continuation_due_ms(),
@@ -223,6 +228,11 @@ impl Senses {
 
     /// Publish her awareness strip, when what she perceives moved (its clock alone is not a move).
     fn publish_strip(&mut self, now: u64, ctx: &Ctx<Self>) {
+        // Built only when something she perceives moved: a flood of inputs that moved nothing she is
+        // shown builds no strip (THE-WHOLE-MIND law 10).
+        if !self.region.take_moved() {
+            return;
+        }
         let mut strip = self.region.snapshot(now);
         let at_ms = strip.at_ms;
         strip.at_ms = 0;
@@ -231,6 +241,14 @@ impl Senses {
         }
         self.strip_published = Some(strip.clone());
         strip.at_ms = at_ms;
+        continuum_base::probe!(
+            class = "mind.load",
+            persona = %self.persona,
+            live = strip.load.live_activities,
+            unread = strip.load.unread_total,
+            context_share = strip.load.context_share,
+            "shown to her, never a cap"
+        );
         ctx.publish(&mut self.strip, strip);
     }
 

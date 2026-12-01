@@ -33,6 +33,13 @@ fn last_marks() -> &'static parking_lot::Mutex<std::collections::HashMap<Uuid, M
     MARKS.get_or_init(Default::default)
 }
 
+/// The private part each persona's last checkpoint placed: listing her directory to retire old parts
+/// is needed only when it moved.
+fn last_private_parts() -> &'static parking_lot::Mutex<std::collections::HashMap<Uuid, Option<crate::cognition::working_memory::PrivateRef>>> {
+    static PARTS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<Uuid, Option<crate::cognition::working_memory::PrivateRef>>>> = std::sync::OnceLock::new();
+    PARTS.get_or_init(Default::default)
+}
+
 /// Persist the volatile tier — atomic tmp+rename so a crash mid-write never
 /// leaves a torn file. Called under the registry checkpoint gate, on a blocking
 /// worker. Failures propagate to both periodic and shutdown lifecycle receipts.
@@ -132,7 +139,13 @@ pub(super) fn save_volatile(
     let mut staging = continuum_host::durable::Staging::new(&root)?;
     staging.write_all(&bytes)?;
     staging.replace(std::path::Path::new(name))?;
-    retire_private_parts(dir, name, persisted.wm.private_part)?;
+    // The directory is listed only when her private part's address moved (and once per life, for
+    // parts a previous life left): an unchanged mind room retires nothing, every ~22 s per mind.
+    let placed = persisted.wm.private_part;
+    if last_private_parts().lock().get(&persona_id) != Some(&placed) {
+        retire_private_parts(dir, name, placed)?;
+        last_private_parts().lock().insert(persona_id, placed);
+    }
     handles::write(&path, &names)?;
     last_marks().lock().insert(persona_id, mark);
     Ok(Checkpointed::Written { bytes: bytes.len(), archive })
