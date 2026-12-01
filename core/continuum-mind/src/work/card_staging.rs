@@ -261,6 +261,8 @@ impl CloneError {
             // an output held past the bound is a process gh started still running: maybe `git`
             CloneError::Gh(GhRunError::TimedOut { .. } | GhRunError::Incomplete { .. }) => true,
             CloneError::Gh(GhRunError::Spawn(_) | GhRunError::Failed { .. }) => false,
+            // refused by the GitHub budget before `gh` ran: nothing was written
+            CloneError::Gh(GhRunError::Throttled { .. } | GhRunError::Budget { .. }) => false,
             CloneError::NotOwnerSlashName { .. } | CloneError::Io { .. } => false,
         }
     }
