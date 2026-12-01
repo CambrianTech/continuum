@@ -315,7 +315,7 @@ impl ServingDaemonModule {
                     // genuinely cannot hold the requirement) is published as before.
                     match starved_plan(previous_stands, retired) {
                         Starved::PreviousStands => {
-                            self.retain_plan_for_intent(intent_revision, candidates);
+                            self.retain_plan_for_intent(intent_revision, candidates, budget.usable_bytes);
                             return PlanOutcome::Decided;
                         }
                         Starved::Replan => {
@@ -386,7 +386,7 @@ impl ServingDaemonModule {
                             );
                             *LAST_REFUSED.lock() = Some(key);
                         }
-                        self.retain_plan_for_intent(intent_revision, candidates);
+                        self.retain_plan_for_intent(intent_revision, candidates, self.physical_budget().usable_bytes);
                         // THE MISSING ARM (card c3c50e0d; Cormac: "no decision cannot compile").
                         // "The previous plan stands" assumes a previous plan. At boot beside an
                         // INHERITED engine there is none — plan_tx holds None — so a refused
