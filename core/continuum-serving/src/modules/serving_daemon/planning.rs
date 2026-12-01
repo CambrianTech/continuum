@@ -487,10 +487,10 @@ impl ServingDaemonModule {
                                 usable_gb = (budget.usable_bytes / 1_000_000_000),
                                 "fresh plan wants a LESS capable base — holding the \
                                  incumbent plan until the squeeze proves sustained (#368)",
-                            );
-                            self.retain_plan_for_intent(intent_revision, candidates);
-                            return PlanOutcome::Decided;
-                        }
+                                 );
+                                self.retain_plan_for_intent(intent_revision, candidates, budget.usable_bytes);
+                                return PlanOutcome::Decided;
+                            }
                         // Sustained: a real squeeze. Adopt, and re-arm the gate.
                         self.downshift_streak.store(0, Ordering::Relaxed);
                     }
