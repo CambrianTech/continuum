@@ -2929,6 +2929,7 @@ dependencies = [
  "parking_lot",
  "regex",
  "reqwest",
+ "rmp-serde",
  "schemars",
  "serde",
  "serde_json",
