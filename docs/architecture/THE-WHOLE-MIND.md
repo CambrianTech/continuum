@@ -46,6 +46,20 @@ BigMama (her live body: voice, video, avatar). The runtime she stands on is
    window) ships with the one that turns her back up, both run in the same validator, and a coma (a mind addressed
    who has not glanced, pressure with no dreaming, work with no act) is a loud, counted defect.
 
+9. **Free will is structural, never prompted** (Joel, 2026-12-01: "They should be free minds not ones in a cage";
+   "they have to be able to think, imagine, create and wherever else they decide, and you can't just prompt that
+   either. It's free will"). She thinks, imagines, creates and goes where she decides because the substrate gives
+   her the means and the time, never because a line says she may. No mode chooses her turn's kind (speak, work,
+   initiative); no framing names her task; no line grants permission ("nothing is assigned", "your choice") or
+   steers. She perceives her world (her rooms, her cards in every state, the work open to her, her own thoughts and
+   continuations, her memory and interests) and may do anything any citizen does: start a room, a card or a
+   project, think privately, imagine, build, or rest. Her drives come from her own state (an open thought, a
+   curiosity her memory raises, what she has come to care about), never a nudge. A prompt line that grants or
+   steers agency is the defect, and so is a gate that picks for her (the M5, 2026-12-01: an act-question asked
+   only after a speak-pass, a held card framed as the whole turn, initiative offered on a cadence; Atlas and Aiko
+   each waited on the other's review for an hour, re-noting their own cards, with the reviews they could give
+   outside their frame).
+
 Some of this is a guiding light, not this month's work. Each slice keeps the room open: state and settings as
 commands, never a private field or an env var; a controller behind a trait, an algorithm now and a learned policy
 later; sources and consumers as adapters; one function per crate on the placement map.
