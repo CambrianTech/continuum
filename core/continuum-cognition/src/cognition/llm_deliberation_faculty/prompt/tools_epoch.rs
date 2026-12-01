@@ -231,7 +231,7 @@ impl LlmDeliberationFaculty {
 
     /// What her head costs as it renders: the system message at `menu` and the tool `surface`.
     fn head_tokens(&self, ws: &Workspace, menu: &BTreeSet<String>, surface: &SelectedSurface) -> usize {
-        let system = self.compose_system_split(menu, ws.directed_at_self(), ws.self_initiated, ws.now_ms, Self::holds_live_work(ws)).stable;
+        let system = self.compose_system_split(menu, ws.now_ms).stable;
         Self::framing_cost(&system).saturating_add(surface.tokens)
     }
 
@@ -288,7 +288,7 @@ mod review_growth_tests {
         let ws = Workspace::new("what changed on the board?");
         let charge = |tokens: usize| tokens as u32;
         let offer = faculty.tools_offer(&ws, &charge);
-        let framing = faculty.framing_offer(&ws, false, offer.names(), None, &charge);
+        let framing = faculty.framing_offer(&ws, offer.names(), None, &charge);
         let floor = framing.leveled.at_limit();
         assert!(floor.cost < framing.leveled.want(), "fixture: menu can rise");
         let window = (framing.leveled.want() + offer.head().leveled.want()) * 2;
@@ -305,8 +305,8 @@ mod review_growth_tests {
         assert!(act.rise(id::TOOLS).is_none(), "fixture: tools stay at same level");
         let choice = faculty.granted_tools(&ws, offer, &framing, &act, &charge);
         let next = choice.next.as_ref().expect("test: menu rise has next head");
-        let before = faculty.compose_system_split(&choice.menu, false, false, None, false).stable;
-        let after = faculty.compose_system_split(&next.menu, false, false, None, false).stable;
+        let before = faculty.compose_system_split(&choice.menu, None).stable;
+        let after = faculty.compose_system_split(&next.menu, None).stable;
         let delta = (LlmDeliberationFaculty::framing_cost(&after) + next.surface.tokens)
             .saturating_sub(LlmDeliberationFaculty::framing_cost(&before) + choice.sent.tokens);
         assert!(delta > 0, "fixture: rendered head actually grows");

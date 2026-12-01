@@ -13,7 +13,7 @@
 //! PERSONA-BRAIN-ARCHITECTURE.md, this faculty does not decide *whether the
 //! persona is allowed* to think. It thinks, and its thought's *result* is the
 //! Decision. Silence (`Pass`) is the model choosing the silence affordance
-//! (`PASS` token, reusing `prompt_assembly::SILENCE_AFFORDANCE_BLOCK` +
+//! (`PASS` token, reusing `prompt_assembly::PRESENCE_BLOCK` +
 //! `looks_like_silence_token` — one silence contract, not a second one) — the
 //! persona's own judgment, never an `@`-trigger or a caste rule.
 //!
@@ -431,7 +431,7 @@ impl LlmDeliberationFaculty {
     /// after that would be measured against a stale floor. Deriving it means the requirement
     /// tracks reality for free. (#124 — de-hardcode the dynamic system.)
     pub fn framing_floor_tokens(&self) -> u32 {
-        let bare = self.compose_system(&std::collections::BTreeSet::new(), false, false, None);
+        let bare = self.compose_system(&std::collections::BTreeSet::new(), None);
         estimate_guard_tokens(&bare) as u32
     }
 

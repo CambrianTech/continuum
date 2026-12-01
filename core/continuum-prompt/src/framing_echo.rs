@@ -77,13 +77,12 @@ pub const CONSOLIDATOR_SUPERSEDES_INSTRUCTION: &str = "list which numbered prior
 /// The working-memory collapse marker (`working_memory::render_trail`): "…[N more
 /// chars — my full thought, collapsed]" reproduced in a message is the trail read back.
 pub const COLLAPSE_MARKER: &str = "my full thought, collapsed]";
-/// The presence block's PASS instruction (`prompt_assembly::SILENCE_AFFORDANCE_BLOCK`);
+/// The presence block's PASS instruction (`prompt_assembly::PRESENCE_BLOCK`);
 /// a weak model answers a turn by refusing and then reciting it — "I'm sorry, but I
-/// can't assist with this request… If a given moment genuinely does not call for
-/// you, reply with the single word PASS…" (three citizens, 2026-09-15). The whole
-/// two-clause instruction is the discriminator; a citizen discussing PASS quotes the
-/// word, not the sentence.
-pub const PRESENCE_PASS_CLAUSE: &str = "If a given moment genuinely does not call for you, reply with the single word PASS";
+/// can't assist with this request… reply with the single word PASS…" (three citizens,
+/// 2026-09-15). The instruction's whole clause is the discriminator; a citizen discussing
+/// PASS quotes the word, not the sentence.
+pub const PRESENCE_PASS_CLAUSE: &str = "To say nothing, reply with the single word PASS";
 
 /// A wake sentence ECHOED leads the response; one DISCUSSED sits inside it.
 /// Markers must begin within this many chars (room for a name prefix or a quote).
@@ -490,12 +489,12 @@ mod tests {
             "quoting the notices header to ask about it must reach the room"
         );
         assert_eq!(
-            echoes_turn_framing("I'm sorry, but I can't assist with this request. The tool code and the message you provided are not relevant to your current context. If a given moment genuinely does not call for you, reply with the single word PASS (no other text, no punctuation) and nothing reaches the room.", me),
+            echoes_turn_framing("I'm sorry, but I can't assist with this request. The tool code and the message you provided are not relevant to your current context. To say nothing, reply with the single word PASS (no other text, no punctuation); nothing reaches the room.", me),
             Some("presence_block_echo")
         );
         assert_eq!(echoes_turn_framing("I'll PASS on this one — reply with the single word PASS is what the block says, and this moment does not call for me.", me), None, "discussing PASS is speech");
         // The clause the gate keys on must be the block's own words, never a retyped copy.
-        assert!(crate::prompt_assembly::SILENCE_AFFORDANCE_BLOCK.contains(PRESENCE_PASS_CLAUSE));
+        assert!(crate::prompt_assembly::PRESENCE_BLOCK.contains(PRESENCE_PASS_CLAUSE));
         assert_eq!(echoes_turn_framing("[answered] ```python\n# Mark this room's activity concluded (o)\n```", me), Some("window_tag_echo"));
         assert_eq!(
             echoes_turn_framing("[answer]\nThe general, reusable knowledge they share is that repetition of a message will produce the same result.\n\nAfter your reply, on its own final line, list which numbered prior beliefs are now outdated, wrong, or replaced by better understanding", me),

@@ -336,7 +336,6 @@ async fn prompt_capacity_fault_keeps_demand_and_never_calls_the_adapter() {
             );
             let mut ws = Workspace::new("");
             ws.turns.clear();
-            ws.self_initiated = true;
             ws
         } else if oversized_part >= 3 {
             let mut ws = Workspace::new("original task stays required");

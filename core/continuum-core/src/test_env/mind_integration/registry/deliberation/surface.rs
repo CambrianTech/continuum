@@ -16,7 +16,7 @@ fn faculty_on(window: u32) -> LlmDeliberationFaculty {
 // which re-prefills everything after her system prompt. Aiko on the M5, 2026-10-24:
 // `delib.prompt.reuse_split` diverged in `tools` (`edit_file` one act, `conclude_activity`
 // the next) because a message turn took the whole registry (51 schemas), a work or
-// initiative turn her hands (23), a review card two more verbs, and the tool share
+// initiative turn her hands (23; the initiative turn is gone, THE-WHOLE-MIND law 9), a review card two more verbs, and the tool share
 // followed the turn's audience and measured prefill rate. Every kind of turn, under either
 // audience, now sends the same bytes, and those bytes carry the reviewer verbs and her
 // coding arc. Goal 10 (card ecd5dff3).
@@ -29,8 +29,7 @@ async fn consecutive_acts_in_one_activity_send_byte_identical_tool_schemas() {
     let message = Workspace::new("anything open?");
     let mut work = Workspace::new("fix the failing test");
     work.workspace_deliverable = true;
-    let mut initiative = Workspace::new("your own time");
-    initiative.initiative = true;
+    let own = Workspace::new("nothing woke her but her own mind");
     let mut held_review = Workspace::new("review card deec4ac2: is the fix right?");
     held_review.workspace_deliverable = true;
     let wire = |ws: &Workspace| {
@@ -39,7 +38,7 @@ async fn consecutive_acts_in_one_activity_send_byte_identical_tool_schemas() {
     };
     let first = wire(&message);
     assert_eq!(first.0, SurfaceReason::Hands);
-    for (kind, ws) in [("work", &work), ("initiative", &initiative), ("held review", &held_review), ("message", &message)] {
+    for (kind, ws) in [("work", &work), ("her own", &own), ("held review", &held_review), ("message", &message)] {
         for who in [Audience::Interactive, Audience::Unattended] {
             let act = audience::with(who, async { wire(ws) }).await;
             assert_eq!(act, first, "a {who:?} {kind} act changed the tool schemas");

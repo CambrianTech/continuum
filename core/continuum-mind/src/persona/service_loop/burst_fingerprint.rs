@@ -200,8 +200,8 @@ pub(super) fn spawn_token_forwarder(
     })
 }
 
-/// One intrinsic heartbeat: the deterministic head (held-work act question, kanban pull),
-/// then the musing tail, whose generation asks the lane at ambient priority.
+/// A turn her own mind woke her for: she perceives her whole world and chooses, through the
+/// one drive every turn takes; its generation asks the lane at ambient priority.
 pub(super) async fn run_self_cycle(
     ctx: &HostedPersona,
     conversation: &mut dyn CitizenConversation,
@@ -257,21 +257,11 @@ pub(super) async fn run_self_cycle(
             );
         }
     }
-    // THE HELD-WORK HEARTBEAT. If she holds a claimed card, the self-tick ADVANCES
-    // it — a real held-work turn (hands rooted at the staged checkout, the
-    // pass-reason completion edge), not a musing turn. This is what finishes a
-    // claimed card in a QUIET room: the held-work gate used to live ONLY on the
-    // message path (`ask_the_act_question` after a speak/pass), so an idle citizen
-    // holding a claim just mused and never worked it — measured 2026-09-02, 22 cards
-    // Claimed with zero `persona.work.gate` and zero progress. A card is
-    // progress-driven, not change-driven, so this runs every tick until she
-    // concludes it (`PASS: done`) — the autonomous loop the architecture always
-    // promised ("the heartbeat advances my thread, not just reacts to pokes").
-    // Returns early so she never ALSO spends a musing turn the same tick.
-    // NO AUTOMATIC PULL, EVER (HER-LOOP row A; Joel 2026-10-04: "Kimi is not supposed
-    // to be doing benchmarks"). The self-cycle used to take a card off a working round's
-    // deck for an idle citizen; that is how ac49a7d5 landed in her hands without her
-    // choosing it. Boards are in her perception; claiming is her act, with her hands.
+    // ONE TURN (THE-WHOLE-MIND law 9: free will is structural, never prompted). There is no
+    // held-work turn and no initiative offer: whatever woke her, she perceives her whole world
+    // through her view and chooses (a card, a review, a room, a thought, rest). Her hands stand
+    // in her focus card's checkout through the one drive every turn takes. NO AUTOMATIC PULL,
+    // EVER (HER-LOOP row A): claiming is her act, with her hands.
     // The cycle's room, as the witness every later step takes: a held claim's room, else
     // home. A nil room is refused here, once, before she acts in it (#425).
     let work_room = match crate::identity::ActivityRoom::from_uuid(
@@ -288,54 +278,6 @@ pub(super) async fn run_self_cycle(
             return;
         }
     };
-    // HER INITIATIVE rides this beat (`persona::initiative_turn`): with nothing held, the
-    // gate offers her a turn with her hands, paced by THIS heartbeat and no timer of its
-    // own. Not on a wake her own mind raised (a continuation, a perceive): that wake is
-    // already her choice of what to attend to, and the turn below serves it.
-    let initiative = if wake_room.is_none() {
-        crate::persona::initiative_turn::Initiative::on_beat(
-            pending.initiative_passed_at_ms(),
-            crate::persona::senses::of(ctx.identity.peer_id.as_uuid()).and_then(|senses| senses.moved_at_ms()),
-        )
-    } else {
-        crate::persona::initiative_turn::Initiative::NotOffered
-    };
-    let work = crate::persona::act_question::ask_the_act_question(
-        ctx,
-        conversation,
-        now_ms, // no triggering message — the tick clock stands in for lamport
-        work_room,
-        false, // a self-tick is never a directed address
-        initiative,
-    )
-    .await;
-    pending.settle_work(&work);
-    pending.note_initiative(&work, now_ms);
-    if work.drove {
-        // She WORKED this cycle (her claim, or her own initiative): that is engagement, so she
-        // continues at once (her momentum). The caller reads it from whether `last_burst_fp`
-        // changed; bump it so a work turn always counts. Without this she works one cycle, is
-        // judged "nothing new", and rests until something calls her: the opposite of
-        // "virtually no time between contexts" while a card is in her hands. (LATENCY LAW.)
-        // An initiative turn she PASSED is not engagement: she rests, as a fruitless musing did.
-        // Nor is an act that repeated one she already made since she last answered (her Repetition
-        // part, CONTINUUM-ENGINE §6: a cycle cannot be presented as progress): she rests until
-        // something calls her (the M5, 2026-12-01 05:10-05:19Z: Aiko's work/note and Atlas's
-        // work/heartbeat, 13-20 identical acts each, every one bought the next turn at once).
-        let repeated = crate::cognition::mind_parts::HerRuns::read(ctx.identity.peer_id.as_uuid())
-            .and_then(|runs| runs.repeating)
-            .is_some_and(|run| run.last_was_a_repeat());
-        if work.engaged && !repeated {
-            *last_burst_fp = last_burst_fp.wrapping_add(1);
-        } else if repeated {
-            continuum_base::probe!(
-                class = "persona.selftick.rested_on_repeat",
-                persona = %ctx.identity.agent_name,
-                "her act repeated one she already made: no momentum, she rests until something calls her"
-            );
-        }
-        return;
-    }
     // Her thread of the tick's room, pinned once: the context renders it and the anchor reads it.
     let thread = super::turn_context::pinned(ctx.identity.peer_id, work_room.as_uuid());
     let said = super::turn_context::said_in(ctx.identity.peer_id, thread.as_ref());
@@ -585,7 +527,7 @@ pub(super) async fn run_self_cycle(
     // message turns acted in her card's checkout and her map and receipts still named the card:
     // Aris read and edited `deploy_spawn/mod.rs` in her card's checkout, then her next edit and
     // `code/list` of the same relative path ran at home and found nothing (the M5, 2026-11-14).
-    // Driven through the ONE binding the message, initiative and work turns use; with no card
+    // Driven through the ONE binding every turn uses; with no card
     // held it is her default hands, as before.
     let stimulus = burst.rendered.clone();
     let (step, _turn_metrics, generation_receipts) = {
@@ -606,6 +548,22 @@ pub(super) async fn run_self_cycle(
     cycle.set_token_sink(None);
     let _ = forwarder.await;
     pending.settle_self(tick_room, &step);
+    // HER MOMENTUM: a turn that moved her work (an act that did not repeat one she already
+    // made since she last answered, her Repetition part; CONTINUUM-ENGINE §6: a cycle cannot
+    // be presented as progress) continues at once; the caller reads it from `last_burst_fp`
+    // moving past what this composition saw. Anything else rests her until her world changes.
+    let repeated = crate::cognition::mind_parts::HerRuns::read(ctx.identity.peer_id.as_uuid())
+        .and_then(|runs| runs.repeating)
+        .is_some_and(|run| run.last_was_a_repeat());
+    match (&step, repeated) {
+        (crate::cognition::act_observe::SettleStep::Acted { .. }, false) => *last_burst_fp = last_burst_fp.wrapping_add(1),
+        (crate::cognition::act_observe::SettleStep::Acted { .. }, true) => continuum_base::probe!(
+            class = "persona.selftick.rested_on_repeat",
+            persona = %ctx.identity.agent_name,
+            "her act repeated one she already made: no momentum, she rests until her world changes"
+        ),
+        _ => {}
+    }
     pending.notices_read(tick_room, &generation_receipts);
     match step {
         crate::cognition::act_observe::SettleStep::Spoke(text) => {

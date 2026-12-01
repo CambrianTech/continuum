@@ -62,12 +62,10 @@ fn directedness_flip_keeps_the_grounding_inside_the_reusable_prefix() {
         !directed.system.contains("ROSTER: alice") && tail_has(&directed, "ROSTER: alice"),
         "grounding renders in the messages, not the system prefix"
     );
-    // The presence variants ride the conversation tail (facts phase,
-    // before the ask) — directed carries its marker, undirected does not.
+    // Her presence rides the conversation tail, the same block whatever woke her (law 9).
     assert!(
-        tail_has(&directed, "This message names you")
-            && !tail_has(&undirected, "This message names you"),
-        "the directed presence variant renders as a conversation turn, never in the system prefix"
+        tail_has(&directed, "[Presence]") && tail_has(&undirected, "[Presence]") && !tail_has(&directed, "This message names you"),
+        "one presence, never a variant, and never in the system prefix"
     );
 }
 

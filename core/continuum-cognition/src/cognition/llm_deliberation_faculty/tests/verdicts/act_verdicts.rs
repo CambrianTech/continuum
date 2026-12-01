@@ -403,19 +403,12 @@ async fn native_structured_calls_win_over_a_text_fence() {
     }
 }
 
-// what this catches: the directedness gate on the silence affordance
-// (`Workspace::directed_at_self`). The ambient participation default AND the
-// bare-PASS escape both live in the ONE appended [Conversational Presence] block.
-// A DIRECTED turn — the eval exam, an @mention, a DM — withholds that block so the
-// persona is not handed a "reply PASS, nothing reaches the room" exit on a question
-// put to her (the 0/13 coder-gym failure: a coder model takes that exit on a
-// directed question). An AMBIENT turn includes it (silence stays first-class, the
-// considered exception). The turn-taking block itself is posture-NEUTRAL — the old
-// " If you have nothing worth adding, stay silent." nudge is gone, so neither turn
-// carries it. This is a FRAMING decision over a structural addressing fact — her
-// output is never filtered.
+// what this catches (THE-WHOLE-MIND law 9): what woke her switching what she is told. An ambient
+// line, a directed question and a human's opportunity all carry the one presence contract, and
+// admission priority (her lane class) stays a scheduling fact that never reaches her prompt as an
+// instruction (card 157c095d: a human opportunity became "This message names you").
 #[tokio::test]
-async fn directed_turn_withholds_the_silence_escape() {
+async fn every_turn_carries_the_same_presence_whatever_woke_her() {
     use crate::ai::types::MessageContent;
     use crate::cognition::workspace::{SalienceArbiter, Situation, TurnFraming};
     use crate::cognition::workspace_cycle::WorkspaceCycle;
@@ -440,8 +433,8 @@ async fn directed_turn_withholds_the_silence_escape() {
 
     let ambient = whole(&faculty.prompt_view(&Workspace::new("just some room chatter")));
     assert!(
-        ambient.contains("[Conversational Presence]"),
-        "an ambient turn carries the presence/PASS affordance block"
+        ambient.contains("[Presence]"),
+        "an ambient turn carries her presence"
     );
     assert!(
         !ambient.contains("stay silent"),
@@ -452,17 +445,16 @@ async fn directed_turn_withholds_the_silence_escape() {
         &faculty.prompt_view(&Workspace::new("answer me: what is 2+2?").directed(true)),
     );
     assert!(
-        directed.contains("This message names you"),
-        "a directed turn carries the DIRECTED presence variant (never ghost a \
-                 question; a pure pleasantry may rest — the natural spiral-break)"
+        directed.contains("[Presence]") && !directed.contains("This message names you"),
+        "a directed turn carries the same presence, no variant"
     );
     // Contracts are standing blocks of her view, written once per epoch (`contracts_in_force`), so
     // the ambient block this epoch already showed stays as history; the turn's live framing names
     // which contract is in force now.
     let in_force = directed.lines().rev().find(|line| line.starts_with("[In force this turn:")).expect("test: a turn names its contracts in force");
     assert!(
-        in_force.contains("Directed Presence") && !in_force.contains("Conversational Presence"),
-        "a directed turn puts the directed contract in force, never the ambient one: {in_force}"
+        in_force.starts_with("[In force this turn: Presence "),
+        "a directed turn has the one contract in force: {in_force}"
     );
     assert!(
         !directed.contains("stay silent"),
@@ -523,15 +515,9 @@ async fn directed_turn_withholds_the_silence_escape() {
             // Contracts are standing blocks of her view, once per epoch: an earlier turn's stays as
             // history, and the live framing names the one in force now.
             let in_force = delivered.lines().rev().find(|line| line.starts_with("[In force this turn:")).expect("test: a turn names its contracts in force");
-            assert_eq!(
-                in_force.contains("Directed Presence"),
-                expected_attention == TurnAttention::Addressed,
-                "the actual prompt must not turn admission priority into addressing: {text}: {in_force}",
-            );
-            assert_eq!(
-                in_force.contains("Conversational Presence"),
-                expected_attention != TurnAttention::Addressed,
-                "unmentioned messages keep ordinary participation: {text}: {in_force}",
+            assert!(
+                in_force.starts_with("[In force this turn: Presence "),
+                "admission priority never becomes an instruction in her prompt: {text}: {in_force}",
             );
         }
     }

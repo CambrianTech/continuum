@@ -63,7 +63,7 @@ async fn substrate_notices_survive_attention_and_history_pressure_once() {
     wm.pin_fact("ledger", "[ledger] No saved note remains.");
     assert!(wm.notice_details().is_empty(), "replacement retires old expandable detail");
     wm.pin_expandable_fact("ledger", &reference, Some(render_for_turn(&ledger, ledger.by)));
-    wm.end_of_work_turn();
+    wm.end_of_turn();
     assert!(wm.notice_details().is_empty(), "detail and reference share expiry");
     assert!(!wm.notices().iter().any(|notice| notice.contains("work/get")));
     // A notice-only memory still fits: its notices are her view's required source.

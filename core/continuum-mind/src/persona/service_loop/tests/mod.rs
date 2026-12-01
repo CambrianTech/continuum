@@ -9,7 +9,6 @@
     use crate::persona::identity_provider::PersonaIdentitySource;
     use crate::experience::role::RoleId;
     use crate::cognition::conversation::scripted_conversation::ScriptedConversation;
-    use crate::persona::scripted_conversation::ScriptedCitizen;
     use crate::persona::supervisor::HostedPersona;
     use std::path::PathBuf;
 
@@ -136,39 +135,6 @@
                 (other_room, "Other activity report.".to_string()),
                 (room, "The tests failed.".to_string()),
             ]
-        );
-    }
-
-    // what this catches (card 7e3e8070, reshaped by 3bd860ba): a write-less stretch on a held card
-    // surfaces the advisory checkpoint (a note, a blocker, who can help; never a release demand),
-    // and a hold whose start is unknown shows none rather than a guessed count. The count itself is
-    // her action log's (`working_memory::tests::action_log`).
-    #[test]
-    pub(super) fn six_acts_without_a_write_gate_the_work_turn_and_an_edit_resets_it() {
-        use crate::persona::work_burst::{held_work_burst_gated, WRITE_OR_RELEASE_AFTER_ACTS};
-        let text = held_work_burst_gated(Some(WRITE_OR_RELEASE_AFTER_ACTS));
-        assert!(text.contains("[progress checkpoint]"), "{text}");
-        assert!(text.contains("PASS: blocked"), "{text}");
-        // regression (Kimi, d33e928a, 2026-09-26): a citizen mid-diagnosis read past the
-        // one act that records progress, a note; the checkpoint names it.
-        assert!(text.contains("work/note"), "{text}");
-        assert!(!held_work_burst_gated(Some(1)).contains("[progress checkpoint]"), "no checkpoint after an edit");
-        assert!(!held_work_burst_gated(None).contains("[progress checkpoint]"), "an unknown hold start shows none");
-        assert!(WRITE_OR_RELEASE_AFTER_ACTS >= 4, "the gate is not a hair trigger");
-    }
-
-    // what this catches: a work-turn stimulus that commands instead of offering (the pass and its
-    // three reasons are hers, and the settle edge reads them), or one that lists her cards again
-    // beside her held-work items (each card is its own item there, with what she can do on it).
-    #[test]
-    pub(super) fn the_work_turn_keeps_the_choice_hers_and_points_at_her_cards() {
-        let burst = crate::persona::work_burst::held_work_burst_gated(None);
-        assert!(burst.contains("[my work]"), "her cards are her held-work items: {burst}");
-        assert!(!burst.contains("- card "), "no card is listed again in the stimulus: {burst}");
-        assert!(burst.contains("PASS"), "the pass choice stays hers: {burst}");
-        assert!(
-            burst.contains("done") && burst.contains("blocked") && burst.contains("nothing"),
-            "the pass must name its three reasons for the settle edge: {burst}"
         );
     }
 

@@ -313,7 +313,7 @@ struct Cut {
 fn standing(text: &str) -> Option<String> {
     let first = text.trim_start().lines().next()?;
     let standing = first.starts_with("[work turn]")
-        || first.starts_with("[Your own time]")
+        || first.starts_with("[Presence]")
         || first.starts_with("[context]")
         || first.starts_with("[now ");
     standing.then(|| first.chars().take(120).collect())

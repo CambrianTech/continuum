@@ -90,7 +90,7 @@ pub(super) async fn run_turn_cycle(
             // Directedness (closes TODO #9 — the live ghost-a-direct-question gap).
             // Per Joel 2026-06-29 ("shouldn't need to be directly addressed — it's
             // a chat system"): ambient participation is now the DEFAULT posture,
-            // carried by the rebalanced [Conversational Presence] framing, NOT by
+            // carried by the rebalanced [Presence] framing, NOT by
             // priority. Literal addressing is reserved for its one job — withholding
             // the silent-PASS hatch when a message actually NAMES her, so she cannot
             // ghost a question put to her. Glass-box proved the gap: a cleanly-woken
@@ -317,23 +317,6 @@ pub(super) async fn run_turn_cycle(
                         pass_reason = %pass_detail,
                         "persona chose silence, or a gate converted her draft into a pass (gated) — pass_reason says which"
                     );
-                    // THE ACT-QUESTION. Asked here on the PASS path and again after a spoken reply,
-                    // so holding work is what makes it fire — not declining to speak.
-                    // `directed` is recomputed here rather than threaded: it is a pure function of
-                    // (identity, msg.text) and the binding above lives inside the cycle branch.
-                    let spoke_directed = ctx.identity.persona_identity().mentions(&msg.text);
-                    let work = crate::persona::act_question::ask_the_act_question(
-                        ctx,
-                        conversation,
-                        msg.lamport,
-                        room,
-                        spoke_directed,
-                        // A message turn never offers her initiative: the message snapped her beat to
-                        // engaged, and that beat (the self-tick) offers it.
-                        crate::persona::initiative_turn::Initiative::NotOffered,
-                    )
-                    .await;
-                    deferred_input.settle_work(&work);
                     outcome.turns_skipped += 1;
                     return CycleVerdict::Skip;
                 }

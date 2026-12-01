@@ -71,14 +71,13 @@ impl LlmDeliberationFaculty {
     pub(in super::super) fn framing_offer(
         &self,
         ws: &Workspace,
-        holds_live_work: bool,
         sent: &[String],
         held: Option<&BTreeSet<String>>,
         charge: &dyn Fn(usize) -> u32,
     ) -> FramingOffer {
         let lines = if self.tools.is_empty() { Vec::new() } else { menu_lines(&self.tools) };
         let whole = self.expanded_categories(ws);
-        let system = self.compose_system_split(&whole, ws.directed_at_self(), ws.self_initiated, ws.now_ms, holds_live_work).stable;
+        let system = self.compose_system_split(&whole, ws.now_ms).stable;
         // The whole is exact: what the menu's expanded lines cost apart is taken from the whole's
         // own measured cost, so every category expanded prices the system message exactly. A
         // collapsed line is priced one token above its own rounding, so a reduction never
@@ -127,7 +126,7 @@ mod tests {
         let faculty = faculty();
         let ws = Workspace::new("what changed on the board?");
         let charge = |tokens: usize| tokens as u32;
-        let offer = faculty.framing_offer(&ws, false, &[], None, &charge);
+        let offer = faculty.framing_offer(&ws, &[], None, &charge);
         assert!(offer.leveled.items().len() > 1, "a menu with categories");
         assert!(offer.leveled.hard_limit() < offer.leveled.want(), "categories collapse below the whole");
         let all = offer.leveled.reduce(offer.leveled.want());
@@ -136,9 +135,9 @@ mod tests {
         assert_eq!(offer.rungs_of(&expanded), all.rungs);
         let floor = offer.leveled.at_limit();
         let collapsed = offer.expanded(&floor.rungs);
-        let system = faculty.compose_system_split(&collapsed, false, false, None, false).stable;
+        let system = faculty.compose_system_split(&collapsed, None).stable;
         assert!(LlmDeliberationFaculty::framing_cost(&system) as u32 <= floor.cost, "the parts never under-count what renders");
-        let whole_system = faculty.compose_system_split(&expanded, false, false, None, false).stable;
+        let whole_system = faculty.compose_system_split(&expanded, None).stable;
         assert!(LlmDeliberationFaculty::framing_cost(&whole_system) as u32 <= all.cost);
     }
 
@@ -152,7 +151,7 @@ mod tests {
         let held: BTreeSet<String> = BTreeSet::new(); // her head holds every category collapsed
         for (measured, estimated) in [(1u64, 1u64), (1, 10)] {
             let charge = move |tokens: usize| (tokens as u64 * measured).div_ceil(estimated) as u32;
-            let offer = faculty.framing_offer(&ws, false, &[], Some(&held), &charge);
+            let offer = faculty.framing_offer(&ws, &[], Some(&held), &charge);
             let rungs = offer.held.clone().expect("test: her head holds a menu");
             assert_eq!(offer.expanded(&rungs), held, "density {measured}/{estimated}: the held menu renders as held");
         }

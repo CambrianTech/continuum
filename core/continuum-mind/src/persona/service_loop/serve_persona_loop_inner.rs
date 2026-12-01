@@ -391,7 +391,6 @@ pub(super) async fn serve_persona_loop_inner(
             spoken,
             phase_timings,
             turn_started,
-            &mut deferred_input,
             &effects,
         )
         .await;

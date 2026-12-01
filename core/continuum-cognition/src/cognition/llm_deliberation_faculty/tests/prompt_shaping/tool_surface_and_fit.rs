@@ -51,11 +51,11 @@ fn mixed_thread_attributes_self_to_assistant_and_peers_to_user() {
         _ => String::new(),
     };
     assert!(
-        view.messages.iter().any(|m| text_of(m).starts_with("[Conversational Presence]\n")),
+        view.messages.iter().any(|m| text_of(m).starts_with("[Presence]\n")),
         "the presence contract stands in her view as its block"
     );
     assert!(
-        view.messages.iter().any(|m| text_of(m).contains("[In force this turn: Conversational Presence")),
+        view.messages.iter().any(|m| text_of(m).contains("[In force this turn: Presence")),
         "the live line names the contract in force"
     );
     assert!(
@@ -84,7 +84,7 @@ fn mixed_thread_attributes_self_to_assistant_and_peers_to_user() {
     // Perception facts are GROUNDING inserted BEFORE the final ask (the last user
     // turn), so the ask stays LAST where the model answers it — not the bracketed
     // meta, which it would otherwise parrot (2026-07-20 humaneval parrot fix). Here
-    // the layout is [[Conversational Presence] (the standing contract, a block of her
+    // the layout is [[Presence] (the standing contract, a block of her
     // view, leading a first start), Joel, Asha(assistant), [context]-fact, the live line,
     // Joel-ask]: the grounding sits at [3], after her view and before the ask, and the ask
     // is last.
@@ -405,7 +405,7 @@ fn tools_within(faculty: &LlmDeliberationFaculty, ws: &Workspace, window: u32) -
     let charge = |tokens: usize| tokens as u32;
     let offer = faculty.tools_offer(ws, &charge);
     let held_menu = faculty.tools_epoch.lock().as_ref().map(|held| held.menu().clone());
-    let framing = faculty.framing_offer(ws, false, offer.names(), held_menu.as_ref(), &charge);
+    let framing = faculty.framing_offer(ws, offer.names(), held_menu.as_ref(), &charge);
     let reply = continuum_context::flex::FlexClaim { source_id: id::REPLY.to_owned(), priority: 8, floor_tokens: 0, min_tokens: 0, max_tokens: 0, required: true };
     let act = allocate(
         window,
@@ -534,7 +534,7 @@ fn a_window_that_cannot_hold_the_epochs_levels_collapses_them_and_they_rise_agai
     let floor = {
         let charge = |tokens: usize| tokens as u32;
         let offer = faculty.tools_offer(&ws, &charge);
-        let framing = faculty.framing_offer(&ws, false, offer.names(), None, &charge);
+        let framing = faculty.framing_offer(&ws, offer.names(), None, &charge);
         offer.head().leveled.hard_limit() + framing.leveled.want()
     };
     let (small, act) = tools_within(&faculty, &ws, floor);

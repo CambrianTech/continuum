@@ -19,7 +19,7 @@ impl WorkingMemory {
     }
 
     /// Pin a keyed fact that outlives the turn it was made in: it survives
-    /// `turns` calls to [`end_of_work_turn`](Self::end_of_work_turn). A release
+    /// `turns` calls to [`end_of_turn`](Self::end_of_turn). A release
     /// made during turn N must be read at the START of turn N+1 (the next pull
     /// decision), so it is pinned with `turns = 2` — the releasing turn's end
     /// takes one, the next turn's end takes the last (IntelMac's review of #3848:
@@ -66,10 +66,12 @@ impl WorkingMemory {
         }
     }
 
-    /// A work turn ended (her hands are home): every pin loses one turn; pins at
-    /// zero leave. Called once per work turn at the restore, so a 1-turn pin made
-    /// at rooting lives exactly that turn and a 2-turn pin reaches the next.
-    pub fn end_of_work_turn(&self) {
+    /// A turn ended: every pin loses one turn; pins at zero leave. Called once at the end of
+    /// EVERY turn, by the one drive every turn takes (`card_hands::drive_in_held_card`), so a
+    /// 1-turn pin lives exactly its turn and a 2-turn pin reaches the next. It ran only at the
+    /// end of a held-work turn, so a mind whose card sat in Review kept every pin forever (Atlas,
+    /// the M5 2026-12-01: her restore note's lease countdown pinned for hours).
+    pub fn end_of_turn(&self) {
         let mut p = self.pinned.lock();
         for f in p.iter_mut() {
             f.turns_left = f.turns_left.saturating_sub(1);

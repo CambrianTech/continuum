@@ -480,11 +480,8 @@ impl WorkspaceCycle {
             .await
     }
 
-    /// The live persona path passes `attention`/`self_initiated` here so the
-    /// deliberation faculty's system prompt reflects whether a question was put
-    /// TO her (suppress the silence escape) and whether this is her own
-    /// heartbeat. The room rides ON the burst — one statement of the activity,
-    /// no separate parameter to drift from the rendered header (#425).
+    /// The live persona path passes `attention` here: the turn's lane priority. The room rides
+    /// ON the burst — one statement of the activity, no separate parameter to drift from the rendered header (#425).
     pub async fn run_framed(&self, burst: Burst, framing: TurnFraming) -> Workspace {
         // Fresh-context default: a bare framed tick is a fresh ask (fuller
         // grounding). The act→observe driver calls [`run_situated`] with

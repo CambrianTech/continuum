@@ -215,14 +215,12 @@ impl LlmDeliberationFaculty {
         // tool schemas ride the served window ahead of every message (the gateway injects them via
         // the chat template), the framing is the system message, the grounding the assembled
         // context. Nothing about them is sized beside the allocation.
-        let holds_live_work = Self::holds_live_work(ws);
-
-        // The contracts in force (own time, presence) are fixed text: each enters her view
+        // The contract in force (her presence) is fixed text: it enters her view
         // as a standing block, once per epoch, and stays cached. Only the clock and the line
         // naming what is in force ride the fresh tail, so the ask stays last (the parrot fix)
         // without re-sending the bodies every act (context validator, 2026-10-25: 8.7% of an
         // act's prefill on the M5's captures).
-        let contracts = deliberation_prompt::contracts_in_force(ws.self_initiated, ws.directed_at_self(), holds_live_work);
+        let contracts = deliberation_prompt::contracts_in_force();
         let trailing_framing = deliberation_prompt::compose_live_framing(ws.now_ms, &contracts);
         let mut all_messages = self.messages_with_visual_feedback(
             ws,
@@ -283,7 +281,7 @@ impl LlmDeliberationFaculty {
         // whose levels come from its items' shapes and whose hard limit is derived from them.
         let tools_offer = self.tools_offer(ws, &claim);
         let held_menu = self.tools_epoch.lock().as_ref().map(|held| held.menu().clone());
-        let framing_offer = self.framing_offer(ws, holds_live_work, tools_offer.names(), held_menu.as_ref(), &claim);
+        let framing_offer = self.framing_offer(ws, tools_offer.names(), held_menu.as_ref(), &claim);
         let grounding_offer = super::grounding::GroundingOffer::of(ws, &claim);
         // Her own last move and its result are a REQUIRED claim of their own (`last_move`, goal 7:
         // the newest complete interaction is whole): clipping them costs a WHOLE EXTRA TURN when
@@ -423,7 +421,7 @@ impl LlmDeliberationFaculty {
         let tools_choice = self.granted_tools(ws, tools_offer, &framing_offer, &act, &claim);
         // Her framing at the menu levels the allocation chose: what the budget below charges.
         let framing_tokens = Self::framing_cost(
-            &self.compose_system_split(&tools_choice.menu, ws.directed_at_self(), ws.self_initiated, ws.now_ms, holds_live_work).stable,
+            &self.compose_system_split(&tools_choice.menu, ws.now_ms).stable,
         );
         // Her reply's grant is her measured need from the one allocation, the reserve her view is
         // sized beside (a pass's `max_tokens`; an act's cap is its room, `request_allowance`).
@@ -500,7 +498,7 @@ impl LlmDeliberationFaculty {
         // epoch of her view that funded it, the next head (`tools_epoch.rs`).
         let (selected, menu) = self.retain_tools(tools_choice, start_refusal.is_some(), head_funded);
         // The system message at the menu levels her head holds, composed once.
-        let system = self.compose_system_split(&menu, ws.directed_at_self(), ws.self_initiated, ws.now_ms, holds_live_work).stable;
+        let system = self.compose_system_split(&menu, ws.now_ms).stable;
         let framing_tokens = Self::framing_cost(&system);
         // Her view as the allocation sized it: the fit below never cuts it.
         let view_len = all_messages.grounding_at;

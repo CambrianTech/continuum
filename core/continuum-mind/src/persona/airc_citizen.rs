@@ -187,35 +187,6 @@ pub trait AircCitizen:
         Ok(())
     }
 
-    /// Write a held card's lifecycle state — the WRITE half of the work board
-    /// (the read supertraits only observe). This is what lets the deterministic
-    /// held-work settle edge conclude a card the moment she passes it "done",
-    /// through the SAME change+emit path the `work/state` verb uses, so the
-    /// owning recipe's outcome reactor fires exactly as it would for the verb.
-    /// Default is a hard error, not a silent no-op: a citizen with no
-    /// board-write capability advancing a card would be an invisible loss
-    /// ([[fallbacks-are-illegal-fail-loud]]); only the production runtime
-    /// overrides this. Recipe-general — the card may be a benchmark, a code
-    /// task, or any other activity's work item.
-    async fn advance_card_to(
-        &self,
-        _card_id: airc_lib::WorkCardId,
-        _state: airc_lib::CardState,
-    ) -> Result<(), String> {
-        Err("this citizen has no work-board write capability".to_string())
-    }
-
-    /// Hand a held card back — the substrate's half of "write or release" (the
-    /// governor in `act_question`). Rides `work/release` as this citizen, the same
-    /// verb her own tool call would use. Default: no capability.
-    async fn release_card(
-        &self,
-        _card_id: airc_lib::WorkCardId,
-        _claim_id: airc_lib::ClaimId,
-        _reason: &str,
-    ) -> Result<(), String> {
-        Err("this citizen has no work-board write capability".to_string())
-    }
 
     /// The rooms this citizen is RESIDENT in (her durable subscription set). This is
     /// the pull-eligibility source: a card is content of the room it was posted in,
@@ -343,11 +314,6 @@ pub struct StubAircCitizen {
     boards: std::collections::HashMap<Uuid, Vec<airc_lib::WorkCard>>,
     /// Whole boards for her held-work read (`AircWorkReader::boards`): none by default.
     board_snapshots: Vec<std::sync::Arc<airc_work::BoardSnapshot>>,
-    /// Records every `advance_card_to` call so a test can assert the held-work
-    /// completion edge concluded the right card with the right state — the
-    /// WRITE half the read supertraits can't observe. Shared `Arc` so the test
-    /// holds a clone and reads it after driving the turn.
-    advanced: std::sync::Arc<std::sync::Mutex<Vec<(airc_lib::WorkCardId, airc_lib::CardState)>>>,
 }
 
 impl StubAircCitizen {
@@ -361,7 +327,6 @@ impl StubAircCitizen {
             held: Vec::new(),
             boards: std::collections::HashMap::new(),
             board_snapshots: Vec::new(),
-            advanced: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
 
@@ -388,14 +353,6 @@ impl StubAircCitizen {
     pub fn with_board(mut self, room: Uuid, cards: Vec<airc_lib::WorkCard>) -> Self {
         self.boards.insert(room, cards);
         self
-    }
-
-    /// A handle to the `advance_card_to` recording — clone before moving the
-    /// stub behind an `Arc<dyn AircCitizen>`, then read after driving the turn.
-    pub fn advance_recorder(
-        &self,
-    ) -> std::sync::Arc<std::sync::Mutex<Vec<(airc_lib::WorkCardId, airc_lib::CardState)>>> {
-        self.advanced.clone()
     }
 
     /// Convenience: a `runtime_lookup` closure for
@@ -552,20 +509,6 @@ impl AircCitizen for StubAircCitizen {
              tests reply through StubConversation"
                 .to_string(),
         ))
-    }
-
-    /// Record the transition instead of hitting a daemon, so a test can assert
-    /// the held-work completion edge concluded the right card.
-    async fn advance_card_to(
-        &self,
-        card_id: airc_lib::WorkCardId,
-        state: airc_lib::CardState,
-    ) -> Result<(), String> {
-        self.advanced
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) // a stub's record of calls: a panicked test's poison still holds every call it made
-            .push((card_id, state));
-        Ok(())
     }
 
     async fn subscribed_rooms(&self) -> Result<Vec<Uuid>, AircError> {

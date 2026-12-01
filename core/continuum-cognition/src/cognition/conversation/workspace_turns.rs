@@ -294,7 +294,7 @@ pub fn build_workspace_turns(
     // that actually woke her. Two detectors, self takes precedence (one observation
     // per burst — perception, not nagging). Containment math validated live: spiral
     // turns recycle ~1.0 of the window's vocabulary; novel work ~0.12. This is
-    // evidence INTO her mind (she decides — DIRECTED_PRESENCE_BLOCK already grants
+    // evidence INTO her mind (she decides — PRESENCE_BLOCK states
     // the PASS), never a gate on her output
     // ([[no-hardcoded-heuristics-to-steer-cognition]]).
     //

@@ -184,9 +184,8 @@ pub(super) async fn run_pass(
         // settlement: she may act (run code, read a file, search), observe the
         // result as memory, and re-perceive — the live act→observe motion, paced
         // by the grader because the eval room has no metronome.
-        // Pose the task as an EXAMINER'S REQUEST TO HER, not a bare imperative. The
-        // [Directed Presence] block answers "a task → answer it now" only
-        // when the model RECOGNIZES the message as asking something OF IT; a terse gym
+        // Pose the task as an EXAMINER'S REQUEST TO HER, not a bare imperative: she answers
+        // a task only when the model RECOGNIZES the message as asking something OF IT; a terse gym
         // imperative ("Implement `fn eval`…") reads to a coder model as ambient text
         // "about" a task, so it takes the pleasantry-rest PASS hatch and scores 0
         // WITHOUT ATTEMPTING (glass-boxed 2026-07-19: hard-rs settled to Decision::Pass
@@ -235,16 +234,10 @@ pub(super) async fn run_pass(
                 ),
             )
         };
-        // `directed = true`: an exam question is put TO the persona — it is not
-        // ambient room chatter she may let pass. This withholds the bare-PASS silence
-        // escape (the [Conversational Presence] block) for the eval turn, the same kind of
-        // measurement control as the greedy-temperature pin: it isolates the coding
-        // *capability* signal from the *participation* decision. Without it a coder
-        // model takes the "reply PASS, nothing reaches the room" exit on a directed
-        // question (reproduced via glass-box replay — 0/13 on the gym). She can still
-        // decline in her own words; she just isn't handed the silent hatch. The live
-        // path computes directedness from real addressing (TODO #9); pinning it here
-        // is the eval's exam-is-directed control. See `Workspace::directed_at_self`.
+        // `directed = true`: an exam question is put TO the persona, which gives the exam turn
+        // its lane priority. Her prompt is the same on every turn (THE-WHOLE-MIND law 9: the
+        // directed variant that said "answer it now" is gone), so a coder model taking PASS on
+        // a gym task (0/13 once, glass-boxed) is measured here, never prompted away.
         // LAST-RESORT hang backstop — NOT a wedge detector (2026-08-23, second cut).
         //
         // Wedge detection is the SERVING layer's job and it is event-based there: the

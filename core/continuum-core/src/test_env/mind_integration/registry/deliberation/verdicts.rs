@@ -361,13 +361,7 @@ async fn standing_activity_grounding_survives_history_on_the_wire() {
             vec![roster, wall]
         };
         if history_count > 0 {
-            let framing = faculty.compose_system_split(
-                &faculty.expanded_categories(&ws),
-                ws.directed_at_self(),
-                ws.self_initiated,
-                ws.now_ms,
-                LlmDeliberationFaculty::holds_live_work(&ws),
-            );
+            let framing = faculty.compose_system_split(&faculty.expanded_categories(&ws), ws.now_ms);
             let unfitted = faculty.messages_unfitted(&ws, Some(&framing.trailing));
             let history: Vec<_> = unfitted
                 .history
