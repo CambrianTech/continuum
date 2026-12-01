@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn every_live_turn_drives_through_the_held_card_binding() {
         for (file, source) in [
-            ("service_loop/burst_fingerprint.rs", include_str!("service_loop/burst_fingerprint.rs")),
+            ("service_loop/self_cycle.rs", include_str!("service_loop/self_cycle.rs")),
             ("service_loop/turn_cycle.rs", include_str!("service_loop/turn_cycle.rs")),
         ] {
             let production = source.split("#[cfg(test)]").next().unwrap_or(source); // unwrap_or: split always yields a first piece; the whole file when it has no tests

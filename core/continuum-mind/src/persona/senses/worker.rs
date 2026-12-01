@@ -14,7 +14,7 @@ use crate::cognition::room::feed::{Arrival, Fed};
 use crate::cognition::room::thread::{Threaded, THREADED};
 use crate::cognition::attention::{AttentionDial, Continuation};
 use crate::cognition::conversation::persona_identity::PersonaIdentity;
-use crate::cognition::conversation::salience::{BoardChange, SpeechLine};
+use crate::cognition::conversation::salience::SpeechLine;
 use super::Calling;
 use crate::cognition::conversation::Wake;
 use crate::persona::mind_state::{ActivityCursor, MindStateError};
@@ -29,6 +29,8 @@ pub enum Sensed {
     /// Where room events go on to her conversation's admission (replaced on every membership
     /// change, with the pump that reads it).
     Admit(mpsc::Sender<Arc<TranscriptEvent>>),
+    /// Her cards as the board holds them when she joins (every unsettled card she owns).
+    HerCards(Vec<Uuid>),
     /// Her turn took in `room` through `cursor`.
     Perceived { room: Uuid, cursor: ActivityCursor },
     /// Her act: what she works on next. Saved to her mind state in `dir`; the outcome is answered.
@@ -90,6 +92,7 @@ impl Component for Senses {
                 crate::cognition::room::feed::attach_rooms(&self.region.activities());
             }
             Sensed::Admit(admission) => self.admission = Some(admission),
+            Sensed::HerCards(cards) => self.region.seed_her_cards(cards),
             Sensed::Perceived { room, cursor } => self.region.perceived(room, &cursor, now),
             Sensed::Continuation { continuation, dir, saved } => {
                 self.region.set_continuation(continuation, now);
@@ -126,16 +129,19 @@ impl Senses {
         }
         match &arrival.fed {
             Fed::Speech => {
-                self.region.observe_speech(room, SpeechLine::from_event_for(event, &self.identity), now);
+                let line = SpeechLine::from_event_for(event, &self.identity);
+                // Who is human is the one directory's fact, asked of each speaker as she hears them.
+                if crate::cognition::room_directory::is_human_peer(line.sender) {
+                    self.region.note_human(line.sender);
+                }
+                self.region.observe_speech(room, line, now);
             }
             Fed::Board(change) => {
+                // Which cards are hers moves with the same facts she hears: hers when she claimed,
+                // submitted or moved it, not hers once it settled or she released it.
+                self.region.track_her_card(change, self.peer.as_uuid());
                 // Her own act's echo is hers, not news (the same rule as her words).
-                let actor = match change {
-                    BoardChange::Reviewed { reviewer, .. } => *reviewer,
-                    BoardChange::Moved { by, .. } => *by,
-                    BoardChange::Blocked { .. } | BoardChange::WaitingOnMe { .. } => Uuid::nil(),
-                };
-                if actor != self.peer.as_uuid() {
+                if change.actor() != Some(self.peer.as_uuid()) {
                     self.region.observe_board(room, vec![change.clone()], now);
                 }
             }

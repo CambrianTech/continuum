@@ -315,6 +315,20 @@ impl AircPersonaConversation {
         if !senses.tell(crate::persona::senses::Sensed::Joined(named)).await {
             return None;
         }
+        // Her cards, so a verdict, a move or a review on one is perceived as about her work.
+        match self.runtime.her_cards().await {
+            Ok(cards) => {
+                if !senses.tell(crate::persona::senses::Sensed::HerCards(cards)).await {
+                    return None;
+                }
+            }
+            Err(error) => continuum_base::probe!(
+                class = "mind.feed.her_cards_unread",
+                persona = %persona,
+                error = %error,
+                "her board did not read at join: her senses learn her cards from what she hears from now"
+            ),
+        }
         Some(tokio_stream::wrappers::ReceiverStream::new(rx).map(Ok))
     }
 

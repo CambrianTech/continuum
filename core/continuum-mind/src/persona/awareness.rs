@@ -195,6 +195,7 @@ fn reason_word(r: &crate::cognition::conversation::salience::SalienceReason) -> 
         VerdictOnMyWork { .. } => "verdict on your work",
         TeammateWaitingOnMe { .. } => "a teammate waits on you",
         MyCardMoved { .. } => "your card moved",
+        TeammateNeedsReview { .. } => "a teammate's work waits on a review you can give",
         Blocker { .. } => "BLOCKER on your card",
         Surprise { .. } => "NOT what you expected",
         Silent { .. } => "no reply by the time you expected",

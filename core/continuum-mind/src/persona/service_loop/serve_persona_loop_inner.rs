@@ -47,7 +47,6 @@ pub(super) async fn serve_persona_loop_inner(
     // Burst fingerprint of the last cycle (message OR self-cycle), so a mind wake
     // over an unchanged world is free. Shared by both paths: a message turn updates
     // it, so the very next self-cycle doesn't re-deliberate the same burst.
-    let mut last_burst_fp: u64 = 0;
     // Roster-name memory for engram attribution: harvested from each turn's
     // composed roster delivery (zero extra I/O — the shared projection already
     // runs per turn), consulted at admit time so her MEMORY records
@@ -127,24 +126,20 @@ pub(super) async fn serve_persona_loop_inner(
             Wake::Stop => break,
             Wake::Idle => continue,
             Wake::Mind { .. } => {
-                if deferred_input.take_ready_self(wake_room) {
-                    last_burst_fp = 0;
-                }
+                deferred_input.take_ready_self(wake_room);
                 // Never waited for by a stop: a self-tick consumes no external input (S4b).
                 let _self_tick = crate::cognition::turn_ledger::begin_self_tick();
-                let before = last_burst_fp;
-                serve_self_tick(
+                let momentum = serve_self_tick(
                     ctx,
                     conversation,
                     &opts,
-                    &mut last_burst_fp,
                     wake_room,
                     pending_before_wake,
                     &mut deferred_input,
                 )
                 .await;
-                // Her own momentum: a cycle that drove her work continues at once.
-                if last_burst_fp != before {
+                // Her own momentum: a turn that moved her work continues at once.
+                if momentum == Momentum::Continue {
                     mind.continuing = Some(wake_room);
                 }
                 continue;
@@ -318,11 +313,6 @@ pub(super) async fn serve_persona_loop_inner(
         let composed = compose_turn(ctx, turn_room, thread, now_ms, &mut phase_timings, &mut roster_names).await;
         let reads = TurnReads { composed, said };
         let workspace_burst = build_turn_burst(ctx, &reads, trigger, now_ms, wake_engram).with_effects(Some(effects.clone()));
-        // Mark this world-state as just-deliberated so the next self-cycle doesn't
-        // re-run the same burst (the message path and the self-tick share the gate;
-        // own chat is excluded so this reply can't re-trigger a self-tick, while her
-        // own active work is folded in so the tick advances it — see burst_fingerprint).
-        last_burst_fp = burst_fingerprint(&reads.composed.deliveries, &ctx.identity.peer_id.to_string());
         // Room-doctrine grounding (the [Room operating doctrine] block) now reaches
         // the prompt via the WorkspaceCycle's RagSourceFaculty bridge (task #12), as
         // does the room roster — not threaded through a per-turn RespondInput. The

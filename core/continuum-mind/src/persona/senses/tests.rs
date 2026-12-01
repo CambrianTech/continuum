@@ -94,7 +94,8 @@ impl Kimi {
         let (mut region, _strip) = PerceptionRegion::boot(PeerId::from_uuid(me), dir.path(), 1_000, 0);
         let home = dir.path().to_path_buf();
         std::mem::forget(dir);
-        region.set_identity_facts(vec![HUMAN], vec![CARD]);
+        region.note_human(HUMAN);
+        region.seed_her_cards(vec![CARD]);
         region.join(ROOM_A, "career-wrangler");
         region.set_dial(AttentionDial::default(), 0);
         let resident = super::start(me, "Kimi", region, None).expect("a fresh mind's calling topic is unclaimed"); // JUSTIFIED: her bus is new here, so nothing has claimed it

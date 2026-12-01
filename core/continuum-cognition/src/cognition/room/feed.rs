@@ -43,7 +43,13 @@ pub fn classify(event: &TranscriptEvent) -> Fed {
         Ok(Some(RoomWork::Reviewed { card_id, outcome, reviewer, review })) => {
             Fed::Board(BoardChange::Reviewed { card_id, outcome, reviewer, review })
         }
+        Ok(Some(RoomWork::StateChanged { card_id, by, state: airc_work::CardState::Merged | airc_work::CardState::Closed })) => {
+            Fed::Board(BoardChange::Settled { card_id, by })
+        }
         Ok(Some(RoomWork::StateChanged { card_id, by, .. })) => Fed::Board(BoardChange::Moved { card_id, by }),
+        Ok(Some(RoomWork::Opened { card_id, by, reviews })) => Fed::Board(BoardChange::Opened { card_id, by, reviews }),
+        Ok(Some(RoomWork::Merged { card_id, by })) => Fed::Board(BoardChange::Settled { card_id, by }),
+        Ok(Some(RoomWork::Released { card_id, by })) => Fed::Board(BoardChange::Released { card_id, by }),
         Ok(Some(RoomWork::Claimed { card_id, owner, .. })) => Fed::Board(BoardChange::Moved { card_id, by: owner }),
         Ok(Some(RoomWork::Submitted { card_id, publisher, .. })) => Fed::Board(BoardChange::Moved { card_id, by: publisher }),
         Ok(Some(RoomWork::Other { kind })) => Fed::OtherWork(kind),

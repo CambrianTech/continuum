@@ -144,7 +144,8 @@ impl PendingInput {
             use crate::cognition::conversation::room_event::RoomWork;
             match work {
                 RoomWork::Reviewed { card_id, .. } | RoomWork::StateChanged { card_id, .. }
-                | RoomWork::Submitted { card_id, .. } | RoomWork::Claimed { card_id, .. } => Some(*card_id),
+                | RoomWork::Submitted { card_id, .. } | RoomWork::Claimed { card_id, .. }
+                | RoomWork::Opened { card_id, .. } | RoomWork::Merged { card_id, .. } | RoomWork::Released { card_id, .. } => Some(*card_id),
                 RoomWork::Other { .. } => None,
             }
         };

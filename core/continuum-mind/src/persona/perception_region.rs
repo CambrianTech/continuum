@@ -178,11 +178,33 @@ impl PerceptionRegion {
         )
     }
 
-    /// Who the humans are and which cards she holds: inputs to salience, refreshed
-    /// by the roster and board sources, never read from a room here.
-    pub fn set_identity_facts(&mut self, humans: Vec<Uuid>, held_cards: Vec<Uuid>) {
-        self.humans = humans;
-        self.held_cards = held_cards;
+    /// Her cards as the board holds them when she joins: every card she owns that has not settled,
+    /// Review included. From then on [`Self::track_her_card`] keeps them from what she hears.
+    pub fn seed_her_cards(&mut self, cards: Vec<Uuid>) {
+        self.held_cards = cards;
+    }
+
+    /// A speaker the one directory says is human: an input to salience from then on.
+    pub fn note_human(&mut self, peer: Uuid) {
+        if !self.humans.contains(&peer) {
+            self.humans.push(peer);
+        }
+    }
+
+    /// Keep her cards current from a board fact: a card she claimed, submitted or moved is hers; one
+    /// that settled, or whose claim was released (by her, or taken over), is not. Before this, her cards were set only by
+    /// tests, so in production a verdict on her own card read as anyone's (the M5, 2026-12-01).
+    pub fn track_her_card(&mut self, change: &BoardChange, me: Uuid) {
+        match change {
+            BoardChange::Moved { card_id, by } if *by == me => {
+                if !self.held_cards.contains(card_id) {
+                    self.held_cards.push(*card_id);
+                }
+            }
+            // A release by anyone ends her hold: her own, or a takeover by the peer who took it.
+            BoardChange::Settled { card_id, .. } | BoardChange::Released { card_id, .. } => self.held_cards.retain(|card| card != card_id),
+            _ => {}
+        }
     }
 
     /// A membership (an activity she is in). Idempotent; named so the strip can
@@ -577,7 +599,7 @@ mod tests {
             m.save(dir.path(), 0).unwrap();
         }
         let (mut r, rx) = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000, 0);
-        r.set_identity_facts(vec![JOEL], vec![]);
+        r.note_human(JOEL);
         r.join(A, "career-wrangler");
         r.join(B, "cambriantech");
         std::mem::forget(dir);
@@ -647,7 +669,8 @@ mod tests {
     fn surprise_passes_a_deep_dial_and_her_own_deadline_wakes_her() {
         let (mut r, _rx) = region();
         let card = Uuid::from_u128(0x9);
-        r.set_identity_facts(vec![JOEL], vec![card]);
+        r.note_human(JOEL);
+        r.seed_her_cards(vec![card]);
         r.set_dial(AttentionDial::deep(), 0);
         r.set_continuation(
             Some(Continuation {
@@ -678,7 +701,8 @@ mod tests {
     #[test]
     fn the_loop_drains_board_changes_once_and_counts_speech() {
         let (mut r, _rx) = region();
-        r.set_identity_facts(vec![JOEL], vec![Uuid::from_u128(0x9)]);
+        r.note_human(JOEL);
+        r.seed_her_cards(vec![Uuid::from_u128(0x9)]);
         r.observe_board(A, vec![BoardChange::Moved { card_id: Uuid::from_u128(0x9), by: PEER }], 1);
         r.observe_speech(A, line(&event(A, PEER, airc_core::MentionTarget::All, 1, "hi")), 2);
         assert_eq!(r.pending_speech(A), 1);
@@ -738,7 +762,8 @@ mod tests {
         r.join(A, "career-wrangler");
         let mine = Uuid::from_u128(0x9);
         let theirs = Uuid::from_u128(0x10);
-        r.set_identity_facts(vec![JOEL], vec![mine]);
+        r.note_human(JOEL);
+        r.seed_her_cards(vec![mine]);
         // No expectation stated: a verdict is news, not a surprise count.
         r.observe_board(A, vec![BoardChange::Reviewed { card_id: mine, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::new_v4() }], 5);
         assert_eq!(r.views[&A].surprise.s(), None);

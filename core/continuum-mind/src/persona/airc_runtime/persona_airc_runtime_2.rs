@@ -383,6 +383,15 @@ impl crate::persona::airc_citizen::AircCitizen for PersonaAircRuntime {
             .collect())
     }
 
+    async fn her_cards(&self) -> Result<Vec<Uuid>, AircError> {
+        Ok(crate::persona::work_board::board_index::scoped_board_owned_by(self.airc.as_ref())
+            .await?
+            .into_iter()
+            .filter(|(_, card)| !card.state.is_settled())
+            .map(|(_, card)| card.card_id.as_uuid())
+            .collect())
+    }
+
     async fn held_cards(&self) -> Result<Vec<(Uuid, airc_lib::WorkCard)>, AircError> {
         Ok(crate::persona::work_board::board_index::scoped_board_held_by(self.airc.as_ref())
             .await?

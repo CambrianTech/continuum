@@ -155,7 +155,7 @@
     // forgetting, not a logic error any unit test would reach.
     #[test]
     pub(super) fn every_live_compose_for_turn_stamps_the_room_never_none() {
-        let src = [include_str!("../burst_fingerprint.rs"), include_str!("../serve_persona_loop_inner.rs")].concat();
+        let src = [include_str!("../self_cycle.rs"), include_str!("../serve_persona_loop_inner.rs")].concat();
         let calls: Vec<&str> = src
             .match_indices("compose_for_turn(")
             .map(|(i, _)| &src[i..(i + 160).min(src.len())])
@@ -282,98 +282,6 @@
         );
     }
 
-    /// Drive-coupling guard for the never-stop heartbeat's wake gate.
-    /// what this catches: `burst_fingerprint` must treat the persona's OWN active
-    /// work as interior DRIVE — a new/changed work card moves the fingerprint so the
-    /// tick fires to advance it — WITHOUT reopening the self-talk flood (own CHAT
-    /// posts stay excluded; observed live 2026-06-22 as 19 self-talk cycles). This
-    /// is the AUTONOMOUS-PROJECT-LOOP fix: the external-only gate was backwards for
-    /// thought. [[alignment-through-mutual-self-interest]].
-    pub(super) mod burst_fingerprint_drive {
-        use super::super::burst_fingerprint;
-        use crate::cognition::rag_budget::{RagDelivery, RagItem};
-        use serde_json::json;
-
-        const ME: &str = "me-peer";
-
-        fn delivery(source_id: &str, items: Vec<RagItem>) -> RagDelivery {
-            RagDelivery {
-                source_id: source_id.to_string(),
-                items,
-                tokens_used: 0,
-                truncated: false,
-            }
-        }
-        fn chat(peer_id: &str, content: &str) -> RagItem {
-            RagItem {
-                key: String::new(),
-                summary: None,
-                pointer: None,
-                content: content.to_string(),
-                tokens: 0,
-                metadata: json!({ "peer_id": peer_id }),
-            }
-        }
-        fn card(content: &str) -> RagItem {
-            RagItem {
-                key: String::new(),
-                summary: None,
-                pointer: None,
-                content: content.to_string(),
-                tokens: 0,
-                metadata: json!({}),
-            }
-        }
-
-        #[test]
-        fn own_chat_inert_but_own_work_wakes_the_heartbeat() {
-            let base = vec![delivery("airc", vec![chat("other", "hi")])];
-            let fp0 = burst_fingerprint(&base, ME);
-
-            // My own chat post → excluded → fingerprint unchanged (no self-talk spiral).
-            let with_my_chat = vec![delivery(
-                "airc",
-                vec![chat("other", "hi"), chat(ME, "I'll look into it")],
-            )];
-            assert_eq!(
-                fp0,
-                burst_fingerprint(&with_my_chat, ME),
-                "own chat must not move the fingerprint (else speech re-triggers self-talk)"
-            );
-
-            // My active work card appears → fingerprint MUST change (interior drive).
-            let with_my_work = vec![
-                delivery("airc", vec![chat("other", "hi")]),
-                delivery(
-                    "active-work",
-                    vec![card("card abc [InProgress] \"impl X\"")],
-                ),
-            ];
-            assert_ne!(
-                fp0,
-                burst_fingerprint(&with_my_work, ME),
-                "own active work must wake the heartbeat to advance it"
-            );
-        }
-
-        #[test]
-        fn work_progress_refires_the_next_slice() {
-            // A card's state change is real progress → must re-fire so she continues.
-            let in_progress = vec![delivery(
-                "active-work",
-                vec![card("card abc [InProgress] \"impl X\"")],
-            )];
-            let done = vec![delivery(
-                "active-work",
-                vec![card("card abc [Done] \"impl X\"")],
-            )];
-            assert_ne!(
-                burst_fingerprint(&in_progress, ME),
-                burst_fingerprint(&done, ME),
-                "card state change (progress) must move the fingerprint to continue the loop"
-            );
-        }
-    }
 
 mod part_2;
 mod part_3;

@@ -1,78 +1,5 @@
 use super::*;
 
-/// The "is there anything for me to attend to?" MECHANISM for the heartbeat: a
-/// fingerprint of the burst the deliberation will reason over, combining the TWO
-/// concerns the never-stop loop serves —
-///
-/// 1. **EXTERNAL airc chat** — items NOT authored by this persona. A concern must
-///    not subscribe to its OWN chat output (the cbar rule): if own posts counted,
-///    the act of speaking would change the world, re-trigger the next slice, and
-///    the persona would talk to itself forever (observed live, 2026-06-22 — 19
-///    self-talk cycles flooding the room). So own chat posts are excluded: wake on
-///    others' activity, act, and once spoken go back to sleep because nothing
-///    EXTERNAL changed.
-///
-/// 2. **The persona's OWN active work** — its claimed `WorkCard`s (the `active-work`
-///    source). This is the interior DRIVE: a persona is not a request→response
-///    handler that only wakes when others poke it — it carries its own work and the
-///    heartbeat advances it ([[alignment-through-mutual-self-interest]]: provide
-///    compute, let her pursue her own thread; AUTONOMOUS-PROJECT-LOOP). Folding
-///    work-card state in is FLOOD-SAFE precisely because it is cards, not chat:
-///    speaking does not change her cards, so speech still cannot re-trigger the
-///    loop; only real progress (a card's state changing as she works it) re-fires
-///    the next slice — so the loop continues exactly as long as she is making
-///    progress on her own work, and goes quiet when she is not. (Grinding an
-///    unchanged card every tick — deliberating across ticks before any state change
-///    — is a later slice with its own cadence; this slice gives her work the power
-///    to WAKE her, symmetric to external content.)
-///
-/// NOT a judgment — the `WorkspaceCycle` LLM still decides what to do; this is pure
-/// change-detection over what she should be attending to.
-/// [[organic-substrate-continuous-concern-scheduler]].
-pub(super) fn burst_fingerprint(
-    deliveries: &[crate::cognition::rag_budget::RagDelivery],
-    own_peer: &str,
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for item in deliveries
-        .iter()
-        .filter(|d| d.source_id == "airc")
-        .flat_map(|d| d.items.iter())
-    {
-        let who = item
-            .metadata
-            .get("peer_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("peer"); // unwrap_or: an item with no peer id is never hers, so it counts as a peer's
-        if who == own_peer {
-            continue; // don't subscribe to my own chat output
-        }
-        item.content.hash(&mut h);
-    }
-    // The interior drive: her own claimed work. Cards, not chat — so this adds
-    // self-origination without reopening the self-talk flood (see doc above). The
-    // DEAD in production: `compose_for_turn` binds only the airc and roster sources, so no
-    // delivery here is `active-work` (and that source is gone: her held work is typed on the
-    // workspace, `persona::held_work`). Follow-up (Fable, STATE-DRIVEN-SURFACE.md): fold her held
-    // cards' states into this fingerprint from `persona::held_work` and delete this branch.
-    for item in deliveries
-        .iter()
-        .filter(|d| d.source_id == "active-work")
-        .flat_map(|d| d.items.iter())
-    {
-        item.content.hash(&mut h);
-    }
-    h.finish()
-}
-
-/// The never-stop heartbeat slice for the deliberation concern — a cognition
-/// cycle with NO inbound message. Compose the current world-state; if it CHANGED
-/// since the last cycle (cheap mechanism) run the persona's `WorkspaceCycle` (the
-/// LLM is the judge) and speak if it decides to, else sleep. This is how a persona
-/// follows through on its OWN open intention (it said "I'll search" → next tick its
-/// own post is in the burst → it acts) WITHOUT anyone parsing its words: the mind,
-/// always getting time, judges its own state. `Pass` = woke, nothing to do, sleep.
 /// #169/#170: drain a turn's streaming token channel off-thread and publish the
 /// answer to the room as ephemeral airc stream chunks (progressive render for
 /// positron/TTS/avatar). ONE place for both the message and self-tick turn paths.
@@ -200,18 +127,28 @@ pub(super) fn spawn_token_forwarder(
     })
 }
 
-/// A turn her own mind woke her for: she perceives her whole world and chooses, through the
-/// one drive every turn takes; its generation asks the lane at ambient priority.
+/// Whether a turn moved her work, so she continues at once, or rests until something calls her.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Momentum {
+    /// Her turn ended acting, on an act she had not already made since she last answered.
+    Continue,
+    /// Anything else: she rests until her senses call her (`Calling`), the one owner of what wakes her.
+    Rest,
+}
+
+/// A turn her own mind woke her for (her senses called her, her continuation came due, her
+/// momentum): she perceives her whole world and chooses, through the one drive every turn
+/// takes; its generation asks the lane at ambient priority. Nothing here judges whether she has
+/// something to attend to: her senses did, when they called her.
 pub(super) async fn run_self_cycle(
     ctx: &HostedPersona,
     conversation: &mut dyn CitizenConversation,
     opts: &ServeOptions,
-    last_burst_fp: &mut u64,
     // The room her own mind woke her in (a Perceive wake): she works there this cycle,
     // and that room counts as perceived. `None` = her held claim's room, else home.
     wake_room: Option<uuid::Uuid>,
     pending: &mut crate::persona::wake_backlog::PendingInput,
-) {
+) -> Momentum {
     let now_ms = (opts.now_ms)();
     // A self-cycle IS cognition: the claim-renewal pump reads this pulse, and it
     // was stamped only on message turns — a holder working her card for thirty
@@ -241,7 +178,7 @@ pub(super) async fn run_self_cycle(
                     error = %error,
                     "cannot resolve held work room; preserve work and retry next self-cycle",
                 );
-                return;
+                return Momentum::Rest;
             }
         },
         None => None,
@@ -275,7 +212,7 @@ pub(super) async fn run_self_cycle(
                 error = %refused,
                 "self-cycle has no real room (focus and home both nil); skipped, never run roomless",
             );
-            return;
+            return Momentum::Rest;
         }
     };
     // Her thread of the tick's room, pinned once: the context renders it and the anchor reads it.
@@ -292,23 +229,9 @@ pub(super) async fn run_self_cycle(
             )
             .await
     };
-    // Collapse loop-filler BEFORE anything reasons over the burst (task #16). Two idle
-    // personas cycling stock courtesy templates each append another COPY per tick — the
-    // item list grows so the fingerprint changes, even though no DISTINCT turn is new,
-    // and the wake fires into a 40s decode → resonance. Deduping to first-occurrence
-    // makes a repeated template a no-op for the fingerprint (stable → sleep), while a
-    // genuinely new turn still changes it (→ wake). Symmetric to burst_fingerprint's
-    // own-post exclusion — scheduling hygiene, not cognition-steering. See
-    // `persona::loop_dedup`. [[false-refusal-anchor-present-but-positionally-defeated]].
+    // Collapse loop-filler BEFORE anything reasons over the burst (task #16): a repeated courtesy
+    // template is one item, never a copy per tick. See `persona::loop_dedup`.
     let deliveries = crate::persona::loop_dedup::dedup_loop_filler(&composed.deliveries);
-    // Wake on a CHANGE to what I should attend to — others' chat (own chat excluded
-    // so my speech can't spiral into self-talk) OR my own active work (so the
-    // heartbeat advances my thread, not just reacts to pokes). See burst_fingerprint.
-    let fp = burst_fingerprint(&deliveries, &ctx.identity.peer_id.to_string());
-    if fp == *last_burst_fp {
-        return; // nothing NEW to attend to (no external change, no work progress) → sleep
-    }
-    *last_burst_fp = fp;
     // Structured turns (own posts attributed as self → assistant, peers → user),
     // wrapped into a Burst carrying both the turns and their text projection — the
     // SAME shape the message path builds.
@@ -352,7 +275,7 @@ pub(super) async fn run_self_cycle(
     let Some(cycle) = crate::cognition::persona_workspace::global()
         .cycle_for_room(&ctx.identity.peer_id.as_uuid(), tick_room)
     else {
-        return; // no cycle registered (shouldn't happen) — nothing to run
+        return Momentum::Rest; // no cycle registered (shouldn't happen) — nothing to run
     };
     // Addressing PERCEPTION, not a silence directive. The old framing asserted "no one
     // addressed you just now" unconditionally and told her to "stay silent (PASS)" —
@@ -410,7 +333,7 @@ pub(super) async fn run_self_cycle(
                 persona = %ctx.identity.agent_name,
                 "focus state poisoned by a prior panic; self-cycle skipped, never woken on a half-written mute list",
             );
-            return;
+            return Momentum::Rest;
         };
         focus.prune_expired(now_ms); // drop lapsed snoozes while we hold it (bounded list)
         focus.wakes_on(ctx.identity.default_room, addressed, now_ms)
@@ -423,7 +346,7 @@ pub(super) async fn run_self_cycle(
             addressed,
             "self-tick wake held by a self-set mute — back to sleep (interrupt floor honored)"
         );
-        return;
+        return Momentum::Rest;
     }
     // The self-initiated framing (formerly an `[Self-initiated moment…]` text
     // preamble concatenated onto the burst) now rides `TurnFraming::self_thread`
@@ -518,7 +441,7 @@ pub(super) async fn run_self_cycle(
             "no lane is live — skipping this self-tick rather than deliberating into a \
              guaranteed refusal (serving transition, not a persona fault)"
         );
-        return;
+        return Momentum::Rest;
     }
     let forwarder =
         spawn_token_forwarder(tok_rx, None, ctx.identity.agent_name.clone(), None, None);
@@ -550,20 +473,22 @@ pub(super) async fn run_self_cycle(
     pending.settle_self(tick_room, &step);
     // HER MOMENTUM: a turn that moved her work (an act that did not repeat one she already
     // made since she last answered, her Repetition part; CONTINUUM-ENGINE §6: a cycle cannot
-    // be presented as progress) continues at once; the caller reads it from `last_burst_fp`
-    // moving past what this composition saw. Anything else rests her until her world changes.
+    // be presented as progress) continues at once. Anything else rests her until her senses call her.
     let repeated = crate::cognition::mind_parts::HerRuns::read(ctx.identity.peer_id.as_uuid())
         .and_then(|runs| runs.repeating)
         .is_some_and(|run| run.last_was_a_repeat());
-    match (&step, repeated) {
-        (crate::cognition::act_observe::SettleStep::Acted { .. }, false) => *last_burst_fp = last_burst_fp.wrapping_add(1),
-        (crate::cognition::act_observe::SettleStep::Acted { .. }, true) => continuum_base::probe!(
-            class = "persona.selftick.rested_on_repeat",
-            persona = %ctx.identity.agent_name,
-            "her act repeated one she already made: no momentum, she rests until her world changes"
-        ),
-        _ => {}
-    }
+    let momentum = match (&step, repeated) {
+        (crate::cognition::act_observe::SettleStep::Acted { .. }, false) => Momentum::Continue,
+        (crate::cognition::act_observe::SettleStep::Acted { .. }, true) => {
+            continuum_base::probe!(
+                class = "persona.selftick.rested_on_repeat",
+                persona = %ctx.identity.agent_name,
+                "her act repeated one she already made: no momentum, she rests until her senses call her"
+            );
+            Momentum::Rest
+        }
+        _ => Momentum::Rest,
+    };
     pending.notices_read(tick_room, &generation_receipts);
     match step {
         crate::cognition::act_observe::SettleStep::Spoke(text) => {
@@ -571,7 +496,7 @@ pub(super) async fn run_self_cycle(
             // message path has). A decision whose text is just {"tool_call":…} is an
             // un-acted call, not a contribution — stay silent.
             if crate::ai::json_in_prompt_tools::parse_tool_call(&text).is_some() {
-                return;
+                return momentum;
             }
             // A self-cycle answers no one — the audience is the room the tick
             // ran IN (her claim's focus room when working, else her default) —
@@ -580,7 +505,7 @@ pub(super) async fn run_self_cycle(
                 publish_own_speech(conversation, tick_room, &text).await
             {
                 tracing::warn!(persona = %ctx.identity.agent_name, error = %e, "self-cycle say failed");
-                return;
+                return momentum;
             }
             continuum_base::probe!(
                 class = "persona.selftick.spoke",
@@ -618,6 +543,7 @@ pub(super) async fn run_self_cycle(
         // unreachable (live always permits its one act). Passed → sleep.
         _ => {}
     }
+    momentum
 }
 
 /// Helper: pull the next event from the conversation, handling the

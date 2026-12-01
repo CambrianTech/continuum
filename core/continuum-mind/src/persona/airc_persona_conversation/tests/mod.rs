@@ -105,7 +105,7 @@
         released.headers = headers;
         released.body = Some(body);
         assert!(matches!(crate::cognition::room::feed::classify(&released),
-            crate::cognition::room::feed::Fed::OtherWork(_)));
+            crate::cognition::room::feed::Fed::Board(crate::cognition::conversation::salience::BoardChange::Released { .. })));
         assert!(AttentionEvent::classify(Arc::new(released)).is_some());
         let mut work = event("");
         work.kind = airc_core::TranscriptKind::System;
