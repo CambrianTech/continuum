@@ -71,6 +71,16 @@ pub(super) async fn her_turn_began(me: uuid::Uuid) {
     }
 }
 
+/// Her turn ended: her senses start her rest from how long it took and whether she engaged.
+pub(super) async fn her_turn_ended(me: uuid::Uuid, took: std::time::Duration, engaged: bool) {
+    let ms = took.as_millis().min(u128::from(u64::MAX)) as u64;
+    if let Some(senses) = crate::persona::senses::of(me) {
+        if !senses.tell(crate::persona::senses::Sensed::TurnEnded { ms, engaged }).await {
+            continuum_base::probe!(class = "mind.senses.stopped", persona = %me, "a turn ended that her senses can no longer hear about");
+        }
+    }
+}
+
 /// The activity her continuation names: a Continuation or Resume turn runs THERE (her
 /// choice of where to pick up, including her mind room for a private thought), never in
 /// a held-claim or home room the substrate would pick for her.

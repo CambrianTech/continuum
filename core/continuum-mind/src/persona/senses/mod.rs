@@ -216,6 +216,7 @@ pub fn start(
         due_at: None,
         resume_pending,
         served_due: None,
+        rest_at: None,
         speakers: std::collections::HashMap::new(),
     };
     let mut parts = Mind::new(Arc::clone(&bus), OwnerId(persona), now)?;

@@ -68,6 +68,7 @@ pub mod message_cache;
 pub mod mind_state;
 pub mod mind_store;
 pub mod senses;
+pub mod own_time;
 pub mod perception_region;
 pub mod model_override;
 pub mod grid_roster_memory;

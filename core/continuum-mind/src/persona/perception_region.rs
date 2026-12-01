@@ -159,11 +159,8 @@ pub struct PerceptionRegion {
     moved: bool,
     turn_budget_tokens: u32,
     resumed: bool,
-    /// How many times her world moved: a line or a board change from someone else, in any
-    /// activity she is in, at any salience. Her own time is the gap between this and `turned_at`.
-    world: u64,
-    /// `world` when her last turn began; `None` before her first turn in this life.
-    turned_at: Option<u64>,
+    /// Her rest between turns: when her own time comes (`own_time`).
+    own: super::own_time::OwnTime,
 }
 
 impl PerceptionRegion {
@@ -180,7 +177,7 @@ impl PerceptionRegion {
                 "a saved continuation: her first wake continues it"
             );
         }
-        Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), moved: true, turn_budget_tokens, resumed, world: 0, turned_at: None }
+        Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), moved: true, turn_budget_tokens, resumed, own: Default::default() }
     }
 
     /// Her cards as the board holds them when she joins: every card she owns that has not settled,
@@ -334,10 +331,6 @@ impl PerceptionRegion {
     /// Fold what just arrived (`fresh`) into the activity's pending salience. Never a rescan of the
     /// bounded view: a line the bound let go still counts at the level it reached (law 10).
     fn recompute(&mut self, activity: Uuid, fresh: ActivityDelta<'_>, now_ms: u64) -> Option<Wake> {
-        // Her own lines are hers, not her world moving (board echoes of her acts never reach here).
-        if !fresh.board.is_empty() || fresh.speech.iter().any(|line| line.sender != self.me.as_uuid()) {
-            self.world += 1;
-        }
         // Only board facts read the reviews of her cards: a line of speech builds nothing here.
         let reviews_of_mine: Vec<Uuid> = if fresh.board.is_empty() {
             Vec::new()
@@ -391,18 +384,27 @@ impl PerceptionRegion {
         if self.state.continuation.as_ref().is_some_and(|c| c.is_due(now_ms)) {
             return Some(Wake::Continuation);
         }
-        // Her own time: nothing calls her, and her world moved since her last turn began (or she
-        // has had none in this life). Quietest of all; the lane serves it behind everything else.
-        // A Deep dial is her own choice of quiet: then only what passes it, or her deadline, wakes her.
-        if self.turned_at != Some(self.world) && self.state.dial.depth != crate::cognition::attention::Depth::Deep {
+        // Her own time: nothing louder calls her and her rest is over. Never gated on the world;
+        // the lane serves it behind everything else.
+        if self.own.is_due(now_ms) {
             return Some(Wake::Own);
         }
         None
     }
 
-    /// A turn of hers began: everything her world did until now is in it.
+    /// A turn of hers began, whatever woke her.
     pub fn turned(&mut self) {
-        self.turned_at = Some(self.world);
+        self.own.turned();
+    }
+
+    /// Her turn ended after `turn_ms`; `engaged` = she answered a line or moved her work.
+    pub fn turn_ended(&mut self, turn_ms: u64, engaged: bool, now_ms: u64) {
+        self.own.ended(turn_ms, engaged, now_ms);
+    }
+
+    /// When her rest ends, while she rests.
+    pub fn rests_until_ms(&self) -> Option<u64> {
+        self.own.rests_until_ms()
     }
 
     /// The typed board changes pending in `activity` (above her cursor), handed to
@@ -589,25 +591,21 @@ mod tests {
         region_with_saved(None)
     }
 
-    // what this catches: a mind nothing calls never thinking again (the M5, 2026-12-01 09:52Z on:
-    // three residents with no saved continuation took no turn for 3 h after a restart). Her own
-    // time is offered when she has had no turn in this life, never again until her world moves,
-    // and her own line is not her world moving.
+    // what this catches: a quiet world as a coma. Her own time comes back when her rest ends with
+    // nothing at all happening around her, and anything louder that calls her goes first.
     #[test]
-    fn her_own_time_comes_when_her_world_moved_since_her_last_turn() {
+    fn her_own_time_comes_back_in_a_silent_world_and_yields_to_what_calls_her() {
         let mut r = region();
         r.join(A, "general");
         assert_eq!(r.wake_for(1), Some(Wake::Own), "no turn yet in this life");
         r.turned();
-        assert_eq!(r.wake_for(2), None, "nothing moved since her turn began: she rests");
-        let mine = event(A, ME, airc_core::MentionTarget::All, 1, "my own note");
-        r.observe_speech(A, line(&mine), 3);
-        assert_eq!(r.wake_for(4), None, "her own line is not her world moving");
-        let theirs = event(A, PEER, airc_core::MentionTarget::All, 2, "a quiet line");
-        r.observe_speech(A, line(&theirs), 5);
-        assert_eq!(r.wake_for(6), Some(Wake::Own), "a quiet line below her dial still moves her world");
-        r.turned();
-        assert_eq!(r.wake_for(7), None);
+        assert_eq!(r.wake_for(2), None, "not under her own turn");
+        r.turn_ended(1_000, false, 10);
+        assert_eq!(r.rests_until_ms(), Some(2_010));
+        assert_eq!(r.wake_for(2_009), None, "resting");
+        assert_eq!(r.wake_for(2_010), Some(Wake::Own), "nothing happened, and she comes back anyway");
+        r.observe_speech(A, line(&event(A, JOEL, airc_core::MentionTarget::All, 1, "how is it going?")), 2_011);
+        assert!(matches!(r.wake_for(2_012), Some(Wake::Perceive { activity: A, .. })), "a human calls before her own time");
     }
 
     // what this catches: a private continuation sealed before a restart that does not

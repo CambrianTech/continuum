@@ -69,7 +69,12 @@ pub(super) async fn serve_persona_loop_inner(
     // at her continuation's deadline or the floor of her dial; Perceive wakes wait for
     // their recheck so a line her inbox takes never also starts a self-turn.
     let mut mind = MindWakeState::default();
+    // The turn that last began: when, and whether it engaged (a line answered, or her work moved).
+    let mut turn: Option<(std::time::Instant, bool)> = None;
     loop {
+        if let Some((began, engaged)) = turn.take() {
+            her_turn_ended(ctx.identity.peer_id.as_uuid(), began.elapsed(), engaged).await;
+        }
         // An interrupted turn that began an effect closes after a completed turn read its notice.
         for answered in deferred_input.take_answered() {
             obligations.close(Some(answered)).await;
@@ -119,6 +124,7 @@ pub(super) async fn serve_persona_loop_inner(
         };
         if matches!(wake, Wake::Mind { .. } | Wake::Msg(_) | Wake::Retry(_)) {
             her_turn_began(ctx.identity.peer_id.as_uuid()).await;
+            turn = Some((std::time::Instant::now(), matches!(wake, Wake::Msg(_) | Wake::Retry(_))));
         }
         let wake_room = match &wake {
             Wake::Mind { room, .. } => *room,
@@ -144,6 +150,9 @@ pub(super) async fn serve_persona_loop_inner(
                 // Her own momentum: a turn that moved her work continues at once.
                 if momentum == Momentum::Continue {
                     mind.continuing = Some(wake_room);
+                    if let Some((_, engaged)) = turn.as_mut() {
+                        *engaged = true;
+                    }
                 }
                 continue;
             }
