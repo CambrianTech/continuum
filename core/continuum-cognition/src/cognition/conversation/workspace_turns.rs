@@ -506,7 +506,7 @@ pub fn build_workspace_turns(
             b.push_str(&format!(" {WAKE_PRESENT} {}.", peers.join(", ")));
         }
         b.push_str(
-            " Your tools are real and yours to use; `list_commands` shows everything              you can run and `help` explains any of them. The moment is yours —              work, wonder, create, or rest.",
+            " `list_commands` shows everything you can run and `help` explains any of them.",
         );
         turns.push(crate::cognition::workspace::BurstTurn::perception(b));
     }
