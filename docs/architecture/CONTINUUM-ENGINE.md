@@ -185,6 +185,48 @@ other's prefills, and a five-seat pool paged 4,191 times in 15 minutes).
 - **Proposed: overlap.** The next mind's switch, her tokens and her graph are prepared while the current step runs,
   and her new tail is prefilled while she is in a tool. Gate: GPU idle between steps near zero (§3).
 
+### 5.1 A mind's activities: one mind, a stream per activity, nothing severed
+
+Joel, 2026-12-01: "a mind needs to have a context awareness of all activities simultaneously … you don't want the
+Severance for minds across activities"; "object oriented design … extensible to anything"; ids are UUIDv7.
+
+**Why.** On the M5 (2026-12-01 04:00-04:09Z) a turn in her mind room ran on a second cycle with its own working memory
+and view (PRIVACY-OF-THOUGHT §4), every other room on her live cycle, and the engine keyed both by her persona: two
+views on one stream. Each move between them diverged at the end of her shared prefix (9,712-9,713 tokens) and
+prefilled the rest, 75k-131k tokens a move, 365k in nine minutes. Keying the engine by stream (82cab581a9, a step) took
+every divergence after it to a tail of 231-660 tokens. It also showed what is still wrong: her private thinking and
+her acting are two memories that do not know each other.
+
+**The object.** An `Activity` (protocol.rs) is one stream of a mind's thinking, and every activity is a room she is in:
+a card's room, a conversation, a review, a game, a course, her own reflection. Its id is the room's id, so airc's
+identity is continuum's. Her mind room is a room too (local, never published); its id is a UUIDv7 minted once and kept
+in her home, like every id we mint, not derived from a namespace. Nothing about an activity is special-cased by kind: a
+new kind of activity is a new room.
+
+**The shape.**
+- *One mind.* One working memory, one history (THE-WHOLE-MIND §7, `continuum_context::perceived`): every activity's
+  events append to it in causal order.
+- *A shared head, a tail per activity.* Her identity, her memory and her awareness of all her activities (what each is
+  on, loudest first) are the head every activity's view begins with. Each activity's view is that head and its own
+  tail. So she always knows what she is doing elsewhere; no activity is a severed self.
+- *Privacy is per entry.* An entry made in her mind room is `Visibility::Private`: it is in her own view where her
+  rules allow, and projected away for any other reader (a capture, a peer, a training row). The sinks of
+  PRIVACY-OF-THOUGHT §4 gate on the entry's visibility; no second cycle or second memory is needed to keep it.
+- *The engine keeps a stream per activity.* A turn names its activity; the engine keys her blocks, held view,
+  preserved files and lane step by it. Switching activity binds that activity's stream by pointer (a switch between
+  minds is the same move). A new activity's stream starts as a block clone of her head (a copy-on-write clone where the
+  storage allows), never a prefill of it. Parked streams page through the one block layer (UNIFIED-PAGING.md).
+- *Learning stays hers.* Rows are labelled on her own turns; a private entry is never a training row without her
+  consent (PRIVACY-OF-THOUGHT §5).
+
+**Steps, each run live on a node and measured before it is shared.** Measure: re-prefilled tokens per activity
+switch (gate: no more than the switched-to activity's own new tail), and her view's head identical across activities.
+1. A turn names its activity; the engine keys by it (replaces `continuum_base::mind_room::stream_of`).
+2. Her mind room's id is a minted UUIDv7 kept in her home; `mind_room_id`'s namespace derivation goes.
+3. One working memory: her mind room's turns run on her one cycle; entries carry visibility; the mind cycle goes.
+4. A view per activity over the shared head; a new activity's stream is a clone of her head's blocks.
+5. The live path moves onto `protocol::Command` (`Extend`/`Think` per activity), and the whole-prompt request goes.
+
 ## 6. A mind's context
 
 A mind's context has one codec, the `continuum-context` crate, built like a video
