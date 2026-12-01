@@ -149,6 +149,9 @@ pub struct PerceptionRegion {
     me: PeerId,
     humans: Vec<Uuid>,
     held_cards: Vec<Uuid>,
+    /// Each review card she has heard of and the card it reviews: how a reviewer taking up the
+    /// review of her work is perceived as about her work.
+    reviews: BTreeMap<Uuid, Uuid>,
     state: MindState,
     views: BTreeMap<Uuid, ActivityView>,
     strip: watch::Sender<AwarenessSnapshot>,
@@ -173,7 +176,7 @@ impl PerceptionRegion {
         let snapshot = awareness::fold(Vec::new(), state.continuation.clone(), state.dial, turn_budget_tokens, now_ms);
         let (strip, rx) = watch::channel(snapshot);
         (
-            Self { me, humans: Vec::new(), held_cards: Vec::new(), state, views: BTreeMap::new(), strip, turn_budget_tokens, resumed },
+            Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), strip, turn_budget_tokens, resumed },
             rx,
         )
     }
@@ -182,6 +185,11 @@ impl PerceptionRegion {
     /// Review included. From then on [`Self::track_her_card`] keeps them from what she hears.
     pub fn seed_her_cards(&mut self, cards: Vec<Uuid>) {
         self.held_cards = cards;
+    }
+
+    /// Review cards and the cards they review, from her standing board when she joins.
+    pub fn link_reviews(&mut self, links: Vec<(Uuid, Uuid)>) {
+        self.reviews.extend(links);
     }
 
     /// A speaker the one directory says is human: an input to salience from then on.
@@ -196,13 +204,21 @@ impl PerceptionRegion {
     /// tests, so in production a verdict on her own card read as anyone's (the M5, 2026-12-01).
     pub fn track_her_card(&mut self, change: &BoardChange, me: Uuid) {
         match change {
+            BoardChange::Opened { card_id, reviews: Some(of), .. } => {
+                self.reviews.insert(*card_id, *of);
+            }
             BoardChange::Moved { card_id, by } if *by == me => {
                 if !self.held_cards.contains(card_id) {
                     self.held_cards.push(*card_id);
                 }
             }
             // A release by anyone ends her hold: her own, or a takeover by the peer who took it.
-            BoardChange::Settled { card_id, .. } | BoardChange::Released { card_id, .. } => self.held_cards.retain(|card| card != card_id),
+            BoardChange::Released { card_id, .. } => self.held_cards.retain(|card| card != card_id),
+            // A settled card is done: not hers, and a settled review card links nothing.
+            BoardChange::Settled { card_id, .. } => {
+                self.held_cards.retain(|card| card != card_id);
+                self.reviews.remove(card_id);
+            }
             _ => {}
         }
     }
@@ -311,7 +327,8 @@ impl PerceptionRegion {
     }
 
     fn recompute(&mut self, activity: Uuid, now_ms: u64) -> Option<Wake> {
-        let me = Me { peer_id: self.me, humans: &self.humans, held_cards: &self.held_cards };
+        let reviews_of_mine: Vec<Uuid> = self.reviews.iter().filter(|(_, of)| self.held_cards.contains(of)).map(|(review, _)| *review).collect();
+        let me = Me { peer_id: self.me, humans: &self.humans, held_cards: &self.held_cards, reviews_of_mine: &reviews_of_mine };
         let expectation = self
             .state
             .continuation

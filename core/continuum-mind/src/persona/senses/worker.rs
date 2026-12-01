@@ -94,6 +94,7 @@ impl Component for Senses {
             Sensed::Admit(admission) => self.admission = Some(admission),
             Sensed::Standing(standing) => {
                 self.region.seed_her_cards(standing.her_cards);
+                self.region.link_reviews(standing.review_links);
                 // What opened while she was away is perceived now, through the one path a live
                 // opening takes, so salience judges it the same way.
                 for (room, opened) in standing.open_reviews {

@@ -519,6 +519,9 @@ pub struct Standing {
     pub her_cards: Vec<uuid::Uuid>,
     /// `(room, the review card's opening)`.
     pub open_reviews: Vec<(uuid::Uuid, crate::cognition::conversation::salience::BoardChange)>,
+    /// `(review card, the card it reviews)` for every review card not done: how a reviewer taking
+    /// up the review of her work reaches her as about her work.
+    pub review_links: Vec<(uuid::Uuid, uuid::Uuid)>,
 }
 
 /// Her standing board, from one read of every board in her rooms.
@@ -534,6 +537,7 @@ pub async fn standing(airc: &Airc) -> Result<Standing, AircError> {
 fn standing_of<'a>(me: PeerId, boards: impl Iterator<Item = (uuid::Uuid, &'a [WorkCard])>) -> Standing {
     let mut her_cards = Vec::new();
     let mut open_reviews = Vec::new();
+    let mut review_links = Vec::new();
     for (room, cards) in boards {
         for card in cards {
             // Done means merged or closed. Not `is_settled()`: that is "past claiming" and includes
@@ -543,6 +547,9 @@ fn standing_of<'a>(me: PeerId, boards: impl Iterator<Item = (uuid::Uuid, &'a [Wo
             }
             if card.owner == Some(me) {
                 her_cards.push(card.card_id.as_uuid());
+            }
+            if let Some(of) = card.reviews {
+                review_links.push((card.card_id.as_uuid(), of.as_uuid()));
             }
             if let (Some(of), airc_work::CardState::Open, None) = (card.reviews, card.state, card.owner) {
                 open_reviews.push((
@@ -556,5 +563,5 @@ fn standing_of<'a>(me: PeerId, boards: impl Iterator<Item = (uuid::Uuid, &'a [Wo
             }
         }
     }
-    Standing { her_cards, open_reviews }
+    Standing { her_cards, open_reviews, review_links }
 }

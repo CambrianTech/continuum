@@ -524,6 +524,7 @@ impl AircCitizen for StubAircCitizen {
         Ok(crate::persona::work_board::board_index::Standing {
             her_cards: self.held.iter().map(|card| card.card_id.as_uuid()).collect(),
             open_reviews: Vec::new(),
+            review_links: Vec::new(),
         })
     }
 

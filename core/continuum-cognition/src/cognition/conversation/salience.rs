@@ -62,11 +62,13 @@ pub enum SalienceReason {
     MyCardMoved { card_id: Uuid, by: Uuid },
     /// A teammate's work waits on a review she can give (a review card opened on a card not hers).
     TeammateNeedsReview { card_id: Uuid, of: Uuid },
+    /// A reviewer took up (claimed or moved) the review card of her work.
+    ReviewerEngaged { review: Uuid, by: Uuid },
     Blocker { card_id: Uuid, what: String },
     /// The world broke with her expectation. The three-job signal.
     Surprise { expected: Expectation, observed: Observed },
     /// Past the time she expected something by, nothing came.
-    Silent { expected_by_ms: u64, now_ms: u64 },
+    Silent { expected: Expectation, expected_by_ms: u64, now_ms: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -139,6 +141,8 @@ pub struct Me<'a> {
     /// Her cards: every card she owns that has not settled, Review included, so a verdict, a
     /// blocker or a move on one is about her work, and a review of one is not hers to give.
     pub held_cards: &'a [Uuid],
+    /// Review cards of her cards: a reviewer moving one has engaged with her work.
+    pub reviews_of_mine: &'a [Uuid],
 }
 
 /// One spoken line above her cursor, reduced to what salience needs. Built once
@@ -249,6 +253,9 @@ pub fn salience(
             BoardChange::Moved { card_id, by } if *by != mine && me.held_cards.contains(card_id) => {
                 s.raise(SalienceLevel::Addressed, SalienceReason::MyCardMoved { card_id: *card_id, by: *by });
             }
+            BoardChange::Moved { card_id, by } if *by != mine && me.reviews_of_mine.contains(card_id) => {
+                s.raise(SalienceLevel::Addressed, SalienceReason::ReviewerEngaged { review: *card_id, by: *by });
+            }
             BoardChange::Opened { card_id, by, reviews: Some(of) } if *by != mine && !me.held_cards.contains(of) => {
                 s.raise(SalienceLevel::Addressed, SalienceReason::TeammateNeedsReview { card_id: *card_id, of: *of });
             }
@@ -274,7 +281,7 @@ pub fn salience(
         if let Some(by) = exp.by_ms {
             let nothing_came = delta.speech.is_empty() && delta.board.is_empty();
             if nothing_came && now_ms > by {
-                s.raise(SalienceLevel::Addressed, SalienceReason::Silent { expected_by_ms: by, now_ms });
+                s.raise(SalienceLevel::Addressed, SalienceReason::Silent { expected: exp.clone(), expected_by_ms: by, now_ms });
             }
         }
     }
@@ -296,7 +303,7 @@ mod tests {
     const CARD: Uuid = Uuid::from_u128(0x9);
 
     fn me<'a>(humans: &'a [Uuid], held: &'a [Uuid]) -> Me<'a> {
-        Me { peer_id: PeerId::from_uuid(ME), humans, held_cards: held }
+        Me { peer_id: PeerId::from_uuid(ME), humans, held_cards: held, reviews_of_mine: &[] }
     }
 
     // what this catches: the wake policy's inputs. Her own words are Quiet; a peer's
@@ -355,7 +362,7 @@ mod tests {
         let exp = Expectation { text: "Cormac replies".into(), by_ms: Some(10_000), verdict: None };
         let s = salience(&ActivityDelta::default(), &me(&[], &[]), Some(&exp), 20_000);
         assert_eq!(s.level, SalienceLevel::Addressed);
-        assert!(matches!(s.reasons[0], SalienceReason::Silent { expected_by_ms: 10_000, now_ms: 20_000 }));
+        assert!(matches!(s.reasons[0], SalienceReason::Silent { expected_by_ms: 10_000, now_ms: 20_000, .. }));
         assert_eq!(salience(&ActivityDelta::default(), &me(&[], &[]), Some(&exp), 5_000).level, SalienceLevel::Quiet);
 
         let blocked = [BoardChange::Blocked { card_id: CARD, what: "CI red".into() }];

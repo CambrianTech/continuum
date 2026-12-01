@@ -187,19 +187,27 @@ fn short8(id: Uuid) -> String {
     id.to_string()[..8].to_string()
 }
 
-fn reason_word(r: &crate::cognition::conversation::salience::SalienceReason) -> &'static str {
+fn reason_word(r: &crate::cognition::conversation::salience::SalienceReason) -> std::borrow::Cow<'static, str> {
     use crate::cognition::conversation::salience::SalienceReason::*;
-    match r {
+    use std::borrow::Cow::Borrowed;
+    Borrowed(match r {
         MentionedMe { .. } => "mentioned you",
         HumanSpoke { .. } => "a human spoke",
         VerdictOnMyWork { .. } => "verdict on your work",
         TeammateWaitingOnMe { .. } => "a teammate waits on you",
         MyCardMoved { .. } => "your card moved",
         TeammateNeedsReview { .. } => "a teammate's work waits on a review you can give",
+        ReviewerEngaged { .. } => "a reviewer took up the review of your work",
         Blocker { .. } => "BLOCKER on your card",
         Surprise { .. } => "NOT what you expected",
-        Silent { .. } => "no reply by the time you expected",
-    }
+        // What she expected, by when: a wait that ends names what did not come (Atlas, 2026-12-01).
+        Silent { expected, expected_by_ms, .. } => {
+            let by = chrono::DateTime::from_timestamp_millis(*expected_by_ms as i64)
+                .map(|t| t.format("%H:%MZ").to_string())
+                .unwrap_or_else(|| expected_by_ms.to_string()); // unwrap_or_else: a by-time past the clock's range is named in ms
+            return std::borrow::Cow::Owned(format!("nothing came by {by}: {}", expected.text));
+        }
+    })
 }
 
 #[cfg(test)]
