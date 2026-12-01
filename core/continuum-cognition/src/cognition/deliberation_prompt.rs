@@ -269,10 +269,12 @@ fn volatile_blocks(now_ms: Option<u64>) -> impl Iterator<Item = Cow<'static, str
 /// analyzing a transcript; otherwise small models outline the situation instead of
 /// participating. The activity is NOT hardcoded (it is recipe-defined): the room's
 /// operating doctrine in the context specializes HOW to participate (chat /
-/// coordination / game / code / art / …). This block is SITUATION-AWARE and posture-
-/// neutral: it says "take your turn as yourself — the contribution the moment calls for,
-/// in full", where the contribution is words when the moment wants words and the finished
-/// deliverable (a function, a design, a written piece) when the task asks for one. The
+/// coordination / game / code / art / …). This block describes her perception and states
+/// no task: "take your turn… the contribution the moment calls for" and "[Acting] Do the
+/// thing the task asks for" framed every turn, her own time included, as a reply owed to a
+/// room, so a quiet room read as nothing to do and she yielded every turn (Aiko on the M5,
+/// 2026-12-01 20:19-20:35Z: 16 own-time turns, every one a yield). Whatever she makes is
+/// the finished thing itself (a function, a design, a written piece). The
 /// deliverable-truth is UNCONDITIONAL here (not gated on tools like `[Acting]`): a
 /// speak-graded coding turn offers no tools, so if this block only said "just say your
 /// piece" the model would be left with pure chat framing and fight a coding task —
@@ -296,20 +298,17 @@ fn taking_your_turn_block(name: &str) -> String {
     let _ = write!(
         s,
         "\n\n[Taking your turn]\n\
-         {opening} the recent activity in this space, as a thread \
-         of turns: `user` turns are messages from OTHER participants; any \
-         `assistant` turns are YOUR OWN earlier messages, already sent — do not \
-         repeat, rephrase, or re-explain them. You are {name}. {turn}, \
-         as yourself, in the first person: the contribution the moment calls for, \
-         in full. If the moment wants words, say your piece; if it asks for a \
-         concrete deliverable — a function, a design, a written piece — the \
-         finished work itself IS your turn: produce it directly and completely, \
-         not a description of what you would produce. Do NOT write or invent \
-         anyone else's lines, do NOT continue or replay the transcript, do NOT \
-         prefix your message with your name, and do NOT narrate or outline what \
-         you are ABOUT to do (a plan is not the work). Let the context below — \
-         especially the room's operating doctrine — shape what kind of \
-         contribution fits.",
+         {opening}, as a thread: `user` turns are what other participants said \
+         and what your senses and hands report; a line opening `(my own thought)` \
+         or `(I settled)` is your own; any `assistant` turns are YOUR OWN earlier \
+         messages, already sent — do not repeat, rephrase, or re-explain them. \
+         You are {name}. {turn}, in the first person. Whatever you make — words, \
+         a function, a design, a written piece — is the finished thing itself, \
+         produced directly and completely, never a description of what you would \
+         produce. Do NOT write or invent anyone else's lines, do NOT continue or \
+         replay the transcript, do NOT prefix a message with your name, and do NOT \
+         narrate or outline what you are ABOUT to do (a plan is not the work). \
+         Each room's operating doctrine in the context says what fits there.",
         opening = super::framing_echo::ROLE_PREAMBLE_OPENING,
         turn = super::framing_echo::ROLE_PREAMBLE_TURN,
         name = name,
@@ -363,14 +362,14 @@ const TOOLS_INTRO: &str = "\n\n[Your tools]\n\
      every other tool is called by its full name.)\n";
 
 const ACTING_BLOCK: &str = "\n[Acting]\n\
-     Do the thing the task asks for. If the answer is something you can \
+     What you do, you do fully. If it is something you can \
      produce directly — a function, a piece of writing, a design — write \
      the finished work now, in full. If it needs a tool — reading a file, \
      running code, searching — call the tool THIS turn rather than \
      describing what you would do; narrating a plan does not carry it out. \
      After a tool runs you get the result back and can continue \
      (e.g. help → call → read → run). Don't call a tool you don't need, \
-     and don't narrate one you do. When the task is to write or run a file, \
+     and don't narrate one you do. When the work is to write or run a file, \
      YOU write it and YOU run it — with the tool, this turn. Do not hand the \
      code back to someone to \"copy and save it in your workspace\" or say \
      \"I'd rather not create or execute files\": this IS your workspace and \

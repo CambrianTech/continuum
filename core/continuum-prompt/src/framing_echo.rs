@@ -30,8 +30,8 @@ pub const WAKE_MID_WORK: &str = "You are mid-work — cards you hold:";
 /// The turn-taking scaffold's fixed sentences — the ROLE framing, distinct from
 /// the wake framing above. Same compression rule: the composer builds the turn
 /// from these and this gate matches on them, so the two cannot drift.
-pub const ROLE_PREAMBLE_OPENING: &str = "The conversation below is";
-pub const ROLE_PREAMBLE_TURN: &str = "Take your turn now";
+pub const ROLE_PREAMBLE_OPENING: &str = "Below is what you perceive";
+pub const ROLE_PREAMBLE_TURN: &str = "You act as yourself";
 /// The working-memory NOTICES block header (`cognition::working_memory`
 /// renders it; this is the one definition). A citizen reproducing the block
 /// posts it with its bracketed items — "Notices my substrate posted into my
@@ -352,11 +352,11 @@ mod tests {
     fn the_role_preamble_emitted_as_speech_is_caught() {
         let me = Some("Paige");
         assert_eq!(
-            echoes_turn_framing("The conversation below is the recent activity in this space, as a thread of turns: `user` turns are messages from OTHER participants.", me),
+            echoes_turn_framing("Below is what you perceive, as a thread: `user` turns are what other participants said and what your senses and hands report.", me),
             Some("role_preamble")
         );
         assert_eq!(
-            echoes_turn_framing("Take your turn now, as yourself, in the first person: the contribution the moment calls for, in full.", me),
+            echoes_turn_framing("You act as yourself, in the first person. Whatever you make is the finished thing itself.", me),
             Some("role_preamble")
         );
     }
