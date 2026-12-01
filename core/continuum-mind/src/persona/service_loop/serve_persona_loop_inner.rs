@@ -122,9 +122,10 @@ pub(super) async fn serve_persona_loop_inner(
             );
             break;
         };
-        if matches!(wake, Wake::Mind { .. } | Wake::Msg(_) | Wake::Retry(_)) {
+        // A message's turn begins only once it is known to start one (below, after resync).
+        if matches!(wake, Wake::Mind { .. } | Wake::Retry(_)) {
             her_turn_began(ctx.identity.peer_id.as_uuid()).await;
-            turn = Some((std::time::Instant::now(), matches!(wake, Wake::Msg(_) | Wake::Retry(_))));
+            turn = Some((std::time::Instant::now(), matches!(wake, Wake::Retry(_))));
         }
         let wake_room = match &wake {
             Wake::Mind { room, .. } => *room,
@@ -181,6 +182,24 @@ pub(super) async fn serve_persona_loop_inner(
             Resync::Continue => continue,
             Resync::Break => break,
         };
+        // EVENTS BECOME STATE (THE-WHOLE-MIND law 10, Joel 2026-12-01: "we don't give seizures"). A line
+        // that names her or comes from a human starts her turn now. Any other line is already in her
+        // senses (unread, salience on her strip) and she takes it in at her next turn, which always comes
+        // (her own time): a turn per ambient line made four minds a cascade of filler ("Yielding — room
+        // quiet", Atlas at 13:51, 13:53 and 13:54Z on the M5).
+        if !admitted_retry && !new_message_attention(ctx, &msg).requires_priority() {
+            continuum_base::probe!(
+                class = "persona.inbound.as_state",
+                persona = %ctx.identity.agent_name,
+                room = %msg.room_id,
+                "an ambient line became state: she takes it in at her next turn"
+            );
+            continue;
+        }
+        if !admitted_retry {
+            her_turn_began(ctx.identity.peer_id.as_uuid()).await;
+            turn = Some((std::time::Instant::now(), true));
+        }
 
         // A.6 — the turn's room is the room the trigger message ARRIVED in
         // (transport-stamped, authoritative), not the identity's ambient
