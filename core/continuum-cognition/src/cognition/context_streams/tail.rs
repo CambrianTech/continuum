@@ -317,7 +317,7 @@ mod tests {
             ContextMessage::user(format!("[result #{seq}] {output}")),
             Content::Hashed(ContentHash::of(output)),
         )
-        .with_act(Act { fingerprint: Fingerprint::of([("tool/output", br#"{"outputId":"255452cef96d2177"}"#.as_slice())]), effect: ToolEffect::Reopens });
+        .with_act(Act { fingerprint: Fingerprint::of([("tool/output", br#"{"outputId":"255452cef96d2177"}"#.as_slice())]), effect: ToolEffect::Reopens, refused: None });
         Acted {
             seq,
             newest: Some(newest),

@@ -478,5 +478,5 @@ fn act_identity(acts: &[crate::cognition::act_observe::Observation]) -> Option<c
         calls.iter().map(|(command, _)| crate::sdk_codegen::ext::effect_of(command)),
     )?;
     let fingerprint = crate::cognition::act_observe::act_fingerprint(acts.iter().map(|act| &act.call));
-    Some(continuum_context::cause::Act { fingerprint, effect })
+    Some(continuum_context::cause::Act { fingerprint, effect, refused: None })
 }

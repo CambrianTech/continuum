@@ -175,6 +175,104 @@ addressed her and what it means to her, never what kind of being sent it):
 
 The reflex is a check she makes, never an order she obeys.
 
+### One history: what caused what, across every activity
+
+She acts in many activities at once and the world answers out of order: a read in milliseconds, a compile in
+minutes, a review in an hour, from another room or another mind. She keeps her agency the way any of us do: she
+sees what she did, what came of it and what caused it, and from that history she predicts and picks her next tool.
+Nothing decides for her when to act, what to retry or when to stop.
+
+The codec already carries causality in the type ([CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md) §6, "Causality: a cycle
+cannot be presented as progress"). Every item she perceives has an `ElementId` and a `Cause`. A repeated request with
+an unchanged outcome renders as "repeat of #n, outcome unchanged", as perception, never a gate. This section extends
+that chain to everything that answers her, from every activity, in the order she perceived it.
+
+**Why** (Aiko, the M5, 2026-11-30 19:02-19:12Z, canary bbf874095): she called `pr-merge` on #1707 twelve times in ten
+minutes, refused each time, and her view counted `repeats=0`:
+- **No effect declared.** `pr-merge` declares no effect (`CommandSpec::EFFECT` defaults to `Undeclared`), and an
+  undeclared act is never a repeat.
+- **A refusal is not "unchanged".** Even declared as `Changes`, a refusal is never counted as an unchanged outcome.
+- **The verdict lacks its head.** The verdict she waited on (`conversation/room_event.rs`, `RoomWork::Reviewed`) does
+  not say which head it judged.
+- **Results arrive three ways.** Her act's tail, a long-running call's own listener into working memory, and her
+  senses for the board and other minds; only the first carries a cause.
+- **Notes instead of a chain.** The settle loop (`act_observe/settle/settle_to_outcome.rs`) wrote `[repetition]`,
+  `[no-deliverable]` and act budgets into her working memory in place of the chain.
+
+**The rule: everything that answers her is an element with its cause, and she reads them in the order she perceived
+them.**
+
+1. **One seam.** Her tool's result, a long-running job landing, a verdict, a new head, a message: each is an element
+   with its `ElementId` and `Cause`, entering through her senses. A redelivered id adds nothing. What changes and is
+   read when needed (identity cards, presence) is keyed state, not an element, and wakes no one.
+2. **A refusal is an outcome, and it links to what it waits on.** A call its producer refused before any effect
+   (a typed precondition refusal, confirmed to have mutated nothing) changed nothing, whatever its tool declares. So
+   the same request refused with the same typed reason and the same dependency (the exact head it waits on) is a
+   repeat under §6 invariant 4. Human-readable text is never compared. An error after dispatch, or after a partial
+   write, is not such a refusal even with the same wording: its outcome stays unresolved until the completion owner
+   reconciles it by the act's durable id. The refusal also links to what it waits on (the submission whose review it needs), so
+   the answer, when it lands, renders as the answer to her refused act. A verdict names the submission and head it
+   judged.
+3. **Perception order, sealed at her step.** What arrives while she works waits in her pending set and joins her
+   history when her step ends, after her act, because she decided without it. Ordering by the moment said would show
+   a verdict that landed mid-step before her act, as if she had read it and ignored it. Within one sealed batch the
+   order is causes first, then the moment said, then the id. A late answer appends when it arrives; its cause says
+   what it answers. Nothing is inserted back, so her context stays a FIFO.
+4. **Many activities, one chain.** Every activity she is in reads the same history in the same order, its view a
+   selection of it. A room is a chat: her view of it holds every line said in it, whoever it is addressed to, as
+   everyone else's does. Being addressed is one input to her amygdala, and how much it weighs is learned from her own
+experience, as a person learns whose words and which mentions matter; it never decides what she sees, and no fixed
+rule sets it (today `TurnAttention::for_message(mentioned, sender_is_human)` in `cognition/workspace/cause.rs` is
+such a rule). A cause in one room and its effect in another is one link. A link into a room she cannot read
+   stays a link, never its content.
+5. **Nothing is added about her.** No notes on her repetition or progress, no act or discovery budgets, no instruction
+   re-asked after her history. Her loop stays her loop: she acts, sees what it caused, acts again or ends her step and
+   waits. Every new element in an activity she is in is offered to her reflex (her salience, §7), which decides
+   whether it is worth a step.
+
+**The live history is the recording.** Each sealed batch (its step boundary, its elements with ids and causes, and
+the hash of the view each activity rendered from it) is written durably as one record, in the same commit that
+advances her cursor. That one record serves four uses:
+- **Recovery:** a restart resumes at the last sealed batch, and a call dispatched before a crash is found by its
+  durable identity through the completion owner, never dispatched again.
+- **Replay:** any live run replays through the same seal and view code, because the simulator's input is this record
+  format.
+- **Checking:** the simulator's invariants run on the live record as it is written, as a component that reports a
+  violation when it happens.
+- **Model replay:** a step's view hash lets `cognition/replay` rerun that step on the model, with the old view or a
+  new one.
+
+Her mind room's records keep their structure (ids, causes, timing, boundaries) where the checks can read it; their
+content stays in her own sealed store.
+
+**What is deleted:**
+- the settle loop's notes and budgets (`[repetition]`, `[no-deliverable]`, `[act-budget]`, the discovery gate, and
+  the un-driven act returned for a grader);
+- the long-running results' separate listener;
+- the board's JSON bridge (`work_board/events.rs`), with `benchmark_grade` moved onto a typed subscription.
+
+The board's authority stays airc's `WorkBoardProjection`. Her senses extend `room_event.rs`, and add no second feed.
+
+**How it is proven:**
+- **Simulator** (seconds, every seed in CI): the existing replay validator (`continuum-context/examples/replay`) grows
+  a seeded generator of activities, acts, results, verdicts, heads and long jobs. It delivers them with random delays,
+  reorders, redeliveries, crashes and floods, and checks after every step:
+  - every element appears once;
+  - history only appends;
+  - every cause is held earlier or marked not yet arrived;
+  - the same boundaries give the same bytes, and a batch in any arrival order gives the same bytes;
+  - mid-step arrivals come after her act;
+  - views are subsequences of the one history;
+  - private content stays private;
+  - one dispatch per durable act;
+  - keyed state never wakes.
+
+  A failing seed is saved as a fixture. The ten situations on the design page are fixed seeds.
+- **Model replay:** simulated and recorded moments rendered through the real codec, run on the prod model through
+  `cognition/replay`, old view against new. Measured, never graded: how often her next act repeats a refused request.
+- **Live:** 15-minute windows before and after on the M5. The live checker reports zero violations; repeated refused
+  requests per resident-hour falls from its baseline (18 refused merges in ten minutes).
+
 ## 8. Memory
 
 | Tier | Brain | Holds | Code |

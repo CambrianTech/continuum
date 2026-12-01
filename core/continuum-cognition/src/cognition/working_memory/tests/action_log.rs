@@ -164,7 +164,7 @@ fn the_write_less_stretch_counts_this_rooms_acts_since_the_hold_and_resets_on_a_
         body: None,
         received_ms: Some(at),
         verbs: Vec::new(),
-        act: Some(continuum_context::cause::Act { fingerprint: continuum_context::cause::Fingerprint::of([("x", seq.to_be_bytes().as_slice())]), effect }),
+        act: Some(continuum_context::cause::Act { fingerprint: continuum_context::cause::Fingerprint::of([("x", seq.to_be_bytes().as_slice())]), effect, refused: None }),
     };
     let log = super::super::action_log::ActionLog::from_records(vec![
         act(1, room, 10, ToolEffect::Observes), // before the hold: a restored act, never counted
@@ -236,6 +236,7 @@ fn a_run_survives_her_view_folding_the_earlier_repeats_out_of_ram() {
         act: Some(continuum_context::cause::Act {
             fingerprint: continuum_context::cause::Fingerprint::of([("outputId", b"59db1a33".as_slice())]),
             effect: ToolEffect::Reopens,
+            refused: None,
         }),
     };
     let mut log = super::super::action_log::ActionLog::default();

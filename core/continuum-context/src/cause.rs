@@ -72,12 +72,20 @@ impl Fingerprint {
 /// command in the kernel's descriptor and read here.
 pub use continuum_base::tool_effect::ToolEffect;
 
-/// What an act asked for and what its tool declares it does: the producer's half of invariant 4.
-/// Whether its outcome was unchanged is decided by the view, from this and the item's content.
+/// A refusal's typed identity, on the floor beside the effect: the producer's evidence that a call changed nothing.
+pub use continuum_base::refusal_key::RefusalKey;
+
+/// What an act asked for, what its tool declares it does, and whether its producer refused it before any effect: the
+/// producer's half of invariant 4. Whether its outcome was unchanged is decided by the view, from this and the item's
+/// content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Act {
     pub fingerprint: Fingerprint,
     pub effect: ToolEffect,
+    /// `Some` only when the producer refused the call before any effect (THE-WHOLE-MIND.md §7, "One history"): the
+    /// same request refused with the same key is a repeat, whatever `effect` declares. An error after dispatch is
+    /// `None`.
+    pub refused: Option<RefusalKey>,
 }
 
 /// What an element follows from.
