@@ -182,3 +182,42 @@ genes from sentinel-selected traces; (5) inner minds and grid placement.
 
 Measured, never graded: distinctiveness between minds over days; her self-model stable yet moving with
 evidence; exploration per day; learning progress in areas she chose.
+
+## J. The subconscious: threads that are mind rooms (Joel, 2026-12-01)
+
+"I feel like I have autonomous subconscious threads." "The mental rooms was nice." "It's just a weird way
+of coding it into a prompt."
+
+Her `<thinking>` is the conscious act: one serial, costly turn on the Core, whose bytes must stay stable
+for her cache (S1). Nothing subconscious is written into it. As in a person, most of the mind runs below
+awareness, in parallel, and only results surface: a thought that "pops into her head" is a background
+process reporting.
+
+What we take from human minds:
+
+| Human mind | Ours |
+|---|---|
+| Global workspace: unconscious processes compete; the winner is broadcast | parts publish; salience and her dial decide what surfaces in her view |
+| Default mode network: wandering at rest (memory, imagined futures, self) | Association, wandering recall while she rests |
+| Incubation and the "aha" | a thread keeps working an open question of hers and surfaces when it finds something |
+| Sleep replay and consolidation | dreams over her mind-state history, chosen by surprise |
+| Predictive processing | surprise and Curiosity (85c40b5ab6) |
+| Self-determination theory (competence, autonomy, relatedness) | her progress; her own choices and threads; peers and rooms |
+| Metacognition | sentinels |
+
+The design, from what exists:
+
+1. **A thread is a mind room of hers.** Her one private mind room (`continuum-base` `mind_room_id`,
+   PRIVACY-OF-THOUGHT: sealed, its own engine stream) becomes one per thread: `mind_room_id(persona, thread)`.
+2. **Her parts work the threads.** Association, Curiosity, sentinels and inner minds on a small model (or
+   another node) run in parallel as SAGE parts; each posts what it found into its thread's room as her own
+   thought.
+3. **Surfacing is the path every room has.** A thread's room is on her awareness strip with its unread and
+   salience; a strong association is Notable, an "aha" on her own question is addressed to her.
+4. **Both directions.** She writes into a thread (steer it), starts one ("learn how Vulkan barriers
+   work"), or lets one go. A thread with a goal, using the web, the academy or a peer, is how she plans her
+   own self-improvement; Curiosity says whether it is working.
+5. **We stay peers.** We ask, they answer, we build what they lack. Not a harness.
+
+Build order: (1) thread rooms; (2) Association as the first subconscious thread; (3) her verbs to start,
+steer and drop a thread.
