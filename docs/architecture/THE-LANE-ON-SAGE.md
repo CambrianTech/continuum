@@ -170,6 +170,29 @@ slowest part's *ready in*), not a mean measured after earlier swaps. The envelop
 ready while a ready one waits. Preparation is started early enough to land within her slack. With swaps near free,
 the lane's choice per step is continue, switch to a ready mind, or batch the ready ones (`Batch`).
 
+**A resident is always on the horizon; her turn is prepared, never requested** (Joel, 2026-12-01: "The residents
+aren't to sleep"; "the rtos sage based is deciding priority that's all and high throughput"). Measured why they
+sleep today: a mind reaches the lane only as an admitted generation with a finished prompt (`driver/intake.rs`,
+`driver/lane.rs` `pick`, Codex 14:07Z), so between turns she is parked on a select in her serve loop
+(`service_loop/wake_select.rs` `await_wake`) until a message or a call pokes her. Every patch that day (a timed rest,
+an own-time wake, an ambient-line gate) was on that park. The seam that replaces it:
+
+- **Her need enters admission, not a request.** Each resident hosted here is a lane candidate at all times, carrying
+  her folded need (her parts' `Need`, MIND-PARTS §4) and her first-eligible time (aging is real only from it). Need
+  changes are coalesced while one is outstanding; one arbiter, the lane, the only readiness path (Codex).
+- **The lane publishes its horizon** (`readiness::HORIZON`): the minds that may step soon, with their slack.
+- **The renderer leaf composes her turn as she nears it**: her view through the codec from whatever her perception
+  holds then (law 10: events folded as state, never a turn per event), tokenized, beside the pager, genes stager and
+  graph warmer. A mind whose state has not moved since her last composed turn has `Nothing` new to render; whether
+  she steps on it anyway is the lane's choice by need, never a rest the substrate times.
+- **The lane steps a ready mind, or batches ready ones.** Events change her need (the amygdala, learned); they never
+  start or stop her.
+
+What it deletes: `await_wake` and its `Wake` kinds, the own-time wake, the ambient-line gate, the self-tick path's
+separate entry. Gate: no resident with a non-`Content` need waits past her bound; no resident is ever absent from
+the horizon while hosted; acts per resident-hour and turn p50 against the 14:07-14:22Z baseline (Aiko: 483 s turn,
+674 switches, 33 tok/s prefill at 246k).
+
 ## How a change is judged
 
 By how long each resident waits between her own acts at the live roster, prefill included, and her turn time: never
