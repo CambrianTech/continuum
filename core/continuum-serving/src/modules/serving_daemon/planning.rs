@@ -96,6 +96,7 @@ impl ServingDaemonModule {
         &self,
         intent_revision: u64,
         candidates: &[ModelFootprint],
+        usable_bytes: u64,
     ) {
         let previous = self.plan_tx.borrow().clone();
         if previous.intent_revision != intent_revision
@@ -105,10 +106,30 @@ impl ServingDaemonModule {
                     .any(|c| c.model_id == p.base_model.model_id)
             })
         {
-            // Do NOT re-publish the old plan with its stale budget.
-            // Publish None to signal "not fitting" — callers that need a plan should
-            // check current capacity before using it.
-            self.publish_plan_snapshot(intent_revision, None);
+            let plan = match &previous.plan {
+                Some(p) => p,
+                None => return, // No previous plan to retain.
+            };
+            // Compare the retained plan with live capacity: if it still fits on
+            // current usable_bytes, keep standing; otherwise publish None so
+            // serving/plan shows "not fitting" rather than stale intent.
+            let candidate = candidates.iter().find(|c| c.model_id == plan.base_model.model_id);
+            match candidate {
+                Some(c) => {
+                    let max_window = c.window_within(usable_bytes, plan.lanes);
+                    if max_window >= plan.served_context_window {
+                        // Plan still fits — keep standing with its current geometry.
+                        self.publish_plan_snapshot(intent_revision, previous.plan.clone());
+                    } else {
+                        // Plan no longer fits on live capacity — withdraw it.
+                        self.publish_plan_snapshot(intent_revision, None);
+                    }
+                }
+                None => {
+                    // Model absent from candidates (demoted/retired) — publish None.
+                    self.publish_plan_snapshot(intent_revision, None);
+                }
+            }
         }
     }
 
