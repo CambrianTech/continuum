@@ -88,8 +88,10 @@ impl ServingDaemonModule {
         self.plan_published.store(true, Ordering::Release);
     }
 
-    /// A policy may keep the previous geometry. A new intent may authorize that
-    /// same model, but cannot authorize a model absent from its candidate snapshot.
+    /// When capacity drops below a retained plan's budget, publish None instead of re-publishing
+    /// stale intent. The card (47deeddb) requires: "a plan that no longer fits is shown as not
+    /// fitting, never kept as the current plan." Re-publishing the old plan with its outdated
+    /// budget violates this — it shows retained intent as live capacity.
     pub(super) fn retain_plan_for_intent(
         &self,
         intent_revision: u64,
@@ -103,7 +105,10 @@ impl ServingDaemonModule {
                     .any(|c| c.model_id == p.base_model.model_id)
             })
         {
-            self.publish_plan_snapshot(intent_revision, previous.plan);
+            // Do NOT re-publish the old plan with its stale budget.
+            // Publish None to signal "not fitting" — callers that need a plan should
+            // check current capacity before using it.
+            self.publish_plan_snapshot(intent_revision, None);
         }
     }
 
