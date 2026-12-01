@@ -43,6 +43,10 @@ pub struct Event<T = String> {
     pub text: T,
     /// The source ended with this notice; turnover drops it entirely.
     pub retired: bool,
+    /// Who may read it (`crate::perceived::Visibility`): a capture of what she was sent projects a
+    /// private block away.
+    #[serde(default)]
+    pub visibility: crate::perceived::Visibility,
 }
 
 /// What [`Epoch::observe`] did with a source's current rendering.
@@ -82,7 +86,7 @@ impl<T: Block> Epoch<T> {
 
     /// Record a source's current rendering. Appends only when it differs from that source's
     /// latest version; never edits an earlier block.
-    pub fn observe(&mut self, source: SourceId, element: Option<crate::cause::ElementId>, level: crate::level::Level, text: T) -> Observed {
+    pub fn observe(&mut self, source: SourceId, element: Option<crate::cause::ElementId>, level: crate::level::Level, text: T, visibility: crate::perceived::Visibility) -> Observed {
         let latest = self.events.iter().rposition(|e| e.source == source);
         if let Some(i) = latest {
             if self.events[i].text == text {
@@ -93,12 +97,14 @@ impl<T: Block> Epoch<T> {
                 let event = &mut self.events[i];
                 event.element = element;
                 event.level = level;
+                // The same bytes standing for a private occurrence are private.
+                event.visibility = event.visibility.with(visibility);
                 return Observed::Unchanged;
             }
             self.superseded_chars += self.events[i].text.chars();
         }
         let version = latest.map_or(0, |i| self.events[i].version + 1);
-        self.events.push(Event { source, element, level, version, text, retired: false });
+        self.events.push(Event { source, element, level, version, text, retired: false, visibility });
         Observed::Appended { version }
     }
 
@@ -114,8 +120,8 @@ impl<T: Block> Epoch<T> {
             return Observed::Unchanged;
         }
         self.superseded_chars += self.events[i].text.chars();
-        let (element, version) = (self.events[i].element, self.events[i].version + 1);
-        self.events.push(Event { source, element, level: crate::level::Level::Pointer, version, text: notice, retired: true });
+        let (element, version, visibility) = (self.events[i].element, self.events[i].version + 1, self.events[i].visibility);
+        self.events.push(Event { source, element, level: crate::level::Level::Pointer, version, text: notice, retired: true, visibility });
         Observed::Appended { version }
     }
 
@@ -159,6 +165,12 @@ impl<T: Block> Epoch<T> {
         self.head.iter().chain(self.events.iter().map(|e| &e.text))
     }
 
+    /// [`Self::render`] with who may read each block: her head (identity, doctrine) is shared.
+    pub fn render_visible(&self) -> impl Iterator<Item = (&T, crate::perceived::Visibility)> {
+        let head = self.head.iter().map(|text| (text, crate::perceived::Visibility::Shared));
+        head.chain(self.events.iter().map(|e| (&e.text, e.visibility)))
+    }
+
     /// The characters the whole view costs, superseded versions included.
     pub fn chars(&self) -> usize {
         self.render().map(Block::chars).sum()
@@ -181,16 +193,16 @@ mod tests {
         use crate::level::Level;
         let mut e = Epoch::<String>::new(1, Vec::new());
         let (first, second) = (ElementId::of(&[b"read 1"]), ElementId::of(&[b"read 2"]));
-        assert_eq!(e.observe(src("open-views/a.rs"), Some(first), Level::Pointer, "a.rs: 3 lines".into()), Observed::Appended { version: 0 });
-        assert_eq!(e.observe(src("open-views/a.rs"), Some(first), Level::Full, "a.rs: 3 lines".into()), Observed::Unchanged);
+        assert_eq!(e.observe(src("open-views/a.rs"), Some(first), Level::Pointer, "a.rs: 3 lines".into(), crate::perceived::Visibility::Shared), Observed::Appended { version: 0 });
+        assert_eq!(e.observe(src("open-views/a.rs"), Some(first), Level::Full, "a.rs: 3 lines".into(), crate::perceived::Visibility::Shared), Observed::Unchanged);
         assert_eq!((e.events().len(), e.events()[0].level), (1, Level::Full), "same bytes, now its whole");
-        assert_eq!(e.observe(src("open-views/a.rs"), Some(second), Level::Full, "a.rs: 3 lines".into()), Observed::Unchanged);
+        assert_eq!(e.observe(src("open-views/a.rs"), Some(second), Level::Full, "a.rs: 3 lines".into(), crate::perceived::Visibility::Shared), Observed::Unchanged);
         assert_eq!((e.events().len(), e.events()[0].element), (1, Some(second)), "same bytes, now the newer occurrence");
     }
 
     /// A test block: whole, standing for no particular occurrence.
     fn seen(e: &mut Epoch<String>, source: SourceId, text: String) -> Observed {
-        e.observe(source, None, crate::level::Level::Full, text)
+        e.observe(source, None, crate::level::Level::Full, text, crate::perceived::Visibility::Shared)
     }
 
     use super::*;

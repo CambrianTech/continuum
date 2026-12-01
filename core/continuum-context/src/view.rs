@@ -459,6 +459,8 @@ impl<T: Block> View<T> {
             let grant = granted.get(name).copied().unwrap_or(0).saturating_sub(arranged.logged[index]); // unwrap_or: every arranged source was granted (the allocator answered for each)
             let allot::Allotment { levels, mut fold } = allot(&**source, &items, grant, cost);
             let fold_run: Vec<String> = items.iter().zip(&levels).filter(|(_, level)| **level == Level::Folded).map(|(item, _)| item.key.clone()).collect();
+            // A fold block stands for its run: private when any item it covers is.
+            let fold_visibility = items.iter().zip(&levels).filter(|(_, level)| **level == Level::Folded).fold(crate::perceived::Visibility::Shared, |seen, (item, _)| seen.with(item.visibility));
             if let Some(newest) = fold_run.last() {
                 view.fold_edges.insert(name.to_owned(), newest.clone());
             }
@@ -471,6 +473,7 @@ impl<T: Block> View<T> {
                 let id = key(name, &item.key);
                 let element = item.id();
                 let item_key = item.key.clone(); // its fingerprint after the level consumed it; once per item per start
+                let visibility = item.visibility;
                 if let Some(held) = logged_level.get(&id) {
                     // Logged: it stands in her log; only a rise past what it holds there renders it
                     // again, at that level, its log entry kept.
@@ -494,7 +497,7 @@ impl<T: Block> View<T> {
                             // Written to the log once, as rendered now.
                             Some(text) if oldest && !logged_level.contains_key(&id) => {
                                 rendered.push((fingerprint(&item_key, &text), text.chars()));
-                                fresh_log.push(log::Logged { source: name.to_owned(), id: id.clone(), element: Some(element), level, text, covers: Vec::new() });
+                                fresh_log.push(log::Logged { source: name.to_owned(), id: id.clone(), element: Some(element), level, text, covers: Vec::new(), visibility });
                                 None
                             }
                             text => text,
@@ -514,10 +517,10 @@ impl<T: Block> View<T> {
                                     let block_id = log::fold_id(name, fold_run.first().map_or("", String::as_str), fold_run.last().map_or("", String::as_str)); // map_or: a fold block always has a run
                                     if oldest {
                                         fold_at = Some((true, fresh_log.len()));
-                                        fresh_log.push(log::Logged { source: name.to_owned(), id: block_id, element: None, level, text: block, covers: vec![id] });
+                                        fresh_log.push(log::Logged { source: name.to_owned(), id: block_id, element: None, level, text: block, covers: vec![id], visibility: fold_visibility });
                                     } else {
                                         fold_at = Some((false, 0));
-                                        planned.push(Planned { source: index, id: block_id, element: None, level, text: block });
+                                        planned.push(Planned { source: index, id: block_id, element: None, level, text: block, visibility: fold_visibility });
                                     }
                                 }
                             }
@@ -527,7 +530,7 @@ impl<T: Block> View<T> {
                 };
                 if let Some(text) = text {
                     rendered.push((fingerprint(&item_key, &text), text.chars()));
-                    planned.push(Planned { source: index, id, element: Some(element), level, text });
+                    planned.push(Planned { source: index, id, element: Some(element), level, text, visibility });
                 }
             }
             motion.record(name, rendered);
@@ -540,7 +543,7 @@ impl<T: Block> View<T> {
         // they collapsed.
         let log_blocks: Vec<Planned<T>> = all_log
             .iter()
-            .map(|entry| Planned { source: sources_n, id: entry.id.clone(), element: entry.element, level: entry.level, text: entry.text.clone() })
+            .map(|entry| Planned { source: sources_n, id: entry.id.clone(), element: entry.element, level: entry.level, text: entry.text.clone(), visibility: entry.visibility })
             .collect();
         let mut planned: Vec<Planned<T>> = Vec::new();
         let mut log_blocks = Some(log_blocks);
@@ -558,7 +561,7 @@ impl<T: Block> View<T> {
             if !order.iter().any(|seen| seen == name) {
                 order.push(name.to_owned());
             }
-            view.epoch.observe(block.id, block.element, block.level, block.text);
+            view.epoch.observe(block.id, block.element, block.level, block.text, block.visibility);
         }
         // Sources that rendered nothing keep their place after the ones that did.
         for name in arranged.sources.iter().map(|source| source.name()).chain([log::LOG]) {
@@ -737,6 +740,7 @@ impl<T: Block> View<T> {
                     (Level::Full, Some(of)) => Level::Repeat { of },
                     (level, _) => level,
                 };
+                let visibility = item.visibility;
                 let element = item.id();
                 let text = match level {
                     Level::Full | Level::Repeat { .. } => Some(crate::source::whole(&**source, item)),
@@ -745,7 +749,7 @@ impl<T: Block> View<T> {
                 };
                 if let Some(text) = text {
                     let chars = text.chars();
-                    if let Observed::Appended { .. } = self.epoch.observe(id, Some(element), level, text) {
+                    if let Observed::Appended { .. } = self.epoch.observe(id, Some(element), level, text, visibility) {
                         advance.items += 1;
                         advance.chars += chars;
                         advance.repeats += usize::from(repeat);
@@ -805,6 +809,11 @@ impl<T: Block> View<T> {
     /// The view in order: the head, then every item as it arrived.
     pub fn render(&self) -> impl Iterator<Item = &T> {
         self.epoch.render()
+    }
+
+    /// [`Self::render`] with who may read each block: what a capture projects her prompt by.
+    pub fn render_visible(&self) -> impl Iterator<Item = (&T, crate::perceived::Visibility)> {
+        self.epoch.render_visible()
     }
 
     /// What she is shown, in prompt order: each block after the head with its occurrence, the
@@ -909,6 +918,7 @@ struct Planned<T> {
     element: Option<crate::cause::ElementId>,
     level: Level,
     text: T,
+    visibility: crate::perceived::Visibility,
 }
 
 /// A start's blocks in the order that shares the most with the epoch it replaces: the previous

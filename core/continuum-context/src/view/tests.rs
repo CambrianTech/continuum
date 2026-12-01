@@ -460,11 +460,13 @@ fn an_evicted_body_is_priced_whole_and_rendered_whole_when_granted() -> Result<(
 /// items, each with a ~190-char pointer, folding its oldest run into one line.
 struct Folding {
     items: Vec<(u64, String, Option<String>)>,
+    /// The acts she took in her mind room.
+    private: Vec<u64>,
 }
 
 impl Folding {
     fn new(count: u64, size: usize) -> Self {
-        Self { items: (1..=count).map(|seq| (seq, "r".repeat(size), None)).collect() }
+        Self { items: (1..=count).map(|seq| (seq, "r".repeat(size), None)).collect(), private: Vec::new() }
     }
     fn push(&mut self, size: usize) {
         let seq = self.items.len() as u64 + 1;
@@ -485,7 +487,7 @@ impl Source<String> for Folding {
     fn items(&self) -> Vec<Item<String>> {
         self.items
             .iter()
-            .map(|(seq, full, summary)| item(seq.to_string(), full.clone(), summary.clone(), Some(format!("[result #{seq}; room r; operation code/read; output handle: tool/output {seq:0>16} — collapsed; {}]", "p".repeat(80)))))
+            .map(|(seq, full, summary)| item(seq.to_string(), full.clone(), summary.clone(), Some(format!("[result #{seq}; room r; operation code/read; output handle: tool/output {seq:0>16} — collapsed; {}]", "p".repeat(80)))).with_visibility(if self.private.contains(seq) { crate::perceived::Visibility::Private } else { crate::perceived::Visibility::Shared }))
             .collect()
     }
     fn fold(&self, folded: &[Item<String>]) -> Option<String> {
@@ -772,11 +774,11 @@ fn a_start_leads_with_every_unchanged_block_the_epoch_before_it_led_with() -> Re
 // own source to be reused (her conversation and her acts stay in their order).
 #[test]
 fn lead_with_what_held_reuses_the_previous_order_until_the_first_change() {
-    let block = |source: usize, id: &str, text: &str| Planned { source, id: SourceId(id.into()), element: None, level: Level::Full, text: text.to_owned() };
+    let block = |source: usize, id: &str, text: &str| Planned { source, id: SourceId(id.into()), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared };
     let ids = |laid: &[Planned<String>]| laid.iter().map(|b| b.id.0.clone()).collect::<Vec<_>>();
     let mut previous = Epoch::new(1, Vec::new());
     for (id, text) in [("wall/b", "W"), ("kanban/b", "K"), ("log/1", "one")] {
-        previous.observe(SourceId(id.into()), None, Level::Full, text.to_owned());
+        previous.observe(SourceId(id.into()), None, Level::Full, text.to_owned(), crate::perceived::Visibility::Shared);
     }
     let ranked_otherwise = vec![block(0, "log/1", "one"), block(1, "kanban/b", "K"), block(2, "wall/b", "W")];
     assert_eq!(ids(&lead_with_what_held(ranked_otherwise, Some(&previous))), ["wall/b", "kanban/b", "log/1"], "the old order leads");
@@ -891,4 +893,46 @@ fn a_source_she_re_reads_from_weighs_more_and_an_unmeasured_one_keeps_its_priori
     // each of four items asked for again (1 + 1) / (3 + 1) = 0.5 of acts: two re-reads per act
     let measured = claim(Hazard::Measured { tally: Tally { exposure: 3.0, events: 1.0 }, prior: 1.0 });
     assert_eq!(measured.weight(), 15, "priority x (1 + 2 re-reads per act)");
+}
+
+// what this catches: a thought she had in her mind room reaching a capture of what she was sent,
+// because her view lost which of its blocks were hers alone once one memory holds both her private
+// thinking and her acting (CONTINUUM-ENGINE 5.1, PRIVACY-OF-THOUGHT §4); or a shared block, or her
+// head, marked private so a capture of a public turn records nothing.
+#[test]
+fn a_private_item_renders_private_at_a_start_and_appended_and_every_other_block_shared() -> Result<(), GrantMismatch> {
+    use crate::perceived::Visibility;
+    let mut actions = Fake::new("actions", 5);
+    actions.push("a1", "read the card");
+    actions.push_private("p1", "worried the review missed the base");
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&actions], all_full)?;
+    actions.push_private("p2", "check the head before merging");
+    actions.push("a2", "merged");
+    view.advance(&[&actions]);
+    let seen: Vec<(String, Visibility)> = view.render_visible().map(|(text, visibility)| (text.clone(), visibility)).collect();
+    // A block is found by its text or its pointer (`[key: …]`): the start may render either level, and both
+    // are hers alone when the item is.
+    let of = |text: &str, key: &str| seen.iter().find(|(shown, _)| shown == text || shown.starts_with(&format!("[{key}:"))).map(|(_, visibility)| *visibility);
+    assert_eq!(of("identity", "-"), Some(Visibility::Shared), "her head is shared");
+    assert_eq!(of("read the card", "a1"), Some(Visibility::Shared));
+    assert_eq!(of("merged", "a2"), Some(Visibility::Shared), "appended mid-epoch, shared");
+    assert_eq!(of("worried the review missed the base", "p1"), Some(Visibility::Private), "private at a start, at whatever level");
+    assert_eq!(of("check the head before merging", "p2"), Some(Visibility::Private), "private appended mid-epoch");
+    Ok(())
+}
+
+// what this catches: a fold block that summarizes a run holding one private act read as shared, so
+// a capture keeps the line that stands for her private thinking.
+#[test]
+fn a_fold_that_covers_a_private_act_is_private() -> Result<(), GrantMismatch> {
+    use crate::perceived::Visibility;
+    let mut actions = Folding::new(100, 1_000);
+    actions.private.push(5);
+    let grant = claims(&crate::cost::Chars, &[&actions])[0].floor + 3 * 1_000;
+    let (view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
+    let blocks: Vec<(String, Visibility)> = view.render_visible().map(|(text, visibility)| (text.clone(), visibility)).collect();
+    let fold = blocks.iter().find(|(text, _)| text.starts_with("[actions #")).ok_or(GrantMismatch { claims: 1, grants: 0 })?;
+    assert_eq!(fold.1, Visibility::Private, "the fold covers act #5");
+    assert!(blocks.iter().filter(|(text, _)| !text.starts_with("[actions #")).all(|(_, visibility)| *visibility == Visibility::Shared), "the whole newest acts are shared");
+    Ok(())
 }

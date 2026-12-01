@@ -34,10 +34,20 @@ impl Activity {
 
 /// Who may read an element's content: everyone who reads its activity, or her alone (her mind room). Its structure
 /// (id, links, activity, moment) is readable either way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Visibility {
+    /// Everyone who reads its activity. A view saved before visibility was kept reads as this, truly:
+    /// until then her private thinking ran on a cycle of its own whose view was never saved.
+    #[default]
     Shared,
     Private,
+}
+
+impl Visibility {
+    /// The visibility of what covers both: private when either is.
+    pub fn with(self, other: Self) -> Self {
+        if self == Self::Private || other == Self::Private { Self::Private } else { Self::Shared }
+    }
 }
 
 /// One element as it arrives: what it is, what caused it, what it waits on, where and when it was said.
