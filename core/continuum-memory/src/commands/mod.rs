@@ -28,16 +28,20 @@ use ts_rs::TS;
 use crate::state::MemoryState;
 use crate::sdk_codegen::DynCommand;
 
-pub mod append_event;
-pub mod append_memory;
-pub mod consciousness_context;
-pub mod load_corpus;
-pub mod multi_layer_recall;
-pub mod share;
+ pub mod append_event;
+    pub mod append_memory;
+    pub mod consciousness_context;
+    pub mod journal_search;
+    pub mod journal_write;
+    pub mod load_corpus;
+    pub mod multi_layer_recall;
+    pub mod share;
 
 use append_event::MemoryAppendEvent;
 use append_memory::MemoryAppendMemory;
 use consciousness_context::MemoryConsciousnessContext;
+use journal_search::{JournalSearch, JournalSearchResult};
+use journal_write::{JournalWrite, JournalWriteResult};
 use load_corpus::MemoryLoadCorpus;
 use multi_layer_recall::MemoryMultiLayerRecall;
 use share::MemoryShare;
@@ -75,6 +79,10 @@ pub fn command_objects(state: Arc<MemoryState>) -> Vec<Arc<dyn DynCommand>> {
             state: state.clone(),
         }),
         Arc::new(MemoryAppendEvent { state }),
+        Arc::new(JournalWrite {
+            state: state.clone(),
+        }),
+        Arc::new(JournalSearch { state }),
     ]
 }
 
