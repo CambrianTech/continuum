@@ -116,6 +116,9 @@ pub enum PersonaSeedFile {
         /// deserializes cleanly (empty), and an empty map is skipped on write.
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         profile: std::collections::BTreeMap<String, String>,
+        /// The mind room's persistent UUIDv7. Nil (pre-migration) → regenerated at first ensure_seed.
+        #[serde(default)]
+        mind_room_id: Uuid,
     },
 }
 
@@ -131,6 +134,7 @@ impl PersonaSeedFile {
             voice_seed: card.voice_seed.clone(),
             role: card.role,
             profile: card.profile.clone(),
+            mind_room_id: card.mind_room_id,
         }
     }
 
@@ -149,6 +153,7 @@ impl PersonaSeedFile {
                 voice_seed,
                 role,
                 profile,
+                mind_room_id,
             } => PersonaCard {
                 persona_id: *persona_id,
                 agent_name: agent_name.clone(),
@@ -158,6 +163,7 @@ impl PersonaSeedFile {
                 voice_seed: voice_seed.clone(),
                 role: *role,
                 profile: profile.clone(),
+                mind_room_id: if mind_room_id.is_nil() { Uuid::now_v7() } else { *mind_room_id },
             },
             Self::V1 {
                 persona_id,

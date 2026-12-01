@@ -83,6 +83,9 @@ pub struct PersonaCard {
     /// ([[persona-identity-is-fully-self-editable-except-the-id]]). Empty at genesis;
     /// grows as she authors herself. Deterministic on-disk order (`BTreeMap`).
     pub profile: BTreeMap<String, String>,
+    /// The mind room's persistent UUIDv7 — a private identity for the persona's
+    /// working space, kept in her home and stable across restarts.
+    pub mind_room_id: Uuid,
 }
 
 impl PersonaCard {
@@ -121,6 +124,7 @@ impl PersonaCard {
             voice_seed: id_str,
             role: None,
             profile: BTreeMap::new(),
+            mind_room_id: Uuid::now_v7(),
         }
     }
 }
