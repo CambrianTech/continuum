@@ -243,6 +243,8 @@ never a hand-coded rule or a constant:
 | Hippocampus | her view and her need | which engrams to recall, how many | whether a recall was used in her act |
 | Dreams, InWork | her to-learn queue, rest, the lane's room | learn now, later, how much | the queue kept in check, and retention on unseen tasks (goal 8) |
 | Genome | perceptions, recall, salience | the gene set and scales to propose | reuse kept (adopted at a start) and what the genes did for her acts |
+| Wake | every activity's unread and salience, her surprise and progress (Curiosity), her open threads, time since her last turn and what it produced, the Core's load | a turn now (in which activity, or her own time), or not yet | what the turn produced for her and others downstream (a reply someone took up, a card that advanced, a verdict, learning progress), against its engine time |
+| Attend | one arriving event (who, what kind, where, her relation to it) | wake her for it now, or keep it as state for her next turn | whether a turn it started produced more than the turn she would have had anyway |
 
 What this gives each part, from the substrate once: the envelope keeps her safe while a policy explores; the
 packed capture is her replay corpus; a policy is swapped by name and judged on her own receipts, never a grade on
@@ -258,6 +260,26 @@ measurably won on her receipts, so a trial ends as soon as the evidence does. Ev
 bus, so each decision's situation is already captured from everything her parts publish (her calls and their
 histories, her facts, her acts and their outcomes), and a new policy is tried on that history without changing the
 part that produced it.
+
+**When she thinks is learned, never a rule** (Joel, 2026-12-01: "Rest is dumb. Always backfires into coma";
+"Whenever you reach for stupid simple heuristic algorithms they suck and fail. Have to make it organic in
+behavior. Aka ml"). Two hand rules shipped that day and each failed in its own direction: a mind woken only
+by events went into a coma in a quiet room (3 residents, 3 hours), and a turn per ambient line made four minds
+a cascade of filler. Wake and Attend are decide cases like the lane's. Their envelope holds only what no policy
+may trade: a human or a line that names her is attended; a mind is never left unasked past the bound the lane's
+aging already guarantees. Inside it, a policy that explores (`LinearUcb`) learns when a turn of hers is worth
+its engine time, so a quiet mind is tried again because exploration keeps trying, not because a timer says so,
+and a mind whose turns produce nothing is asked less because it learned that. The day's two rules (`own_time.rs`
+doubling rest; the ambient-line gate in the serve loop) are the Baseline arms: captured, replayed, and replaced
+as soon as a learned arm beats them on replay and then in a live window.
+
+**Sentinels are the learners beside her** (GENOME-FOUNDRY-SENTINEL Part 6). A sentinel is a SAGE part that
+hears her trace stream (`mind/acted`, `mind/observed`, her decisions and their outcomes) over a long window and
+learns a model of it: which turns produced something downstream (the outcome Wake and Attend learn from, so
+their reward is attributed, not counted acts), which events preceded those turns (Amygdala's weights), and
+where she is learning (Curiosity's progress, what Dreams select). It runs off her Core, on any node. What it
+learns comes back to her as self-knowledge she perceives and to the policies as their outcome; it never grades
+her work.
 
 ## 8b. Step 3 on today's code
 
