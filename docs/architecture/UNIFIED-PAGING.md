@@ -236,6 +236,10 @@ rollback"). Today her working memory is one file overwritten every ~22 s (33-39 
 - *Her mind checksum travels with her identity:* the head of her chain is stamped on everything she does (an airc work
   claim, note, submit or review, a commit trailer, a PR), so the state behind any PR or card is named exactly: rewind
   her to it, step through her history, or let her think back to it.
+- *A team is the chains of every party* (Joel, 2026-12-01: "works for teams entirely. All the parties as they work"):
+  residents, the agents working beside them and their operators each carry a chain head on their airc identity, so
+  an exchange between two parties (a review, a handoff, a merge) names both heads, and the team's work is one graph
+  across their chains: who knew what when each decision was made.
 - *The chain is her curriculum:* each link records why it was taken (a decision, an error solved, a review, a
   restart), so the moments worth dreaming about, synthesizing from and training on are selected from her own history
   as it happens, and a fault is debugged by stepping her through the links around it.
