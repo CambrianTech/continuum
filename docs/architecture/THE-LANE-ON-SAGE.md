@@ -201,6 +201,17 @@ generation identity; changes coalesce; a completion is stale after a replacement
 eligibility age survives preparation; the lane advances another prepared resident while one renders; each prepared
 generation is consumed once. Measured from eligibility to useful completion, rendering and switches included.
 
+Codex on the concrete shape (14:37Z): need changes reach intake as ONE coalesced `Submission::NeedsChanged` wake on
+the existing channel (a separate wake in the park select misses the `requests.is_empty()` check between learning
+chunks), the keyed latest state authoritative; never one queued event per change (the queue is unbounded): dirty keys
+are drained and the pending wake disarmed atomically under one lock, so a racing writer schedules another. The engine
+incarnation registers before its first snapshot and releases its sender at shutdown. A preparation token is separate
+from the need revision (an urgency change alone never voids useful work). A prepared result is admitted only against
+the current host and preparation identity; a stale one is completed explicitly; admitted acts end by the normal
+cancellation and completion. Turns carry a stable identity, never a `Vec` index kept across removals. Tests: a
+publish while parked, during learning, and an unhost and rehost mid-compose; the whole `switch_to` timed, not the
+pointer alone.
+
 ## How a change is judged
 
 By how long each resident waits between her own acts at the live roster, prefill included, and her turn time: never
