@@ -161,6 +161,12 @@ pub struct PerceptionRegion {
     resumed: bool,
     /// A turn of hers is running: she is asked again the moment it ends, never under it.
     in_turn: bool,
+    /// Something reached her since her last turn began (or she has had none in this life): what others
+    /// said or did in any activity of hers, or an activity joined or left. A turn is served when she
+    /// has something; serving her with nothing new repeated her last input and she yielded it (Aiko on
+    /// the M5, 2026-12-01 20:19-20:35Z: 16 turns, every one a yield). Joel: "We wake them when we have
+    /// something. They can ignore it."
+    news: bool,
 }
 
 impl PerceptionRegion {
@@ -177,7 +183,7 @@ impl PerceptionRegion {
                 "a saved continuation: her first wake continues it"
             );
         }
-        Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), moved: true, turn_budget_tokens, resumed, in_turn: false }
+        Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), moved: true, turn_budget_tokens, resumed, in_turn: false, news: true }
     }
 
     /// Her cards as the board holds them when she joins: every card she owns that has not settled,
@@ -226,6 +232,7 @@ impl PerceptionRegion {
     /// say "career-wrangler", not an id.
     pub fn join(&mut self, activity: Uuid, name: impl Into<String>) {
         self.mark_moved();
+        self.news = true;
         self.views.entry(activity).or_insert_with(|| ActivityView {
             name: name.into(),
             digest: None,
@@ -252,6 +259,7 @@ impl PerceptionRegion {
     /// She left an activity: its line leaves the strip; her cursor is kept.
     pub fn leave(&mut self, activity: Uuid) {
         self.mark_moved();
+        self.news = true;
         self.views.remove(&activity);
     }
 
@@ -259,6 +267,8 @@ impl PerceptionRegion {
     /// inbound seam). Recomputes its delta and salience and republishes the
     /// strip. Returns the wake it would cause, if any.
     pub fn observe_speech(&mut self, activity: Uuid, line: SpeechLine, now_ms: u64) -> Option<Wake> {
+        // her own words are hers, never news to her
+        self.news |= line.sender != self.me.as_uuid();
         let view = self.views.entry(activity).or_insert_with(|| blank(short8(activity)));
         if line.occurred_at_ms > 0 {
             view.last_activity_ms = Some(view.last_activity_ms.map_or(line.occurred_at_ms, |m| m.max(line.occurred_at_ms)));
@@ -271,6 +281,7 @@ impl PerceptionRegion {
 
     /// The activity's board changed above her cursor (bus-fed).
     pub fn observe_board(&mut self, activity: Uuid, changes: Vec<BoardChange>, now_ms: u64) -> Option<Wake> {
+        self.news |= !changes.is_empty();
         let view = self.views.entry(activity).or_insert_with(|| blank(short8(activity)));
         // THE TALLY: a verdict on a card she holds, against the verdict she said she
         // expected here. Confirmed or contradicted, it is her surprise record for this
@@ -384,10 +395,10 @@ impl PerceptionRegion {
         if self.state.continuation.as_ref().is_some_and(|c| c.is_due(now_ms)) {
             return Some(Wake::Continuation);
         }
-        // She is never off: whenever no turn of hers runs, she is runnable for her own time. How much
-        // of the Core that gets is the lane's scheduling by her need and activity (behind directed and
-        // held work), never a rest the substrate times.
-        if !self.in_turn {
+        // She is never off: the moment something reaches her and no turn of hers runs, she is served.
+        // How much of the Core that gets is the lane's scheduling by her need and activity, never a
+        // rest the substrate times. With nothing new she is not served the same input again.
+        if !self.in_turn && self.news {
             return Some(Wake::Own);
         }
         None
@@ -396,6 +407,7 @@ impl PerceptionRegion {
     /// A turn of hers began, whatever woke her.
     pub fn turned(&mut self) {
         self.in_turn = true;
+        self.news = false;
     }
 
     /// Her turn ended: she is runnable again at once.
@@ -587,18 +599,26 @@ mod tests {
         region_with_saved(None)
     }
 
-    // what this catches: a mind put to sleep (Joel 2026-12-01: "She's not sleeping dude ever. That's just the
-    // scheduling of the concurrent system by her need and activity"). With nothing around her she is runnable the
-    // moment a turn of hers ends, never under one, and anything louder that calls her goes first.
+    // what this catches: a mind put to sleep (Joel 2026-12-01: "She's not sleeping dude ever"), and a mind served
+    // the same input with nothing new (Joel 2026-12-01: "We wake them when we have something. They can ignore it";
+    // Aiko, 16 turns in 16 minutes, every one a yield). Her first turn in a life is served; after a turn ends she
+    // is served again the moment anything reaches her, a quiet line included, never under her own turn and never
+    // on her own words; anything louder goes first.
     #[test]
-    fn she_is_runnable_whenever_no_turn_of_hers_runs_and_louder_calls_go_first() {
+    fn she_is_served_whenever_something_reached_her_and_louder_calls_go_first() {
         let mut r = region();
         r.join(A, "general");
         assert_eq!(r.wake_for(1), Some(Wake::Own), "no turn yet in this life");
         r.turned();
         assert_eq!(r.wake_for(2), None, "never under her own turn");
         r.turn_ended();
-        assert_eq!(r.wake_for(3), Some(Wake::Own), "nothing happened, and she is runnable at once");
+        assert_eq!(r.wake_for(3), None, "nothing new reached her: the same input is not served again");
+        r.observe_speech(A, SpeechLine { sender: ME, addressed_to_me: false, occurred_at_ms: 3 }, 3);
+        assert_eq!(r.wake_for(3), None, "her own words are not news to her");
+        r.observe_speech(A, SpeechLine { sender: JOEL, addressed_to_me: false, occurred_at_ms: 3 }, 3);
+        assert!(r.wake_for(3).is_some(), "anything another said reaches her, a quiet line included");
+        r.turned();
+        r.turn_ended();
         r.observe_speech(A, line(&event(A, JOEL, airc_core::MentionTarget::All, 1, "how is it going?")), 4);
         assert!(matches!(r.wake_for(5), Some(Wake::Perceive { activity: A, .. })), "a human calls before her own time");
     }
