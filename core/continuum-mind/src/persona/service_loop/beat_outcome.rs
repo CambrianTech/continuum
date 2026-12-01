@@ -71,11 +71,10 @@ pub(super) async fn her_turn_began(me: uuid::Uuid) {
     }
 }
 
-/// Her turn ended: her senses start her rest from how long it took and whether she engaged.
-pub(super) async fn her_turn_ended(me: uuid::Uuid, took: std::time::Duration, engaged: bool) {
-    let ms = took.as_millis().min(u128::from(u64::MAX)) as u64;
+/// Her turn ended: her senses know she is runnable again at once.
+pub(super) async fn her_turn_ended(me: uuid::Uuid) {
     if let Some(senses) = crate::persona::senses::of(me) {
-        if !senses.tell(crate::persona::senses::Sensed::TurnEnded { ms, engaged }).await {
+        if !senses.tell(crate::persona::senses::Sensed::TurnEnded).await {
             continuum_base::probe!(class = "mind.senses.stopped", persona = %me, "a turn ended that her senses can no longer hear about");
         }
     }

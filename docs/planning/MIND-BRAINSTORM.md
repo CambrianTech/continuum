@@ -113,8 +113,9 @@ Each item: what she needs · what exists · the gap · how we would know.
 
 21. **A self she writes.** Her role and bio editable by her (`airc identity set`), and goals and
     values she states and revises, kept in her mind room.
-22. **Rest she perceives and chooses.** Her rest and cooling as state (`own_time.rs`); choosing deep
-    focus, a nap, or a dream.
+22. **She is never off.** There is no rest the substrate times (Joel: "She's not sleeping dude ever. That's just
+    the scheduling of the concurrent system by her need and activity"); she perceives her own need and share of
+    the Core, and chooses deep focus.
 
 ## H. The substrate under all of it (measured, owned)
 

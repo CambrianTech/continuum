@@ -12,9 +12,6 @@ use uuid::Uuid;
 
 use crate::cognition::room::feed::{Arrival, Fed};
 use crate::cognition::room::thread::{Threaded, THREADED};
-
-/// Her rest's timer key; her continuation's deadline holds `Key::ONE`.
-const REST: Key = Key(1);
 use crate::cognition::attention::{AttentionDial, Continuation};
 use crate::cognition::conversation::persona_identity::PersonaIdentity;
 use crate::cognition::conversation::salience::SpeechLine;
@@ -44,10 +41,8 @@ pub enum Sensed {
     Took(Wake),
     /// A turn of hers began, whatever woke her: what her world did until now is in it.
     Turned,
-    /// Her turn ended after `ms`; `engaged` = she answered a line or moved her work. Her rest starts.
-    TurnEnded { ms: u64, engaged: bool },
-    /// Her rest ended: her own time.
-    Rested,
+    /// Her turn ended: she is runnable again at once.
+    TurnEnded,
     /// Her continuation's time came.
     Due,
 }
@@ -79,8 +74,6 @@ pub(super) struct Senses {
     /// The due time of the continuation she already took a wake for: it stops calling until
     /// she sets a new one.
     pub(super) served_due: Option<u64>,
-    /// When her rest's timer is armed for, so it is re-armed only when her rest moves.
-    pub(super) rest_at: Option<u64>,
     /// Each speaker she has heard and whether the one directory said human, with when it was asked:
     /// asked again only after the directory's own refresh, so a live room's flood is one lookup per
     /// speaker per minute, never a process-wide lock per line (THE-WHOLE-MIND law 10).
@@ -141,8 +134,7 @@ impl Component for Senses {
                 Wake::Perceive { .. } | Wake::Own => {}
             },
             Sensed::Turned => self.region.turned(),
-            Sensed::TurnEnded { ms, engaged } => self.region.turn_ended(ms, engaged, now),
-            Sensed::Rested => {}
+            Sensed::TurnEnded => self.region.turn_ended(),
             Sensed::Due => {}
         }
         self.schedule_due(now, ctx);
@@ -212,15 +204,6 @@ impl Senses {
     /// Her one timer, her continuation's deadline: armed through the engine, replaced when she
     /// sets a new one, dropped when she clears it.
     fn schedule_due(&mut self, now: u64, ctx: &mut Ctx<Self>) {
-        // Her rest's end, on its own key: armed when her rest moves, dropped while she is in a turn.
-        let rest = self.region.rests_until_ms().filter(|until| *until > now);
-        if rest != self.rest_at {
-            self.rest_at = rest;
-            match rest {
-                Some(until) => ctx.after(REST, std::time::Duration::from_millis(until - now), Sensed::Rested),
-                None => ctx.cancel(REST),
-            }
-        }
         let due = self.region.continuation_due_ms().filter(|due| *due > now);
         if due == self.due_at {
             return;

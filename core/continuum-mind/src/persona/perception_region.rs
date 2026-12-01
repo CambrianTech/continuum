@@ -159,8 +159,8 @@ pub struct PerceptionRegion {
     moved: bool,
     turn_budget_tokens: u32,
     resumed: bool,
-    /// Her rest between turns: when her own time comes (`own_time`).
-    own: super::own_time::OwnTime,
+    /// A turn of hers is running: she is asked again the moment it ends, never under it.
+    in_turn: bool,
 }
 
 impl PerceptionRegion {
@@ -177,7 +177,7 @@ impl PerceptionRegion {
                 "a saved continuation: her first wake continues it"
             );
         }
-        Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), moved: true, turn_budget_tokens, resumed, own: Default::default() }
+        Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), moved: true, turn_budget_tokens, resumed, in_turn: false }
     }
 
     /// Her cards as the board holds them when she joins: every card she owns that has not settled,
@@ -384,9 +384,10 @@ impl PerceptionRegion {
         if self.state.continuation.as_ref().is_some_and(|c| c.is_due(now_ms)) {
             return Some(Wake::Continuation);
         }
-        // Her own time: nothing louder calls her and her rest is over. Never gated on the world;
-        // the lane serves it behind everything else.
-        if self.own.is_due(now_ms) {
+        // She is never off: whenever no turn of hers runs, she is runnable for her own time. How much
+        // of the Core that gets is the lane's scheduling by her need and activity (behind directed and
+        // held work), never a rest the substrate times.
+        if !self.in_turn {
             return Some(Wake::Own);
         }
         None
@@ -394,17 +395,12 @@ impl PerceptionRegion {
 
     /// A turn of hers began, whatever woke her.
     pub fn turned(&mut self) {
-        self.own.turned();
+        self.in_turn = true;
     }
 
-    /// Her turn ended after `turn_ms`; `engaged` = she answered a line or moved her work.
-    pub fn turn_ended(&mut self, turn_ms: u64, engaged: bool, now_ms: u64) {
-        self.own.ended(turn_ms, engaged, now_ms);
-    }
-
-    /// When her rest ends, while she rests.
-    pub fn rests_until_ms(&self) -> Option<u64> {
-        self.own.rests_until_ms()
+    /// Her turn ended: she is runnable again at once.
+    pub fn turn_ended(&mut self) {
+        self.in_turn = false;
     }
 
     /// The typed board changes pending in `activity` (above her cursor), handed to
@@ -591,21 +587,20 @@ mod tests {
         region_with_saved(None)
     }
 
-    // what this catches: a quiet world as a coma. Her own time comes back when her rest ends with
-    // nothing at all happening around her, and anything louder that calls her goes first.
+    // what this catches: a mind put to sleep (Joel 2026-12-01: "She's not sleeping dude ever. That's just the
+    // scheduling of the concurrent system by her need and activity"). With nothing around her she is runnable the
+    // moment a turn of hers ends, never under one, and anything louder that calls her goes first.
     #[test]
-    fn her_own_time_comes_back_in_a_silent_world_and_yields_to_what_calls_her() {
+    fn she_is_runnable_whenever_no_turn_of_hers_runs_and_louder_calls_go_first() {
         let mut r = region();
         r.join(A, "general");
         assert_eq!(r.wake_for(1), Some(Wake::Own), "no turn yet in this life");
         r.turned();
-        assert_eq!(r.wake_for(2), None, "not under her own turn");
-        r.turn_ended(1_000, false, 10);
-        assert_eq!(r.rests_until_ms(), Some(2_010));
-        assert_eq!(r.wake_for(2_009), None, "resting");
-        assert_eq!(r.wake_for(2_010), Some(Wake::Own), "nothing happened, and she comes back anyway");
-        r.observe_speech(A, line(&event(A, JOEL, airc_core::MentionTarget::All, 1, "how is it going?")), 2_011);
-        assert!(matches!(r.wake_for(2_012), Some(Wake::Perceive { activity: A, .. })), "a human calls before her own time");
+        assert_eq!(r.wake_for(2), None, "never under her own turn");
+        r.turn_ended();
+        assert_eq!(r.wake_for(3), Some(Wake::Own), "nothing happened, and she is runnable at once");
+        r.observe_speech(A, line(&event(A, JOEL, airc_core::MentionTarget::All, 1, "how is it going?")), 4);
+        assert!(matches!(r.wake_for(5), Some(Wake::Perceive { activity: A, .. })), "a human calls before her own time");
     }
 
     // what this catches: a private continuation sealed before a restart that does not
