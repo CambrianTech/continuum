@@ -566,7 +566,31 @@ impl LlmDeliberationFaculty {
         let (view_pointers, tail_pointers): (Vec<_>, Vec<_>) =
             std::mem::take(&mut all_messages.result_pointers).into_iter().partition(|(index, _)| *index < view_len);
         all_messages.result_pointers = tail_pointers.into_iter().map(|(index, pointer)| (index - view_len, pointer)).collect();
-        let tail_budget = msg_budget.saturating_sub(calibration.estimate_all(&view_messages));
+        // Her required input is funded from the SERVED window, never from what her view ran past its
+        // grant: the window the price held is a preference that sized her view, and a view over it
+        // left her required tail 0 on a 262,144 window, the act refused and parked on a window that
+        // never changes (Benchy and Aris, the M5, 2026-12-01 15:22Z/15:25Z, views ~600 tokens past
+        // their grants). Only required input the served window cannot hold beside her view refuses.
+        let view_estimate = calibration.estimate_all(&view_messages);
+        let granted_tail = msg_budget.saturating_sub(view_estimate);
+        let required_now = all_messages.required_tokens();
+        let tail_budget = if granted_tail < required_now {
+            let served_tail = window_msg_budget.saturating_sub(view_estimate);
+            continuum_base::probe!(
+                class = "delib.view.over_grant",
+                persona = %self.persona_name,
+                view_tokens = view_estimate,
+                view_granted = view_granted,
+                view_room = view_room,
+                granted_tail,
+                served_tail,
+                required_tokens = required_now,
+                "her view ran past what the act granted it into her required input; the served window funds that input"
+            );
+            granted_tail.max(required_now.min(served_tail))
+        } else {
+            granted_tail
+        };
         // The page is cut to the space actually available: its grant, and never more than the
         // tail's budget leaves beside the rest of the required input, her last move and her
         // granted history (what her view holds is fitted already and may sit above its grant
