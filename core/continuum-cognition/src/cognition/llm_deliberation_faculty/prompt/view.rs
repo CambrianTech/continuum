@@ -566,11 +566,9 @@ impl LlmDeliberationFaculty {
         let (view_pointers, tail_pointers): (Vec<_>, Vec<_>) =
             std::mem::take(&mut all_messages.result_pointers).into_iter().partition(|(index, _)| *index < view_len);
         all_messages.result_pointers = tail_pointers.into_iter().map(|(index, pointer)| (index - view_len, pointer)).collect();
-        // Her required input is funded from the SERVED window, never from what her view ran past its
-        // grant: the window the price held is a preference that sized her view, and a view over it
-        // left her required tail 0 on a 262,144 window, the act refused and parked on a window that
-        // never changes (Benchy and Aris, the M5, 2026-12-01 15:22Z/15:25Z, views ~600 tokens past
-        // their grants). Only required input the served window cannot hold beside her view refuses.
+        // Her required input is funded from the SERVED window when the act's grants leave it short: the
+        // plan judged her tail against the view she held, and a turnover above re-judged it whole
+        // (`required_tail.rs`). Only required input the served window cannot hold beside her view refuses.
         // The served window funds only REQUIRED input, measured after her newest result is cut to its
         // page: the excess never reaches optional history (Codex on af3ff89300).
         let view_estimate = calibration.estimate_all(&view_messages);
@@ -606,7 +604,7 @@ impl LlmDeliberationFaculty {
                 granted_tail = tail.granted,
                 served_tail = tail.served,
                 required_tokens = required_now,
-                "the act's grants left her required input short (view_tokens past view_granted_room says her view ran over its grant); the served window funds it"
+                "the act's grants left her required input short (a turnover re-judged her tail whole); the served window funds it"
             );
         }
         // Her tail as this prompt sends it: what joins her view once it is served.

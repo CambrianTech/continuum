@@ -1,8 +1,11 @@
 //! What her required input may spend beside her view: the act's grants first, and the SERVED window
-//! for required input those grants leave short. The window the time price held is a preference that
-//! sized her view; it never refuses required input the served window holds (Benchy and Aris, the M5,
-//! 2026-12-01 15:22Z/15:25Z: views ~600 tokens past their grants, required tails 1,151/531 -> 0 on a
-//! 262,144 window, refused and parked on a window that never changes).
+//! for required input those grants leave short. The act is planned with her tail judged against the
+//! view she held; a turnover starts a view that holds none of it, so the tail is judged again and
+//! arrives whole, required input the plan never funded. The window the time price held is a
+//! preference; it never refuses required input the served window holds (Benchy and Aris, the M5,
+//! 2026-12-01 15:22Z/15:25Z: required tails 1,151/531 -> 0 on a 262,144 window, refused and parked on
+//! a window that never changes; 19:38Z on 7f93fe5752: 4,897 required against 934 granted after a
+//! turnover, her view under its grant, funded and sent).
 
 /// Her tail's two budgets, in estimate tokens, once her view's size is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
