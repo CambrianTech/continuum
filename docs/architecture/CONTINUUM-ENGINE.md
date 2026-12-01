@@ -418,6 +418,177 @@ that goes around the codec:
 remaining migration; its target is zero, one adapter with items, levels and expand
 handles. **Proposed** as a ratchet (no counting rule exists for it).
 
+### Collections: every list she perceives readies itself
+
+**Proposed (Joel, 2026-12-01: "the whole point of a turn or the lists going into rag is a
+consolidation"; "they all have the same kind of general requirements so they should be the same
+object"; "a concern or at least its parent class can know how, and override for nuance").**
+
+Everything a turn shows her is a list of subjects: what was said, her acts and their results, her
+thoughts, her tasks, the board, the wall, the roster, recall, her open views, notices, facts. Each list has the same
+requirements: one entry per subject, a new revision only when the subject changed, levels of
+detail, an order that means something to her, a fold for what does not fit, a claim on the one
+budget, and a cause for every entry. Today every list meets them on its own, so each meets them
+differently and the view receives a dump it can only trim.
+
+**What the code does now** (inventory of `core/`, 2026-12-01, build 12918724fb):
+- **Two pipelines.** Her own streams (`context_streams/`: conversation, actions, thoughts, tasks,
+  open views, notices, facts, held work, the tail) emit the codec's `Item`. Every grounding block
+  (recall, roster, board, wall, doctrine, workspace map, awareness, media) emits `RagItem`
+  (`continuum-grounding/src/rag_budget/substrate_context.rs:163`: a key, text, pre-counted tokens,
+  a `serde_json` metadata bag, no cause, no occurrence), converted to `Item` in
+  `context_streams/blocks.rs`. The board is rendered to text and parsed back there
+  (`strip_prefix("card ")`).
+- **No identity join.** Chat is keyed by event id, recall by engram id, the board by `card:{id}`,
+  held work by card uuid plus state, acts by `seq`. A memory of a line already in the conversation,
+  a card both on the board and in her hand, a doctrine post on the wall: each shows twice, and the
+  only cross-list dedupe is text containment inside recall (`recall_faculty.rs` ~490-535).
+- **Volatile text in content.** Recall renders "(heard, 2h ago)" into the line (`recall_faculty.rs`
+  748, 777) and awareness renders unread counts (`awareness_source.rs` 98). The age ticks, the
+  item's bytes change, and the same memory appends again: Benchy's prompt on 12918724fb holds one
+  memory at two points and 48 `[recall]` blocks. `RECALL_STICKY_TURNS` and `volatile_content` are
+  the patches.
+- **Staleness per source.** Three sources use `CachedRagSource` with hand-wired invalidators, the
+  roster is deliberately uncached, the rest ride `DeferredFaculty`'s last-good, and her own streams
+  rebuild from `WorkingMemory` every act and are diffed by key afterwards. No producer says what
+  changed.
+- **Three level vocabularies.** The view's whole/summary/pointer, `ladder::Leveled` for the system
+  prompt, tools and framing, and an unrelated `sage::frame::units::Leveled`. Ordering and folding
+  are per source (`nav::collapse`, tally-last, `Source::fold`, which most sources answer `None`).
+
+#### The parent and its families
+
+One abstract parent, `Collection`, in `continuum-context`. It does every shared step once, as a
+default; a family overrides what its kind of list does differently; a leaf declares only its
+subjects and overrides only its nuance.
+
+```rust
+pub trait Collection {
+    type Subject;                                            // typed: Card, Engram, Post, Act, Thought
+    // required: what only the leaf knows
+    fn subjects(&self) -> Vec<Self::Subject>;                // its typed state, never rendered text
+    fn identity(&self, s: &Self::Subject) -> SubjectId;      // the one identity (below)
+    fn render(&self, s: &Self::Subject) -> Rendered;         // stable facts only; volatile ones as `Derived`
+    fn shape(&self, s: &Self::Subject) -> Shape;             // Code | Output | List | Line
+    fn need(&self, s: &Self::Subject) -> Need;               // her focus, or a group with its weight
+    fn cause(&self, s: &Self::Subject) -> Cause;             // what this occurrence follows from
+    // provided: defaults every family may override
+    fn consolidate(&self, held: &Held) -> Vec<Entry> { … }  // one entry per identity; revision only on a content change
+    fn order(&self, entries: &mut [Entry]) { … }            // her focus last; groups by weight
+    fn levels(&self, e: &Entry) -> Rungs { … }              // levels::summarize by shape, then pointer, then fold
+    fn claim(&self) -> FlexClaim { … }                       // floor: focus and nodes; want: everything whole
+    fn fit(&self, grant: u32) -> Vec<Item> { … }            // the even fit (below)
+    fn fold(&self, run: &[Entry]) -> Node { … }             // one node: count, range, the verb that opens it
+}
+impl<C: Collection> Source for C { … }                       // every Collection is a view source, for free
+```
+
+| Family | What it is | Overrides | Leaves |
+|---|---|---|---|
+| `Timeline` | events that stay what happened | `order`: perception order, never re-sorted; `fold`: "n earlier, #a to #b" | conversation, actions and results, thoughts, tasks |
+| `Standing` | states true while offered | `consolidate`: superseded on identity, `ended` when no longer offered; counts are tallies | board, held work, roster, wall, awareness, presence, open views, notices, facts |
+| `Ranked` | retrieved by score | `order`: weight; `consolidate`: a stronger match raises an entry's weight, never adds a copy; near-duplicates are one entry | recall, search, media perception |
+| `Fixed` | one subject, whole or at its floor | `fit`: whole or its minimum, nothing between | doctrine, workspace map, system prompt, tools, framing |
+
+Leaf nuance, for example: `Board: Standing` overrides `need` so the card she holds is her focus,
+and is then the same subject as held work, not a second list. `Results: Timeline` overrides `fit`
+so her newest result never falls below its page (codec invariant 2). `Recall: Ranked` renders no age.
+`Thoughts: Timeline` is private (`Visibility`).
+
+#### One identity: the join
+
+`SubjectId` is typed by what the subject is, never by which list carries it: `Said(EventId)`,
+`Act(seq)`, `Card(CardId)`, `Engram(EngramId)`, `Post(PostId)`, `Peer(PersonaId)`, `File(path, rev)`.
+An engram formed from a line she heard carries that line's `Said` id as its origin, so recall of it
+resolves to the same subject as the conversation. When a subject is already held by another list,
+the second list's entry is a reference to it ("the line from #general at 14:02, above"), never a
+second copy. A Collection's `consolidate` reads what the view holds (`Held`, a read of the epoch's
+keys and content hashes), so cross-list dedupe has one owner and is never text containment.
+
+#### Stable bytes: volatile facts are derived at the edge
+
+`render` returns the subject's stable facts. Anything that moves while the subject does not (an
+age, a count, "unread", presence) is a `Derived` value computed from the entry's cause and the
+clock when the act's tail is rendered, and lives in the tail's framing, which may change. The
+entry's content hash covers only its stable bytes, so a memory recalled again an hour later is the
+same entry, and nothing re-appends because time passed. This deletes the sticky recall cache,
+`RECALL_STICKY_TURNS` and `volatile_content`.
+
+#### The even fit
+
+`fit(grant)` steps every entry down the same rung of its ladder together, from whole toward its
+pointer, until the Collection fits its grant: the ladder from `levels` has the same ratio between
+rungs for every entry (the geometric levels already in `levels.rs`), so one rung index is one
+proportional cut across the list. Her focus holds its detail longest; what falls below its pointer
+folds into its group's node, which names the count and the command that opens it. No entry is kept
+whole while its peers vanish, and nothing is ever trimmed after the view receives it. Within an
+epoch, `fit` applies only at a start (codec invariant 1); between starts a changed entry arrives at
+the rung its Collection holds, through `View::readmit`.
+
+#### Each Collection is a part of her mind
+
+A Collection's work never runs on the lane's critical path. Each runs as a `Projector`, the
+intermediate parent SAGE.md lists as proposed, in the `Keeper` family of MIND-PARTS.md:
+
+- **Hears** the topics its subjects come from (`mind/thread`, `mind/perceived`, `mind/acted`,
+  `mind/recalled`, the board projection, presence), never a poll and never an airc read in the act.
+- **Knows** its entries by identity and content hash (`Known`); an input whose subjects did not
+  change does nothing. Rest is free.
+- **Says** one `State` frame on her bus, `mind/collection/{name}` (Her reach): its entries with
+  their levels and claim, its revision, and the identities changed since the last revision. The
+  act's assembly is a pass of reads of finished frames; the view appends only the changed
+  identities.
+- **Causal.** Every entry carries its `Cause` from the one history (THE-WHOLE-MIND.md §7). Entries
+  that arrive while she steps wait in her pending set and join after her act, sealed in perception
+  order, so no list can show her an answer before the act it answers, and a cause folded away
+  folds with its effect (§6 causality invariant 3).
+- **Redundant without a second truth.** A frame is derived state: on restart, swap-in or a lost
+  frame, the part rebuilds it from its sources and the sealed history record, and the view's
+  receipt says what she was actually sent. A frame is never the authority for what she saw. A
+  slow part is only behind: her act reads its last frame, whose revision says how far behind it is.
+- **Efficient.** A frame carries handles to bodies held once (a result's spill, a file revision),
+  never copies; levels are computed once per entry revision, not per act. The act's cost is
+  O(changed identities).
+
+#### Why this stops the confusion and the loops
+
+Every recorded loop is her next input equal to her last, or something she already holds arriving
+as new. With one identity, a revision only on a real content change, and volatile facts out of
+content, the only new entries she sees are things that changed. With causes sealed in perception
+order, a result always sits after the act that caused it, and a repeated act renders as a repeat
+(§6 causality invariant 4). With an even fit, no list drops its newest entries to keep an old one
+whole.
+
+#### What is deleted
+
+`RagItem`, `RagSource`, `CriticalSource`, `RagSourceFaculty`, `CachedRagSource` and its
+hand-wired invalidators, the `RagBudgetManager` shell, `context_streams/blocks.rs`'s text
+round-trip, recall's text-containment dedupe and sticky cache, `volatile_content`, and the
+standing-grounding pricing in `prompt/grounding.rs` (`Fixed` claims through the one allocation).
+`ladder::Leveled` becomes `Collection::levels`.
+
+#### Order of work
+
+1. `Collection`, `SubjectId`, `Derived` and the four families in `continuum-context`, proven on two
+   very different leaves: `Recall: Ranked` (scored, unordered, shared) and `Thoughts: Timeline`
+   (ordered, private). The test: the parent's defaults hold both without forcing.
+2. Recall and the board move onto it, with recall's and the board's old paths deleted.
+3. The remaining grounding sources, then her own streams; `RagItem` and its pipeline deleted.
+4. Each Collection becomes a `Projector` part; the act reads frames.
+
+**Proven by:** the replay validator, on Benchy's and Aiko's captured prompts: every subject appears
+once; no entry re-appends without a content change (an hour of recalled memories appends nothing);
+the even fit at three grant sizes keeps every entry's rung within one of its peers'; an epoch's
+bytes are identical whatever order the frames arrive in. Live, 15-minute windows on the M5 before
+and after: re-processed tokens per act against appended (§6 rule 5), repeats per resident-hour, and
+`[recall]` blocks per prompt (48 on 12918724fb).
+
+**Open:**
+- Whether an engram keeps its origin's `SubjectId` today. Recall would need it added at formation;
+  Cormac owns the Hippocampus.
+- Whether `Fixed` belongs under `Collection` at all, or is the degenerate one-subject case of `Standing`.
+- What a reference to a subject held by another list says, and what it costs at each rung.
+
 ### Her act's tail is a source
 
 Her act's tail (the stimulus, her statement and calls, their results, the volatile
