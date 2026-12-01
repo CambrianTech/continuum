@@ -353,6 +353,8 @@ impl ActionCommand for WorkDuplicates {
 
 pub struct WorkGet {
     pub registry: PersonaAircRuntimeRegistry,
+    /// Finished CI rollups by head: a card read at a finished head never asks GitHub again.
+    pub checks: Arc<super::card_checks::ChecksAtHead>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
@@ -399,6 +401,11 @@ pub struct WorkGetResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub next: Option<String>,
+    /// The card's pull request checks at its head, read with the card (`card_checks`): what her
+    /// submit caused in CI. Absent for a card with no linked pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub checks: Option<super::card_checks::CardChecks>,
 }
 
 /// PURE: whole seconds until a claim expiring at `expires_at_ms` lapses, seen at `now_ms`;
@@ -417,6 +424,7 @@ impl WorkGet {
         airc: &Arc<Airc>,
         requested: &str,
         reader: Uuid,
+        checks: &super::card_checks::ChecksAtHead,
     ) -> Result<WorkGetResult, CommandError> {
         let exact = match continuum_base::id_resolve::normalize(requested) {
             continuum_base::id_resolve::IdMatch::Full(id) => Some(WorkCardId::from_uuid(id)),
@@ -455,6 +463,14 @@ impl WorkGet {
             let latest = latest.map(|s| s.submission_id);
             receipt.next = crate::persona::work_board::submissions::next_after_submission(latest.map(|id| id.as_uuid()), state, crate::recipe::benchmark_catalog::graded_at_submit(&card.title), crate::persona::work_board::submissions::submission_review_handoff(board, card.card_id, latest), card.pull_request.as_ref());
         }
+        // What her submit caused in CI, said before her next step (card f8acf115).
+        receipt.checks = checks.read(card).await;
+        if let Some(said) = receipt.checks.as_ref().and_then(super::card_checks::CardChecks::said) {
+            receipt.next = Some(match receipt.next.take() {
+                Some(next) => format!("{said} {next}"),
+                None => said,
+            });
+        }
         Ok(receipt)
     }
 
@@ -490,6 +506,7 @@ impl WorkGet {
             claim_id: card.claim_id.map(|c| short8(c.as_uuid())),
             ledger,
             next: None,
+            checks: None,
         }
     }
 }
@@ -509,7 +526,7 @@ impl ActionCommand for WorkGet {
     async fn run(&self, ctx: &Ctx, p: WorkGetParams) -> Result<WorkGetResult, CommandError> {
         let airc = persona_airc(&self.registry, ctx, "work commands")?;
         let reader = ctx.caller.as_ref().map(|c| c.peer_id.as_uuid()).unwrap_or_default(); // An absent caller has no self identity; never attribute the claim to the operator.
-        Self::read_card(&airc, &p.card_id, reader).await
+        Self::read_card(&airc, &p.card_id, reader, &self.checks).await
     }
 }
 
@@ -610,6 +627,7 @@ impl ServiceModule for WorkModule {
             }),
             Arc::new(WorkGet {
                 registry: self.registry.clone(),
+                checks: Arc::default(),
             }),
             Arc::new(WorkSimilar {
                 registry: self.registry.clone(),
