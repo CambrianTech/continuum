@@ -146,8 +146,10 @@ pub(super) async fn serve_persona_loop_inner(
             }
             Wake::Msg(m) | Wake::Retry(m) => {
                 if admitted_retry { deferred_input.resume_input(&m); }
-                // Having answered, she returns to what she was doing.
-                mind.continuing = Some(None);
+                // A line never creates momentum: any momentum she had stays pending through it (the
+                // inbox wins the biased select, her `continuing` is untouched). Setting it here gave
+                // every inbound event a full turn, a post later filtered as not perceptual included
+                // (the M5, 2026-12-01 07:10-07:18Z: Atlas, a 1-2 min turn after each of Aiko's notes).
                 m
             }
         };

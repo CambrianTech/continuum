@@ -12,7 +12,7 @@ pub(super) struct MindWakeState {
     /// such an input is retried at her next wake of any kind, never on a clock and never twice
     /// in a row.
     woke_since_retry: bool,
-    /// Her own momentum: her last cycle drove her work, or she just answered someone, so she
+    /// Her own momentum: her last turn moved her work (`Momentum::Continue`), so she
     /// continues at once (in this room, if one) unless a line is already waiting for her.
     pub(super) continuing: Option<Option<uuid::Uuid>>,
 }

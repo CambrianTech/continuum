@@ -467,9 +467,10 @@ async fn drive_to_settle_returns_unsettled_act_when_budget_exhausted() {
     );
 }
 
-// what this catches: the substrate ending her turn on identical result TEXT, which does not
-// prove no progress (a mutating command can return the same success text each time it changes
-// state; Codex on #5700): identical and changing results alike spend the caller's whole budget.
+// what this catches: the substrate ending her turn on identical result TEXT from a batch that can
+// change state (a code run here), which does not prove no progress (a mutating command can return
+// the same success text each time it changes state; Codex on #5700): identical and changing
+// results alike spend the caller's whole budget.
 #[tokio::test]
 async fn repeated_calls_respect_the_callers_budget() {
     for (results, expected_acts) in [
@@ -495,6 +496,19 @@ async fn repeated_calls_respect_the_callers_budget() {
         assert!(matches!(outcome.decision, Decision::Act { .. }));
         assert!(outcome.spoken.is_none());
     }
+}
+
+// what this catches (the M5, 2026-12-01: Aiko's same work/note 8 times in one turn, 2-3 min each,
+// after reasoning "I'll just pass"): a batch that cannot change state, repeated with the same
+// result, is a fixed point of decoding; the turn ends after the repeat instead of spending the budget.
+#[tokio::test]
+async fn a_stateless_act_repeated_with_the_same_result_ends_the_turn() {
+    let exec = Arc::new(ScriptedExecutor::new(["fn main() {}"; 6]));
+    let cycle = WorkspaceCycle::new(vec![Arc::new(AlwaysRead)], Arc::new(SalienceArbiter))
+        .with_acting(body(exec.clone(), admission()));
+    let outcome = drive_to_settle(&cycle, "go", crate::cognition::act_observe::TurnBudget::Steps(6), TurnFraming::ambient()).await;
+    assert_eq!(outcome.acts, 2, "the repeat, then the turn ends");
+    assert!(matches!(outcome.decision, Decision::Pass { reason: None }), "not her pass: no reason");
 }
 
 // what this catches: two turns in one room naming the same turn (Codex on #5700): each burst is
