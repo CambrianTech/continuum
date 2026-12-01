@@ -130,7 +130,7 @@
         let turn = |text: &'static str, tokens: usize| {
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
             let prompt = TurnPrompt { text, stable_prefix: None, urgency: continuum_sage::component::Urgency::Want, request: None };
-            backend.submit_for_persona(allocation, Some(uuid::Uuid::new_v4()), prompt, tokens, sampler, &[], &[]).expect("test: the turn submits") // expect: the test's own precondition
+            { let her = uuid::Uuid::new_v4(); backend.submit_for_persona(allocation, Some(her), Some(her), prompt, tokens, sampler, &[], &[]).expect("test: the turn submits") } // expect: the test's own precondition
         };
         let mut long = turn("<|im_start|>user\nWrite a long story about a lighthouse keeper, in detail.<|im_end|>\n<|im_start|>assistant\n", 256);
         long.until_first_token().await; // her turn is running: the next turn arrives while she decodes
@@ -228,7 +228,7 @@
             let her = uuid::Uuid::new_v4();
             let turn = |text: &'static str| {
                 let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler");
-                backend.submit_for_persona(allocation, Some(her), TurnPrompt { text, stable_prefix: None, urgency: continuum_sage::component::Urgency::Want, request: None }, 8, sampler, &[], &[])
+                backend.submit_for_persona(allocation, Some(her), Some(her), TurnPrompt { text, stable_prefix: None, urgency: continuum_sage::component::Urgency::Want, request: None }, 8, sampler, &[], &[])
             };
             let prompt = "<|im_start|>system\nYou are Benchy.<|im_end|>\n<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
             turn(prompt).expect("test: her turn submits").collect().await.expect("test: her first turn answers");
@@ -353,7 +353,7 @@
                 let turn = |who: uuid::Uuid, text: &str| {
                     let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
                     let prompt = TurnPrompt { text, stable_prefix: Some(view), urgency: continuum_sage::component::Urgency::Want, request: None };
-                    backend.submit_for_persona(allocation, Some(who), prompt, 16, sampler, &[], &served).expect("test: the turn submits")
+                    backend.submit_for_persona(allocation, Some(who), Some(who), prompt, 16, sampler, &[], &served).expect("test: the turn submits")
                 };
                 let (her, never) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
                 let ask = |history: &str, said: &str, question: &str| format!("{history}{said}<|im_end|>\n<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n");

@@ -254,3 +254,23 @@ async fn a_live_rooms_flood_is_one_pending_call_and_one_delta() {
     assert_eq!(kimi.calling_now(), None, "one perceive takes the whole delta");
     assert_eq!(kimi.unread(ROOM_A), Some(0));
 }
+
+// what this catches: a mind whose first call is her own time never woken (the M5, 2026-12-01: Aiko and
+// Benchy, no saved continuation, seated and never took a turn on 18a9f0b9d0..278695d757; no wake ever said
+// why="own"). Her loop takes its reader of what calls her lazily, after her senses already published; that
+// reader must still see the call standing, the way her loop reads it (`changed`).
+#[tokio::test]
+async fn a_reader_taken_after_her_own_time_was_published_still_sees_it() {
+    let me = Uuid::from_u128(0x0e);
+    let dir = tempfile::tempdir().expect("a temp dir"); // JUSTIFIED: a test without a temp dir has nothing to run on
+    let mut region = PerceptionRegion::boot(PeerId::from_uuid(me), dir.path(), 1_000);
+    region.join(ROOM_A, "career-wrangler");
+    let resident = super::start(me, "Fresh", region, None).expect("a fresh mind's calling topic is unclaimed"); // JUSTIFIED: her bus is new here
+    let (saved, answer) = oneshot::channel();
+    assert!(resident.handle().tell(Sensed::Continuation { continuation: None, dir: dir.path().to_path_buf(), saved }).await);
+    assert!(answer.await.is_ok(), "her senses handled what came before");
+    let mut late = resident.handle().calling();
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(2), late.changed()).await; // test bound only: a hang is the defect
+    let wake = seen.ok().and_then(|snapshot| snapshot.ok()).and_then(|snapshot| snapshot.value.wake.clone());
+    assert_eq!(wake, Some(Wake::Own), "a reader taken late sees her own time standing");
+}
