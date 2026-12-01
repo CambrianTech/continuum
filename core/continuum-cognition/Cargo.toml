@@ -54,6 +54,7 @@ fs2 = { workspace = true }      # Cross-platform advisory file locks (flock / Lo
 toml = { workspace = true }
 continuum-cli-lifecycle = { workspace = true }  # the CLI's platform lifecycle; its tests must not link this crate
 base64 = { workspace = true }
+rmp-serde = { workspace = true } # her sealed private part: MessagePack inside the seal, never JSON
 sha2 = { workspace = true }   # SHA-256 for OAuth 2.0 PKCE code challenges (RFC 7636) + L1-6 contract canonical hash
 airc-core.workspace = true
 airc-blobs.workspace = true

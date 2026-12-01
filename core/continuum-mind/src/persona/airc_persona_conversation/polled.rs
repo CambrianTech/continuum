@@ -310,20 +310,25 @@ impl AircPersonaConversation {
             return None;
         }
         // Her standing board: her cards, so a verdict, a move or a review on one is perceived as
-        // about her work, and the reviews that opened while she was away.
-        match self.runtime.standing().await {
-            Ok(standing) => {
-                if !senses.tell(crate::persona::senses::Sensed::Standing(standing)).await {
-                    return None;
+        // about her work, and the reviews that opened while she was away. Read BESIDE her join, never
+        // before it: a board read per room must not hold her stream back (Joel 2026-12-01: "routing
+        // is to be done quickly"). It is state, so her senses take it in whenever it lands.
+        let citizen = std::sync::Arc::clone(&self.runtime);
+        let standing_senses = senses.clone();
+        let task = tokio::spawn(async move {
+            match citizen.standing().await {
+                Ok(standing) => {
+                    let _told = standing_senses.tell(crate::persona::senses::Sensed::Standing(standing)).await; // false only when her senses stopped: nothing left to tell
                 }
+                Err(error) => continuum_base::probe!(
+                    class = "mind.feed.her_cards_unread",
+                    persona = %persona,
+                    error = %error,
+                    "her board did not read at join: her senses learn her cards from what she hears from now"
+                ),
             }
-            Err(error) => continuum_base::probe!(
-                class = "mind.feed.her_cards_unread",
-                persona = %persona,
-                error = %error,
-                "her board did not read at join: her senses learn her cards from what she hears from now"
-            ),
-        }
+        });
+        self.runtime.own_task(task);
         Some(tokio_stream::wrappers::ReceiverStream::new(rx).map(Ok))
     }
 

@@ -441,11 +441,14 @@ pub struct VolatileSnapshot {
     /// Her act-time fits ([`WorkingMemory`]'s `act_times`). Empty on snapshots written before them.
     #[serde(default, skip_serializing_if = "act_times::ActTimes::is_empty")]
     pub act_times: act_times::ActTimes,
-    /// Where her private part (what she did and thought in her mind room) is: the address of its sealed
-    /// bytes beside this file. `None` when she held nothing private. Written before this file replaces
-    /// the last, so a checkpoint always names a private part that is on disk.
+    /// Her private part (what she did and thought in her mind room), sealed under her key, in this
+    /// same file. `None` when she held nothing private.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_part: Option<PrivateRef>,
+    pub sealed_private: Option<SealedPrivate>,
+    /// MIGRATION, ONE RELEASE: a checkpoint from 717cefbd07..40a15a9a93 named a sidecar file here.
+    /// Read once at load, never written.
+    #[serde(default, rename = "private_part", skip_serializing)]
+    pub(crate) private_sidecar: Option<SidecarRef>,
 }
 
 impl VolatileSnapshot {
@@ -635,7 +638,7 @@ pub(crate) use perception::ActRendering;
 mod residency;
 mod private_part;
 pub(crate) use private_part::PrivatePart;
-pub use private_part::PrivateRef;
+pub use private_part::{SealedPrivate, SidecarRef};
 mod thought_log;
 
 pub use action_log::{ActOutputRefusal, ActRef};

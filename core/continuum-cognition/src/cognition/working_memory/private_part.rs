@@ -110,30 +110,55 @@ fn put_back<T>(items: &mut Vec<T>, taken: Vec<(usize, T)>) {
     }
 }
 
-/// The address of a sealed private part: the SHA-256 of its sealed bytes. Content-addressed, so a
-/// name is never reused for other bytes, and the checkpoint that names it can only ever find the
-/// part it was written with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PrivateRef([u8; 32]);
+/// Her private part sealed under her key, carried INSIDE her checkpoint: one atomic write, no file
+/// of its own (a content-addressed sidecar created and deleted a file every ~22 s per mind, the
+/// file-event churn of the fsevents incident; Joel 2026-12-01). The seal's AEAD is its integrity.
+/// The plain part is MessagePack (`rmp_serde`, the workspace's binary codec), never JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedPrivate(pub Vec<u8>);
 
-impl PrivateRef {
-    pub fn of(sealed: &[u8]) -> Self {
-        use sha2::Digest;
-        Self(sha2::Sha256::digest(sealed).into())
+impl serde::Serialize for SealedPrivate {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use base64::Engine;
+        serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(&self.0))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SealedPrivate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use base64::Engine;
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        base64::engine::general_purpose::STANDARD.decode(text).map(Self).map_err(serde::de::Error::custom)
+    }
+}
+
+impl PrivatePart {
+    /// Her private part as bytes to seal: MessagePack, named fields (so skipped fields stay skipped).
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, rmp_serde::encode::Error> {
+        rmp_serde::to_vec_named(self)
     }
 
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, rmp_serde::decode::Error> {
+        rmp_serde::from_slice(bytes)
+    }
+}
+
+/// MIGRATION, ONE RELEASE (remove once no node holds a checkpoint written by 717cefbd07..40a15a9a93,
+/// card in the commit): those builds placed the private part in a sidecar file named by the SHA-256 of
+/// its sealed bytes, JSON inside the seal, and the checkpoint named it here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub struct SidecarRef([u8; 32]);
+
+impl SidecarRef {
     /// Its file beside the checkpoint named `checkpoint`: `<checkpoint>.private.<sha256>`.
     pub fn file_name(&self, checkpoint: &std::ffi::OsStr) -> std::ffi::OsString {
         let mut name = checkpoint.to_os_string();
-        name.push(Self::PREFIX);
+        name.push(".private.");
         for byte in self.0 {
             name.push(format!("{byte:02x}"));
         }
         name
     }
-
-    /// What every private part's file name starts with after its checkpoint's name.
-    pub const PREFIX: &'static str = ".private.";
 }
 
 #[cfg(test)]
