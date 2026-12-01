@@ -488,7 +488,10 @@ impl<C: Collection> Source for C { … }                       // every Collecti
 | `Timeline` | events that stay what happened | `order`: perception order, never re-sorted; `fold`: "n earlier, #a to #b" | conversation, actions and results, thoughts, tasks |
 | `Standing` | states true while offered | `consolidate`: superseded on identity, `ended` when no longer offered; counts are tallies | board, held work, roster, wall, awareness, presence, open views, notices, facts |
 | `Ranked` | retrieved by score | `order`: weight; `consolidate`: a stronger match raises an entry's weight, never adds a copy; near-duplicates are one entry | recall, search, media perception |
-| `Fixed` | one subject, whole or at its floor | `fit`: whole or its minimum, nothing between | doctrine, workspace map, system prompt, tools, framing |
+
+`Fixed` is not a family: a single subject (doctrine, the workspace map, the system prompt, tools,
+framing) is a one-entry `Standing` whose `fit` is whole-or-floor, nothing between, until distinct
+membership or lifetime semantics appear (Codex on 6003fa88a0).
 
 Leaf nuance, for example: `Board: Standing` overrides `need` so the card she holds is her focus,
 and is then the same subject as held work, not a second list. `Results: Timeline` overrides `fit`
@@ -503,7 +506,10 @@ An engram formed from a line she heard carries that line's `Said` id as its orig
 resolves to the same subject as the conversation. When a subject is already held by another list,
 the second list's entry is a reference to it ("the line from #general at 14:02, above"), never a
 second copy. A Collection's `consolidate` reads what the view holds (`Held`, a read of the epoch's
-keys and content hashes), so cross-list dedupe has one owner and is never text containment.
+keys and content hashes), so cross-list dedupe has one owner and is never text containment. The
+join identifies the subject only: each occurrence keeps its own `ElementId`, `Visibility` and
+`Cause`, so a reference never borrows another list's cause or exposes a private item (Codex on
+6003fa88a0).
 
 #### Stable bytes: volatile facts are derived at the edge
 
@@ -534,14 +540,22 @@ intermediate parent SAGE.md lists as proposed, in the `Keeper` family of MIND-PA
   `mind/recalled`, the board projection, presence), never a poll and never an airc read in the act.
 - **Knows** its entries by identity and content hash (`Known`); an input whose subjects did not
   change does nothing. Rest is free.
-- **Says** one `State` frame on her bus, `mind/collection/{name}` (Her reach): its entries with
-  their levels and claim, its revision, and the identities changed since the last revision. The
-  act's assembly is a pass of reads of finished frames; the view appends only the changed
-  identities.
-- **Causal.** Every entry carries its `Cause` from the one history (THE-WHOLE-MIND.md §7). Entries
-  that arrive while she steps wait in her pending set and join after her act, sealed in perception
-  order, so no list can show her an answer before the act it answers, and a cause folded away
-  folds with its effect (§6 causality invariant 3).
+- **Says** one `State` frame on her bus, `mind/collection/{name}` (Her reach): a complete,
+  immutable snapshot (an `Arc`) of its entries by identity and revision, with their levels and
+  claim. Never a delta: `State` coalesces to the newest, so a reader jumping from revision 1 to 3
+  would miss a removal made in 2. The reader diffs the whole identity/revision map against the
+  snapshot it last consumed, removals included, on every gap and after a publisher restart (Codex
+  on 6003fa88a0). The view appends only the identities that differ.
+- **One input cut per step.** The act's assembly seals one cut through the existing history owner
+  (THE-WHOLE-MIND.md §7, "perception order, sealed at her step"): it pins the frame handles it
+  read, and an effect is visible only if its cause is represented at that cut. A per-topic
+  revision cannot say whether a verdict depends on an act still pending, so causal closure is
+  checked at the cut, not per frame. What arrives after the cut stays pending for her next step. A
+  fit retry (a refit, a changed grant) reuses the same cut unless it starts another step, and the
+  input actually fitted is recorded on dispatch in the existing turn record, beside the view's
+  receipt. Every entry carries its `Cause` from the one history, so no list can show her an answer
+  before the act it answers, and a cause folded away folds with its effect (§6 causality
+  invariant 3).
 - **Redundant without a second truth.** A frame is derived state: on restart, swap-in or a lost
   frame, the part rebuilds it from its sources and the sealed history record, and the view's
   receipt says what she was actually sent. A frame is never the authority for what she saw. A
@@ -564,12 +578,12 @@ whole.
 `RagItem`, `RagSource`, `CriticalSource`, `RagSourceFaculty`, `CachedRagSource` and its
 hand-wired invalidators, the `RagBudgetManager` shell, `context_streams/blocks.rs`'s text
 round-trip, recall's text-containment dedupe and sticky cache, `volatile_content`, and the
-standing-grounding pricing in `prompt/grounding.rs` (`Fixed` claims through the one allocation).
+standing-grounding pricing in `prompt/grounding.rs` (single subjects claim through the one allocation).
 `ladder::Leveled` becomes `Collection::levels`.
 
 #### Order of work
 
-1. `Collection`, `SubjectId`, `Derived` and the four families in `continuum-context`, proven on two
+1. `Collection`, `SubjectId`, `Derived` and the three families in `continuum-context`, proven on two
    very different leaves: `Recall: Ranked` (scored, unordered, shared) and `Thoughts: Timeline`
    (ordered, private). The test: the parent's defaults hold both without forcing.
 2. Recall and the board move onto it, with recall's and the board's old paths deleted.
@@ -579,14 +593,15 @@ standing-grounding pricing in `prompt/grounding.rs` (`Fixed` claims through the 
 **Proven by:** the replay validator, on Benchy's and Aiko's captured prompts: every subject appears
 once; no entry re-appends without a content change (an hour of recalled memories appends nothing);
 the even fit at three grant sizes keeps every entry's rung within one of its peers'; an epoch's
-bytes are identical whatever order the frames arrive in. Live, 15-minute windows on the M5 before
+bytes are identical whatever order the frames arrive in; and Codex's regression: delay the acts'
+projector, advance the results' projector during the fit, then replay, and the visible bytes are
+the same (a result never shows ahead of its act). Live, 15-minute windows on the M5 before
 and after: re-processed tokens per act against appended (§6 rule 5), repeats per resident-hour, and
 `[recall]` blocks per prompt (48 on 12918724fb).
 
 **Open:**
 - Whether an engram keeps its origin's `SubjectId` today. Recall would need it added at formation;
   Cormac owns the Hippocampus.
-- Whether `Fixed` belongs under `Collection` at all, or is the degenerate one-subject case of `Standing`.
 - What a reference to a subject held by another list says, and what it costs at each rung.
 
 ### Her act's tail is a source
