@@ -29,7 +29,22 @@ pub(super) async fn resolve_card_id(
     airc: &std::sync::Arc<airc_lib::Airc>,
     s: &str,
 ) -> Result<WorkCardId, CommandError> {
-    resolve_id(airc, s).await
+    let shown = Shown::<WorkCardId>::try_from(s).map_err(|e| CommandError::Invalid(e.to_string()))?;
+    if let Some(id) = shown.full() { return Ok(id); }
+    match bounded_board_horizon_for_card(airc, None, DEFAULT_BOARD_HORIZON_TIMEOUT_MS).await {
+        Ok(horizon) => {
+            // `shown` is still in scope — contains the short form from prefix
+            shown.resolve_in(&horizon)
+                .map_err(|e| CommandError::Invalid(e.to_string()))
+        }
+        Err(BoardReadTimedOut { waited_ms }) => {
+            tracing::error!(waited_ms = waited_ms, "card resolution timed out — board horizon did not return within {} ms", waited_ms);
+            Err(CommandError::Internal(format!(
+                "board read for card resolution timed out after {} ms — a subscribed room's board did not respond; retry the operation",
+                waited_ms
+            )))
+        }
+    }
 }
 
 /// Resolve against an already-read view, so reading a card need not fold the
