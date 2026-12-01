@@ -468,16 +468,15 @@ pub trait Collection {
     // required: what only the leaf knows
     fn subjects(&self) -> Vec<Self::Subject>;                // its typed state, never rendered text
     fn identity(&self, s: &Self::Subject) -> SubjectId;      // the one identity (below)
-    fn render(&self, s: &Self::Subject) -> Rendered;         // stable facts only; volatile ones as `Derived`
+    fn render(&self, s: &Self::Subject) -> String;           // stable facts only: a moment, never an age
     fn shape(&self, s: &Self::Subject) -> Shape;             // Code | Output | List | Line
     fn need(&self, s: &Self::Subject) -> Need;               // her focus, or a group with its weight
     fn cause(&self, s: &Self::Subject) -> Cause;             // what this occurrence follows from
     // provided: defaults every family may override
     fn consolidate(&self, held: &Held) -> Vec<Entry> { … }  // one entry per identity; revision only on a content change
-    fn order(&self, entries: &mut [Entry]) { … }            // her focus last; groups by weight
+    fn order(&self, entries: &mut [Entry]) { … }            // least important first (the family decides); the view's walk fits them
     fn levels(&self, e: &Entry) -> Rungs { … }              // levels::summarize by shape, then pointer, then fold
     fn claim(&self) -> FlexClaim { … }                       // floor: focus and nodes; want: everything whole
-    fn fit(&self, grant: u32) -> Vec<Item> { … }            // the even fit (below)
     fn fold(&self, run: &[Entry]) -> Node { … }             // one node: count, range, the verb that opens it
 }
 impl<C: Collection> Source for C { … }                       // every Collection is a view source, for free
@@ -513,23 +512,29 @@ join identifies the subject only: each occurrence keeps its own `ElementId`, `Vi
 
 #### Stable bytes: volatile facts are derived at the edge
 
-`render` returns the subject's stable facts. Anything that moves while the subject does not (an
-age, a count, "unread", presence) is a `Derived` value computed from the entry's cause and the
-clock when the act's tail is rendered, and lives in the tail's framing, which may change. The
-entry's content hash covers only its stable bytes, so a memory recalled again an hour later is the
-same entry, and nothing re-appends because time passed. This deletes the sticky recall cache,
+`render` returns the subject's stable facts. A time is rendered as the moment it happened ("heard
+in #general, 2026-11-29 14:02Z"), never as an age: the tail's clock already says what time it is
+now, so the age is hers to see without the entry changing. A count that moves while its subject does
+not (unread, presence) is a tally entry of its own, ordered after the body (as `nav` tallies are
+now), never text inside another entry. The entry's content hash covers only its stable bytes, so a
+memory recalled again an hour later is the same entry, and nothing re-appends because time passed. This deletes the sticky recall cache,
 `RECALL_STICKY_TURNS` and `volatile_content`.
 
-#### The even fit
+#### The fit is the view's, by the Collection's order
 
-`fit(grant)` steps every entry down the same rung of its ladder together, from whole toward its
-pointer, until the Collection fits its grant: the ladder from `levels` has the same ratio between
-rungs for every entry (the geometric levels already in `levels.rs`), so one rung index is one
-proportional cut across the list. Her focus holds its detail longest; what falls below its pointer
-folds into its group's node, which names the count and the command that opens it. No entry is kept
-whole while its peers vanish, and nothing is ever trimmed after the view receives it. Within an
-epoch, `fit` applies only at a start (codec invariant 1); between starts a changed entry arrives at
-the rung its Collection holds, through `View::readmit`.
+`fit` is not a new algorithm. A Collection's entries, in the order its family gives them (least
+important first), go through the walk the codec already has (`view/allot.rs`, `ladder::Leveled::
+reduce`): every entry starts at its floor, the grant is spent most important first, each taking the
+most detail that still fits, and an entry is never kept more whole than the one after it, so
+shrinking is least important first and the folded entries are one contiguous run into its node. What
+"most important" means is the family's: newest for a `Timeline`, highest weight for `Ranked`, her
+focus for `Standing`. The rational form comes from the order, not from a second fit. An earlier
+draft stepped every entry down one rung together; that fills less important entries past a large
+important one, which doubled start sizes (median 14,238 to 27,696 chars) and took the median act
+from 83-111 s to 140 s (the M5, 2026-10-25, recorded at `view/allot.rs`), so it is not the rule.
+Nothing is trimmed after the view receives it. Within an epoch the fit applies only at a start
+(codec invariant 1); between starts a changed entry arrives at the level the room allows, through
+`View::readmit`.
 
 #### Each Collection is a part of her mind
 
@@ -570,7 +575,7 @@ Every recorded loop is her next input equal to her last, or something she alread
 as new. With one identity, a revision only on a real content change, and volatile facts out of
 content, the only new entries she sees are things that changed. With causes sealed in perception
 order, a result always sits after the act that caused it, and a repeated act renders as a repeat
-(§6 causality invariant 4). With an even fit, no list drops its newest entries to keep an old one
+(§6 causality invariant 4). With the fit ordered by what matters to her, no list drops its newest entries to keep an old one
 whole.
 
 #### What is deleted
@@ -583,7 +588,7 @@ standing-grounding pricing in `prompt/grounding.rs` (single subjects claim throu
 
 #### Order of work
 
-1. `Collection`, `SubjectId`, `Derived` and the three families in `continuum-context`, proven on two
+1. `Collection`, `SubjectId` and the three families in `continuum-context`, proven on two
    very different leaves: `Recall: Ranked` (scored, unordered, shared) and `Thoughts: Timeline`
    (ordered, private). The test: the parent's defaults hold both without forcing.
 2. Recall and the board move onto it, with recall's and the board's old paths deleted.
@@ -592,7 +597,7 @@ standing-grounding pricing in `prompt/grounding.rs` (single subjects claim throu
 
 **Proven by:** the replay validator, on Benchy's and Aiko's captured prompts: every subject appears
 once; no entry re-appends without a content change (an hour of recalled memories appends nothing);
-the even fit at three grant sizes keeps every entry's rung within one of its peers'; an epoch's
+at three grant sizes no entry is more whole than a more important one in its Collection; an epoch's
 bytes are identical whatever order the frames arrive in; and Codex's regression: delay the acts'
 projector, advance the results' projector during the fit, then replay, and the visible bytes are
 the same (a result never shows ahead of its act). Live, 15-minute windows on the M5 before
