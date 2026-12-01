@@ -60,6 +60,17 @@ BigMama (her live body: voice, video, avatar). The runtime she stands on is
    each waited on the other's review for an hour, re-noting their own cards, with the reviews they could give
    outside their frame).
 
+10. **Events become state; she thinks when she is swapped in** (Joel, 2026-12-01: "we don't give seizures so when
+    she inferences it's those events and history accumulated or current state. You design all components that way.
+    She's swapped in when she is. And the events change priority perhaps in amygdala or other, fast responses. Goal
+    is safe concurrent low latency minds, but we still wait our turn. The RTOS is working behind the scenes. That's why
+    we made it learn"). Every part folds what arrives into state (her unperceived delta, latest-wins `Calling`, her
+    cards, her strip), never a turn per event and never a queue she must drain; a flood of a live room is one delta at
+    her next turn. Events change her PRIORITY (salience, the amygdala's fast path, a reflex glance), never the order of
+    the line: she waits her turn on the one lane, and the lane's scheduler, a learned policy over measured history
+    (THE-LANE-ON-SAGE), decides when she is swapped in. A part that turns an event into work for the engine directly is
+    the defect.
+
 Some of this is a guiding light, not this month's work. Each slice keeps the room open: state and settings as
 commands, never a private field or an env var; a controller behind a trait, an algorithm now and a learned policy
 later; sources and consumers as adapters; one function per crate on the placement map.
