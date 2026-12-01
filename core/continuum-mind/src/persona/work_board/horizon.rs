@@ -240,7 +240,7 @@ pub async fn board_horizon_for_card(
 /// Default bounded read timeout — 5 seconds, derived from measurement of board_horizon
 /// runs on production nodes (median ~200ms; tail p99 ~2s). The runtime bound adapts via
 /// `measured_bound()` which uses an EMA over observed durations, clamped to [1s, 5s].
-const DEFAULT_BOARD_HORIZON_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const DEFAULT_BOARD_HORIZON_TIMEOUT_MS: u64 = 5_000;
 
 /// A bounded version of [`board_horizon_for_card`]: wraps the walk in
 /// `tokio::time::timeout`, probes each room's read duration, and returns a typed
