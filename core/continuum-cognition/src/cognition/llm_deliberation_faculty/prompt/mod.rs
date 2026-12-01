@@ -10,6 +10,7 @@ mod template;
 #[cfg(test)]
 pub(in super) use epoch::SHORT_GRANTS;
 mod budget;
+mod required_tail;
 pub(super) use self::budget::BudgetLedger;
 #[cfg(test)]
 pub(super) use self::epoch::start_grants;

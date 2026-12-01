@@ -571,26 +571,12 @@ impl LlmDeliberationFaculty {
         // left her required tail 0 on a 262,144 window, the act refused and parked on a window that
         // never changes (Benchy and Aris, the M5, 2026-12-01 15:22Z/15:25Z, views ~600 tokens past
         // their grants). Only required input the served window cannot hold beside her view refuses.
+        // The served window funds only REQUIRED input, measured after her newest result is cut to its
+        // page: the excess never reaches optional history (Codex on af3ff89300).
         let view_estimate = calibration.estimate_all(&view_messages);
-        let granted_tail = msg_budget.saturating_sub(view_estimate);
-        let required_now = all_messages.required_tokens();
-        let tail_budget = if granted_tail < required_now {
-            let served_tail = window_msg_budget.saturating_sub(view_estimate);
-            continuum_base::probe!(
-                class = "delib.view.over_grant",
-                persona = %self.persona_name,
-                view_tokens = view_estimate,
-                view_granted = view_granted,
-                view_room = view_room,
-                granted_tail,
-                served_tail,
-                required_tokens = required_now,
-                "her view ran past what the act granted it into her required input; the served window funds that input"
-            );
-            granted_tail.max(required_now.min(served_tail))
-        } else {
-            granted_tail
-        };
+        let tail = super::required_tail::RequiredTail::beside(view_estimate, msg_budget, window_msg_budget);
+        // What her page may take: the required input as it stands, funded the same way.
+        let paging_budget = tail.funding(all_messages.required_tokens());
         // The page is cut to the space actually available: its grant, and never more than the
         // tail's budget leaves beside the rest of the required input, her last move and her
         // granted history (what her view holds is fitted already and may sit above its grant
@@ -605,10 +591,24 @@ impl LlmDeliberationFaculty {
                     .saturating_sub(newest_now)
                     .saturating_add(calibration.prompt_budget(act.granted(claim_id::LAST_MOVE) as usize))
                     .saturating_add(calibration.prompt_budget(act.granted(claim_id::HISTORY) as usize));
-                self.fit_newest_result(&mut all_messages, granted.min(tail_budget.saturating_sub(beside)))
+                self.fit_newest_result(&mut all_messages, granted.min(paging_budget.saturating_sub(beside)))
             }
             None => false,
         };
+        let required_now = all_messages.required_tokens();
+        let tail_budget = tail.funding(required_now);
+        if tail_budget > tail.granted {
+            continuum_base::probe!(
+                class = "delib.tail.required_short",
+                persona = %self.persona_name,
+                view_tokens = view_estimate,
+                view_granted_room = calibration.prompt_budget(view_granted.saturating_add(view_room) as usize),
+                granted_tail = tail.granted,
+                served_tail = tail.served,
+                required_tokens = required_now,
+                "the act's grants left her required input short (view_tokens past view_granted_room says her view ran over its grant); the served window funds it"
+            );
+        }
         // Her tail as this prompt sends it: what joins her view once it is served.
         let mut judged_tail = std::mem::take(&mut all_messages.streams.tail.judged);
         let (mut fitted, capacity_error) = match self.fit_messages(all_messages, tail_budget) {
