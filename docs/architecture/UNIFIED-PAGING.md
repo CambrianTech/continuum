@@ -227,6 +227,18 @@ rollback"). Today her working memory is one file overwritten every ~22 s (33-39 
 - *Thinning:* one retention decision, Time Machine's: every generation for an hour, hourly for a day, daily for a
   month; a block no kept generation names is reclaimed.
 - *Replication:* a copy of her mind elsewhere on the grid is blocks and manifests, private ones still sealed.
+- *Provenance is forge-alloy's* (Joel, 2026-12-01: "use forge alloy cause it already handles provenance and signing";
+  "Merkle chain"): a generation is one link of her mind's alloy chain, a `mind-state` domain registered beside
+  `llm-forge` (forge-alloy domains: one file, the universal core unchanged). Its link hash is SHA-256 over the Merkle
+  root of its block hashes and the previous link's hash, signed with her identity key (forge-alloy
+  `AttestationSignature`, `self-attested`; ML-DSA once her identity carries a post-quantum key). The Rust crate
+  carries the chain, canonical signing and the domain; none of it in Python.
+- *Her mind checksum travels with her identity:* the head of her chain is stamped on everything she does (an airc work
+  claim, note, submit or review, a commit trailer, a PR), so the state behind any PR or card is named exactly: rewind
+  her to it, step through her history, or let her think back to it.
+- *The chain is her curriculum:* each link records why it was taken (a decision, an error solved, a review, a
+  restart), so the moments worth dreaming about, synthesizing from and training on are selected from her own history
+  as it happens, and a fault is debugged by stepping her through the links around it.
 The volatile checkpoint, the engine's preserved KV and tokens, gene generations and her view become blocks in her one
 history instead of four formats with their own sweeps.
 
