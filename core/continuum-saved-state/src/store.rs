@@ -1,8 +1,9 @@
-//! The store for [`OwnedFile`] kinds: one directory, one envelope file per key, every write under
-//! the key's lock and numbered by generation.
+//! The store for every file kind: one directory, one envelope file per key, every write under the
+//! key's lock and numbered by generation, each crossing to disk through the kind's medium (plain,
+//! or sealed under her key). Its one in-memory copy holds the envelope's own bytes.
 
 use crate::envelope::{decode, Envelope};
-use crate::kind::{Key, OwnedFile, Rebuildable, SavedState};
+use crate::kind::{Key, Medium, OwnedFile, Rebuildable, SavedState, Sealed};
 use crate::kind::Retention;
 use crate::loaded::{CorruptCause, Loaded};
 use crate::memory::{File, Judged, Slot};
@@ -31,6 +32,8 @@ pub enum SaveError {
     StaleGeneration { read: u64, found: u64 },
     /// The value did not encode.
     Encode(serde_json::Error),
+    /// Its medium could not place it (a seal that failed).
+    Medium(String),
     /// The directory, the lock or the atomic placement failed.
     Io(std::io::Error),
 }
@@ -41,6 +44,7 @@ impl std::fmt::Display for SaveError {
             SaveError::Unrooted => f.write_str("no continuum home: nothing can be saved"),
             SaveError::StaleGeneration { read, found } => write!(f, "read at generation {read}, but generation {found} was saved since"),
             SaveError::Encode(e) => write!(f, "the value did not encode: {e}"),
+            SaveError::Medium(e) => write!(f, "the value could not be placed: {e}"),
             SaveError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -58,8 +62,10 @@ impl From<SaveError> for std::io::Error {
 }
 
 /// Where one kind's files live, and the trunk's save and load for it.
-pub struct Store<K: SavedState<Medium = OwnedFile>> {
+pub struct Store<K: SavedState> {
     dir: Option<PathBuf>,
+    /// How its files cross to disk.
+    medium: K::Medium,
     /// Saves failed in a row: reported on each failure and on the recovery, never a latch.
     failures: AtomicU32,
     kind: PhantomData<fn() -> K>,
@@ -69,12 +75,22 @@ impl<K: SavedState<Medium = OwnedFile>> Store<K> {
     /// The kind's files in `dir`; `None` when there is no continuum home to root them in (every
     /// load is then `Unrooted` and every save refuses).
     pub fn new(dir: Option<PathBuf>) -> Self {
-        Self { dir, failures: AtomicU32::new(0), kind: PhantomData }
+        Self { dir, medium: OwnedFile, failures: AtomicU32::new(0), kind: PhantomData }
     }
 
     pub fn at(dir: PathBuf) -> Self {
         Self::new(Some(dir))
     }
+}
+
+impl<K: SavedState<Medium = Sealed>> Store<K> {
+    /// A sealed kind's files in `dir`, each sealed under `medium`'s key and bound to it.
+    pub fn sealed(dir: Option<PathBuf>, medium: Sealed) -> Self {
+        Self { dir, medium, failures: AtomicU32::new(0), kind: PhantomData }
+    }
+}
+
+impl<K: SavedState> Store<K> {
 
     /// The file `key` lives in.
     pub fn path(&self, key: &K::Key) -> Option<PathBuf> {
@@ -96,7 +112,7 @@ impl<K: SavedState<Medium = OwnedFile>> Store<K> {
         let mut held = slot.lock();
         let (loaded, generation) = match path.as_deref() {
             None => (Loaded::Unrooted, 0),
-            Some(path) => judge::<K>(&mut held, path, key, live),
+            Some(path) => judge::<K>(&mut held, path, key, live, &self.medium),
         };
         held.report(K::KIND, path.as_deref(), &loaded, generation);
         (loaded, generation)
@@ -155,7 +171,11 @@ impl<K: SavedState<Medium = OwnedFile>> Store<K> {
         std::fs::create_dir_all(dir).map_err(SaveError::Io)?;
         let _writer = continuum_host::durable::lock_path(&dir.join(format!(".{}.lock", key.file_name(K::KIND))), true).map_err(SaveError::Io)?;
         let on_disk = match std::fs::read(&path) {
-            Ok(bytes) => crate::envelope::generation_of(&bytes),
+            Ok(placed) => match self.medium.from_disk(placed) {
+                Ok(bytes) => crate::envelope::generation_of(&bytes),
+                // a file this medium cannot open is replaced: its generation is unknown, so it is 0
+                Err(_) => 0,
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
             Err(e) => return Err(SaveError::Io(e)),
         };
@@ -164,8 +184,10 @@ impl<K: SavedState<Medium = OwnedFile>> Store<K> {
         }
         let generation = on_disk.saturating_add(1);
         let bytes = serde_json::to_vec_pretty(&Envelope::<K>::new(key, contract, value, generation, EpochMs::now().millis())).map_err(SaveError::Encode)?;
-        continuum_host::durable::write_replace(&path, &bytes).map_err(SaveError::Io)?;
-        let digest = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let placed = self.medium.to_disk(bytes.clone()).map_err(SaveError::Medium)?;
+        continuum_host::durable::write_replace(&path, &placed).map_err(SaveError::Io)?;
+        // the receipt names exactly the bytes placed on disk
+        let digest = Sha256::digest(&placed).iter().map(|b| format!("{b:02x}")).collect();
         Ok((Saved { generation, digest }, bytes))
     }
 
@@ -208,7 +230,7 @@ impl<K: SavedState<Medium = OwnedFile>> Store<K> {
 /// The verdict on `key`'s file at `path` under `live`, from the slot's copy when it has one: the
 /// disk is read only when this life has not read or placed the file, and the decode is reused
 /// while the live contract is the same (an aged kind's age moves, so it is judged on each load).
-fn judge<K: SavedState<Medium = OwnedFile>>(slot: &mut Slot, path: &Path, key: &K::Key, live: &K::Contract) -> (Loaded<K::Value>, u64) {
+fn judge<K: SavedState>(slot: &mut Slot, path: &Path, key: &K::Key, live: &K::Contract, medium: &K::Medium) -> (Loaded<K::Value>, u64) {
     let Ok(live_doc) = serde_json::to_value(live) else { // the live contract in the envelope's own shape: the refusal decode gives
         return (Loaded::Corrupt { cause: CorruptCause::Undecodable }, 0);
     };
@@ -228,7 +250,11 @@ fn judge<K: SavedState<Medium = OwnedFile>>(slot: &mut Slot, path: &Path, key: &
         None => {
             slot.disk_reads = slot.disk_reads.saturating_add(1);
             slot.file = match std::fs::read(path) {
-                Ok(bytes) => Some(File::Bytes(bytes)),
+                Ok(placed) => match medium.from_disk(placed) {
+                    Ok(bytes) => Some(File::Bytes(bytes)),
+                    // not copied: a file this medium cannot open is read again by the next load
+                    Err(_) => return (Loaded::Corrupt { cause: CorruptCause::Unopened }, 0),
+                },
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(File::Missing),
                 // not copied: an unreadable file is read again by the next load
                 Err(e) => return (Loaded::Corrupt { cause: CorruptCause::Unreadable(e.kind()) }, 0),
@@ -251,7 +277,7 @@ fn judge<K: SavedState<Medium = OwnedFile>>(slot: &mut Slot, path: &Path, key: &
     verdict
 }
 
-impl<K: Rebuildable<Medium = OwnedFile>> Store<K> {
+impl<K: Rebuildable> Store<K> {
     /// The saved value, or an empty one the owner measures again: anything but `Matched` (already
     /// probed with what was found) starts from nothing, never from defaults read as measured.
     pub fn load_rebuildable(&self, key: &K::Key, live: &K::Contract) -> K::Value {
@@ -279,13 +305,13 @@ impl<K: Rebuildable<Medium = OwnedFile>> Store<K> {
 }
 
 /// A handle to the same files; the copy counts its own failures.
-impl<K: SavedState<Medium = OwnedFile>> Clone for Store<K> {
+impl<K: SavedState> Clone for Store<K> {
     fn clone(&self) -> Self {
-        Self::new(self.dir.clone())
+        Self { dir: self.dir.clone(), medium: self.medium.clone(), failures: AtomicU32::new(0), kind: PhantomData }
     }
 }
 
-impl<K: SavedState<Medium = OwnedFile>> std::fmt::Debug for Store<K> {
+impl<K: SavedState> std::fmt::Debug for Store<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Store").field("kind", &K::KIND).field("dir", &self.dir).finish()
     }

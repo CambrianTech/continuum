@@ -75,13 +75,55 @@ impl Key for uuid::Uuid {
     }
 }
 
-/// Who places a kind's bytes. Each medium is one store type; a kind names its medium and only
-/// that store accepts it.
-pub trait Medium {}
+/// How a kind's envelope crosses to disk: the store hands it the envelope's bytes to place and
+/// takes back the envelope's bytes it read. Everything else (the envelope, placement under the
+/// key's lock, generations, verdicts, the one in-memory copy) is the trunk's, once, whatever the
+/// medium. A kind names its medium; the store holds one.
+pub trait Medium: Clone + Send + Sync {
+    /// The bytes placed on disk for an envelope's `plain` bytes.
+    fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, String>;
+    /// An envelope's bytes from what is on disk; `Err` when they cannot be had (a seal that does
+    /// not open), which loads as [`crate::loaded::CorruptCause::Unopened`].
+    fn from_disk(&self, placed: Vec<u8>) -> Result<Vec<u8>, String>;
+}
 
 /// The core writes the whole value as one small file, replaced atomically on every save.
+#[derive(Clone, Copy, Debug)]
 pub struct OwnedFile;
-impl Medium for OwnedFile {}
+impl Medium for OwnedFile {
+    fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, String> {
+        Ok(plain)
+    }
+    fn from_disk(&self, placed: Vec<u8>) -> Result<Vec<u8>, String> {
+        Ok(placed)
+    }
+}
+
+/// Who seals a value at rest: her own key (her mind store's, PRIVACY-OF-THOUGHT §3-4), handed in
+/// by the owner, so this floor names no key or cipher. Sealing binds the bytes to `binding`
+/// (the kind and key), so a sealed file can never be opened as another.
+pub trait Seal: Send + Sync {
+    fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, String>;
+    fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, String>;
+}
+
+/// A value hers alone (CONTINUUM-ENGINE 5.1): the same one small file, sealed, so nothing private
+/// is plaintext at rest. Any owner with private state declares a kind of this medium and gets the
+/// whole contract with it.
+#[derive(Clone)]
+pub struct Sealed {
+    pub seal: std::sync::Arc<dyn Seal>,
+    /// What the seal binds every file of this store to.
+    pub binding: std::sync::Arc<[u8]>,
+}
+impl Medium for Sealed {
+    fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.seal.seal(&self.binding, &plain)
+    }
+    fn from_disk(&self, placed: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.seal.open(&self.binding, &placed)
+    }
+}
 
 /// How long a saved value is valid and what bounds its files: declared data, never a constant
 /// in the owner's code.
