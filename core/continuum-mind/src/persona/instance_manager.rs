@@ -65,6 +65,16 @@ use crate::persona::seed::ensure_seed;
 use crate::persona::{PersonaAircRuntime, PersonaAircRuntimeError, PersonaAircRuntimeRegistry};
 use crate::runtime::LateBound;
 
+use std::future::Future;
+use std::pin::Pin;
+
+/// A home-room spawner: takes airc + room name, returns the new RoomId.
+/// Set up by continuum-core at bootstrap time so instance_manager.rs never imports
+/// from activity/ (which would create an `activity <-> persona` module-level cycle).
+pub type SpawnHomeFn = Box<
+    dyn Fn(&Airc, &str) -> Pin<Box<dyn Future<Output = Result<RoomId, CommandError>> + Send>> + Send + Sync,
+>;
+
 /// Compact info about a registered persona — what the IPC surface
 /// returns for list/get/bootstrap responses.
 ///
@@ -183,7 +193,10 @@ pub struct PersonaBirth {
     /// `persona/spawn` command is uniformly observable (the "event spawning" half of
     /// [[persona-birth-is-a-first-class-handle-command]]). Best-effort: a birth before
     /// the bus is installed still succeeds, it just doesn't emit.
-    bus: Arc<LateBound<crate::runtime::MessageBus>>,
+    /// Home-room spawner callback — set up by continuum-core at bootstrap time.
+    /// Replaces the direct import of `crate::activity::spawn_activity_room` which
+    /// would create an `activity <-> persona` module-level dependency cycle (source-hygiene).
+    spawn_home_fn: Option<SpawnHomeFn>,
 }
 
 /// The event a completed birth broadcasts (payload is [`PersonaInstanceInfo`]).
@@ -196,6 +209,7 @@ impl PersonaBirth {
         continuum_root: PathBuf,
         executor: Arc<LateBound<crate::runtime::CommandExecutor>>,
         bus: Arc<LateBound<crate::runtime::MessageBus>>,
+        spawn_home_fn: Option<SpawnHomeFn>,
     ) -> Self {
         Self {
             registry,
@@ -203,6 +217,7 @@ impl PersonaBirth {
             continuum_root,
             executor,
             bus,
+            spawn_home_fn,
         }
     }
 
