@@ -354,7 +354,7 @@ impl ActionCommand for WorkDuplicates {
 pub struct WorkGet {
     pub registry: PersonaAircRuntimeRegistry,
     /// Finished CI rollups by head: a card read at a finished head never asks GitHub again.
-    pub checks: Arc<super::card_checks::ChecksAtHead>,
+    pub checks: Arc<airc_lib::card_checks::ChecksAtHead>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
@@ -401,11 +401,12 @@ pub struct WorkGetResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub next: Option<String>,
-    /// The card's pull request checks at its head, read with the card (`card_checks`): what her
-    /// submit caused in CI. Absent for a card with no linked pull request.
+    /// The card's pull request checks at its head (`airc_lib::card_checks`, the same read `airc work
+    /// show` makes): what her submit caused in CI. Absent for a card with no linked pull request. Not
+    /// in the TypeScript binding: the web client does not render it; the reader is the resident.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub checks: Option<super::card_checks::CardChecks>,
+    #[ts(skip)]
+    pub checks: Option<airc_lib::card_checks::CardChecks>,
 }
 
 /// PURE: whole seconds until a claim expiring at `expires_at_ms` lapses, seen at `now_ms`;
@@ -424,7 +425,7 @@ impl WorkGet {
         airc: &Arc<Airc>,
         requested: &str,
         reader: Uuid,
-        checks: &super::card_checks::ChecksAtHead,
+        checks: &airc_lib::card_checks::ChecksAtHead,
     ) -> Result<WorkGetResult, CommandError> {
         let exact = match continuum_base::id_resolve::normalize(requested) {
             continuum_base::id_resolve::IdMatch::Full(id) => Some(WorkCardId::from_uuid(id)),
@@ -465,7 +466,7 @@ impl WorkGet {
         }
         // What her submit caused in CI, said before her next step (card f8acf115).
         receipt.checks = checks.read(card).await;
-        if let Some(said) = receipt.checks.as_ref().and_then(super::card_checks::CardChecks::said) {
+        if let Some(said) = receipt.checks.as_ref().and_then(airc_lib::card_checks::CardChecks::said) {
             receipt.next = Some(match receipt.next.take() {
                 Some(next) => format!("{said} {next}"),
                 None => said,
