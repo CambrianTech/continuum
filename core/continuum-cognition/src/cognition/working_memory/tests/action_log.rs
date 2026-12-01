@@ -69,12 +69,12 @@ fn a_restart_keeps_every_act_as_she_read_it() {
     wm.set_scope(Some("/work/foo".into()));
     let room = Uuid::new_v4();
     let cap = 2 * BODY;
-    wm.record("the parser drops the index");
+    wm.record("the parser drops the index", uuid::Uuid::nil());
     wm.record_receipt_typed(&[], &format!("first\n{}", "a".repeat(cap / 2)), Some(room), saved("f1a5ed0000000001"));
     for act in 2..=12 {
         wm.record_receipt_typed(&[], &format!("act {act}\n{}", "s".repeat(cap / 2)), Some(room), saved("a1b2c3d4e5f60718"));
     }
-    wm.record("so the fix is at checks.py:118");
+    wm.record("so the fix is at checks.py:118", uuid::Uuid::nil());
     wm.record_settlement("done", None);
     shed(&wm, cap / 2);
     // The pointer index and the ledger. (Which act counts as in flight after a restore is
@@ -92,7 +92,7 @@ fn a_restart_keeps_every_act_as_she_read_it() {
     assert_eq!(pointers(&restored), index);
     assert_eq!(ledger(&restored), lines);
     assert_eq!(restored.thoughts(), thoughts, "every thought, under its occurrence");
-    restored.record("next thought");
+    restored.record("next thought", uuid::Uuid::nil());
     assert!(restored.thoughts().windows(2).all(|pair| pair[0].occurrence < pair[1].occurrence), "the sequence resumes past them");
 }
 
@@ -261,7 +261,7 @@ fn a_run_survives_her_view_folding_the_earlier_repeats_out_of_ram() {
 #[test]
 fn an_unreadable_checkpointed_thought_is_dropped_and_the_rest_restore() {
     let wm = WorkingMemory::new(8);
-    wm.record("a resident thought");
+    wm.record("a resident thought", uuid::Uuid::nil());
     let mut wire = serde_json::to_value(wm.snapshot()).expect("test: a snapshot encodes"); // expect: a snapshot is plain data
     assert_eq!(wire["thoughts"][0]["text"], "a resident thought", "the wire shape every build reads");
     if let Some(thoughts) = wire["thoughts"].as_array_mut() {

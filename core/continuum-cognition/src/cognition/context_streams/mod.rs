@@ -69,6 +69,16 @@ pub(crate) struct MemoryStreams<'a> {
     pub notices: notices::Notices<'a>,
 }
 
+/// Who may read what she made in `room`: her alone when it is her mind room (CONTINUUM-ENGINE 5.1,
+/// PRIVACY-OF-THOUGHT §4), everyone who reads her view otherwise. The one rule every source asks; an
+/// element with no room (a system notice, a file she read) is shared.
+pub(crate) fn visibility_in(persona: uuid::Uuid, room: Option<uuid::Uuid>) -> continuum_context::perceived::Visibility {
+    match room {
+        Some(room) if continuum_base::mind_room::is_private_room(persona, room) => continuum_context::perceived::Visibility::Private,
+        _ => continuum_context::perceived::Visibility::Shared,
+    }
+}
+
 impl<'a> MemoryStreams<'a> {
     pub fn of(memory: &'a WorkingMemory, persona: uuid::Uuid) -> Self {
         Self {

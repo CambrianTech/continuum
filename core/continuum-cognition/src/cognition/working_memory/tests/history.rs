@@ -170,10 +170,10 @@ fn her_thoughts_drain_through_her_views_fold_edge() {
     let persona = Uuid::new_v4();
     let wm = archived_mind(persona);
     for n in 0..6 {
-        wm.record(&format!("thought {n}"));
+        wm.record(&format!("thought {n}"), uuid::Uuid::nil());
     }
     wm.save_unsaved_thoughts(persona);
-    wm.record("thought 6, not yet saved");
+    wm.record("thought 6, not yet saved", uuid::Uuid::nil());
     let occurrences: Vec<u64> = wm.thoughts().iter().map(|thought| thought.occurrence).collect();
     let key_of = |occurrence| crate::cognition::context_streams::thoughts::Thoughts::key_of(persona, occurrence);
     let kept = std::collections::HashSet::from([ThoughtOccurrence(occurrences[1])]);

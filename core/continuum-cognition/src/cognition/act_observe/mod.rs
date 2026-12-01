@@ -264,6 +264,7 @@ pub mod test_support {
             text: String::new(),
             acts,
             scope: None,
+            room: None,
         }
     }
 
@@ -276,6 +277,7 @@ pub mod test_support {
             text: crate::cognition::working_memory::WM_SETTLEMENT_PREFIX.to_string(),
             acts: Vec::new(),
             scope: None,
+            room: None,
         }
     }
 

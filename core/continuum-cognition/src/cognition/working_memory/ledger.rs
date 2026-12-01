@@ -25,6 +25,7 @@ impl WorkingMemory {
             native_calls: calls.to_vec(),
             scope,
             occurrence: 0,
+            room: Some(room),
         });
     }
 
@@ -190,14 +191,14 @@ impl WorkingMemory {
     /// Record the reasoning the persona just produced in her thought log ([`thought_log`]): one
     /// record, never aged out by the `entries` ring. Blank/empty is ignored (suppressed-thinking
     /// turns record nothing).
-    pub fn record(&self, reasoning: &str) {
+    pub fn record(&self, reasoning: &str, room: uuid::Uuid) {
         let r = reasoning.trim();
         if r.is_empty() {
             return;
         }
         let occurrence = self.next_entry_seq.fetch_add(1, Ordering::Relaxed);
         self.touch();
-        self.thoughts.lock().push(thought_log::ThoughtRecord::new(occurrence, r.to_string(), continuum_base::time::EpochMs::now().millis()));
+        self.thoughts.lock().push(thought_log::ThoughtRecord::new(occurrence, r.to_string(), continuum_base::time::EpochMs::now().millis(), Some(room)));
     }
 
     /// Her thoughts, oldest first.
@@ -368,6 +369,7 @@ impl WorkingMemory {
             native_calls,
             scope,
             occurrence: 0,
+            room,
         });
         drop(e);
         // After BOTH the ring and the entry carrying this batch's acts: the set published

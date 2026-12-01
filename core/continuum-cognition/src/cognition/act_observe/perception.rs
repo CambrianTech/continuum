@@ -368,6 +368,7 @@ mod tests {
             text: "[unfulfilled] real executions leave [action #n] receipts".to_string(),
             acts: Vec::new(),
             scope: None,
+            room: None,
         };
         assert!(
             !any_real_receipt(&[facty]),

@@ -162,6 +162,7 @@ impl WorkingMemory {
             acts: Vec::new(),
             native_calls: Vec::new(),
             scope: None,
+            room: None,
             occurrence: 0,
         });
     }
@@ -286,7 +287,7 @@ impl WorkingMemory {
             if entry.kind != WmKind::Thought {
                 return true;
             }
-            thoughts.push(super::thought_log::ThoughtRecord::new(entry.occurrence, entry.text.clone(), snap.saved_at_ms));
+            thoughts.push(super::thought_log::ThoughtRecord::new(entry.occurrence, entry.text.clone(), snap.saved_at_ms, None));
             false
         });
         *self.thoughts.lock() = super::thought_log::ThoughtLog::from_records(thoughts);

@@ -9,7 +9,7 @@ async fn substrate_notices_survive_attention_and_history_pressure_once() {
     use crate::cognition::working_memory::WorkingMemory;
     use crate::cognition::workspace::{Arbiter, FocusContext, SalienceArbiter, Situation};
     let wm = Arc::new(WorkingMemory::new(8));
-    wm.record("weighing the next step");
+    wm.record("weighing the next step", uuid::Uuid::nil());
     wm.record_fact("[no-deliverable] No workspace change yet.");
     wm.pin_fact("hands", "[hands] The workspace remains bound.");
     // Arbitrary ledger author text uses the source-owned expansion route.

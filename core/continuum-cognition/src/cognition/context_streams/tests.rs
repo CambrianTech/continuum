@@ -219,7 +219,7 @@ fn a_thought_renders_the_same_whatever_the_served_window() {
     use super::thoughts::Thoughts;
 
     let memory = WorkingMemory::new(8);
-    memory.record(&"a long line of reasoning about the failing test. ".repeat(80));
+    memory.record(&"a long line of reasoning about the failing test. ".repeat(80), uuid::Uuid::nil());
     let render = |memory: &WorkingMemory| {
         Thoughts { memory, persona: uuid::Uuid::nil() }.items().into_iter().map(|item| item.full().text.clone()).collect::<Vec<_>>()
     };
@@ -258,10 +258,10 @@ fn her_newest_thought_is_whole_and_the_allocation_levels_the_older_ones() {
     use continuum_context::view::{Claim, Level, View};
     let memory = WorkingMemory::new(2);
     for n in 0..12 {
-        memory.record(&format!("thought {n}: {}", "weighing the parser branch and its index. ".repeat(30)));
+        memory.record(&format!("thought {n}: {}", "weighing the parser branch and its index. ".repeat(30)), uuid::Uuid::nil());
     }
     let newest = "thought 12: so the fix is at checks.py:118, include the index in the label";
-    memory.record(newest);
+    memory.record(newest, uuid::Uuid::nil());
     let thoughts = super::thoughts::Thoughts { memory: &memory, persona: uuid::Uuid::nil() };
     let levels = |grant: &dyn Fn(&[Claim]) -> Vec<usize>| {
         let (view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&thoughts as &dyn Source<_>], grant).unwrap(); // unwrap: one grant per claim cannot mismatch
@@ -283,9 +283,9 @@ fn her_newest_thought_is_whole_and_the_allocation_levels_the_older_ones() {
 fn a_restore_keeps_her_thoughts_and_settlements_in_order_under_the_same_keys() {
     use super::thoughts::Thoughts;
     let memory = WorkingMemory::new(8);
-    memory.record("checking the parser branch");
+    memory.record("checking the parser branch", uuid::Uuid::nil());
     memory.record_settlement("the regression tests failed", None);
-    memory.record("so the fix is at checks.py:118");
+    memory.record("so the fix is at checks.py:118", uuid::Uuid::nil());
     memory.record_settlement("the regression tests passed", None);
     let chain = |memory: &WorkingMemory| {
         Thoughts { memory, persona: uuid::Uuid::nil() }.items().into_iter().map(|item| (item.key().to_owned(), item.id(), item.full().text.clone())).collect::<Vec<_>>()
@@ -310,8 +310,8 @@ fn an_older_thought_sheds_to_its_handle_and_is_still_seen_whole() {
     let persona = uuid::Uuid::new_v4();
     let memory = WorkingMemory::new(8);
     let older = format!("weighing the parser branch {}", "and its index ".repeat(200));
-    memory.record(&older);
-    memory.record("so the fix is at checks.py:118");
+    memory.record(&older, uuid::Uuid::nil());
+    memory.record("so the fix is at checks.py:118", uuid::Uuid::nil());
     let whole = |memory: &WorkingMemory| {
         let thoughts = Thoughts { memory, persona };
         thoughts.items().into_iter().map(|item| continuum_context::source::whole(&thoughts, item).text).collect::<Vec<_>>()

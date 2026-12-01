@@ -26,6 +26,10 @@ pub struct ThoughtRecord {
     pub summary: Option<String>,
     /// When she thought it (ms since the Unix epoch): the one clock a shed orders by.
     pub at_ms: u64,
+    /// The room she thought it in: in her mind room it is hers alone (CONTINUUM-ENGINE 5.1). `None`
+    /// for a thought kept before rooms were recorded, which is shared, truly: until then her private
+    /// thinking ran on a cycle of its own whose memory was never saved.
+    pub room: Option<uuid::Uuid>,
 }
 
 /// Where a thought is. A thought with neither its text nor a saved whole cannot be represented:
@@ -41,9 +45,9 @@ pub enum ThoughtBody {
 
 impl ThoughtRecord {
     /// A thought as she produced it: resident whole, its summary level built now.
-    pub fn new(occurrence: u64, text: String, at_ms: u64) -> Self {
+    pub fn new(occurrence: u64, text: String, at_ms: u64, room: Option<uuid::Uuid>) -> Self {
         let summary = continuum_context::levels::summarize(&text, continuum_context::levels::Shape::Output);
-        Self { occurrence, body: ThoughtBody::Resident { text, saved: None }, summary, at_ms }
+        Self { occurrence, body: ThoughtBody::Resident { text, saved: None }, summary, at_ms, room }
     }
 
     /// The whole thought while it is in RAM.
@@ -84,6 +88,8 @@ struct ThoughtWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stored_chars: Option<usize>,
     at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    room: Option<uuid::Uuid>,
 }
 
 /// A checkpointed thought that names neither its text nor a saved whole with its length: nothing
@@ -103,24 +109,24 @@ impl TryFrom<ThoughtWire> for ThoughtRecord {
     type Error = UnreadableThought;
 
     fn try_from(wire: ThoughtWire) -> Result<Self, Self::Error> {
-        let ThoughtWire { occurrence, text, summary, handle, stored_chars, at_ms } = wire;
+        let ThoughtWire { occurrence, text, summary, handle, stored_chars, at_ms, room } = wire;
         let body = match (text, handle, stored_chars.and_then(std::num::NonZeroUsize::new)) {
             (Some(text), saved, _) => ThoughtBody::Resident { text, saved },
             (None, Some(handle), Some(chars)) => ThoughtBody::Shed { handle, chars },
             (None, _, _) => return Err(UnreadableThought { occurrence }),
         };
-        Ok(Self { occurrence, body, summary, at_ms })
+        Ok(Self { occurrence, body, summary, at_ms, room })
     }
 }
 
 impl From<ThoughtRecord> for ThoughtWire {
     fn from(record: ThoughtRecord) -> Self {
-        let ThoughtRecord { occurrence, body, summary, at_ms } = record;
+        let ThoughtRecord { occurrence, body, summary, at_ms, room } = record;
         let (text, handle, stored_chars) = match body {
             ThoughtBody::Resident { text, saved } => (Some(text), saved, None),
             ThoughtBody::Shed { handle, chars } => (None, Some(handle), Some(chars.get())),
         };
-        Self { occurrence, text, summary, handle, stored_chars, at_ms }
+        Self { occurrence, text, summary, handle, stored_chars, at_ms, room }
     }
 }
 

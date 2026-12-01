@@ -145,7 +145,7 @@ fn recent_action_status_replaces_rolling_counts_without_replacing_history() {
 #[test]
 fn volatile_snapshot_round_trips_and_renders_the_interruption() {
     let wm = WorkingMemory::new(8);
-    wm.record("thinking about the tokenizer");
+    wm.record("thinking about the tokenizer", uuid::Uuid::nil());
     wm.record_receipt("I ran code/list({\"path\":\".\"}) Result: 4 files");
     wm.record_fact("[unfulfilled] I said I would run commands, but no tool ran");
     wm.record_settlement("shared the plan", None);

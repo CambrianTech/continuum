@@ -13,7 +13,8 @@ use crate::cognition::result_store::reopen::Reopen;
 /// One entry of her interior chain.
 enum Entry {
     Thought(ThoughtRecord),
-    Settled(String),
+    /// A settled answer, and the room she settled it in.
+    Settled(String, Option<uuid::Uuid>),
 }
 
 pub(crate) struct Thoughts<'a> {
@@ -44,8 +45,13 @@ impl Thoughts<'_> {
         // M5, 2026-10-24: a share-of-window cut re-appended every thought on every act).
         let id = element(persona, Producer::Thought, &occurrence.to_be_bytes());
         let cause = previous.replace(id).map_or(Cause::Root(Origin::ActivityStart), Cause::Of);
-        match entry {
-            Entry::Settled(text) => {
+        // What she thought or settled in her mind room is hers alone (CONTINUUM-ENGINE 5.1).
+        let visibility = super::visibility_in(persona, match &entry {
+            Entry::Thought(record) => record.room,
+            Entry::Settled(_, room) => *room,
+        });
+        let item = match entry {
+            Entry::Settled(text, _) => {
                 let summary = continuum_context::levels::summarize(&text, continuum_context::levels::Shape::Output).map(|summary| ContextMessage::user(format!("- {summary}")));
                 Item::occurrence(id, cause, ContextMessage::user(format!("- {text}"))).with_summary(summary)
             }
@@ -72,7 +78,8 @@ impl Thoughts<'_> {
                     }
                 }
             }
-        }
+        };
+        item.with_visibility(visibility)
     }
 }
 
@@ -94,7 +101,7 @@ impl Source<ContextMessage> for Thoughts<'_> {
                 .recent_entries()
                 .into_iter()
                 .filter(|entry| entry.kind == WmKind::Settlement)
-                .map(|entry| (entry.occurrence, Entry::Settled(entry.text))),
+                .map(|entry| (entry.occurrence, Entry::Settled(entry.text, entry.room))),
         );
         entries.sort_by_key(|(occurrence, _)| *occurrence);
         if entries.is_empty() {

@@ -621,7 +621,7 @@ impl LlmDeliberationFaculty {
             if crate::cognition::prompt_assembly::looks_like_silence_token(&resp.text) {
                 wm.record_fact("chose silence — said nothing to the room");
             } else if let Some(reasoning) = &resp.reasoning {
-                wm.record(reasoning);
+                wm.record(reasoning, ws.room_id);
             }
         }
 

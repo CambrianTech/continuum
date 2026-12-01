@@ -606,6 +606,11 @@ pub struct WmEntry {
     /// opened every work turn with "my context is confused").
     #[serde(default)]
     pub scope: Option<String>,
+    /// The room she made it in: in her mind room it is hers alone (CONTINUUM-ENGINE 5.1). `None` for an
+    /// entry of no room, and for one checkpointed before rooms were kept: shared, truly, since her
+    /// private thinking ran on a cycle of its own whose memory was never saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<Uuid>,
 }
 
 

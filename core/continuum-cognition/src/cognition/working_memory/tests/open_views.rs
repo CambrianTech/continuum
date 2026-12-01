@@ -284,14 +284,14 @@ fn working(wm: &WorkingMemory, edits: bool, newer: usize, size: usize) -> &'stat
     let edited = wm.scope.lock().as_deref().map_or_else(|| PATH.to_owned(), |checkout| format!("{checkout}/{PATH}")); // map_or_else: no checkout, the path as read
     let body = (1..=498).map(|n| format!("{n:>6} | line {n}")).collect::<Vec<_>>().join("\n");
     wm.record_receipt_typed(&[read(1, 498, 498, None)], &format!("[action] code/read {PATH}\n{body}"), None, saved("the-file"));
-    wm.record(&format!("items 1-4 from the review; I will do 4 first. {}", "weighing where ConcurrentClaim is decided. ".repeat(20)));
+    wm.record(&format!("items 1-4 from the review; I will do 4 first. {}", "weighing where ConcurrentClaim is decided. ".repeat(20)), uuid::Uuid::nil());
     let note = "my edit applied: item 4 is done; next items 1-3";
     // Each later thought a millisecond after the result it follows, so which one follows a result
     // is exact whatever the test's pace (live, a thought follows a generation, seconds after it).
     let think = |text: &str| {
         let returned = wm.actions.lock().records().last().and_then(|record| record.received_ms).unwrap_or(0); // unwrap_or: every record here carries its time
         let occurrence = wm.next_entry_seq.fetch_add(1, Ordering::Relaxed);
-        wm.thoughts.lock().push(ThoughtRecord::new(occurrence, text.to_owned(), returned + 1));
+        wm.thoughts.lock().push(ThoughtRecord::new(occurrence, text.to_owned(), returned + 1, None));
     };
     if edits {
         wm.record_receipt_typed(&[edit(&edited)], "[action] code/edit ok: 1 replacement", None, saved("the-edit"));
