@@ -121,39 +121,9 @@ fn verbs(calls: &[crate::ai::types::ToolCall]) -> Vec<String> {
 /// The topic on her bus every act of hers is said on (Public: her tools, the health line and the desktop may hear it).
 pub const MIND_ACTED: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("mind/acted");
 
-/// The emitter of `mind/acted` on each running mind's bus, claimed once per bus (a new owner of her after a restart is
-/// a new bus, so a new claim).
-fn sayers() -> &'static parking_lot::Mutex<std::collections::HashMap<continuum_flow::dataflow::OwnerId, Sayer>> {
-    static SAYERS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<continuum_flow::dataflow::OwnerId, Sayer>>> = std::sync::OnceLock::new();
-    SAYERS.get_or_init(parking_lot::Mutex::default)
-}
-
-struct Sayer {
-    bus: std::sync::Weak<continuum_sage::component::Bus>,
-    emitter: continuum_flow::dataflow::Emitter<ActReport>,
-}
-
-/// Say `report` on `persona`'s bus as her act. She says nothing while no owner of her runs here (an eval mind with no
-/// senses), and the probe names any other writer that holds her topic.
+/// Say `report` on `persona`'s bus as her act (`act_observe::say`).
 pub fn say(persona: uuid::Uuid, report: ActReport) {
-    let id = continuum_flow::dataflow::OwnerId(persona);
-    let Some(bus) = continuum_sage::mind::bus_of(id) else { return };
-    let mut sayers = sayers().lock();
-    let current = sayers.get(&id).is_some_and(|sayer| sayer.bus.upgrade().is_some_and(|held| std::sync::Arc::ptr_eq(&held, &bus)));
-    if !current {
-        match bus.emitter::<ActReport>(MIND_ACTED) {
-            Ok(emitter) => {
-                sayers.insert(id, Sayer { bus: std::sync::Arc::downgrade(&bus), emitter });
-            }
-            Err(taken) => {
-                continuum_base::probe!(class = "mind.acted.unsaid", persona = %persona, topic = taken.0 .0, "another writer holds mind/acted on her bus: her act is not said");
-                return;
-            }
-        }
-    }
-    if let Some(sayer) = sayers.get_mut(&id) {
-        sayer.emitter.emit(report);
-    }
+    super::say::say(persona, MIND_ACTED, report);
 }
 
 #[cfg(test)]

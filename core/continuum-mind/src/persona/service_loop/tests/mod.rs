@@ -257,7 +257,8 @@
             "got: {}",
             turns[0].content
         );
-        assert!(turns[0].content.contains("list_commands"));
+        // Facts only: nothing about what she can or might do (Joel 2026-12-01: "don't prompt them into free will").
+        assert!(!turns[0].content.contains("list_commands"), "got: {}", turns[0].content);
         // Her held work reaches her typed on the workspace; the briefing does not know it, so it
         // must never tell a mid-work wake that she has none.
         assert!(!turns[0].content.contains(crate::cognition::framing_echo::WAKE_NO_WORK), "got: {}", turns[0].content);

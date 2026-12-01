@@ -519,6 +519,8 @@ pub async fn apply_act(
         // The vitals ACT PULSE: executed acts are the thinking-right-now
         // signal during a held-work turn (the cycle-delta is blind inside one).
         crate::cognition::vitals_pulse::record_acts(body.persona_id, acts.len() as u64);
+        // How each call went, for her parts (Curiosity): private acts included, they are hers.
+        super::observed::say(body.persona_id, &acts);
         // Receipts radiate into the CARD's activity room when a held card
         // rooted her hands — the room her reviewer and teammates watch — not
         // the room whose line triggered the turn (`acting_card_of`).

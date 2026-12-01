@@ -226,6 +226,8 @@ pub fn start(
     // her Detectors: they hear her acts on mind/acted and say her runs of empty acts and of one repeated act
     parts.start(crate::cognition::mind_parts::EmptyAct::new(&bus)?)?;
     parts.start(crate::cognition::mind_parts::Repetition::new(&bus)?)?;
+    // her Appraiser of progress: it hears how her calls went on mind/observed and says where she is getting better
+    parts.start(crate::cognition::mind_parts::Curiosity::new(&bus)?)?;
     // Settle, in shadow mode: it decides on each act and says its choice; nothing acts on it yet
     parts.start(crate::cognition::mind_parts::SettlePart::new(&bus, &crate::cognition::mind_parts::settle_log(persona))?)?;
     // Her channel digest; absent where no runtime registry exists to page her room from (a test).

@@ -7,6 +7,9 @@ pub use empty_act::{EmptyAct, EmptyRun, MIND_EMPTY_RUN};
 mod repetition;
 pub use repetition::{RepeatRun, Repeated, Repetition, MIND_REPEATING};
 
+mod curiosity;
+pub use curiosity::{in_her_words, AreaProgress, Curiosity, Curious, Tally, MIND_CURIOUS};
+
 /// What her detectors said last, read once from her bus where her prompt's facts are gathered, so the facts that
 /// render them stay pure over this snapshot (PERCEPTION-FACTS.md: replayable, no I/O in a fact).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -15,6 +18,8 @@ pub struct HerRuns {
     pub empty: Option<EmptyRun>,
     /// `None` until Repetition has said anything.
     pub repeating: Option<std::sync::Arc<RepeatRun>>,
+    /// `None` until Curiosity has said anything (no call of hers observed since she started).
+    pub curious: Option<std::sync::Arc<Curious>>,
 }
 
 impl HerRuns {
@@ -24,7 +29,8 @@ impl HerRuns {
         let key = continuum_sage::component::Key::ONE;
         let empty = bus.reader::<EmptyRun>(MIND_EMPTY_RUN, key).latest().map(|said| *said.value);
         let repeating = bus.reader::<RepeatRun>(MIND_REPEATING, key).latest().map(|said| said.value);
-        Some(Self { empty, repeating })
+        let curious = bus.reader::<Curious>(MIND_CURIOUS, key).latest().map(|said| said.value);
+        Some(Self { empty, repeating, curious })
     }
 }
 

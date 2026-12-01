@@ -147,6 +147,20 @@ impl PerceptionFact for HerEmptyActs {
     }
 }
 
+/// Where she has been getting better or worse lately, and what is new to her, as her own thought (Curiosity's state,
+/// MIND-BRAINSTORM I): what happened, never what to do.
+struct HerProgress;
+
+impl PerceptionFact for HerProgress {
+    fn id(&self) -> &'static str {
+        "her_progress"
+    }
+
+    fn render(&self, cx: &FactContext) -> Option<String> {
+        super::mind_parts::in_her_words(cx.her_runs.as_ref()?.curious.as_deref()?)
+    }
+}
+
 /// The act she has made most since she last answered, as her own thought (Repetition's state, MIND-PARTS §8b).
 /// Renders only once one act has been made at least twice: what repeating means.
 struct HerRepeatedAct;
@@ -235,6 +249,7 @@ fn standard_facts() -> Vec<Box<dyn PerceptionFact>> {
         Box::new(OwnRepetition),
         Box::new(HerEmptyActs),
         Box::new(HerRepeatedAct),
+        Box::new(HerProgress),
         Box::new(TemplateLoop),
         Box::new(PeerEcho),
         Box::new(InboundRestates),
@@ -297,13 +312,13 @@ mod tests {
             (HerEmptyActs.render(&cx), HerRepeatedAct.render(&cx))
         };
         assert_eq!(render(None), (None, None), "no owner of her here: nothing");
-        assert_eq!(render(Some(HerRuns { empty: Some(EmptyRun { acts: 0 }), repeating: None })), (None, None), "nothing happened yet");
+        assert_eq!(render(Some(HerRuns { empty: Some(EmptyRun { acts: 0 }), repeating: None, curious: None })), (None, None), "nothing happened yet");
         let once = RepeatRun::default().after(&read);
         let twice = once.after(&read);
-        let (empty, repeated) = render(Some(HerRuns { empty: Some(EmptyRun { acts: 3 }), repeating: Some(std::sync::Arc::new(once)) }));
+        let (empty, repeated) = render(Some(HerRuns { empty: Some(EmptyRun { acts: 3 }), repeating: Some(std::sync::Arc::new(once)), curious: None }));
         assert_eq!(empty.as_deref(), Some("My last 3 acts said and did nothing."));
         assert_eq!(repeated, None, "one call is not a repeat");
-        let (_, repeated) = render(Some(HerRuns { empty: None, repeating: Some(std::sync::Arc::new(twice)) }));
+        let (_, repeated) = render(Some(HerRuns { empty: None, repeating: Some(std::sync::Arc::new(twice)), curious: None }));
         assert_eq!(repeated.as_deref(), Some("Since I last answered, I have made the same code/read call 2 times."));
     }
 
