@@ -159,7 +159,7 @@ impl Driver<'_, '_> {
         let submitted = Instant::now();
         if one_off { self.live_one_offs.insert(id); }
         // a resident hosted here: her turn is aged from her eligibility, composing included, at her folded need
-        let ready_since = match self.hosted.admitted(id, answer) {
+        let ready_since = match self.hosted.admitted(id, answer, submitted) {
             Some(eligible) => {
                 req.urgency = eligible.need;
                 eligible.since

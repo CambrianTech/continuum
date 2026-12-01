@@ -25,12 +25,18 @@ pub enum Hosting {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NeedRevision(pub u64);
 
+/// Which hosting of a resident a value belongs to: rises each time she is hosted after being unhosted (or first), so
+/// an unhost and rehost between two drains is never folded as a need change of the old hosting (Codex, d050a6b2a8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HostEpoch(pub u64);
+
 /// One resident's latest hosting, as the intake drains it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Changed {
     pub persona: Uuid,
     pub hosting: Hosting,
     pub revision: NeedRevision,
+    pub epoch: HostEpoch,
 }
 
 /// What wakes the registered engine incarnation: sends one coalesced change notice on its own submission channel.
@@ -39,7 +45,7 @@ pub type Wake = Box<dyn Fn() -> bool + Send>;
 
 #[derive(Default)]
 struct Inner {
-    latest: HashMap<Uuid, (Hosting, NeedRevision)>,
+    latest: HashMap<Uuid, (Hosting, NeedRevision, HostEpoch)>,
     dirty: BTreeSet<Uuid>,
     wake: Option<(u64, Wake)>,
     armed: bool,
@@ -78,11 +84,18 @@ impl Residents {
     /// Her mind says her hosting. Arms the one wake if none is pending.
     pub fn say(&self, persona: Uuid, hosting: Hosting) {
         let mut inner = self.inner.lock();
-        let revision = inner.latest.get(&persona).map_or(NeedRevision(1), |(_, NeedRevision(r))| NeedRevision(r + 1));
-        if inner.latest.get(&persona).is_some_and(|(held, _)| *held == hosting) {
+        let held = inner.latest.get(&persona).copied();
+        if held.is_some_and(|(was, _, _)| was == hosting) {
             return; // unchanged: nothing for the intake to fold
         }
-        inner.latest.insert(persona, (hosting, revision));
+        let revision = held.map_or(NeedRevision(1), |(_, NeedRevision(r), _)| NeedRevision(r + 1));
+        // a new hosting begins when she was unhosted or never said: a need change keeps the hosting it changes
+        let epoch = match (held, hosting) {
+            (Some((Hosting::Hosted { .. }, _, epoch)), _) | (Some((_, _, epoch)), Hosting::Unhosted) => epoch,
+            (Some((Hosting::Unhosted, _, HostEpoch(e))), Hosting::Hosted { .. }) => HostEpoch(e + 1),
+            (None, _) => HostEpoch(1),
+        };
+        inner.latest.insert(persona, (hosting, revision, epoch));
         inner.dirty.insert(persona);
         if !inner.armed {
             if let Some((_, wake)) = &inner.wake {
@@ -101,7 +114,7 @@ impl Residents {
         inner.wake = Some((incarnation, wake));
         inner.armed = false;
         inner.dirty.clear();
-        let snapshot = inner.latest.iter().map(|(persona, (hosting, revision))| Changed { persona: *persona, hosting: *hosting, revision: *revision }).collect();
+        let snapshot = inner.latest.iter().map(|(persona, (hosting, revision, epoch))| Changed { persona: *persona, hosting: *hosting, revision: *revision, epoch: *epoch }).collect();
         (Registration { residents: self, incarnation }, snapshot)
     }
 
@@ -112,7 +125,7 @@ impl Residents {
         let dirty = std::mem::take(&mut inner.dirty);
         dirty
             .into_iter()
-            .filter_map(|persona| inner.latest.get(&persona).map(|(hosting, revision)| Changed { persona, hosting: *hosting, revision: *revision }))
+            .filter_map(|persona| inner.latest.get(&persona).map(|(hosting, revision, epoch)| Changed { persona, hosting: *hosting, revision: *revision, epoch: *epoch }))
             .collect()
     }
 }
@@ -145,25 +158,27 @@ mod tests {
         residents.say(AIKO, Hosting::Hosted { need: Urgency::Content });
         let (woken, wake) = counting();
         let (registration, snapshot) = residents.register(wake);
-        assert_eq!(snapshot, vec![Changed { persona: AIKO, hosting: Hosting::Hosted { need: Urgency::Content }, revision: NeedRevision(1) }]);
+        assert_eq!(snapshot, vec![Changed { persona: AIKO, hosting: Hosting::Hosted { need: Urgency::Content }, revision: NeedRevision(1), epoch: HostEpoch(1) }]);
 
         residents.say(AIKO, Hosting::Hosted { need: Urgency::Want });
         residents.say(BENCHY, Hosting::Hosted { need: Urgency::Content });
         assert_eq!(woken.load(Ordering::SeqCst), 1, "two writes before a drain: one wake");
         let drained = residents.drain();
         assert_eq!(drained.len(), 2);
-        assert!(drained.contains(&Changed { persona: AIKO, hosting: Hosting::Hosted { need: Urgency::Want }, revision: NeedRevision(2) }));
+        assert!(drained.contains(&Changed { persona: AIKO, hosting: Hosting::Hosted { need: Urgency::Want }, revision: NeedRevision(2), epoch: HostEpoch(1) }));
 
         residents.say(BENCHY, Hosting::Hosted { need: Urgency::Content });
         assert_eq!(woken.load(Ordering::SeqCst), 1, "an unchanged write wakes nothing");
         residents.say(BENCHY, Hosting::Unhosted);
         assert_eq!(woken.load(Ordering::SeqCst), 2, "a write after the drain arms the next wake");
-        assert_eq!(residents.drain(), vec![Changed { persona: BENCHY, hosting: Hosting::Unhosted, revision: NeedRevision(2) }], "an unchanged write takes no revision");
+        assert_eq!(residents.drain(), vec![Changed { persona: BENCHY, hosting: Hosting::Unhosted, revision: NeedRevision(2), epoch: HostEpoch(1) }], "an unchanged write takes no revision");
 
         drop(registration);
         residents.say(AIKO, Hosting::Hosted { need: Urgency::Urgent });
         assert_eq!(woken.load(Ordering::SeqCst), 2, "a released incarnation is never woken");
         let (_again, snapshot) = residents.register(counting().1);
-        assert!(snapshot.contains(&Changed { persona: AIKO, hosting: Hosting::Hosted { need: Urgency::Urgent }, revision: NeedRevision(3) }), "the next incarnation starts from the latest");
+        assert!(snapshot.contains(&Changed { persona: AIKO, hosting: Hosting::Hosted { need: Urgency::Urgent }, revision: NeedRevision(3), epoch: HostEpoch(1) }), "the next incarnation starts from the latest");
+        residents.say(BENCHY, Hosting::Hosted { need: Urgency::Want });
+        assert_eq!(residents.drain()[0].epoch, HostEpoch(2), "hosted again after an unhost: a new hosting");
     }
 }

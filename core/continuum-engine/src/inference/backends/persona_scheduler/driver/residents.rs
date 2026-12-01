@@ -7,7 +7,7 @@
 //! measures her wait from eligibility, composing included (Codex, 14:27Z). The horizon (every hosted resident with
 //! her slack) is said on the node at each change, for the readiness parts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -17,20 +17,22 @@ use continuum_sage::readiness::{Horizon, Upcoming, HORIZON};
 use parking_lot::Mutex;
 
 use super::emit::AnswerSeq;
-use crate::inference::resident_need::{Changed, Hosting, NeedRevision, Registration, Residents as Registry, Wake};
+use crate::inference::resident_need::{Changed, HostEpoch, Hosting, NeedRevision, Registration, Residents as Registry, Wake};
 
 /// Where a resident is between eligibility and her step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Stage {
     /// Her mind composes her next turn: she ages, and cannot win a step.
     Preparing,
-    /// Her turn is admitted: this answer.
-    Executable(AnswerSeq),
+    /// Her turns admitted, in her queue's order: the first is the one she steps; each is hers until it ends.
+    Executable(VecDeque<AnswerSeq>),
 }
 
 struct Entry {
     need: Urgency,
     revision: NeedRevision,
+    /// Which hosting of hers this entry is: a rehost is a new entry, never a need change of the old one.
+    epoch: HostEpoch,
     /// When she last became eligible: hosted, or her previous turn ended.
     eligible_since: Instant,
     stage: Stage,
@@ -71,23 +73,25 @@ impl Hosted {
 
     fn fold_changes(&mut self, changes: Vec<Changed>, now: Instant) -> Vec<(AnswerSeq, Urgency)> {
         let mut retuned = Vec::new();
-        for Changed { persona, hosting, revision } in changes {
+        for Changed { persona, hosting, revision, epoch } in changes {
             let id = PersonaId(persona);
             match (hosting, self.entries.get_mut(&id)) {
                 // a turn in flight ends by its own completion; her entry goes now
                 (Hosting::Unhosted, _) => {
                     self.entries.remove(&id);
                 }
-                (Hosting::Hosted { need }, Some(entry)) if revision > entry.revision => {
-                    entry.need = need;
-                    entry.revision = revision;
-                    if let Stage::Executable(answer) = entry.stage {
-                        retuned.push((answer, need));
-                    }
+                (Hosting::Hosted { need }, Some(entry)) if entry.epoch == epoch => {
+                    if revision > entry.revision {
+                        entry.need = need;
+                        entry.revision = revision;
+                        if let Stage::Executable(answers) = &entry.stage {
+                            retuned.extend(answers.iter().map(|answer| (*answer, need)));
+                        }
+                    } // else: a drain never goes back past what is held
                 }
-                (Hosting::Hosted { .. }, Some(_)) => {} // a drain never goes back past what is held
-                (Hosting::Hosted { need }, None) => {
-                    self.entries.insert(id, Entry { need, revision, eligible_since: now, stage: Stage::Preparing });
+                // first hosted, or hosted again (between two drains too): a new entry; her old turns end as their own
+                (Hosting::Hosted { need }, _) => {
+                    self.entries.insert(id, Entry { need, revision, epoch, eligible_since: now, stage: Stage::Preparing });
                 }
             }
         }
@@ -95,21 +99,36 @@ impl Hosted {
         retuned
     }
 
-    /// Her turn `answer` is admitted: a preparing resident becomes executable, and her turn takes her age and need.
-    /// `None` for a mind not hosted here, or one whose turn is already admitted (a second turn is her queue's).
-    pub(super) fn admitted(&mut self, id: PersonaId, answer: AnswerSeq) -> Option<Eligible> {
-        let entry = self.entries.get_mut(&id).filter(|entry| entry.stage == Stage::Preparing)?;
-        entry.stage = Stage::Executable(answer);
-        Some(Eligible { since: entry.eligible_since, need: entry.need })
+    /// Her turn `answer` is admitted, at `submitted`: hers from now until it ends, at her folded need. The first of her
+    /// queue takes her eligibility age (composing included); a later one waits in her queue from its submission.
+    /// `None` for a mind not hosted here.
+    pub(super) fn admitted(&mut self, id: PersonaId, answer: AnswerSeq, submitted: Instant) -> Option<Eligible> {
+        let entry = self.entries.get_mut(&id)?;
+        let since = match &mut entry.stage {
+            Stage::Preparing => {
+                entry.stage = Stage::Executable(VecDeque::from([answer]));
+                entry.eligible_since
+            }
+            Stage::Executable(answers) => {
+                answers.push_back(answer);
+                submitted
+            }
+        };
+        Some(Eligible { since, need: entry.need })
     }
 
-    /// Her turn `answer` ended: she is preparing again, eligible from now. A turn that is not her entry's (she was
-    /// unhosted and hosted again while it ran) changes nothing.
+    /// Her turn `answer` left the engine, however it ended (answered, refused, cancelled, stopped): it is no longer
+    /// hers. With none left she is preparing again, eligible from now. A turn of an earlier hosting changes nothing.
     pub(super) fn ended(&mut self, id: PersonaId, answer: AnswerSeq, now: Instant) {
-        let Some(entry) = self.entries.get_mut(&id).filter(|entry| entry.stage == Stage::Executable(answer)) else { return };
-        entry.stage = Stage::Preparing;
-        entry.eligible_since = now;
-        self.say(now);
+        let Some(entry) = self.entries.get_mut(&id) else { return };
+        let Stage::Executable(answers) = &mut entry.stage else { return };
+        let Some(at) = answers.iter().position(|held| *held == answer) else { return };
+        answers.remove(at);
+        if answers.is_empty() {
+            entry.stage = Stage::Preparing;
+            entry.eligible_since = now;
+            self.say(now);
+        }
     }
 
     /// Every hosted resident with her slack, most pressed first.
@@ -213,34 +232,58 @@ mod tests {
         assert!(rx.blocking_recv().is_none(), "the registry's wake never keeps the engine's queue open");
     }
 
-    // what this catches: a resident whose age restarts at her turn's submission (composing time hidden from the lane),
-    // a resident unhosted and hosted again mid-compose whose old turn's end resets her new eligibility, or an
-    // executable turn whose need change is lost.
-    #[test]
-    fn her_turn_inherits_her_eligibility_and_an_unhost_mid_turn_starts_her_afresh() {
-        let registry = leaked(Registry::default());
-        let bus = leaked(Bus::new());
-        let hosted_at = Instant::now();
-        registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Content });
-        let mut hosted = Hosted::register(registry, leaked(HorizonSayer::on(bus)), Box::new(|| true), hosted_at);
+    fn host(registry: &'static Registry, need: Urgency) -> (Hosted, Instant) {
+        let at = Instant::now();
+        registry.say(AIKO.0, Hosting::Hosted { need });
+        (Hosted::register(registry, leaked(HorizonSayer::on(leaked(Bus::new()))), Box::new(|| true), at), at)
+    }
 
-        let turn = AnswerSeq(1);
-        assert_eq!(hosted.admitted(AIKO, turn), Some(Eligible { since: hosted_at, need: Urgency::Content }));
-        assert_eq!(hosted.admitted(AIKO, AnswerSeq(2)), None, "a second turn of hers waits in her queue with its own age");
+    // what this catches: a resident whose age restarts at her turn's submission (composing time hidden from the lane),
+    // an executable turn whose need change is lost, or an unhost and rehost between two drains folded as a need change
+    // of the old hosting, so the old turn keeps the new entry and its end resets her new eligibility (Codex, d050a6b2a8).
+    #[test]
+    fn her_turn_inherits_her_eligibility_and_a_rehost_before_one_drain_starts_her_afresh() {
+        let registry = leaked(Registry::default());
+        let (mut hosted, hosted_at) = host(registry, Urgency::Content);
+        let a = AnswerSeq(1);
+        assert_eq!(hosted.admitted(AIKO, a, hosted_at), Some(Eligible { since: hosted_at, need: Urgency::Content }));
         registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Urgent });
-        assert_eq!(hosted.fold(hosted_at), vec![(turn, Urgency::Urgent)], "her running turn takes her new need");
+        assert_eq!(hosted.fold(hosted_at), vec![(a, Urgency::Urgent)], "her running turn takes her new need");
 
         registry.say(AIKO.0, Hosting::Unhosted);
-        hosted.fold(hosted_at);
-        assert!(said(bus).is_empty(), "an unhosted mind leaves the horizon");
-        let rehosted_at = hosted_at + Duration::from_millis(5);
         registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Want });
-        hosted.fold(rehosted_at);
-        hosted.ended(AIKO, turn, rehosted_at + Duration::from_millis(5));
-        assert_eq!(hosted.admitted(AIKO, AnswerSeq(3)), Some(Eligible { since: rehosted_at, need: Urgency::Want }), "the old turn's end is not hers now");
+        let rehosted_at = hosted_at + Duration::from_millis(5);
+        assert_eq!(hosted.fold(rehosted_at), Vec::new(), "a rehost is a new hosting, never a need change of A");
+        hosted.ended(AIKO, a, rehosted_at + Duration::from_millis(5));
+        let b = AnswerSeq(2);
+        assert_eq!(hosted.admitted(AIKO, b, rehosted_at), Some(Eligible { since: rehosted_at, need: Urgency::Want }), "A's end is not the new hosting's");
 
         let ended_at = rehosted_at + Duration::from_millis(9);
-        hosted.ended(AIKO, AnswerSeq(3), ended_at);
-        assert_eq!(hosted.admitted(AIKO, AnswerSeq(4)).map(|eligible| eligible.since), Some(ended_at), "eligible again from her turn's end");
+        hosted.ended(AIKO, b, ended_at);
+        assert_eq!(hosted.admitted(AIKO, AnswerSeq(3), ended_at).map(|eligible| eligible.since), Some(ended_at), "eligible again from her turn's end");
+    }
+
+    // what this catches: a resident's second admitted turn that no entry owns, so A's end makes her Preparing while B
+    // waits, a need change misses B, and a later C takes her ahead of B; or a cancelled turn that stays hers.
+    #[test]
+    fn every_admitted_turn_of_hers_is_owned_in_order_until_it_ends() {
+        let registry = leaked(Registry::default());
+        let (mut hosted, hosted_at) = host(registry, Urgency::Content);
+        let (a, b, c) = (AnswerSeq(1), AnswerSeq(2), AnswerSeq(3));
+        let b_at = hosted_at + Duration::from_millis(3);
+        hosted.admitted(AIKO, a, hosted_at);
+        assert_eq!(hosted.admitted(AIKO, b, b_at), Some(Eligible { since: b_at, need: Urgency::Content }), "B waits in her queue from its submission");
+        hosted.admitted(AIKO, c, b_at);
+        registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Want });
+        assert_eq!(hosted.fold(b_at), vec![(a, Urgency::Want), (b, Urgency::Want), (c, Urgency::Want)], "a need change reaches every turn of hers");
+
+        hosted.ended(AIKO, b, b_at); // cancelled while A runs
+        hosted.ended(AIKO, a, b_at);
+        let d = AnswerSeq(4);
+        assert_eq!(hosted.admitted(AIKO, d, b_at), Some(Eligible { since: b_at, need: Urgency::Want }), "C is still hers: D queues behind it");
+        hosted.ended(AIKO, c, b_at);
+        let preparing_at = b_at + Duration::from_millis(1);
+        hosted.ended(AIKO, d, preparing_at);
+        assert_eq!(hosted.admitted(AIKO, AnswerSeq(5), preparing_at).map(|eligible| eligible.since), Some(preparing_at), "with none left, eligible from the last end");
     }
 }
