@@ -27,6 +27,13 @@ pub(crate) struct Thoughts<'a> {
 /// (`WorkingMemory::release_folded`).
 pub(crate) const NAME: &str = "thoughts";
 
+/// What each of her thoughts and settled answers says it is, on its own line: her view only appends, so a
+/// thought lands far below the source banner, and a bare "- text" in the user role read as someone
+/// instructing her ("The user wants me to take a turn", Aiko on the M5, 2026-12-01 20:30Z: 175 of 182
+/// messages user-role, her own reasoning among them, quoted back as her orders).
+const THOUGHT: &str = "- (my own thought) ";
+const SETTLED: &str = "- (I settled) ";
+
 impl Thoughts<'_> {
     /// The key her view holds thought `occurrence` under: its id.
     pub(crate) fn key_of(persona: uuid::Uuid, occurrence: u64) -> String {
@@ -52,16 +59,16 @@ impl Thoughts<'_> {
         });
         let item = match entry {
             Entry::Settled(text, _) => {
-                let summary = continuum_context::levels::summarize(&text, continuum_context::levels::Shape::Output).map(|summary| ContextMessage::user(format!("- {summary}")));
-                Item::occurrence(id, cause, ContextMessage::user(format!("- {text}"))).with_summary(summary)
+                let summary = continuum_context::levels::summarize(&text, continuum_context::levels::Shape::Output).map(|summary| ContextMessage::user(format!("{SETTLED}{summary}")));
+                Item::occurrence(id, cause, ContextMessage::user(format!("{SETTLED}{text}"))).with_summary(summary)
             }
             Entry::Thought(record) => {
-                let summary = record.summary.map(|summary| ContextMessage::user(format!("- {summary}")));
-                let pointer = |handle: &str| ContextMessage::user(format!("- (thought #{occurrence}, saved: {})", Reopen::Output(handle)));
+                let summary = record.summary.map(|summary| ContextMessage::user(format!("{THOUGHT}{summary}")));
+                let pointer = |handle: &str| ContextMessage::user(format!("{THOUGHT}(#{occurrence}, saved: {})", Reopen::Output(handle)));
                 match record.body {
                     // Resident: her whole thought, collapsing to its saved whole once there is one.
                     ThoughtBody::Resident { text, saved } => {
-                        Item::occurrence(id, cause, ContextMessage::user(format!("- {text}"))).with_summary(summary).with_pointer(saved.as_deref().map(pointer))
+                        Item::occurrence(id, cause, ContextMessage::user(format!("{THOUGHT}{text}"))).with_summary(summary).with_pointer(saved.as_deref().map(pointer))
                     }
                     // Shed to its handle: what is resident is its summary, else its pointer; the whole
                     // is priced from its measured length and loaded when the allocation grants it.
@@ -74,7 +81,7 @@ impl Thoughts<'_> {
                         Item::occurrence(id, cause, resident)
                             .with_summary(summary)
                             .with_pointer(pointer)
-                            .with_stored(Some(StoredWhole { chars: chars.get() + "- ".len(), handle, content: Content::Absent }))
+                            .with_stored(Some(StoredWhole { chars: chars.get() + THOUGHT.len(), handle, content: Content::Absent }))
                     }
                 }
             }
@@ -134,7 +141,7 @@ impl Source<ContextMessage> for Thoughts<'_> {
     fn fold(&self, folded: &[Item<ContextMessage>]) -> Option<ContextMessage> {
         let saved = folded.iter().rev().find_map(|item| item.stored())?;
         Some(ContextMessage::user(format!(
-            "- [{} earlier thoughts folded; the newest of them reopens with {}]",
+            "- [{} of my earlier thoughts folded; the newest of them reopens with {}]",
             folded.len(),
             Reopen::Output(&saved.handle)
         )))
@@ -146,7 +153,7 @@ impl Source<ContextMessage> for Thoughts<'_> {
     fn load(&self, item: &Item<ContextMessage>) -> Option<ContextMessage> {
         let stored = item.stored()?;
         let body = crate::cognition::result_store::saved_whole(self.persona, &stored.handle).ok()?;
-        Some(ContextMessage::user(format!("- {body}")))
+        Some(ContextMessage::user(format!("{THOUGHT}{body}")))
     }
 }
 
@@ -160,7 +167,7 @@ mod tests {
     fn shed(persona: uuid::Uuid, occurrence: u64) -> Item<ContextMessage> {
         let id = element(persona, Producer::Thought, &occurrence.to_be_bytes());
         let handle = format!("thought-{occurrence:08}");
-        let pointer = ContextMessage::user(format!("- (thought #{occurrence}, saved: {})", Reopen::Output(&handle)));
+        let pointer = ContextMessage::user(format!("{THOUGHT}(#{occurrence}, saved: {})", Reopen::Output(&handle)));
         Item::occurrence(id, Cause::Root(Origin::ActivityStart), pointer.clone())
             .with_pointer(Some(pointer))
             .with_stored(Some(StoredWhole { chars: 2_000, handle, content: Content::Absent }))
@@ -182,6 +189,6 @@ mod tests {
         assert!(few < 2 * one_pointer, "100 thoughts floor at {few} chars, more than one line");
         assert!(many <= few + 8, "1,000 thoughts floor at {many} chars against {few} for 100: the floor grows with her log");
         let folded = source.fold(&run(1_000)).map(|m| m.text().to_owned()).unwrap_or_default(); // unwrap_or_default: an empty line fails below
-        assert!(folded.contains("1000 earlier thoughts") && folded.contains("thought-00001000"), "{folded}");
+        assert!(folded.contains("1000 of my earlier thoughts") && folded.contains("thought-00001000"), "{folded}");
     }
 }
