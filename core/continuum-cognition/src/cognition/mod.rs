@@ -71,6 +71,7 @@ pub mod perception_facts;
 pub mod persona_slot;
 pub mod persona_tools;
 pub mod persona_workspace;
+pub mod mind_seal;
 pub use continuum_rooms::handoff;
 pub use continuum_rooms::bounded_room_ledger;
 pub use continuum_prompt::prompt_prefix;

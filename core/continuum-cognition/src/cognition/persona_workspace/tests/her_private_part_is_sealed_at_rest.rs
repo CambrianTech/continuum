@@ -1,0 +1,63 @@
+#![cfg(test)]
+use super::*;
+
+/// A stand-in for her mind store's seal: a keyed xor bound to the binding, enough to prove nothing
+/// private reaches disk plain and that a wrong binding does not open.
+struct XorSeal(u8);
+impl continuum_saved_state::Seal for XorSeal {
+    fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, String> {
+        let mut out = binding.to_vec();
+        out.extend(plain.iter().map(|b| b ^ self.0));
+        Ok(out)
+    }
+    fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, String> {
+        let body = sealed.strip_prefix(binding).ok_or("bound to another state")?;
+        Ok(body.iter().map(|b| b ^ self.0).collect())
+    }
+}
+
+// what this catches (CONTINUUM-ENGINE 5.1): what she did and thought in her mind room written plain
+// in her checkpoint; a restore that drops it or reorders her memory; a checkpoint naming a private
+// part that is gone (the content address); stale private parts left on disk; and a private part
+// written or read with no seal seated, instead of a refusal.
+#[test]
+fn her_mind_room_is_sealed_in_her_checkpoint_and_restored_whole() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let _home = crate::paths::NativeHomeOverride::install(&dir.path().join("native"));
+    let persona = Uuid::new_v4();
+    let room = Uuid::from_u128(1);
+    let her_room = crate::cognition::mind_room::mind_room_id(persona);
+    let memory = WorkingMemory::new(8);
+    memory.record_action_statement("I will review the PR", room);
+    memory.record_action_statement("I doubt my own verdict", her_room);
+
+    let refused = save_volatile(persona, SaveReason::Seam, None, &memory);
+    assert!(refused.is_err(), "no seal seated: her private part is refused, never written plain");
+
+    crate::cognition::mind_seal::seat(persona, std::sync::Arc::new(XorSeal(0x5a)));
+    save_volatile(persona, SaveReason::Seam, None, &memory).expect("test: sealed checkpoint");
+    let path = volatile_path(persona).expect("test: path");
+    let dir_of = path.parent().expect("test: dir");
+    let on_disk: Vec<Vec<u8>> = std::fs::read_dir(dir_of)
+        .expect("test: list")
+        .map(|e| std::fs::read(e.expect("test: entry").path()).unwrap_or_default())
+        .collect();
+    assert!(on_disk.iter().all(|bytes| !bytes.windows(7).any(|w| w == b"I doubt")), "nothing private plain at rest");
+    assert!(std::fs::read_to_string(&path).expect("test: shared").contains("I will review the PR"));
+
+    memory.record_action_statement("a second private doubt", her_room);
+    save_volatile(persona, SaveReason::Seam, None, &memory).expect("test: second checkpoint");
+    let parts = std::fs::read_dir(dir_of)
+        .expect("test: list")
+        .filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().contains(".private.")))
+        .count();
+    assert_eq!(parts, 1, "the replaced checkpoint's private part is retired");
+
+    let restored = load_volatile(persona).expect("test: load").expect("test: a checkpoint");
+    let expected = memory.snapshot();
+    assert_eq!(
+        serde_json::to_value(&restored.wm.action_statements).expect("restored"),
+        serde_json::to_value(&expected.action_statements).expect("expected"),
+        "her memory restored whole, in order"
+    );
+}

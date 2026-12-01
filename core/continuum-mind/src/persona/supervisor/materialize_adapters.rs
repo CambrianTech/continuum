@@ -584,6 +584,8 @@ pub async fn materialize_adapters(
         // until the existing snapshot has loaded successfully.
         #[cfg(test)]
         let fixture_home = crate::paths::home_dir();
+        // Her seal first: her checkpoint's private part opens only under it (CONTINUUM-ENGINE 5.1).
+        crate::persona::mind_store::seat_seal(identity.peer_id.as_uuid());
         let registration = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             let _fixture_home = fixture_home

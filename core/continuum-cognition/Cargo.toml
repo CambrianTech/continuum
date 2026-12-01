@@ -31,6 +31,7 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 continuum-base = { workspace = true }
+continuum-saved-state = { workspace = true } # Seal: her private checkpoint part is sealed under her key
 continuum-host = { workspace = true }
 continuum-context = { workspace = true }
 continuum-rooms = { workspace = true }  # a leaf of the cognition tree (COGNITION-CRATE-TREE.md)

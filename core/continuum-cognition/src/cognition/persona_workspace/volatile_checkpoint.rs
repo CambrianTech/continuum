@@ -93,14 +93,27 @@ pub(super) fn save_volatile(
     let mut snapshot = wm.snapshot();
     snapshot.handoff = handoff;
     snapshot.acting_card = acting_card;
-    let persisted = PersistedVolatile { wm: snapshot };
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no checkpoint file", path.display())));
     };
-    let bytes = serde_json::to_vec(&persisted)?; // file on disk: her checkpoint, read back at her next spawn
     // The list beside it never names fewer handles than the checkpoint on disk: the old one's and
-    // this one's before the replace, this one's alone after (`spill::checkpoint_handles`).
-    let names = named_handles(&persisted);
+    // this one's before the replace, this one's alone after (`spill::checkpoint_handles`). Her whole
+    // memory names them, private part included.
+    let names = snapshot.reachable_handles();
+    // What she did and thought in her mind room leaves the shared file, sealed under her key
+    // (CONTINUUM-ENGINE 5.1), and is placed under the address of its sealed bytes.
+    let private = match snapshot.split_private(|room| crate::cognition::mind_room::is_private_room(persona_id, room)) {
+        Some(part) => {
+            let plain = serde_json::to_vec(&part)?; // sealed at once: her private part never reaches disk plain
+            let sealed = crate::cognition::mind_seal::seal(persona_id, PRIVATE_BINDING, &plain)?;
+            let at = crate::cognition::working_memory::PrivateRef::of(&sealed);
+            snapshot.private_part = Some(at);
+            Some((at, sealed))
+        }
+        None => None,
+    };
+    let persisted = PersistedVolatile { wm: snapshot };
+    let bytes = serde_json::to_vec(&persisted)?; // file on disk: her checkpoint, read back at her next spawn
     let before = match handles::listed(&path)? {
         Some(listed) => listed,
         // No list yet (a checkpoint from before lists): the old checkpoint's own handles.
@@ -109,9 +122,17 @@ pub(super) fn save_volatile(
     handles::write(&path, &before.union(&names).cloned().collect())?;
     // Staged beside it in her held directory, synced, and renamed over it: a reader sees the last
     // checkpoint or this one, never half, and the placement survives power loss.
-    let mut staging = continuum_host::durable::Staging::new(&continuum_host::confine::open_root(dir)?)?;
+    let root = continuum_host::confine::open_root(dir)?;
+    // Her private part first: the checkpoint that names it replaces the last only once it is placed.
+    if let Some((at, sealed)) = &private {
+        let mut staging = continuum_host::durable::Staging::new(&root)?;
+        staging.write_all(sealed)?;
+        staging.replace(std::path::Path::new(&at.file_name(name)))?;
+    }
+    let mut staging = continuum_host::durable::Staging::new(&root)?;
     staging.write_all(&bytes)?;
     staging.replace(std::path::Path::new(name))?;
+    retire_private_parts(dir, name, persisted.wm.private_part)?;
     handles::write(&path, &names)?;
     last_marks().lock().insert(persona_id, mark);
     Ok(Checkpointed::Written { bytes: bytes.len(), archive })
@@ -130,12 +151,47 @@ pub(super) fn named_handles(persisted: &PersistedVolatile) -> std::collections::
 /// and adoption. Only an absent checkpoint permits a fresh resident; inability
 /// to read or decode an existing one must reach the registration caller.
 pub(super) fn load_volatile(persona_id: Uuid) -> std::io::Result<Option<PersistedVolatile>> {
-    load_volatile_at(&volatile_path(persona_id)?)
+    let path = volatile_path(persona_id)?;
+    let _lock = checkpoint_adoption::lock_checkpoint(&path, true)?;
+    let Some(mut persisted) = read_volatile(&path)? else {
+        return Ok(None);
+    };
+    // Her private part, opened under her seal and put back where it was taken from. A part that is
+    // missing, altered or will not open refuses the restore: her memory is never restored without it.
+    if let Some(at) = persisted.wm.private_part {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no checkpoint file", path.display())));
+        };
+        let sealed = std::fs::read(dir.join(at.file_name(name)))?;
+        if crate::cognition::working_memory::PrivateRef::of(&sealed) != at {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "her private part does not match the address her checkpoint names"));
+        }
+        let plain = crate::cognition::mind_seal::open(persona_id, PRIVATE_BINDING, &sealed)?;
+        let part: crate::cognition::working_memory::PrivatePart =
+            serde_json::from_slice(&plain).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?; // disk boundary: her opened private part
+        persisted.wm.merge_private(part);
+    }
+    Ok(Some(persisted))
 }
 
-pub(super) fn load_volatile_at(path: &std::path::Path) -> std::io::Result<Option<PersistedVolatile>> {
-    let _lock = checkpoint_adoption::lock_checkpoint(path, true)?;
-    read_volatile(path)
+/// What her seal binds her checkpoint's private part to, so it never opens as any other state of hers.
+const PRIVATE_BINDING: &[u8] = b"volatile-checkpoint/private";
+
+/// Remove every private part beside `name` but the one it names now: each was named only by a
+/// checkpoint that has been replaced.
+fn retire_private_parts(dir: &std::path::Path, name: &std::ffi::OsStr, kept: Option<crate::cognition::working_memory::PrivateRef>) -> std::io::Result<()> {
+    let mut prefix = name.to_os_string();
+    prefix.push(crate::cognition::working_memory::PrivateRef::PREFIX);
+    let prefix = prefix.to_string_lossy().into_owned();
+    let kept = kept.map(|at| at.file_name(name));
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let file = entry.file_name();
+        if file.to_string_lossy().starts_with(&prefix) && Some(&file) != kept.as_ref() {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn read_volatile(path: &std::path::Path) -> std::io::Result<Option<PersistedVolatile>> {

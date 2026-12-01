@@ -1,0 +1,165 @@
+//! Her checkpoint's private part (CONTINUUM-ENGINE 5.1): what she did and thought in her mind room,
+//! taken out of the shared checkpoint before it is written and put back, exactly where it was, when
+//! she is restored. The checkpoint's writer seals this part under her key, so nothing private is
+//! plaintext at rest; the shared part stays readable by whoever reads her activity.
+//!
+//! Each taken item keeps its position in the list it came from, so a merge reinserts them in
+//! ascending position and the restored lists equal the ones snapshotted, order included (her view
+//! orders by occurrence, and a receipt names the act before it).
+
+use uuid::Uuid;
+
+use super::action_log::ActionRecord;
+use super::{ContextView, ThoughtRecord, VolatileSnapshot, WmEntry};
+
+/// A retained result: `(seq, room, result, operation, handle)` (`VolatileSnapshot::recent_results`).
+type RetainedResult = (u64, Option<Uuid>, String, String, Option<String>);
+
+/// What she did and thought in her mind room, each item at the position it held.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct PrivatePart {
+    entries: Vec<(usize, WmEntry)>,
+    action_statements: Vec<(usize, (usize, WmEntry))>,
+    actions: Vec<(usize, ActionRecord)>,
+    thoughts: Vec<(usize, ThoughtRecord)>,
+    recent_results: Vec<(usize, RetainedResult)>,
+    /// Her last act's label, when that act was private.
+    last_action: Option<(u64, String)>,
+    /// Her whole view, when it holds any private block: a view is one FIFO and is never cut apart.
+    #[serde(default, deserialize_with = "super::derived::or_none")]
+    context_view: Option<ContextView>,
+}
+
+impl VolatileSnapshot {
+    /// Take out everything she did or thought in a room `private` names; `None` when there is
+    /// nothing private, so a mind that never thought alone writes no private part.
+    pub(crate) fn split_private(&mut self, private: impl Fn(Uuid) -> bool) -> Option<PrivatePart> {
+        let in_private = |room: Option<Uuid>| room.is_some_and(&private);
+        let actions = take_where(&mut self.actions, |a| in_private(a.room));
+        let last_action = match &self.last_action {
+            Some((seq, _)) if actions.iter().any(|(_, a)| a.seq == *seq) => self.last_action.take(),
+            _ => None,
+        };
+        let holds_private =
+            |view: &ContextView| view.render_visible().any(|(_, seen)| seen == continuum_context::perceived::Visibility::Private);
+        let context_view = match &self.context_view {
+            Some(view) if holds_private(view) => self.context_view.take(),
+            _ => None,
+        };
+        let part = PrivatePart {
+            entries: take_where(&mut self.entries, |e| in_private(e.room)),
+            action_statements: take_where(&mut self.action_statements, |(_, e)| in_private(e.room)),
+            actions,
+            thoughts: take_where(&mut self.thoughts, |t| in_private(t.room)),
+            recent_results: take_where(&mut self.recent_results, |r| in_private(r.1)),
+            last_action,
+            context_view,
+        };
+        (!part.is_empty()).then_some(part)
+    }
+
+    /// Put a private part back where [`Self::split_private`] took it from.
+    pub(crate) fn merge_private(&mut self, part: PrivatePart) {
+        put_back(&mut self.entries, part.entries);
+        put_back(&mut self.action_statements, part.action_statements);
+        put_back(&mut self.actions, part.actions);
+        put_back(&mut self.thoughts, part.thoughts);
+        put_back(&mut self.recent_results, part.recent_results);
+        if let Some(last) = part.last_action {
+            self.last_action = Some(last);
+        }
+        if let Some(view) = part.context_view {
+            self.context_view = Some(view);
+        }
+    }
+}
+
+impl PrivatePart {
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+            && self.action_statements.is_empty()
+            && self.actions.is_empty()
+            && self.thoughts.is_empty()
+            && self.recent_results.is_empty()
+            && self.last_action.is_none()
+            && self.context_view.is_none()
+    }
+}
+
+/// The items `private` names, each with its position, taken out of `items` in one pass.
+fn take_where<T>(items: &mut Vec<T>, private: impl Fn(&T) -> bool) -> Vec<(usize, T)> {
+    let mut taken = Vec::new();
+    let mut kept = Vec::with_capacity(items.len());
+    for (at, item) in std::mem::take(items).into_iter().enumerate() {
+        if private(&item) {
+            taken.push((at, item));
+        } else {
+            kept.push(item);
+        }
+    }
+    *items = kept;
+    taken
+}
+
+/// Reinsert taken items in ascending position: each lands where it was, since every item before it
+/// is already back.
+fn put_back<T>(items: &mut Vec<T>, taken: Vec<(usize, T)>) {
+    for (at, item) in taken {
+        let at = at.min(items.len());
+        items.insert(at, item);
+    }
+}
+
+/// The address of a sealed private part: the SHA-256 of its sealed bytes. Content-addressed, so a
+/// name is never reused for other bytes, and the checkpoint that names it can only ever find the
+/// part it was written with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PrivateRef([u8; 32]);
+
+impl PrivateRef {
+    pub fn of(sealed: &[u8]) -> Self {
+        use sha2::Digest;
+        Self(sha2::Sha256::digest(sealed).into())
+    }
+
+    /// Its file beside the checkpoint named `checkpoint`: `<checkpoint>.private.<sha256>`.
+    pub fn file_name(&self, checkpoint: &std::ffi::OsStr) -> std::ffi::OsString {
+        let mut name = checkpoint.to_os_string();
+        name.push(Self::PREFIX);
+        for byte in self.0 {
+            name.push(format!("{byte:02x}"));
+        }
+        name
+    }
+
+    /// What every private part's file name starts with after its checkpoint's name.
+    pub const PREFIX: &'static str = ".private.";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::WorkingMemory;
+    use uuid::Uuid;
+
+    // what this catches: her mind-room entries left in the shared checkpoint (plaintext at rest), a
+    // shared entry swept into the private part, or a restore that puts her memory back in another
+    // order (her view orders by occurrence; a settlement reads before the thought after it).
+    #[test]
+    fn a_split_holds_only_her_private_entries_and_a_merge_restores_her_memory_exactly() {
+        let (shared, private) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let wm = WorkingMemory::new(16);
+        wm.record_action_statement("I will review the PR", shared);
+        wm.record_settlement("worried the review missed the base", Some(private));
+        wm.record_action_statement("posting the verdict", shared);
+        wm.record_action_statement("I doubt my own verdict", private);
+        let whole = wm.snapshot();
+        let mut split = whole.clone();
+        let part = split.split_private(|room| room == private).expect("she thought in her mind room");
+        let shared_text = serde_json::to_string(&split).expect("shared part");
+        assert!(!shared_text.contains("worried") && !shared_text.contains("I doubt"), "nothing private in the shared part");
+        assert!(shared_text.contains("I will review the PR") && shared_text.contains("posting the verdict"));
+        split.merge_private(part);
+        assert_eq!(serde_json::to_value(&split).expect("merged"), serde_json::to_value(&whole).expect("whole"), "restored exactly");
+        assert!(whole.clone().split_private(|_| false).is_none(), "no private room: no private part");
+    }
+}

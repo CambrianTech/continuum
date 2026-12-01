@@ -228,6 +228,8 @@ impl WorkingMemory {
             receipt_children: self.receipt_children.lock().clone(),
             open_views: self.open_views.lock().saved(),
             act_times: self.act_times.lock().clone(),
+            // Addressed by the checkpoint writer, which seals her private part (`split_private`).
+            private_part: None,
         }
     }
 
