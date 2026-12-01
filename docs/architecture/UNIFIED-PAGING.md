@@ -240,6 +240,13 @@ rollback"). Today her working memory is one file overwritten every ~22 s (33-39 
   residents, the agents working beside them and their operators each carry a chain head on their airc identity, so
   an exchange between two parties (a review, a handoff, a merge) names both heads, and the team's work is one graph
   across their chains: who knew what when each decision was made.
+- *Her parts are in it, not only her steps* (Joel, 2026-12-01: "develop the mind more efficiently as we go here and
+  observe its components in addition to her steps"): each SAGE part's latest state on her bus (Repetition, EmptyAct,
+  Settle, her lane and residency) is a block of the generation, so a link shows what every part said when she acted,
+  and a change to a part is judged by replaying her links through the new part.
+- *Minds think from one another:* a link's shared blocks are addressable by hash, so a mind in a room can open a
+  teammate's shared state at a named link (the context behind her PR, her plan before the review) and think from it;
+  private blocks stay sealed to their owner.
 - *The chain is her curriculum:* each link records why it was taken (a decision, an error solved, a review, a
   restart), so the moments worth dreaming about, synthesizing from and training on are selected from her own history
   as it happens, and a fault is debugged by stepping her through the links around it.
