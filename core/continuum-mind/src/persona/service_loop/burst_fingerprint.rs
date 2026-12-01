@@ -318,8 +318,21 @@ pub(super) async fn run_self_cycle(
         // judged "nothing new", and rests until something calls her: the opposite of
         // "virtually no time between contexts" while a card is in her hands. (LATENCY LAW.)
         // An initiative turn she PASSED is not engagement: she rests, as a fruitless musing did.
-        if work.engaged {
+        // Nor is an act that repeated one she already made since she last answered (her Repetition
+        // part, CONTINUUM-ENGINE §6: a cycle cannot be presented as progress): she rests until
+        // something calls her (the M5, 2026-12-01 05:10-05:19Z: Aiko's work/note and Atlas's
+        // work/heartbeat, 13-20 identical acts each, every one bought the next turn at once).
+        let repeated = crate::cognition::mind_parts::HerRuns::read(ctx.identity.peer_id.as_uuid())
+            .and_then(|runs| runs.repeating)
+            .is_some_and(|run| run.last_was_a_repeat());
+        if work.engaged && !repeated {
             *last_burst_fp = last_burst_fp.wrapping_add(1);
+        } else if repeated {
+            continuum_base::probe!(
+                class = "persona.selftick.rested_on_repeat",
+                persona = %ctx.identity.agent_name,
+                "her act repeated one she already made: no momentum, she rests until something calls her"
+            );
         }
         return;
     }

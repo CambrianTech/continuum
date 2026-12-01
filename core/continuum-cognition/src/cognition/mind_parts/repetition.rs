@@ -23,6 +23,8 @@ pub const MIND_REPEATING: TopicName = TopicName("mind/fact/repeating");
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepeatRun {
     acts: Vec<Repeated>,
+    /// Her latest call's act: whether it repeated one she had already made since she last answered.
+    last: Option<Fingerprint>,
 }
 
 /// One act and how many times she made it since she last answered.
@@ -47,13 +49,19 @@ impl RepeatRun {
                         acts.push(first);
                     }
                 }
-                Self { acts }
+                Self { acts, last: Some(*act) }
             }
             other => match other.run_effect() {
                 RunEffect::Ends => Self::default(),
                 RunEffect::Extends | RunEffect::Leaves => self.clone(),
             },
         }
+    }
+
+    /// Whether her latest call repeated an act she had already made since she last answered: a cycle
+    /// that cannot be presented as progress (CONTINUUM-ENGINE §6), so it carries no momentum.
+    pub fn last_was_a_repeat(&self) -> bool {
+        self.last.is_some_and(|last| self.acts.iter().any(|seen| seen.act == last && seen.times >= 2))
     }
 
     /// The act she has made most since she last answered; `None` when she has called nothing since.
@@ -134,5 +142,19 @@ mod tests {
         let most = run.most().map(|seen| (seen.act, seen.times));
         assert_eq!(most, read_fingerprint("a.rs").map(|act| (act, 4)), "a.rs four times across a cycle, nothing consecutive required");
         assert_eq!(run.after(&ActReport::Answered).most(), None, "an answer ends the stretch");
+    }
+
+    // what this catches: a resident woken again at once after an act that repeated one she already made, so the same
+    // note or heartbeat buys her the next turn forever (the M5, 2026-12-01 05:10-05:19Z: Aiko's work/note and Atlas's
+    // work/heartbeat, 13-20 times each, each one saying she should stop); and a first act, or a different one, taken
+    // for a repeat, so real work loses its momentum.
+    #[test]
+    fn her_latest_act_is_a_repeat_only_when_she_already_made_it_since_she_last_answered() {
+        let after = |reports: &[ActReport]| reports.iter().fold(RepeatRun::default(), |run, report| run.after(report));
+        assert!(!after(&[read("a.rs")]).last_was_a_repeat(), "a first act is progress");
+        assert!(!after(&[read("a.rs"), read("b.rs")]).last_was_a_repeat(), "a different act is progress");
+        assert!(after(&[read("a.rs"), read("a.rs")]).last_was_a_repeat(), "the same act again is not");
+        assert!(after(&[read("a.rs"), read("b.rs"), read("a.rs")]).last_was_a_repeat(), "nor is a cycle back to it");
+        assert!(!after(&[read("a.rs"), read("a.rs"), ActReport::Answered, read("a.rs")]).last_was_a_repeat(), "an answer starts afresh");
     }
 }
