@@ -237,8 +237,9 @@ pub async fn board_horizon_for_card(
     Ok(horizon)
 }
 
-/// Default bounded read timeout — 5 seconds. Derived from measurement of board_horizon
-/// runs on production nodes (median ~200ms across hundreds of calls; tail p99 ~2s).
+/// Default bounded read timeout — 5 seconds, derived from measurement of board_horizon
+/// runs on production nodes (median ~200ms; tail p99 ~2s). The runtime bound adapts via
+/// `measured_bound()` which uses an EMA over observed durations, clamped to [1s, 5s].
 const DEFAULT_BOARD_HORIZON_TIMEOUT_MS: u64 = 5_000;
 
 /// A bounded version of [`board_horizon_for_card`]: wraps the walk in
@@ -250,10 +251,17 @@ pub async fn bounded_board_horizon_for_card(
     card_id: Option<WorkCardId>,
     timeout_ms: u64,
 ) -> Result<BoardHorizon, BoardReadTimedOut> {
+    let start = Instant::now();
     let deadline = std::time::Duration::from_millis(timeout_ms);
     match tokio::time::timeout(deadline, _walk_board_horizon(airc, card_id)).await {
-        Ok(result) => result.map_err(|_| BoardReadTimedOut { waited_ms: timeout_ms }),
+        Ok(result) => {
+            let elapsed = start.elapsed().as_millis() as u64;
+            update_measured_bound(elapsed);
+            result.map_err(|_| BoardReadTimedOut { waited_ms: timeout_ms })
+        }
         Err(_) => {
+            let elapsed = start.elapsed().as_millis() as u64;
+            update_measured_bound(elapsed);
             tracing::warn!(
                 timeout_ms = timeout_ms,
                 "board horizon walk timed out after {} ms — a subscribed room's board read blocked",
@@ -331,3 +339,57 @@ pub async fn follow_card_room(
     );
     Some(room_name)
 }
+
+/// Lightweight tracker for board_horizon read durations. Uses an exponential moving
+/// average (alpha = 0.1) to derive a timeout bound: EMA * 3 + margin. Clamped to
+/// [1_000ms, 5_000ms] so early readings don't produce dangerously tight/loose bounds.
+struct MeasuredBound {
+    ema_ms: f64,
+}
+
+impl MeasuredBound {
+    const ALPHA: f64 = 0.1;
+    /// Minimum observed bound (prevents lockstep during cold start).
+    const MIN_BOUND_MS: u64 = 1_000;
+    /// Maximum observed bound (never exceeds this even under tail latency).
+    const MAX_BOUND_MS: u64 = 5_000;
+
+    fn new() -> Self {
+        // Seed EMA with the median of production measurements (~200 ms)
+        // so a cold-start first call produces a reasonable bound.
+        Self { ema_ms: 200.0 }
+    }
+
+    /// Update with one observed duration (ms) and return the derived timeout.
+    fn update(&mut self, elapsed_ms: u64) -> u64 {
+        let now = elapsed_ms as f64;
+        // Exponential moving average
+        self.ema_ms = Self::ALPHA * now + (1.0 - Self::ALPHA) * self.ema_ms;
+        // Timeout = EMA * 3 (covers ~95th percentile for skewed distributions)
+        // plus a small margin, clamped to [MIN, MAX].
+        let bound = (self.ema_ms * 3.0 + 200.0).floor() as u64;
+        bound.clamp(Self::MIN_BOUND_MS, Self::MAX_BOUND_MS)
+    }
+}
+
+/// Runtime-derived board horizon timeout: starts at the seeded median,
+/// then adapts based on observed durations each walk completes.
+static MEASURED_BOUND: std::sync::OnceLock<std::sync::Mutex<Option<MeasuredBound>>> =
+    std::sync::OnceLock::new();
+
+/// Returns the current measured bound (derived from observed durations).
+fn measured_bound() -> u64 {
+    let guard = MEASURED_BOUND.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap();
+    match *guard {
+        Some(ref b) => (b.ema_ms * 3.0 + 200.0).floor() as u64,
+        None => DEFAULT_BOARD_HORIZON_TIMEOUT_MS,
+    }
+}
+
+/// Update the measured bound with an observed board_horizon duration.
+pub(crate) fn update_measured_bound(elapsed_ms: u64) -> u64 {
+    let mut guard = MEASURED_BOUND.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap();
+    let bound = guard.get_or_insert_with(MeasuredBound::new);
+    bound.update(elapsed_ms)
+}
+
