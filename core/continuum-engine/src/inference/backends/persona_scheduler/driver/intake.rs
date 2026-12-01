@@ -42,6 +42,14 @@ impl Driver<'_, '_> {
                 self.learning.queue(job);
                 None
             }
+            Submission::NeedsChanged => {
+                for (answer, need) in self.hosted.fold(Instant::now()) {
+                    if let Some(turn) = turns.iter_mut().find(|turn| turn.answer == answer) {
+                        turn.req.urgency = need;
+                    }
+                }
+                None
+            }
             Submission::Suspend(reply) => {
                 self.end_learning("the engine is stopping");
                 Some(Stop { reply, suspension: self.suspend(turns) })
@@ -150,6 +158,14 @@ impl Driver<'_, '_> {
         self.emit.send(emit::Out::Open { answer, sink: req.response_tx.clone(), stops: req.stop_sequences.clone().into(), cancel: Arc::clone(&cancel) });
         let submitted = Instant::now();
         if one_off { self.live_one_offs.insert(id); }
+        // a resident hosted here: her turn is aged from her eligibility, composing included, at her folded need
+        let ready_since = match self.hosted.admitted(id, answer) {
+            Some(eligible) => {
+                req.urgency = eligible.need;
+                eligible.since
+            }
+            None => submitted,
+        };
         let admitted = transition::Transition {
             request: req.request.clone(),
             persona: id.0,
@@ -157,7 +173,7 @@ impl Driver<'_, '_> {
             at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
         };
         if let Some(r) = &req.request { crate::inference::llama_server::engine_begin(crate::inference::llama_server::GenerationKey::of(r.as_str())); }
-        turns.push(Turn { req, id, one_off, prompt: prompt.into(), basis, genes, phase: Phase::Waiting, submitted, ready_since: submitted, spent: Spent::default(), boundaries: Boundaries { view: boundary, learned: None }, answer, cancel });
+        turns.push(Turn { req, id, one_off, prompt: prompt.into(), basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: boundary, learned: None }, answer, cancel });
         self.record.send(record::Fact::Transition(admitted));
     }
 }

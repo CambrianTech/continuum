@@ -264,9 +264,12 @@ pub struct SchedulerConfig {
     pub lane_capture: lane_capture::LaneCapture,
 }
 
-/// What reaches the driver thread, in order: a turn, or the stop's suspend.
+/// What reaches the driver thread, in order: a turn, the stop's suspend, learning, or that residents' needs changed.
 pub(super) enum Submission {
     Turn(GenerationRequest),
+    /// One coalesced wake from the node's resident-need registry: the intake drains what changed
+    /// (`inference::resident_need`; driver/residents.rs).
+    NeedsChanged,
     Suspend(tokio::sync::oneshot::Sender<Suspended>),
     /// What the trainer told (IN-PROCESS-LEARNING.md, L2): worked between her turns.
     Learning(driver::LearningJob),
@@ -379,12 +382,14 @@ impl Scheduler {
         let (snapshot_tx, snapshot) = tokio::sync::watch::channel(record::Record::empty(incarnation.get()));
         let (record, record_worker) = continuum_flow::spawn_stage(record::Record::new(incarnation.get(), snapshot_tx), capacity);
         let (request_tx, request_rx) = tokio::sync::mpsc::unbounded_channel();
+        // the residents' need wake holds the queue weakly: it never keeps the engine alive past its last handle
+        let wake = request_tx.downgrade();
         let (state_tx, state) = tokio::sync::watch::channel(EngineState::Starting(incarnation));
         let runtime = tokio::runtime::Handle::current();
         std::thread::Builder::new()
             .name("persona-scheduler".to_string())
             .spawn(move || {
-                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, requests: request_rx, emit, record, stages_on: runtime.clone() });
+                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, requests: request_rx, wake, emit, record, stages_on: runtime.clone() });
                 // No stop: the stages end once their last producer is gone and they have drained, so
                 // answer ends a closing driver handed to its drain owner still reach their callers.
                 let (emit, record) = runtime.block_on(driver::finish(emit_worker, record_worker));

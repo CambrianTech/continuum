@@ -113,6 +113,7 @@ mod step;
 mod facts;
 mod switch;
 mod turn;
+mod residents;
 mod batch;
 use step::{Before, Kind, Moved};
 use turn::{Advanced, Phase, Spent, Turn};
@@ -175,6 +176,8 @@ struct Driver<'c, 'm> {
     on_board: on_board::CoreHeld,
     /// The stop has suspended every mind: no new turn is taken.
     stopping: bool,
+    /// Every resident hosted here, between her turns too (driver/residents.rs).
+    hosted: residents::Hosted,
 }
 
 /// The root resume: every mind the last stop published, held Warm (in RAM, bound when scheduled),
@@ -223,6 +226,8 @@ pub(super) struct Start {
     pub(super) incarnation: Incarnation,
     pub(super) state: tokio::sync::watch::Sender<EngineState>,
     pub(super) requests: Receiver<Submission>,
+    /// The queue, held weakly, that the residents' need registry wakes.
+    pub(super) wake: tokio::sync::mpsc::WeakUnboundedSender<Submission>,
     pub(super) emit: StageInput<emit::Out>,
     pub(super) record: StageInput<record::Fact>,
     /// The runtime its stages run on, which a driver with nothing to advance awaits their space on.
@@ -232,7 +237,7 @@ pub(super) struct Start {
 /// Run until every handle is dropped.
 pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let log = runtime::logger("persona-scheduler");
-    let Start { incarnation, state, mut requests, emit, record, stages_on } = start;
+    let Start { incarnation, state, mut requests, wake, emit, record, stages_on } = start;
     // However this thread ends (its last handle dropped, an early return, or a panic unwinding it),
     // a Starting or Ready it leaves becomes Stopped: serving never grants turns to a gone engine.
     let _stops = StopsOnExit { state: &state, incarnation };
@@ -248,6 +253,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     tell(&req.response_tx, TokenEvent::Error(why.clone()));
                 }
                 Submission::Learning(job) => job.refuse(&why),
+                Submission::NeedsChanged => {} // no engine to host them: the next incarnation registers and reads the latest
                 Submission::Suspend(reply) => {
                     report(reply, Suspended::default());
                 }
@@ -317,6 +323,13 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         learning: learning::Learning::default(),
         on_board: on_board::CoreHeld::new(),
         lane,
+        // registered once Ready: its snapshot is every resident's latest need, and a change after it wakes the queue
+        hosted: residents::Hosted::register(
+            crate::inference::resident_need::Residents::node(),
+            residents::HorizonSayer::node(),
+            Box::new(move || wake.upgrade().is_some_and(|requests| requests.send(Submission::NeedsChanged).is_ok())),
+            Instant::now(),
+        ),
     };
     driver.on_board.read(driver.engine.tier());
     // The frame loop (CONTINUUM-ENGINE 4.15): submissions are drained without blocking, and each
@@ -355,6 +368,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     Some(Some(Submission::Turn(_))) => "turn",
                     Some(Some(Submission::Suspend(_))) => "suspend",
                     Some(Some(Submission::Learning(_))) => "learning",
+                    Some(Some(Submission::NeedsChanged)) => "needs",
                     Some(None) => "closed",
                     None => "stage_space",
                 };
