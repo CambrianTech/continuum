@@ -514,6 +514,7 @@ impl LlamaCppBackend {
         &self,
         allocation: GenerationAllocation,
         persona_id: Option<uuid::Uuid>,
+        stream: Option<uuid::Uuid>,
         turn: TurnPrompt<'_>,
         max_tokens: usize,
         sampler: llama::TurnSampler,
@@ -559,7 +560,7 @@ impl LlamaCppBackend {
         };
 
         // Tokenized here, on this act's own thread, so the engine thread never tokenizes.
-        let (prompt, view_end) = self.held_views.prepare(&self.model, persona_id, prompt, turn.stable_prefix)?;
+        let (prompt, view_end) = self.held_views.prepare(&self.model, stream, prompt, turn.stable_prefix)?;
         let prompt_tokens = prompt.len();
         let req = GenerationRequest {
             prompt,
@@ -570,6 +571,7 @@ impl LlamaCppBackend {
             active_loras: resolved_loras,
             response_tx,
             persona_id,
+            stream,
             urgency: turn.urgency,
             request: turn.request.map(super::super::persona_scheduler::RequestId::new),
             submitted: Instant::now(),
@@ -582,6 +584,7 @@ impl LlamaCppBackend {
             class = "persona.engine.enqueued",
             request = ?turn.request,
             persona = ?persona_id,
+            stream = ?stream,
             prompt_tokens = prompt_tokens,
             since_submit = ?gen_start.elapsed(),
             "a turn was handed to the scheduler"

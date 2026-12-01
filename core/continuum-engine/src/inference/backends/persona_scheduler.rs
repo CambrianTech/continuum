@@ -229,6 +229,10 @@ pub struct GenerationRequest {
     /// The persona whose mind this turn continues. `None` is a one-off (a probe, a test rig): it
     /// runs as a mind of its own and its blocks are released when the turn ends.
     pub persona_id: Option<Uuid>,
+    /// Which of her streams the turn continues (her persona's own, or her mind room's for private
+    /// thinking): the engine keeps each stream's blocks, held view and preserved files, and switches
+    /// between them by pointer. `persona_id` stays who she is, for learning.
+    pub stream: Option<Uuid>,
     /// The submitted request's identity, carried through every transition this turn reports, so a
     /// stall says how far it got. `None` when the caller sent none.
     pub request: Option<RequestId>,

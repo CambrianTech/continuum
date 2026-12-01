@@ -126,8 +126,11 @@ impl Driver<'_, '_> {
     /// Take a submission into the frame loop: its token ids and its sampler, both built on her own
     /// thread. A turn the stream cannot hold is refused at once, before it waits for a frame.
     pub(super) fn admit(&mut self, mut req: GenerationRequest, turns: &mut Vec<Turn>) {
-        let (id, one_off) = match req.persona_id {
-            Some(persona) => (PersonaId(persona), false),
+        // The mind this turn continues is her stream: her persona's own, or her mind room's for
+        // private thinking, each kept whole and switched by pointer. Learning finds her by this id
+        // too, so only her own stream learns; a private stream is never trained on (PRIVACY §5).
+        let (id, one_off) = match req.stream {
+            Some(stream) => (PersonaId(stream), false),
             None => (PersonaId(Uuid::new_v4()), true),
         };
         // A turn this Core's stream cannot hold, prompt and asked-for reply, is refused at the door

@@ -422,6 +422,13 @@ impl AIProviderAdapter for LlamaCppAdapter {
             .persona_id
             .as_deref()
             .and_then(|s| uuid::Uuid::parse_str(s).ok());
+        // The stream this turn continues: her mind room's for a turn there (her private thinking,
+        // PRIVACY-OF-THOUGHT §4-5), else her own. Each is kept whole and switched by pointer, so moving
+        // between thinking privately and acting in a room never prefills either again (the M5,
+        // 2026-12-01: her two views on one stream rewrote ~130k tokens from her shared prefix at each
+        // move). Decided here for every turn, whoever sent it; learning stays with her own stream.
+        let room: Option<uuid::Uuid> = request.room_id.as_deref().and_then(|s| uuid::Uuid::parse_str(s).ok());
+        let stream: Option<uuid::Uuid> = persona_id.map(|persona| continuum_base::mind_room::stream_of(persona, room));
 
         // Genome paging: the adapter contract carries the genes to apply as
         // `(name, path, scale)`. We page each in (idempotent) and hand the
@@ -479,7 +486,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                         "her genes are loaded for this generation"
                     );
                     backend_for_blocking.submit_for_persona(
-                        allocation, persona_id,
+                        allocation, persona_id, stream,
                         crate::inference::backends::llamacpp::TurnPrompt { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)), urgency, request: request_for_blocking.as_deref() },
                         max_tokens,
                         sampler,
