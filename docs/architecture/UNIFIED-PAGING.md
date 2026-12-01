@@ -210,6 +210,26 @@ Failed as an event. Only a reader of a block still in flight waits, on that bloc
 waits on her gene block's promotion, scheduled ahead on the lane's horizon like her KV. Today's checkpoint (settle,
 the gguf writes, flush, copy, all on the engine thread) is the first thing this replaces.
 
+**A mind's state is a history, like a git repository or Time Machine** (Joel, 2026-12-01: "preserve her mind's state
+for resume later, and allow rollback if we need in time"; "like a mind state github repo or apple Time Machine
+rollback"). Today her working memory is one file overwritten every ~22 s (33-39 ms for ~1.1 MB of JSON on the M5,
+2026-12-01), so there is exactly one saved state and no way back. The lifecycle above, kept as history:
+- *Objects:* every durable block (her memory, view, thoughts, a KV range, a gene's adapter and optimizer) is named by
+  the hash of its bytes; a private block (CONTINUUM-ENGINE 5.1) is sealed under her key and hashed sealed.
+- *Commits:* a generation is a manifest of her blocks' hashes with its parent generation, the build, the moment and
+  why it was taken (a stop, a period, a lesson committed), published last; a generation with no manifest is torn and
+  never read.
+- *Dedup:* a generation shares every unchanged block with its parent (a copy-on-write clone where the filesystem has
+  one); a save writes only what changed.
+- *Checkout:* resume is her newest complete generation; rollback is any earlier one, by time or by why ("before the
+  gene of 04:30", "before the 04:38 restart").
+- *Branch:* trying something (a new gene, an exam) is a line from a generation, kept or dropped at no cost.
+- *Thinning:* one retention decision, Time Machine's: every generation for an hour, hourly for a day, daily for a
+  month; a block no kept generation names is reclaimed.
+- *Replication:* a copy of her mind elsewhere on the grid is blocks and manifests, private ones still sealed.
+The volatile checkpoint, the engine's preserved KV and tokens, gene generations and her view become blocks in her one
+history instead of four formats with their own sweeps.
+
 **No encoding a reader does not need** (Joel, 2026-11-30: "avoid any needless tokenization or serialization at all
 costs; think of why you even need it"). A block's bytes stay its consumer's layout from where they live to where they
 are read; an encoding exists only at a boundary outside us that demands one (a gene published off the node). So:
