@@ -93,6 +93,19 @@ pub struct Salience {
 impl Salience {
     pub const QUIET: Salience = Salience { level: SalienceLevel::Quiet, reasons: Vec::new() };
 
+    /// Fold a newer arrival's salience into what is pending (THE-WHOLE-MIND law 10): the level is
+    /// the loudest either reached, and each distinct reason is kept once, the oldest first, at most
+    /// `bound` of them. What she has not perceived keeps its loudest moment even after the lines
+    /// that carried it are let go, and a flood costs one fold per arrival, never a rescan.
+    pub fn absorb(&mut self, newer: Salience, bound: usize) {
+        self.level = self.level.max(newer.level);
+        for reason in newer.reasons {
+            if self.reasons.len() < bound && !self.reasons.contains(&reason) {
+                self.reasons.push(reason);
+            }
+        }
+    }
+
     fn raise(&mut self, level: SalienceLevel, reason: SalienceReason) {
         if level > self.level {
             self.level = level;

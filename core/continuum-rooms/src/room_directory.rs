@@ -59,11 +59,15 @@ pub fn scope_directory_slots() -> Vec<RosterSlotView> {
 /// asks it per drained line, and a work-holding citizen wakes for a human
 /// line or an @mention, never for agent status traffic (2026-09-04: every
 /// agent line in #academy woke all twelve holders — 8 work turns an hour).
+/// How long the directory's human set is reused before it is read again: its one refresh period,
+/// which a reader that memoizes per speaker reuses so the two never disagree.
+pub const HUMANS_REFRESH: Duration = Duration::from_secs(60);
+
 pub fn is_human_peer(peer: Uuid) -> bool {
     static HUMANS: std::sync::LazyLock<std::sync::Mutex<(Option<std::time::Instant>, std::collections::HashSet<Uuid>)>> =
         std::sync::LazyLock::new(|| std::sync::Mutex::new((None, std::collections::HashSet::new())));
     let mut memo = HUMANS.lock().unwrap_or_else(|e| e.into_inner()); // poisoned lock = read the last state, same policy as every lock in this crate
-    let stale = memo.0.is_none_or(|at| at.elapsed() > Duration::from_secs(60));
+    let stale = memo.0.is_none_or(|at| at.elapsed() > HUMANS_REFRESH);
     if stale {
         memo.1 = scope_directory_slots()
             .into_iter()

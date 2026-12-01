@@ -140,8 +140,9 @@ impl std::fmt::Debug for ActivityView {
 }
 
 impl ActivityView {
+    /// Everything she has not perceived here: what the view holds and what its bound let go.
     fn unread(&self) -> usize {
-        self.speech.len() + self.board.len()
+        self.speech.len() + self.board.len() + self.overflow as usize
     }
 }
 
@@ -262,9 +263,10 @@ impl PerceptionRegion {
         if line.occurred_at_ms > 0 {
             view.last_activity_ms = Some(view.last_activity_ms.map_or(line.occurred_at_ms, |m| m.max(line.occurred_at_ms)));
         }
+        let fresh = [line.clone()];
         view.speech.push(line);
         bound(&mut view.speech, &mut view.overflow, activity, "speech");
-        self.recompute(activity, now_ms)
+        self.recompute(activity, ActivityDelta { speech: &fresh, board: &[] }, now_ms)
     }
 
     /// The activity's board changed above her cursor (bus-fed).
@@ -320,13 +322,15 @@ impl PerceptionRegion {
                 }
             }
         }
-        view.board.extend(changes);
+        view.board.extend(changes.iter().cloned());
         bound(&mut view.board, &mut view.overflow, activity, "board");
         view.last_activity_ms = Some(now_ms);
-        self.recompute(activity, now_ms)
+        self.recompute(activity, ActivityDelta { speech: &[], board: &changes }, now_ms)
     }
 
-    fn recompute(&mut self, activity: Uuid, now_ms: u64) -> Option<Wake> {
+    /// Fold what just arrived (`fresh`) into the activity's pending salience. Never a rescan of the
+    /// bounded view: a line the bound let go still counts at the level it reached (law 10).
+    fn recompute(&mut self, activity: Uuid, fresh: ActivityDelta<'_>, now_ms: u64) -> Option<Wake> {
         let reviews_of_mine: Vec<Uuid> = self.reviews.iter().filter(|(_, of)| self.held_cards.contains(of)).map(|(review, _)| *review).collect();
         let me = Me { peer_id: self.me, humans: &self.humans, held_cards: &self.held_cards, reviews_of_mine: &reviews_of_mine };
         let expectation = self
@@ -336,8 +340,7 @@ impl PerceptionRegion {
             .filter(|c| c.activity == activity)
             .and_then(|c| c.expectation.as_ref());
         let view = self.views.get_mut(&activity)?;
-        let delta = ActivityDelta { speech: &view.speech, board: &view.board };
-        view.salience = salience::salience(&delta, &me, expectation, now_ms);
+        view.salience.absorb(salience::salience(&fresh, &me, expectation, now_ms), UNPERCEIVED_CAP);
         let salience = view.salience.clone();
         self.publish(now_ms);
         let admitted = self.state.dial.admits(salience.level);

@@ -222,3 +222,31 @@ async fn her_thread_holds_a_line_before_it_calls_her() {
     assert!(thread.holds(event), "the revision she pins holds the line that called her");
     assert!(matches!(thread.seed, continuum_grounding::room_thread::Seed::Unread(_) | continuum_grounding::room_thread::Seed::Pending), "no runtime: the room's history is not claimed read");
 }
+
+// what this catches (THE-WHOLE-MIND law 10, Joel 2026-12-01: "we don't give seizures"): a live
+// room's flood turned into a wake per event, a queue she must drain, or unbounded memory. Five
+// thousand lines while she is mid-turn (nothing perceived) leave ONE pending call for that room,
+// at the level its loudest line earned, every line counted as unread, and one perceive of the
+// room clears it all.
+#[tokio::test]
+async fn a_live_rooms_flood_is_one_pending_call_and_one_delta() {
+    let kimi = Kimi::start(Uuid::from_u128(0x7f));
+    const LINES: u64 = 5_000;
+    for i in 0..LINES {
+        let from = if i == LINES / 2 { HUMAN } else { Uuid::from_u128(0x1000 + (i % 40) as u128) };
+        kimi.tell(heard(speech(ROOM_A, from, "the room keeps talking"), i + 1)).await;
+    }
+    kimi.settled().await;
+    match kimi.calling_now() {
+        Some(Wake::Perceive { activity, salience }) => {
+            assert_eq!(activity, ROOM_A, "one call, for the one room");
+            assert_eq!(salience.level, SalienceLevel::Addressed, "the human among them sets the level");
+        }
+        other => panic!("a flood is one pending call: {other:?}"),
+    }
+    assert_eq!(kimi.unread(ROOM_A), Some(LINES as u32), "every line counted, none dropped");
+    kimi.tell(Sensed::Perceived { room: ROOM_A, cursor: Default::default() }).await;
+    kimi.settled().await;
+    assert_eq!(kimi.calling_now(), None, "one perceive takes the whole delta");
+    assert_eq!(kimi.unread(ROOM_A), Some(0));
+}
