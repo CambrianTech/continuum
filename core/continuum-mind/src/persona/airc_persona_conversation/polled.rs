@@ -315,10 +315,11 @@ impl AircPersonaConversation {
         if !senses.tell(crate::persona::senses::Sensed::Joined(named)).await {
             return None;
         }
-        // Her cards, so a verdict, a move or a review on one is perceived as about her work.
-        match self.runtime.her_cards().await {
-            Ok(cards) => {
-                if !senses.tell(crate::persona::senses::Sensed::HerCards(cards)).await {
+        // Her standing board: her cards, so a verdict, a move or a review on one is perceived as
+        // about her work, and the reviews that opened while she was away.
+        match self.runtime.standing().await {
+            Ok(standing) => {
+                if !senses.tell(crate::persona::senses::Sensed::Standing(standing)).await {
                     return None;
                 }
             }

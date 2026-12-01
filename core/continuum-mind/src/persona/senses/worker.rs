@@ -29,8 +29,8 @@ pub enum Sensed {
     /// Where room events go on to her conversation's admission (replaced on every membership
     /// change, with the pump that reads it).
     Admit(mpsc::Sender<Arc<TranscriptEvent>>),
-    /// Her cards as the board holds them when she joins (every unsettled card she owns).
-    HerCards(Vec<Uuid>),
+    /// Her standing board when she joins: her cards and the open reviews in her rooms.
+    Standing(crate::persona::work_board::board_index::Standing),
     /// Her turn took in `room` through `cursor`.
     Perceived { room: Uuid, cursor: ActivityCursor },
     /// Her act: what she works on next. Saved to her mind state in `dir`; the outcome is answered.
@@ -92,7 +92,16 @@ impl Component for Senses {
                 crate::cognition::room::feed::attach_rooms(&self.region.activities());
             }
             Sensed::Admit(admission) => self.admission = Some(admission),
-            Sensed::HerCards(cards) => self.region.seed_her_cards(cards),
+            Sensed::Standing(standing) => {
+                self.region.seed_her_cards(standing.her_cards);
+                // What opened while she was away is perceived now, through the one path a live
+                // opening takes, so salience judges it the same way.
+                for (room, opened) in standing.open_reviews {
+                    if self.region.is_in(room) {
+                        self.region.observe_board(room, vec![opened], now);
+                    }
+                }
+            }
             Sensed::Perceived { room, cursor } => self.region.perceived(room, &cursor, now),
             Sensed::Continuation { continuation, dir, saved } => {
                 self.region.set_continuation(continuation, now);

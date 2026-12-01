@@ -203,10 +203,9 @@ pub trait AircCitizen:
     /// answered "none" by default would read idle while holding work.
     async fn held_cards(&self) -> Result<Vec<(Uuid, airc_lib::WorkCard)>, AircError>;
 
-    /// Her cards: every card she owns that has not settled, Review included (a held card drops
-    /// out of `held_cards` in Review, while a verdict on it is still about her work). Seeds her
-    /// senses when she joins; her senses keep it from what she hears after.
-    async fn her_cards(&self) -> Result<Vec<Uuid>, AircError>;
+    /// Her standing board when she joins (`board_index::Standing`): her cards, Review included,
+    /// and the open review cards in her rooms. Seeds her senses; they keep it from what she hears after.
+    async fn standing(&self) -> Result<crate::persona::work_board::board_index::Standing, AircError>;
 }
 
 /// Where a reply for `room_id` should be published — the ONE place
@@ -520,9 +519,12 @@ impl AircCitizen for StubAircCitizen {
         Ok(self.rooms.clone())
     }
 
-    /// Her seeded claims' cards.
-    async fn her_cards(&self) -> Result<Vec<Uuid>, AircError> {
-        Ok(self.held.iter().map(|card| card.card_id.as_uuid()).collect())
+    /// Her seeded claims' cards; a stub board opens no reviews.
+    async fn standing(&self) -> Result<crate::persona::work_board::board_index::Standing, AircError> {
+        Ok(crate::persona::work_board::board_index::Standing {
+            her_cards: self.held.iter().map(|card| card.card_id.as_uuid()).collect(),
+            open_reviews: Vec::new(),
+        })
     }
 
     /// Each seeded claim with the seeded board that carries it, whether or not the stub is
