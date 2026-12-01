@@ -456,6 +456,25 @@ differently and the view receives a dump it can only trim.
   prompt, tools and framing, and an unrelated `sage::frame::units::Leveled`. Ordering and folding
   are per source (`nav::collapse`, tally-last, `Source::fold`, which most sources answer `None`).
 
+#### One causal tree; a Collection is a query over it
+
+Joel, 2026-12-01: "the tree causal structure is inherently the same over and over." Every list is
+the same structure: a subject, its occurrences, and what caused each (a line answers a line, a
+result answers an act, a verdict answers a submission, a memory comes from a line, a card moves
+because of an act). So the data is ONE causal tree, the history of THE-WHOLE-MIND.md §7, and a
+Collection never holds a copy of it: it is a query that selects nodes and ranks them. The families
+differ only in that query (`Timeline`: in perception order; `Standing`: states still offered;
+`Ranked`: by weight). Two consequences:
+
+- **Detail is chosen per subtree, not per list.** A finished chain (her act, its result, what
+  answered it) folds into one node holding its outcome and a handle back, so a fold never separates
+  a cause from its effect, and her live chains stay whole at their heads (§6 causality invariants 2,
+  3 and 5, the chain as the claim unit). Like an octree's level of detail: whole near what she is
+  working on, folded further away. A list's oldest-run fold (`Source::fold`) is the special case of a
+  chain with one subject.
+- **The same tree serves a person.** Positron's collapsed navigation (`nav`) renders these nodes,
+  and expands them with the same commands a mind uses.
+
 #### The parent and its families
 
 One abstract parent, `Collection`, in `continuum-context`. It does every shared step once, as a
