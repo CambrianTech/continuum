@@ -33,11 +33,6 @@ export interface BoxDrawingSet {
   readonly teeUp: string;
 }
 
-/** Double-line ornate set — Warcraft: heavy decorative borders. */
-const DOUBLE_LINE: BoxDrawingSet = {
-  topLeft: '╔', topRight: '╗', bottomLeft: '╝', bottomRight: '╗',
-  hLine: '═', vLine: '║', teeDown: '╦', teeUp: '╩',
-};
 
 /** Correct double-line set */
 const DOUBLE_LINE_SET: BoxDrawingSet = {
@@ -113,7 +108,7 @@ const WARCRAFT_PALETTE: AnsiPalette = Object.freeze({
   success:   '\x1b[32m',    // green — active/live
   muted:     '\x1b[90m',    // dim gray — secondary text
   header:    '\x1b[33m',    // gold headers
-  code(slotOrCode) {
+  code(slotOrCode: ColorSlot | number) {
     const map: Record<string, string> = {
       primary: this.primary, secondary: this.secondary, accent: this.accent,
       warning: this.warning, success: this.success, muted: this.muted, header: this.header,
@@ -132,7 +127,7 @@ const CRYSTAL_FF_PALETTE: AnsiPalette = Object.freeze({
   success:   '\x1b[32m',    // green
   muted:     '\x1b[90m',
   header:    '\x1b[36m',    // cyan headers
-  code(slotOrCode) {
+  code(slotOrCode: ColorSlot | number) {
     const map: Record<string, string> = {
       primary: this.primary, secondary: this.secondary, accent: this.accent,
       warning: this.warning, success: this.success, muted: this.muted, header: this.header,
@@ -151,7 +146,7 @@ const CRT_PALETTE: AnsiPalette = Object.freeze({
   success:   '\x1b[92m',    // bright green — active/live
   muted:     '\x1b[90m',
   header:    '\x1b[32m',    // phosphor green headers
-  code(slotOrCode) {
+  code(slotOrCode: ColorSlot | number) {
     const map: Record<string, string> = {
       primary: this.primary, secondary: this.secondary, accent: this.accent,
       warning: this.warning, success: this.success, muted: this.muted, header: this.header,
@@ -170,7 +165,7 @@ const ARES_PALETTE: AnsiPalette = Object.freeze({
   success:   '\x1b[32m',    // green — operational
   muted:     '\x1b[90m',
   header:    '\x1b[36m',    // cyan headers
-  code(slotOrCode) {
+  code(slotOrCode: ColorSlot | number) {
     const map: Record<string, string> = {
       primary: this.primary, secondary: this.secondary, accent: this.accent,
       warning: this.warning, success: this.success, muted: this.muted, header: this.header,
@@ -189,7 +184,7 @@ const CUDDLY_PALETTE: AnsiPalette = Object.freeze({
   success:   '\x1b[32m',    // green
   muted:     '\x1b[90m',
   header:    '\x1b[35m',    // purple headers
-  code(slotOrCode) {
+  code(slotOrCode: ColorSlot | number) {
     const map: Record<string, string> = {
       primary: this.primary, secondary: this.secondary, accent: this.accent,
       warning: this.warning, success: this.success, muted: this.muted, header: this.header,
@@ -267,7 +262,7 @@ export function drawPanel(
   title: string,
   lines: string[],
 ): string {
-  const { palette, boxChars } = theme;
+  const { palette: _palette, boxChars } = theme;
   // Determine max content width (excluding SGR sequences for measurement)
   let maxLen = 0;
   for (const line of lines) {
