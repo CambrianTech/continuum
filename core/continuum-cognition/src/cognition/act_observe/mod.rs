@@ -33,6 +33,7 @@ mod recency;
 
 mod observation;
 mod receipt_output;
+mod receipt_lines;
 /// The one renderer of a call's arguments, for the tool result's status line (`tool_executor::answer`).
 pub(crate) use observation::call_args;
 pub use observation::{extract_paths, ActOutcome, ActStatus, Observation, ToolOutput, ToolVerb};
