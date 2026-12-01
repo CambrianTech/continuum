@@ -180,4 +180,7 @@ pub enum Wake {
     Continuation,
     /// First wake after a restart: continue what she was doing.
     Resume,
+    /// Her own time: nothing calls her and her world moved since her last turn began (or she has
+    /// not had one in this life). Not an instruction; the turn is the same one every wake runs.
+    Own,
 }

@@ -98,6 +98,8 @@ impl Kimi {
         region.seed_her_cards(vec![CARD]);
         region.join(ROOM_A, "career-wrangler");
         region.set_dial(AttentionDial::default());
+        // She has had her first turn: these tests read what calls her past her own time.
+        region.turned();
         let resident = super::start(me, "Kimi", region, None).expect("a fresh mind's calling topic is unclaimed"); // JUSTIFIED: her bus is new here, so nothing has claimed it
         let calling = resident.handle().calling();
         Self { resident, calling, home }
@@ -160,6 +162,7 @@ async fn her_senses_take_only_her_rooms_and_typed_verdicts_call_her() {
     kimi.settled().await;
     assert_eq!(kimi.unread(ROOM_A), Some(2), "her own review echo is not news");
 
+    kimi.tell(Sensed::Turned).await; // the turn that perceives it began first, as in her loop
     kimi.tell(Sensed::Perceived { room: ROOM_A, cursor: Default::default() }).await;
     kimi.settled().await;
     assert_eq!(kimi.calling_now(), None, "perceived: the room stops calling");
@@ -245,6 +248,7 @@ async fn a_live_rooms_flood_is_one_pending_call_and_one_delta() {
         other => panic!("a flood is one pending call: {other:?}"),
     }
     assert_eq!(kimi.unread(ROOM_A), Some(LINES as u32), "every line counted, none dropped");
+    kimi.tell(Sensed::Turned).await; // the turn that perceives it began first, as in her loop
     kimi.tell(Sensed::Perceived { room: ROOM_A, cursor: Default::default() }).await;
     kimi.settled().await;
     assert_eq!(kimi.calling_now(), None, "one perceive takes the whole delta");

@@ -117,6 +117,9 @@ pub(super) async fn serve_persona_loop_inner(
             );
             break;
         };
+        if matches!(wake, Wake::Mind { .. } | Wake::Msg(_) | Wake::Retry(_)) {
+            her_turn_began(ctx.identity.peer_id.as_uuid()).await;
+        }
         let wake_room = match &wake {
             Wake::Mind { room, .. } => *room,
             _ => None,

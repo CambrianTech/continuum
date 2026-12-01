@@ -39,6 +39,8 @@ pub enum Sensed {
     Dial(AttentionDial),
     /// She started a turn for this wake: it stops calling.
     Took(Wake),
+    /// A turn of hers began, whatever woke her: what her world did until now is in it.
+    Turned,
     /// Her continuation's time came.
     Due,
 }
@@ -125,9 +127,11 @@ impl Component for Senses {
             Sensed::Took(wake) => match wake {
                 Wake::Resume => self.resume_pending = false,
                 Wake::Continuation => self.served_due = self.region.continuation_due_ms(),
-                // A Perceive stops calling when her turn perceives the activity.
-                Wake::Perceive { .. } => {}
+                // A Perceive stops calling when her turn perceives the activity; her own time when
+                // the turn begins (`Turned`).
+                Wake::Perceive { .. } | Wake::Own => {}
             },
+            Sensed::Turned => self.region.turned(),
             Sensed::Due => {}
         }
         self.schedule_due(now, ctx);

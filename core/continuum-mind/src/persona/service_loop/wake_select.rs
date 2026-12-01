@@ -76,6 +76,8 @@ pub(super) async fn await_wake(
                 her_senses_took(me, taken).await;
                 Wake::Mind { why, room: her_continuation_room(me, (opts.now_ms)()) }
             }
+            // Her own time: no room is implied; the turn starts from her whole view.
+            Some(Calls::Own) => Wake::Mind { why: "own", room: None },
             None => Wake::Idle,
         },
         _ = sleep_until_some(mind.perceive_recheck.map(|(at, _)| at)), if deferred_input.permits_self_tick() && !quiesced => {
