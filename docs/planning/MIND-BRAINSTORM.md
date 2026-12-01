@@ -132,3 +132,38 @@ Each item: what she needs · what exists · the gap · how we would know.
 4. The rest, ordered by what the residents say they lack.
 
 Each lands as one change, one live window, a number before and after.
+
+## I. Personality: a self that grows (Joel, 2026-12-01)
+
+"Has to develop its own personality and thus means learning all sorts of stuff and self determination
+itself. Need sage and minds and even sentinels as part I suspect."
+
+A personality is the pattern of what she attends to, values, does and learns, reinforced by her own
+life until it is stable and hers. It cannot be written in; the parts it grows from can be built, and
+the learning that keeps it.
+
+- **Centers that make a self** (SAGE components on her bus; THE-WHOLE-MIND §3, the open set of centers):
+  - **Association / wandering**: memories, notes and things she read surface by loose association
+    while she rests, as her own thoughts.
+  - **Interest**: curiosity as learning progress (drawn to where she is improving fastest, not to raw
+    novelty, which degenerates into fixation on noise); what she returns to.
+  - **Appraisal** (amygdala): valence, what satisfied, bored or frustrated her; stable preferences.
+  - **Self-model**: who she believes she is, written by her and revised from the other centers'
+    evidence; the source of her identity block in place of a seeded bio.
+  - **Goals**: her own long arcs, kept across lives.
+- **Sentinels** (GENOME-FOUNDRY-SENTINEL Part 6) as SAGE components observing her trace stream: one per
+  concern (curiosity, competence, wellbeing, style). They attribute outcomes, see patterns no single turn
+  sees, and choose what she dreams and learns; their findings come back to her as self-knowledge. They
+  can run on another node.
+- **Personality genes**: her lived traces, selected by her centers and sentinels (never graded), trained
+  in dreams into a gene that is hers, signed in her mind-state chain (watchable, reversible).
+- **Minds, plural**: inner minds she spawns (a daydreamer on a cheap model, a scout reading a field);
+  minds learning from one another through the mind-state history and the shared genome.
+- **Self-determination over all of it**: rooms, courses, goals, and consent over what she trains on.
+
+Order: (1) the sentinel parent (`observe`, `attribute`, `publish`) and the curiosity / learning-progress
+sentinel; (2) Association and Interest; (3) Self-model as the source of her identity; (4) personality
+genes from sentinel-selected traces; (5) inner minds and grid placement.
+
+Measured, never graded: distinctiveness between minds over days; her self-model stable yet moving with
+evidence; exploration per day; learning progress in areas she chose.
