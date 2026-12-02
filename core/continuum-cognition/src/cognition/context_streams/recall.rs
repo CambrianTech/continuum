@@ -135,19 +135,26 @@ impl Whence {
     }
 }
 
-/// The moment, in the clock line's form (`deliberation_prompt`), so she compares the two.
-fn moment(ms: u64) -> String {
+/// When it happened: a line when she heard it, anything else when it was admitted. In her
+/// conversation's form (`[occurred 2026-12-02T01:08:01Z]`), so a memory and the line it came from
+/// read on one clock.
+fn moment(engram: &Engram) -> String {
+    let ms = match &engram.origin {
+        EngramOrigin::Chat(line) => line.posted_at_ms,
+        EngramOrigin::Airc(line) => line.received_at_ms,
+        EngramOrigin::Tool(_) | EngramOrigin::SelfReflection { .. } | EngramOrigin::Agent(_) => engram.admitted_at_ms,
+    };
     i64::try_from(ms)
         .ok()
         .and_then(chrono::DateTime::from_timestamp_millis)
-        .map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+        .map(|at| at.format("%Y-%m-%dT%H:%MZ").to_string())
         .unwrap_or_default() // unwrap_or_default: a moment past chrono's range is shown without one
 }
 
 /// One memory's line, as her view shows it and her hippocampus's broadcast names it.
 pub(crate) fn line(persona: uuid::Uuid, engram: &Engram) -> String {
     let from = Whence::of(engram, persona);
-    let at = moment(engram.admitted_at_ms);
+    let at = moment(engram);
     match from {
         Whence::Heard => format!("- (I remember; {} {at}) \u{201c}{}\u{201d}", from.words(), engram.content),
         _ => format!("- (I remember; {} {at}) {}", from.words(), engram.content),

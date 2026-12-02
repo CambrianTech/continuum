@@ -210,6 +210,45 @@ use super::*;
         assert!(faculty.contribute(&Workspace::new("Aris: what's next?")).await.is_some(), "a said line still recalls");
     }
 
+    // what this catches (the M5, 2026-12-02, 515e425447): recall surfacing the memory of the very
+    // line this act carries, every step, and reinforcing it (salience 0.48 -> 0.88 over seven of
+    // Aiko's steps, never shown). A memory of a line this act carries is that line: no slot, no hit.
+    #[tokio::test]
+    pub(super) async fn a_memory_of_a_line_this_act_carries_takes_no_slot_and_no_hit() {
+        let now = 1_000_000_000u64;
+        let persona = Uuid::new_v4();
+        let recall_meta = Arc::new(RecallMetadataRegistry::new());
+        let state = Arc::new(AdmissionState::new(recall_meta.clone()));
+        let (said_now, said_before) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut held = Uuid::nil();
+        for (line, content) in [(said_now, "what is on your mind right now"), (said_before, "the gateway is on port 58057")] {
+            let id = Uuid::new_v4();
+            if line == said_now {
+                held = id;
+            }
+            state.push_for_test(Engram {
+                context_id: None,
+                id,
+                kind: EngramKind::Episodic,
+                content: content.to_owned(),
+                origin: EngramOrigin::Chat(ChatMessageRef { message_id: line, room_id: Uuid::new_v4(), sender_id: Uuid::new_v4(), posted_at_ms: now, content_hash: "h".to_owned() }),
+                recall_keys: Vec::new(),
+                admitted_at_ms: now,
+                trust_state_at_admission: TrustState::ApprovedPeer,
+                admission_trace_id: None,
+            });
+            recall_meta.admit(id, RecallMetadata { salience: 0.9, access_count: 0, last_accessed_ms: 0, protected_until_ms: 0, last_decayed_ms: now });
+        }
+        let room = crate::identity::ActivityRoom::from_uuid(Uuid::new_v4()).expect("test: a room id");
+        let turn = crate::cognition::workspace::BurstTurn::attributed(false, "Fable", "what is on your mind right now", Some(now))
+            .from_event(crate::cognition::workspace::TurnSource { room: room.as_uuid(), event: said_now, lamport: 1 });
+        let faculty = RecallFaculty::new(persona, state).with_clock(Arc::new(move || now));
+        let c = faculty.contribute(&Workspace::new(crate::cognition::workspace::Burst::from_turns(room, vec![turn]))).await.expect("the other memory still bids");
+        assert!(!c.content.contains("what is on your mind"), "the line this act carries is not recalled: {}", c.content);
+        assert!(c.content.contains("58057"));
+        assert_eq!(recall_meta.get(held).map(|m| m.access_count), Some(0), "no hit on a memory she was not shown");
+    }
+
     // what this catches: THE BIDIRECTIONAL LOOP — recalling a memory into the
     // workspace records a recall hit (access_count++, salience uplift). Retrieval
     // feeds back into encoding; the recalled memory is strengthened for next tick.

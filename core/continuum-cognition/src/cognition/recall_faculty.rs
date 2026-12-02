@@ -464,6 +464,12 @@ impl Faculty for RecallFaculty {
             if !passes_gate {
                 continue; // does not stand out from the pool — junk in the prompt
             }
+            // A memory of a line this act already carries is that line: it takes no slot and no
+            // hit, so a memory she is not shown is never reinforced (my message's own memory rose
+            // 0.48 -> 0.88 salience over Aiko's seven steps on 515e425447, never shown once).
+            if crate::cognition::context_streams::recall::said(&engram).is_some_and(|line| ws.turns.iter().any(|turn| turn.source.is_some_and(|source| source.event.as_u128() == line))) {
+                continue;
+            }
             // #166: skip a memory that merely RESTATES one already surfaced this tick.
             // The persona's own near-identical recent turns (e.g. three "I ran
             // `code/tree` to explore the workspace…" with different tails) otherwise
