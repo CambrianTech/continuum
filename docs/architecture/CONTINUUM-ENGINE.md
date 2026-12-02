@@ -857,6 +857,15 @@ results too. Prediction works over the same objects, by similarity and by cause,
 Readiness predicting her next activity, prefetching what she is likely to read, and her parts' expectations
 (Surprise).
 
+**Each derived part names what it was derived under** (Codex on 5f5790b113). The content hash identifies the bytes
+only. Token ids hold under one tokenizer revision and one encoding boundary (a span tokenized alone can differ from
+the same bytes tokenized beside its neighbours); an embedding under one encoder revision; a KV handle under its exact
+prefix, the weights and adapters it was computed with, and a live engine allocation. Each part is keyed by those
+typed dependencies, invalidated by the owner that changes them (the tokenizer, the embedder, the genome, the
+engine), and a stale part is never served as current. A hit shared across residents still honors the occurrence's
+visibility: sharing the encoding never shares the reading. Regression cases: identical bytes after a tokenizer or
+adapter change, a span whose tokens differ at an adjacent boundary, and an evicted KV handle after a restart.
+
 **The limit, stated:** KV depends on everything before it, so a block is reused as-is only where the prefix
 matches: shared heads, her own turns, a resumed activity. Elsewhere the tokens are reused and the KV is computed
 again: the tokenizer is saved, not the prefill. Partial-recompute reuse of non-prefix KV (CacheBlend-style) is a
