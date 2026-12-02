@@ -827,6 +827,7 @@ impl LlmDeliberationFaculty {
         let segments = segment_map(&system, &messages);
         DeliberationPromptView {
             refit,
+            activity: ws.activity(),
             system,
             input_identity,
             estimated_prompt_tokens,

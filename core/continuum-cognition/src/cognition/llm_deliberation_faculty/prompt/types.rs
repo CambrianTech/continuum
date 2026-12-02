@@ -291,10 +291,10 @@ pub(in super::super) struct Streams {
     pub(in super::super) recall: Option<continuum_context::collection::Collected<crate::cognition::context_streams::recall::Recall>>,
 }
 
-#[cfg(test)]
 impl Streams {
-    /// A test act's sources: none, in one activity.
-    pub(in super::super) fn empty() -> Self {
+    /// An act's sources with none of its own, in `activity`: what a refit of a served prompt
+    /// carries, its messages already rendered.
+    pub(in super::super) fn none(activity: continuum_persona_engine::protocol::ActivityId) -> Self {
         Self {
             conversation: Default::default(),
             blocks: Vec::new(),
@@ -302,8 +302,14 @@ impl Streams {
             facts: Default::default(),
             tail: Default::default(),
             recall: None,
-            activity: continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(1)),
+            activity,
         }
+    }
+
+    /// A test act's sources: none, in one activity.
+    #[cfg(test)]
+    pub(in super::super) fn empty() -> Self {
+        Self::none(continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(1)))
     }
 }
 
@@ -631,6 +637,8 @@ pub struct DeliberationPromptView {
     // Source-owned boundaries over this exact assembled snapshot, never re-inferred
     // from prose or refreshed from working memory during corrective admission.
     pub refit: PromptRefit,
+    /// The activity this prompt was built in: the view a refit of it belongs to.
+    pub activity: continuum_persona_engine::protocol::ActivityId,
     pub system: String,
     pub input_identity: [u8; 32],
     /// Cached pre-calibration cost, including selected schemas and framing.
