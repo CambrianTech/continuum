@@ -810,6 +810,43 @@ recorded separately. Generated boundary tokens are kept exactly (including a can
 generation's accepted prefix), and private reasoning is not published merely because the
 backend retains its token identity.
 
+### An item carries its form; text is decoded only when asked for
+
+**Proposed (Joel, 2026-12-02: "Design your memory and/or rag objects to only decode when asked for, or mark them
+by property? More opportunities for something reused a lot like we just did for swap as activities"; and "a
+private or not displayed inference which feeds back into itself never needs to go in cache... It gets converted
+right back. Thinking sections too.")**
+
+Today her own thinking is decoded to text, rendered back as a `- (my own thought)` user line in her thoughts
+source, and her previous assistant turn is re-rendered by the template without it, so her next prompt diverges
+where her own generation began and the engine prefills, as new text, KV it computed moments before (card
+0322d9c5: 8 of 10 turns diverge at the act boundary). The same round trip through text happens wherever an item
+the engine already encoded is rendered again.
+
+Every item carries its **form**, a property the codec reads, never inferred from its text:
+- **Generated**: she decoded it (her thinking, her calls); its tokens and KV are in her stream. The view
+  appends after it and never re-renders it; the thoughts source does not offer a second copy. Prefill: none.
+- **Tokens**: encoded once when it arrived (a tool result, a memory at formation, a file revision, a badge
+  revision); its token ids are held by content hash and shared across her activities and across minds. Prefill
+  only, never a second tokenize.
+- **Text**: nothing has encoded it yet; it is tokenized once, at the edge, and becomes Tokens.
+
+**Decoded only on request**: a person's view, a capture someone reads, a tool that needs the bytes. The engine
+path never passes through text. Captures and replay keep token ids and decode them when read.
+
+**Reuse this opens:** her own turns as pure appends (each activity's stream, Focus); a result or file read
+tokenized once per content hash across activities and minds; shared heads (identity, tool schemas, a recipe's
+doctrine) as one KV block copied by pointer into each stream that opens with it (S5); memories tokenized at
+formation, so recall costs prefill only.
+
+**The limit, stated:** KV depends on everything before it, so a block is reused as-is only where the prefix
+matches: shared heads, her own turns, a resumed activity. Elsewhere the tokens are reused and the KV is computed
+again: the tokenizer is saved, not the prefill. Partial-recompute reuse of non-prefix KV (CacheBlend-style) is a
+measured experiment, never assumed.
+
+**Measured by:** tokens of her own generation prefilled again per act (target zero), tokenizer calls per act
+against items arriving, and re-processed against appended tokens per act (§6 rule 5).
+
 ### A new epoch is built behind the one serving (the back buffer)
 
 **Proposed (Joel, 2026-11-29: "the graphics engine approach").** A basis change still begins a new epoch with one
