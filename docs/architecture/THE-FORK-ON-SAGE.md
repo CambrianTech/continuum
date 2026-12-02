@@ -10,6 +10,7 @@ objects there too"; "if the code was written in centralized ways this shit would
 
 **Contents**
 - [What failed, measured](#what-failed-measured)
+- [The governing model: an operating system](#the-governing-model-an-operating-system)
 - [The rule](#the-rule)
 - [SAGE in the fork: the same pieces, the same names](#sage-in-the-fork-the-same-pieces-the-same-names)
 - [The priority tree](#the-priority-tree)
@@ -35,6 +36,24 @@ the shape that produced it. The plan below names which step removes each.
 | F6 | My first design invented managers SAGE already has | §4.1 first draft (4c26becafa: `Streams`, `Encoded`, `ActivityContext`); a C++ `Stage`/ring/pool sketch on 12-02 | designing before reading the owners |
 | F7 | Built objects never wired | `sage::frame` and `sage::place` called by no engine code; `llama_persona_tokens` allocated per persona, used by no caller | merged counted as done |
 | F8 | Disk walks and log volume on the core | `disk.scan.walk` airc-mirrors 10.7 GB, 166,553 entries, 7.1 s every 300 s; `service.err.log` 2.0 GB unrotated | a private walker per class; stderr as telemetry |
+
+## The governing model: an operating system
+
+Every object here is checked against the OS concept it is (Joel, 2026-12-02: "Would this shit work in an operating
+system?"). If a design would not work as an OS, it is wrong here too.
+
+| OS | Here | So, never |
+|---|---|---|
+| a process with its own virtual address space | a mind (per activity, a stream of her history) addressing her whole window | a window reserved up front in physical memory |
+| pages allocated on first touch, a page table per process | her KV and recurrent blocks allocated as she writes them, a block table per stream (paged attention) | sizing anything as `streams x window` |
+| the VM manager: one owner of physical memory, evicts the coldest page under pressure, by priority | the placer and the pager over `continuum-blocks` | memory pressure reducing how many minds may run |
+| the run queue: priority with aging, preemption at the quantum | the lane over the priority tree; the quantum is the frame | a fixed rotation, a turn-long hold, a count of slots from a free-memory read |
+| SMP: every core runs a thread at once | the frame decodes every ready stream's row in one dispatch; the width is the measured batch knee, a fact about the device | one mind decoding while the others queue |
+| interrupts: the device signals completion | the frame's fence heard as an event | a thread parked in `waitUntilCompleted` while there is work |
+| the page cache and the TLB | the content-keyed `cache` of prefix blocks; `graph_cache` by frame shape | encoding or prefilling what is already held |
+| context switch: save registers, swap the page-table pointer | bind a mind: point the stream at her blocks | copying her state |
+| kernel threads per subsystem, priorities inherited | `sage::workers` ordered by the tree | a thread per task, a sleep, a poll |
+| the scheduler and the VM manager are separate owners that read the same priorities | the lane (time) and the placer (space) read one tree | either deciding the other's resource |
 
 ## The rule
 
