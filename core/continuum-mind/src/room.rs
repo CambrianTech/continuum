@@ -518,10 +518,7 @@ impl ActionCommand for RoomPeek {
         continuum_base::tool_disclosure::Disclosure::OnDemand;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
-        "See what rooms exist on the grid — including ones you are not subscribed to. \
-         Shows room names, IDs and (when possible) member counts. This is read-only; \
-         peeking never joins or notifies anyone. Use this when you want to notice patterns \
-         across rooms without joining every one.";
+        "See rooms on the grid you are not subscribed to (read-only). Lists names, IDs, member counts. Never joins or notifies.";
     type Params = RoomPeekParams;
     type Output = RoomPeekResult;
 
@@ -606,6 +603,7 @@ fn summarize_peek(rooms: &[RemoteRoomView]) -> String {
     }
 }
 crate::register_command!(RoomPeek);
+crate::register_outcome!(RoomPeek);
 
 /// The room module — holds the persona airc-runtime registry so the roster read
 /// resolves the CALLER's own handle and answers for HER room.
