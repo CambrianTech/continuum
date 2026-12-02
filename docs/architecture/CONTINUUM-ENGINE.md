@@ -831,6 +831,13 @@ Every item carries its **form**, a property the codec reads, never inferred from
   only, never a second tokenize.
 - **Text**: nothing has encoded it yet; it is tokenized once, at the edge, and becomes Tokens.
 
+**Spans, like genes with start and stop codons** (Joel: "Exactly like dna with start and stop codons"). Her
+context is one encoded strand; each item is a span on it, opened and closed by markers, the chat template's own
+control tokens where they exist (`<|im_start|>`...`<|im_end|>`, `<think>`...`</think>`) and an item's recorded
+token bounds elsewhere. Reading an item finds its markers and expresses that span alone; the strand is never
+rewritten into text and back. So a span's bounds are exact positions recorded when it was encoded, never found by
+searching its text.
+
 **Decoded only on request**: a person's view, a capture someone reads, a tool that needs the bytes. The engine
 path never passes through text. Captures and replay keep token ids and decode them when read.
 
