@@ -9,8 +9,8 @@
 //! - **After a generation:** what follows a generation of hers that her stream still holds. Her stream is
 //!   kept as the engine holds it once her act is answered (her prompt and every token of hers it decoded,
 //!   `TurnFacts::held`), and the act's tokens are that strand and the tail's alone. Her own words are never
-//!   rendered to text and encoded again (the M5, 2026-12-02, 303ef29327: 1,489 of 1,576 fresh tokens an act,
-//!   95%, were her previous generation re-prefilled; 2 of 95 acts kept it).
+//!   rendered to text and encoded again (the M5, 2026-12-02, 303ef29327: about 290 tokens an act of her previous
+//!   generation re-prefilled, median 213, p90 535; 2 of 95 acts kept it).
 //!
 //! The M5, 2026-11-26 00:52 to 01:06Z (build 7140): tokenizing her whole prompt each act took 0.27 to
 //! 0.36 s at 61k tokens and 4.2 to 7.1 s at 100k to 233k while the Core was busy, all before her turn

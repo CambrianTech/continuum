@@ -5,7 +5,8 @@
 //!
 //! Before this her next act re-rendered her turn as text (her thinking as user-role "(my own thought)" lines, her
 //! call without its thinking), so her prompt diverged where her generation began and the engine prefilled it again:
-//! 1,489 of each act's 1,576 fresh tokens on the M5 (2026-12-02, 303ef29327), 95%.
+//! about 290 tokens of her own generation an act on the M5 (2026-12-02, 303ef29327: median 213, p90 535), and the act
+//! boundary broke on nearly every act (2 of 95 kept her previous output whole).
 
 use super::View;
 use crate::cause::ElementId;
@@ -13,21 +14,21 @@ use crate::epoch::{Block, SourceId};
 use crate::level::Level;
 use crate::perceived::Visibility;
 
-/// Where her generated turn stands in her view: its epoch, its block's place among the epoch's events, its id.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where her generated turn stands in her view: its epoch, its block's place among the epoch's events, its element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placed {
     epoch: u64,
     at: usize,
-    id: SourceId,
+    element: ElementId,
 }
 
 impl<T: Block> View<T> {
     /// Her turn, as she generated it, joins her view now, after everything her last prompt held: it is in her
     /// stream already, so nothing may rewind past it ([`View::sent`]).
     pub fn generated(&mut self, id: SourceId, element: ElementId, text: T, visibility: Visibility) -> Placed {
-        self.epoch.observe(id.clone(), Some(element), Level::Full, text, visibility);
+        self.epoch.observe(id, Some(element), Level::Full, text, visibility);
         self.sent_events = self.epoch.events().len();
-        Placed { epoch: self.epoch.id(), at: self.epoch.events().len().saturating_sub(1), id }
+        Placed { epoch: self.epoch.id(), at: self.epoch.events().len().saturating_sub(1), element }
     }
 
     /// `id`, an item a source makes of her generated turn (her thought, her call), is in her view already as that
@@ -41,9 +42,13 @@ impl<T: Block> View<T> {
     /// her stream holds.
     pub fn stands(&self, placed: &Placed) -> bool {
         let events = self.epoch.events();
-        self.epoch.id() == placed.epoch
-            && events.get(placed.at).is_some_and(|event| event.source == placed.id && !event.retired)
-            && !events[placed.at..].iter().any(|event| event.source == placed.id && event.retired)
+        let Some(block) = events.get(placed.at).filter(|event| event.element == Some(placed.element) && !event.retired) else { return false };
+        self.epoch.id() == placed.epoch && !events[placed.at..].iter().any(|event| event.source == block.source && event.retired)
+    }
+
+    /// Her turn's block as her view holds it, while it stands.
+    pub fn block(&self, placed: &Placed) -> Option<&T> {
+        self.stands(placed).then(|| &self.epoch.events()[placed.at].text)
     }
 
     /// Where `placed`'s block is among the messages her view renders (its head first).

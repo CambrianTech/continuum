@@ -2,8 +2,8 @@
 //! decoded is in her stream exactly as decoded, so her next act sends only what follows it and the engine appends
 //! (`DispatchTerms::after`, `HeldViews::after`). Nothing she generated is rendered to text and encoded again.
 //!
-//! The M5, 2026-12-02 (303ef29327): 1,489 of each act's 1,576 fresh prefill tokens, 95%, were her previous
-//! generation re-encoded, because her next prompt re-rendered her turn (her thinking as "(my own thought)" user
+//! The M5, 2026-12-02 (303ef29327): about 290 tokens of each act's fresh prefill were her previous generation
+//! re-encoded (median 213, p90 535), and 2 of 95 acts kept it, because her next prompt re-rendered her turn (her thinking as "(my own thought)" user
 //! lines, her call without its thinking) after what had arrived since; 2 of 95 acts kept it.
 //!
 //! Her turn joins her view right after the tail it answered ([`View::generated`]); what her sources later make of
@@ -20,19 +20,18 @@ use continuum_context::view::{Judged, Placed};
 use continuum_persona_engine::protocol::ActivityId;
 
 use super::LlmDeliberationFaculty;
-use crate::ai::types::{ChatMessage, DispatchTerms, MessageContent, TextGenerationRequest, TextGenerationResponse};
+use crate::ai::types::{DispatchTerms, TextGenerationRequest, TextGenerationResponse};
 
 use crate::cognition::context_streams::native::NativePart;
 use crate::cognition::context_streams::{element, thoughts, ContextMessage, Producer};
 use crate::inference::llama_server::GenerationKey;
 
 /// Her last generated turn in one activity: where her view holds it, which generation it is, the calls it made,
-/// the block it is, and the surface it was written under.
+/// and the surface it was written under.
 struct Turn {
     placed: Placed,
     generation: GenerationKey,
     calls: Vec<String>,
-    block: ContextMessage,
     surface: u64,
 }
 
@@ -65,29 +64,18 @@ impl LlmDeliberationFaculty {
             self.generated.0.lock().remove(&activity);
             return;
         }
-        let content = match &response.content {
-            Some(parts) => MessageContent::Parts(parts.clone()),
-            None => MessageContent::Text(response.text.clone()),
-        };
-        let Ok(block) = ContextMessage::from_chat(&ChatMessage { role: "assistant".into(), content, name: None }) else {
+        let Ok(block) = ContextMessage::assistant_turn(response.content.as_deref(), &response.text) else {
             self.generated.0.lock().remove(&activity);
             return;
         };
         let id = SourceId(format!("generated/{}", response.request_id));
         let element = element(self.persona_id, Producer::Tail, id.0.as_bytes());
-        let memory = self.working_memory.as_deref();
-        let placed = self.views.with_mut(activity, |held| {
-            let view = held.as_mut()?;
-            let placed = view.generated(id, element, block.clone(), continuum_context::perceived::Visibility::default());
-            if let Some(memory) = memory {
-                memory.keep_view(activity, held.clone());
-            }
-            Some(placed)
-        });
+        // kept with her view at its next serve (`view_served`); a restart before it renders her next prompt whole
+        let placed = self.views.with_mut(activity, |held| held.as_mut().map(|view| view.generated(id, element, block, continuum_context::perceived::Visibility::default())));
         let calls = response.tool_calls.iter().flatten().map(|call| call.id.clone()).collect();
         let mut turns = self.generated.0.lock();
         match placed {
-            Some(placed) => turns.insert(activity, Turn { placed, generation: GenerationKey::of(&response.request_id), calls, block, surface: written_under }),
+            Some(placed) => turns.insert(activity, Turn { placed, generation: GenerationKey::of(&response.request_id), calls, surface: written_under }),
             None => turns.remove(&activity),
         };
     }
@@ -131,8 +119,12 @@ impl LlmDeliberationFaculty {
         if turn.surface != surface(request) {
             return terms;
         }
-        let at = self.views.with(activity, |view| view.filter(|view| view.stands(&turn.placed)).map(|view| view.message_at(&turn.placed)));
-        let Some(at) = at.filter(|at| request.messages.get(*at).is_some_and(|sent| turn.block.sent_as(sent))) else { return terms };
+        let at = self.views.with(activity, |view| {
+            let view = view?;
+            let at = view.message_at(&turn.placed);
+            view.block(&turn.placed).filter(|block| request.messages.get(at).is_some_and(|sent| block.sent_as(sent))).map(|_| at)
+        });
+        let Some(at) = at else { return terms };
         let followed = at + 1;
         continuum_base::probe!(class = "delib.act.follows_generated", persona = %self.persona_name, messages = request.messages.len() as u64, appended = (request.messages.len() - followed) as u64,
             "her act follows her generated turn: only what came after it is sent");

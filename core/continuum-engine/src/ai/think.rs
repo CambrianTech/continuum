@@ -35,7 +35,8 @@ pub struct DispatchTerms {
     pub think: Think,
     /// The generation of hers it follows: its request's messages are only what comes after her turn, and the
     /// engine appends them to her stream as it holds that generation (her own words are never rendered and
-    /// encoded again; the M5, 2026-12-02: 95% of each act's fresh prefill was her previous generation). An
+    /// encoded again; the M5, 2026-12-02: about 290 tokens an act were her previous generation, and 2 of 95 acts
+    /// kept it). An
     /// adapter that holds no stream of hers refuses it (`InferenceError::ContinuationLost`); so does the engine
     /// when her stream no longer ends with it. `None`: the request is her whole prompt.
     pub after: Option<crate::inference::llama_server::GenerationKey>,

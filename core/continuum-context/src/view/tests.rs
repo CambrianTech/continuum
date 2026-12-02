@@ -937,8 +937,8 @@ fn a_fold_that_covers_a_private_act_is_private() -> Result<(), GrantMismatch> {
     Ok(())
 }
 
-// what this catches (the M5, 2026-12-02, 303ef29327: 95% of each act's fresh prefill was her previous generation
-// re-encoded): her turn re-rendered after what arrived since, or shown again by the source that makes a thought of
+// what this catches (the M5, 2026-12-02, 303ef29327: her previous generation re-encoded every act, about 290 tokens
+// an act, 2 of 95 acts keeping it): her turn re-rendered after what arrived since, or shown again by the source that makes a thought of
 // it. Her generated turn joins her view where she wrote it, the next act appends after it, the thought her sources
 // make of it never arrives, and it stands until a start (a new epoch) re-renders everything.
 #[test]

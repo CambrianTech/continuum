@@ -304,13 +304,16 @@ impl PerceptionRegion {
         // what it counted stays only for cards she holds: a review of any other is never counted
         let held = &self.held_cards;
         view.counted_reviews.retain(|(card, _)| held.contains(card));
-        for change in &changes {
-            // the newest of each kind on each card: a later move supersedes the move, never the review
-            view.board.retain(|kept| kept.card() != change.card() || std::mem::discriminant(kept) != std::mem::discriminant(change));
-            view.board.push(change.clone());
-        }
         view.last_activity_ms = Some(now_ms);
-        self.recompute(activity, ActivityDelta { speech: &[], board: &changes }, now_ms)
+        let wake = self.recompute(activity, ActivityDelta { speech: &[], board: &changes }, now_ms);
+        if let Some(view) = self.views.get_mut(&activity) {
+            for change in changes {
+                // the newest of each kind on each card: a later move supersedes the move, never the review
+                view.board.retain(|kept| kept.card() != change.card() || std::mem::discriminant(kept) != std::mem::discriminant(&change));
+                view.board.push(change);
+            }
+        }
+        wake
     }
 
     /// Fold what just arrived (`fresh`) into the activity's pending salience. Never a rescan of the
