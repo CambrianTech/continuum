@@ -26,7 +26,7 @@ impl TrainingTriggerState {
         let (Some(port), Some(served)) = (port(), served_model().await) else {
             return Ok(()); // no learning engine serves here: nothing to seat her on
         };
-        self.seat_resident_on(&port, &continuous_key(persona, served)).await
+        self.seat_resident_on(&port, &continuous_key(persona, &served)).await
     }
 
     /// [`Self::seat_resident`] on `port`, for her continuous bucket `key`.
@@ -60,8 +60,8 @@ impl TrainingTriggerState {
 }
 
 /// Her continuous self gene's bucket on the engine serving `base_model`.
-pub(crate) fn continuous_key(persona: Uuid, base_model: String) -> BucketKey {
-    BucketKey { persona_id: persona, trait_kind: CONTINUOUS_TRAIT.to_owned(), base_model }
+pub(crate) fn continuous_key(persona: Uuid, base_model: &str) -> BucketKey {
+    BucketKey { persona_id: persona, trait_kind: CONTINUOUS_TRAIT.to_owned(), base_model: base_model.to_owned() }
 }
 
 #[cfg(test)]

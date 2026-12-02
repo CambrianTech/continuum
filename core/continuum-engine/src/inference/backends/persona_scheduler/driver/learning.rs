@@ -427,7 +427,7 @@ impl Driver<'_, '_> {
         let outcome = match self.learning.seats.get(&seat) {
             Some(Entry { mind, phase: Phase::Seated { shadow }, .. }) => match self.engine.save_shadow(mind_of(*mind), shadow, into, binding) {
                 Ok(steps) => match self.store.as_ref().map(|home| keep_optimizer_block(shadow, &gene_block_path(home.dir(), *mind, seat), into)) {
-                    Some(Err(why)) => GenerationOutcome::Refused { why: why.into() },
+                    Some(Err(not_kept)) => GenerationOutcome::Refused { why: not_kept.to_string().into() },
                     // no home: native code holds her optimizer state, and the generation keeps what save_shadow wrote
                     Some(Ok(())) | None => GenerationOutcome::Saved { into: into.to_path_buf(), steps },
                 },
@@ -800,12 +800,20 @@ fn gene_block_path(home: &std::path::Path, mind: PersonaId, seat: SeatId) -> std
 /// from that copy (`gene_block`). Called with the engine settled (`save_shadow`), so no step is writing the block.
 /// Inline for the first receipt; the flush and the clone move to a mover that says Landed or Failed, so no mind waits
 /// on the disk (UNIFIED-PAGING d3cdf5605), and a generation becomes a stamped clone of her blocks (78481b0de).
-fn keep_optimizer_block(shadow: &Shadow, live: &std::path::Path, into: &std::path::Path) -> Result<(), String> {
-    match shadow.flush_optimizer() {
-        Ok(llama::Flushed::NoBlock) => Ok(()), // native code holds her state: no file to keep
-        Ok(llama::Flushed::Written) => std::fs::copy(live, into.join("optimizer.block"))
+fn keep_optimizer_block(shadow: &Shadow, live: &std::path::Path, into: &std::path::Path) -> Result<(), BlockNotKept> {
+    match shadow.flush_optimizer().map_err(|source| BlockNotKept::Flush { live: live.to_path_buf(), source })? {
+        llama::Flushed::NoBlock => Ok(()), // native code holds her state: no file to keep
+        llama::Flushed::Written => std::fs::copy(live, into.join("optimizer.block"))
             .map(|_| ())
-            .map_err(|failed| format!("her optimizer block {} could not be kept in the generation: {failed}", live.display())),
-        Err(failed) => Err(format!("her optimizer block {} could not be written through: {failed}", live.display())),
+            .map_err(|source| BlockNotKept::Clone { live: live.to_path_buf(), source }),
     }
+}
+
+/// Why a generation could not keep her optimizer block: the generation is refused, never saved without it.
+#[derive(Debug, thiserror::Error)]
+enum BlockNotKept {
+    #[error("her optimizer block {} could not be written through", .live.display())]
+    Flush { live: std::path::PathBuf, #[source] source: std::io::Error },
+    #[error("her optimizer block {} could not be kept in the generation", .live.display())]
+    Clone { live: std::path::PathBuf, #[source] source: std::io::Error },
 }

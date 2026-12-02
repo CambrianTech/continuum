@@ -17,16 +17,16 @@ impl LearnPort for Told {
 // with no lesson, and a second swap-in tells the engine nothing more.
 #[tokio::test]
 async fn a_resident_with_no_credit_is_seated_once_as_her_continuous_gene() {
-    let home = tempfile::tempdir().expect("test: home");
+    let home = tempfile::tempdir().expect("test: home"); // test fixture: a temp dir this test owns
     let _guard = crate::paths::test_home::HomeGuard::set(home.path()).await;
     let (trigger, _executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
     let state = trigger.state.clone();
     let told = Arc::new(Told::default());
     let port: Arc<dyn LearnPort> = told.clone();
-    let key = continuous_key(Uuid::new_v4(), "qwen".into());
+    let key = continuous_key(Uuid::new_v4(), "qwen");
 
-    state.seat_resident_on(&port, &key).await.expect("test: she is seated");
-    state.seat_resident_on(&port, &key).await.expect("test: a second swap-in is a no-op");
+    state.seat_resident_on(&port, &key).await.expect("test: she is seated"); // test: the port is the test's own recorder
+    state.seat_resident_on(&port, &key).await.expect("test: a second swap-in is a no-op"); // test: the same recorder, the same key
 
     let told = told.0.lock();
     assert_eq!(told.len(), 1, "one seat for her, however many times she swaps in");
