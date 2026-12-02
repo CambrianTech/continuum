@@ -453,12 +453,20 @@ and replayed before a resident gets it):
 6. *`focus/go` and her mind room as the place she chooses.*
 7. *One activity object for Positron's tabs and her focus,* so a person's tab and her activity are one record.
 
-Later, not in this build (Joel, 2026-12-02: "She focuses on what she wants and later we will allow more creation
-of activities and work on or train kind switching"): in this build she focuses on what she wants among the
-activities she is in, and nothing chooses for her. Two things follow it. *Creating activities*: beyond rooms and
-cards, her own undertakings and threads she spawns for a part of her work. *Switching as a learned policy*:
-when to switch is learned from her own history, as the lane's policies are (SAGE `decide`), and the same model
-is what Readiness predicts from, so the activity she is likely to move to is prepared before she moves.
+8. *Her activities are hers to make: the point of all of the above* (Joel, 2026-12-02: "That was the entire
+   goal, new activities, joining existing spawning sub activities"). She starts an activity of her own, joins one
+   that exists (a room, a card, another mind's undertaking she is invited to), and spawns a sub-activity for a part
+   of her work, each its own view and stream, its parent a typed anchor. Steps 1-7 make an activity real and
+   cheap; this is what she does with them, next after 2b.
+9. *Switching as a learned policy.* She focuses on what she wants, and nothing chooses for her. When to switch is
+   learned from her own history, as the lane's policies are (SAGE `decide`), and the same model is what Readiness
+   predicts from, so the activity she is likely to move to is prepared before she moves.
+
+**Her mind room is one of her activities: her private one.** It is not how her parts talk to each other: her parts
+meet as events on her bus (MIND-PARTS.md), with no room, stream or prompt. The mind room is where she thinks
+privately (sealed, never trained on, PRIVACY-OF-THOUGHT), and so the natural place she chooses her next focus
+from. Should it stop being a room of its own, it is an activity whose visibility is private, and nothing else
+depends on it being special.
 
 **Open, to work out together.**
 - *How an activity begins and ends:* who opens one (her claim of a card, a conversation she joins, her own
