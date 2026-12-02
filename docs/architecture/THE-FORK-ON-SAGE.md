@@ -14,6 +14,7 @@ objects there too"; "if the code was written in centralized ways this shit would
 - [The rule](#the-rule)
 - [SAGE in the fork: the same pieces, the same names](#sage-in-the-fork-the-same-pieces-the-same-names)
 - [The priority tree](#the-priority-tree)
+- [One object model, two languages](#one-object-model-two-languages)
 - [The objects](#the-objects)
 - [One step, as components](#one-step-as-components)
 - [What already exists and is not used](#what-already-exists-and-is-not-used)
@@ -140,6 +141,24 @@ node
   the wait bound); a background class that is owed takes its turn.
 - **Both ways:** when room or time returns, the highest-valued waiter grows first, by the same tree.
 
+## One object model, two languages
+
+Rust and C++ hold the same objects, with the same names, semantics and tests (Joel, 2026-12-02: "cpp and rust both
+need the same kinds of cache and threading objects"). A difference between the two sides is a defect in one of them.
+Each C++ file names the Rust file it mirrors; a behavioral test written for one side is written for the other.
+
+| Concept | Rust (`continuum-sage`, `continuum-blocks`, `continuum-context`) | C++ (fork `src/sage/`, `src/paging/`) | State |
+|---|---|---|---|
+| frame number | `InputRevision`, the frame counter | `sage::frame_no`, `clock` | built both |
+| class floor and need | `Qos`, `Urgency`, `Need` | `sage::qos`, `urgency`, `need` | built both |
+| newest value, never waited on | `dataflow::State<T>` | `sage::state<T>` (frame-epoch reclamation) | built both |
+| ordered events, never dropped | `dataflow::Stream<T>`, bounded intake | `sage::stream<T>`, `sage::intake<T>` (MPSC) | built both |
+| a worker per concern, by priority | `Component`, the engine's workers | `sage::component`, `sage::workers` (per-core run queues, aging within class, owed classes) | built both |
+| a region of memory with an owner | `continuum-blocks` `Region` | `paging::region` (anonymous, per-OS adapters) | built both |
+| how a memory's cells are allocated | the placer's charge per allocation policy | `paging::virtual_cells` outcome | C++ built; reported to Rust: lane 1 |
+| content object with lazy forms | the codec item (`continuum-context`, §6 "One cache system") | the `cache` of prefix blocks by chain hash | proposed both |
+| the priority tree | `Demand` (ONE-FRAME-ONE-MEMORY) | read from the frame ring, ordering `workers` and the `cache` | proposed |
+
 ## The objects
 
 Each is a parent in the fork with leaves for its differences, each in its own file.
@@ -236,6 +255,14 @@ matched window; the 5090 verifies CUDA once a candidate lands (Codex, 12-02).
    - memory is the sum of the bound minds' pages at their real occupancy, placed by the one placer; total pool cells,
      per-sequence limit and active sequence count stay three distinct numbers (Codex, 12-02);
    - the plan stops re-sizing streams from a fluctuating free-memory read; the placer moves pages instead.
+   - the charge comes from the allocation the fork actually made, never from ownership (Codex, 12-02 20:28Z): the
+     fork reports per memory which policy it selected, `LazyHost` (a host region the device wraps, committed on
+     write: macOS, Linux), `CommittedHost` (a host region charged at commit: Windows) or `PhysicalDevice` (the
+     device's own allocation: CUDA); `HostBudgetInputs -> HostBudget` carries that typed descriptor once, the lane
+     arithmetic (`window_within` and its siblings) takes it, callers hold no booleans; refreshed whenever the backend
+     is replaced; tested on all three policies plus shared holding;
+   - the decoding width counts in an actual batch submission (two or more streams' rows in one decode), never the
+     capacity `n_seq_max` alone.
    Serving's fit publishes the width through the one placement owner; the other fits' callers migrate (keeping their
    admission and footprint duties) before those fits are deleted. Live gate (Codex): two resident ids in one
    submitted decode batch, each output and position attributed to its stream, each resuming its raw blocks;
