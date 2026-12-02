@@ -159,6 +159,32 @@ Each C++ file names the Rust file it mirrors; a behavioral test written for one 
 | content object with lazy forms | the codec item (`continuum-context`, §6 "One cache system") | the `cache` of prefix blocks by chain hash | proposed both |
 | the priority tree | `Demand` (ONE-FRAME-ONE-MEMORY) | read from the frame ring, ordering `workers` and the `cache` | proposed |
 
+### Tested the same way on both sides
+
+One object model means one test model (Joel, 2026-12-02: "we can unit and integration test them, load test sort of.
+And use scenarios if not our own systems"). Every object above is proven at four levels, and a level that passes on one
+side and is missing on the other is an open defect:
+
+| Level | What it proves | Rust | C++ |
+|---|---|---|---|
+| unit | the object's contract alone: ordering, aging, owed classes, reclamation, one fact per region | `cargo test -p continuum-sage` | `tests/sage/`, `test-virtual-memory` |
+| integration | objects wired the way the engine wires them, on the prod model | the in-process engine tests | the fork's persona tests on Qwen3.6-35B-A3B |
+| load | throughput and worst wait under contention, kept out of the pass/fail tests | the lane simulator (`slice::sim`) | `bench-sage` |
+| scenario | a recorded day replayed through the real policy: no thrashing, no needless prefill | the dyno, the serving replay, the context replay | the same scenario files, read by a fork replay driver (lane 5) |
+
+**A scenario is data, shared by both sides.** One file format holds a workload: minds, their prompts as token blocks
+(appended, never re-rendered), their tool gaps, and when each arrives. Sources, in order: our own captures (the
+gateway's one capture, the M5 days already in `fixtures/dyno/`), other agents' sessions through the gateway (Claude Code,
+Hermes, opencode, Codex: the outlier-B test of our seams), and published serving traces for arrival shape. Both the Rust
+policy and the fork's objects run the same file.
+
+**What a scenario fails on** (each a number, never a log line):
+- *thrash*: a block paged out and paged back in within the same scenario window while memory was available for both;
+- *needless prefill*: tokens re-processed at an act boundary that were already in her KV (the FIFO health: re-processed
+  to appended, healthy ~1:1, CONTINUUM-ENGINE §6);
+- *a stall*: any wait over 1 s, and the Core idle while a mind's next step was ready;
+- *decode under 50 tok/s* for the mind on the Core.
+
 ## The objects
 
 Each is a parent in the fork with leaves for its differences, each in its own file.
