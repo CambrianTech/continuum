@@ -466,7 +466,9 @@ and replayed before a resident gets it):
 capabilities. The mind is special activity kind."). A kind says which verbs its stream offers (the tool working
 set of goal 10, as a room's recipe declares its affordances today), who may read it (shared or private), whether
 what she makes there reaches others (speech, a post, a commit) and what its badges carry. A coding card, a
-conversation, a review, a game and her mind are kinds; a new kind is a declaration, never new machinery.
+conversation, a review, a game and her mind are kinds. A kind is a recipe (Joel: "Recipe describes a kind of
+type of activity and how it works"): the recipe system that already says what a room is and how it runs is the
+kind's declaration, so a new kind is a recipe, never new machinery, and the mind kind is one more recipe.
 
 **The mind is the special kind: her conscious workspace.** Her parts are her unconscious processes, running on her
 bus all the time and publishing facts, most of which never reach her. What her attention lets through arrives in
