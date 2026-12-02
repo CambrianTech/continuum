@@ -104,6 +104,13 @@ when she is swapped, a single large leaf (her KV) alone. A child larger than its
 A child's death returns its extent to its parent; a parent with no live children returns its region and tells its
 own parent.
 
+A move of a subtree keeps the rules every move keeps (Codex's review, 2026-12-02): the region stays a claim on the
+one grant owner, never a private pool; the destination is published to readers only after the transfer's fence; the
+source stays pinned and valid until its last reader lets go; and a returned extent carries a generation, so a stale
+handle can never read a later tenant's bytes. Each move records bytes moved against bytes its children were then
+read for: a hot child pulling a mostly cold parent across tiers shows as a low ratio, and the pager's answer is to
+move that child alone, one level down the tree.
+
 ## Regions and blocks
 
 ```rust
