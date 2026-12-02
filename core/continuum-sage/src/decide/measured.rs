@@ -118,9 +118,25 @@ impl Window {
 
     /// The `q` quantile of what it holds, by nearest rank; `Unmeasured` before any sample.
     pub fn quantile(&self, q: Fraction) -> Measured<f64> {
-        let last = self.sorted.len().saturating_sub(1);
+        Self::rank(&self.sorted, q)
+    }
+
+    /// The `q` quantile of the samples above `past`: what a sample already past `past` is expected to reach (a turn
+    /// already longer than half her turns is predicted from her longer ones, never from the median it outran);
+    /// `Unmeasured` when none is above it.
+    pub fn beyond(&self, past: f64, q: Fraction) -> Measured<f64> {
+        Self::rank(&self.sorted[self.sorted.partition_point(|kept| *kept <= past)..], q)
+    }
+
+    /// Whether it holds no sample yet.
+    pub fn is_empty(&self) -> bool {
+        self.sorted.is_empty()
+    }
+
+    fn rank(sorted: &[f64], q: Fraction) -> Measured<f64> {
+        let last = sorted.len().saturating_sub(1);
         let rank = (q.get() * last as f64).round() as usize;
-        self.sorted.get(rank).map_or(Measured::Unmeasured, |&value| Measured::Value(value))
+        sorted.get(rank).map_or(Measured::Unmeasured, |&value| Measured::Value(value))
     }
 }
 

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 mod sim;
 
-use continuum_capture::decision_frames::{read, RecordedIssue, RecordedVerdict, RecordedWindow, LANE_OWNER};
+use continuum_capture::decision_frames::{RecordedIssue, RecordedVerdict, RecordedWindow, LANE_OWNER};
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::capture::{at_cutoff, Standing};
 use continuum_sage::decide::cases::lane::{Action, Mind, Outcome, Situation};
@@ -40,7 +40,11 @@ fn mind(role: &str, m: &Mind<PersonaId>) -> String {
         continuum_sage::decide::cases::lane::Phase::Decode => "decode".to_owned(),
     };
     let id = m.mind.0.to_string();
-    format!("    {role} {} waited {} of {} ms, step {} us/token + {} ms fixed, switch-in {} ms, {phase}", id, ms(m.waited), deadline, micros(m.step), measured(m.overhead), measured(m.switch_in))
+    let remaining = match m.remaining {
+        Measured::Value(left) => left.to_string(),
+        Measured::Unmeasured => "?".to_owned(),
+    };
+    format!("    {role} {} waited {} of {} ms, step {} us/token + {} ms fixed, switch-in {} ms, {phase}, {remaining} left", id, ms(m.waited), deadline, micros(m.step), measured(m.overhead), measured(m.switch_in))
 }
 
 fn verdict(v: &RecordedVerdict<Action>) -> String {
@@ -55,7 +59,7 @@ fn verdict(v: &RecordedVerdict<Action>) -> String {
 
 fn describe(issue: &RecordedIssue<Situation<PersonaId>, Action>, outcome: &Outcome) -> String {
     let mut lines = vec![format!(
-        "  decision {}/{} by {}: {} -> {} tokens, worst wait {} of {} ms, engine {} ms, switching {} ms",
+        "  decision {}/{} by {}: {} -> {} tokens, worst wait {} of {} ms, engine {} ms, switching {} ms, background {}",
         issue.run,
         issue.decision,
         issue.policy.name,
@@ -67,7 +71,8 @@ fn describe(issue: &RecordedIssue<Situation<PersonaId>, Action>, outcome: &Outco
         ms(outcome.worst_wait),
         ms(outcome.worst_deadline),
         ms(outcome.engine),
-        ms(outcome.switching)
+        ms(outcome.switching),
+        if issue.situation.background_owed { "owed" } else { "not owed" }
     )];
     lines.extend(issue.situation.running.iter().map(|m| mind("running", m)));
     lines.extend(issue.situation.ready.iter().map(|m| mind("ready  ", m)));

@@ -219,19 +219,24 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             Measured::Value(_) => own,
             Measured::Unmeasured => core,
         };
-        let turn = match track.map(|track| track.turn_tokens.quantile(typical)) {
-            Some(Measured::Value(turn)) => Measured::Value(turn),
-            _ => self.turns.quantile(typical),
+        // A decoding mind's remainder, from the turns that ran past what she has decoded in this one (hers once she
+        // has any, else this Core's): the typical of those, less what she decoded. Past every turn on record, as long
+        // again as she has gone (Gott's 50% estimate), never zero: a ready mind predicted to have no work left drops
+        // out of her class's backlog (the M5, 2026-12-02 11:48-12:53Z: three dreams past their median read `0 left`,
+        // the background class was never owed, and they waited 65 min behind one act).
+        let turns = match track.map(|track| &track.turn_tokens) {
+            Some(own) if !own.is_empty() => own,
+            _ => &self.turns,
         };
-        // a decoding mind's remainder: her typical turn less what her track says she decoded in this one;
-        // with no track, the whole typical turn
-        let left = |turn: u64| match track {
-            Some(track) => turn.saturating_sub(track.decoded),
-            None => turn,
+        let decoded = track.map_or(0, |track| track.decoded); // map_or: no track has decoded nothing in this turn
+        let remaining = match turns.beyond(decoded as f64, typical) {
+            Measured::Value(turn) => Measured::Value((turn as u64).saturating_sub(decoded).max(1)),
+            Measured::Unmeasured if turns.is_empty() => Measured::Unmeasured,
+            Measured::Unmeasured => Measured::Value(decoded.max(1)),
         };
         (mind.step, mind.remaining) = match mind.phase {
             Phase::Prefill { remaining, .. } => (seconds(rate), Measured::Value(remaining)),
-            Phase::Decode => (seconds(rate), turn.value().map_or(Measured::Unmeasured, |turn| Measured::Value(left(turn as u64)))),
+            Phase::Decode => (seconds(rate), remaining),
         };
         // A prefilling mind's chunk: its fixed part, its part a token and what depth adds to that part, from her
         // own chunks once they vary, else this Core's. Her step is her part a token where her chunk starts (so

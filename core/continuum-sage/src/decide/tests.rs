@@ -285,7 +285,8 @@ fn lane_algorithms_are_created_by_name_with_typed_params_and_saved_state() {
 
 // what this catches: features left unmeasured when the executor reported them, a track kept after its
 // mind left, a step time not per
-// token, a remainder that ignores what she already decoded, and an unseen mind given invented numbers.
+// token, a remainder that ignores what she already decoded (or reads a mind past her median as done), and an unseen
+// mind given invented numbers.
 #[test]
 fn the_lane_history_fills_what_the_executor_observed_and_nothing_else() {
     use super::cases::lane_history::{LaneHistory, Observation, Views};
@@ -314,6 +315,18 @@ fn the_lane_history_fills_what_the_executor_observed_and_nothing_else() {
     let mut gone = lane::Mind { switch_in: Measured::Unmeasured, ..mind(1, 0) };
     history.fill(&mut gone, median);
     assert_eq!(gone.switch_in, Measured::Unmeasured, "a mind that left keeps no track");
+    // past her median turn she is predicted from her longer turns, and past every turn as long again as she has gone:
+    // never `0 left`, which dropped three ready dreams out of the background backlog (the M5, 2026-12-02 11:48Z)
+    for decoded in [100, 300, 200] {
+        history.observe(Observation::TurnEnded { mind: 2u8, decoded });
+    }
+    history.observe(Observation::Stepped { mind: 2, took: Duration::from_millis(250), tokens: 250, at: 0, prefill: false, switched: false });
+    let mut long = mind(2, 0);
+    history.fill(&mut long, median);
+    assert_eq!(long.remaining, Measured::Value(50), "her one longer turn (300) less the 250 she decoded");
+    history.observe(Observation::Stepped { mind: 2, took: Duration::from_millis(100), tokens: 100, at: 250, prefill: false, switched: false });
+    history.fill(&mut long, median);
+    assert_eq!(long.remaining, Measured::Value(350), "past every turn she has had: as long again as the 350 she decoded");
 }
 
 // what this catches: a cost model that switches on a fixed count instead of costs: a running mind whose
