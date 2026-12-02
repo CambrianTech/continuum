@@ -91,9 +91,9 @@ fn two_rooms_share_her_head_and_each_room_grounds_her_when_she_acts_there() -> R
         BurstTurn::attributed(true, "Ivar", "I saw it land.", Some(1_700_000_060_000)),
         BurstTurn::attributed(false, "Operator", "what's next on the board?", Some(1_700_000_120_000)),
     ];
-    let act_in = |room_uuid: Uuid, turns: Vec<BurstTurn>, doctrine: &str, roster: &str| -> Result<DeliberationPromptView, String> {
+    let act_in = |room_uuid: Uuid, turns: &[BurstTurn], doctrine: &str, roster: &str| -> Result<DeliberationPromptView, String> {
         let room = crate::identity::ActivityRoom::from_uuid(room_uuid).map_err(|_| "a non-nil room".to_string())?;
-        let mut ws = Workspace::new(Burst::from_turns(room, turns));
+        let mut ws = Workspace::new(Burst::from_turns(room, turns.to_vec()));
         ws.now_ms = Some(1_700_000_180_000);
         // Marked exactly as `RagSourceFaculty::contribute` marks a standing source's bid.
         ws.broadcast.push(
@@ -111,13 +111,13 @@ fn two_rooms_share_her_head_and_each_room_grounds_her_when_she_acts_there() -> R
         Ok(faculty.prompt_view(&ws))
     };
     let (room_a, room_b) = (Uuid::new_v4(), Uuid::new_v4());
-    let a = act_in(room_a, turns.clone(), "DOCTRINE-A: review before merge", "ROSTER-A: alice")?;
-    let mut later = turns.clone();
+    let a = act_in(room_a, &turns, "DOCTRINE-A: review before merge", "ROSTER-A: alice")?;
+    let mut later = turns.to_vec();
     later.push(BurstTurn::attributed(false, "Operator", "and in this room?", Some(1_700_000_240_000)));
-    let b = act_in(room_b, later, "DOCTRINE-B: ship the demo", "ROSTER-B: bob")?;
+    let b = act_in(room_b, &later, "DOCTRINE-B: ship the demo", "ROSTER-B: bob")?;
     let mut back = turns;
     back.push(BurstTurn::attributed(false, "Operator", "back to the review", Some(1_700_000_300_000)));
-    let a_again = act_in(room_a, back, "DOCTRINE-A: review before merge", "ROSTER-A: alice")?;
+    let a_again = act_in(room_a, &back, "DOCTRINE-A: review before merge", "ROSTER-A: alice")?;
 
     // Her head is hers: identical across the two rooms, and no room's bytes in it.
     assert_eq!(a.system, b.system, "the system message is a function of the persona alone");

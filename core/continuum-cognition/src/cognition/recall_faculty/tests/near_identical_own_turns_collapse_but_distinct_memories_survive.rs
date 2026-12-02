@@ -99,7 +99,7 @@ use super::*;
     pub(super) fn fixture(count: usize, now_ms: u64) -> (Uuid, Arc<AdmissionState>, Vec<Uuid>) {
         let persona = Uuid::parse_str("00000000-0000-0000-0000-000000000aaa").unwrap();
         let recall_meta = Arc::new(RecallMetadataRegistry::new());
-        let state = Arc::new(AdmissionState::new(recall_meta.clone()));
+        let state = Arc::new(AdmissionState::new(Arc::clone(&recall_meta)));
         let mut ids = Vec::new();
         for i in 0..count {
             let id = Uuid::new_v4();
@@ -218,7 +218,7 @@ use super::*;
         let now = 1_000_000_000u64;
         let persona = Uuid::new_v4();
         let recall_meta = Arc::new(RecallMetadataRegistry::new());
-        let state = Arc::new(AdmissionState::new(recall_meta.clone()));
+        let state = Arc::new(AdmissionState::new(Arc::clone(&recall_meta)));
         let (said_now, said_before) = (Uuid::new_v4(), Uuid::new_v4());
         let mut held = Uuid::nil();
         for (line, content) in [(said_now, "what is on your mind right now"), (said_before, "the gateway is on port 58057")] {
@@ -371,7 +371,7 @@ use super::*;
 
         let seed = || {
             let recall_meta = Arc::new(RecallMetadataRegistry::new());
-            let state = Arc::new(AdmissionState::new(recall_meta.clone()));
+            let state = Arc::new(AdmissionState::new(Arc::clone(&recall_meta)));
             let mk = |content: &str, salience: f32, age_ms: u64| {
                 let id = Uuid::new_v4();
                 state.push_for_test(Engram {
@@ -466,7 +466,7 @@ use super::*;
 
         let seed = || {
             let recall_meta = Arc::new(RecallMetadataRegistry::new());
-            let state = Arc::new(AdmissionState::new(recall_meta.clone()));
+            let state = Arc::new(AdmissionState::new(Arc::clone(&recall_meta)));
             let mk = |content: &str, salience: f32, age_ms: u64| {
                 let id = Uuid::new_v4();
                 state.push_for_test(Engram {
@@ -542,7 +542,7 @@ use super::*;
 
         let seed = || {
             let recall_meta = Arc::new(RecallMetadataRegistry::new());
-            let state = Arc::new(AdmissionState::new(recall_meta.clone()));
+            let state = Arc::new(AdmissionState::new(Arc::clone(&recall_meta)));
             let mk = |content: &str, salience: f32| {
                 let id = Uuid::new_v4();
                 state.push_for_test(Engram {

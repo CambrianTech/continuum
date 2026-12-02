@@ -270,7 +270,7 @@ async fn a_reader_taken_after_her_own_time_was_published_still_sees_it() {
     assert!(resident.handle().tell(Sensed::Continuation { continuation: None, dir: dir.path().to_path_buf(), saved }).await);
     assert!(answer.await.is_ok(), "her senses handled what came before");
     let mut late = resident.handle().calling();
-    let seen = tokio::time::timeout(std::time::Duration::from_secs(2), late.changed()).await; // test bound only: a hang is the defect
-    let wake = seen.ok().and_then(|snapshot| snapshot.ok()).and_then(|snapshot| snapshot.value.wake.clone());
+    let snapshot = late.changed().await.expect("test: her senses publish what calls her"); // expect: the test's own precondition
+    let wake = snapshot.value.wake.clone();
     assert_eq!(wake, Some(Wake::Own), "a reader taken late sees her own time standing");
 }

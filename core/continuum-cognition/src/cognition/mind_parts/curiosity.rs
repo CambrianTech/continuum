@@ -84,10 +84,23 @@ impl Area {
     }
 }
 
+/// An area of her calls: a command namespace (the verb before its first `/`), or a verb with none.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct AreaName(String);
+
+impl AreaName {
+    fn of(verb: &str) -> Self {
+        Self(match verb.split_once('/') {
+            Some((namespace, _)) => namespace.to_owned(),
+            None => verb.to_owned(),
+        })
+    }
+}
+
 /// Her calls so far, by area: what the part folds.
 #[derive(Debug, Default)]
 pub struct Progress {
-    areas: BTreeMap<String, Area>,
+    areas: BTreeMap<AreaName, Area>,
     calls: u64,
     policy: CuriosityPolicy,
 }
@@ -97,13 +110,8 @@ impl Progress {
     pub fn observe(&mut self, observed: &Observed) {
         for call in &observed.calls {
             self.calls += 1;
-            // The namespace before the first `/`; a verb with none is its own area.
-            let name = match call.verb.split_once('/') {
-                Some((namespace, _)) => namespace.to_owned(),
-                None => call.verb.clone(),
-            };
             let calls = self.calls;
-            let area = self.areas.entry(name).or_insert_with(|| Area { first_at: calls, ..Area::default() });
+            let area = self.areas.entry(AreaName::of(&call.verb)).or_insert_with(|| Area { first_at: calls, ..Area::default() });
             area.calls += 1;
             let decided = match call.outcome {
                 Outcome::Succeeded => Some(true),
@@ -120,7 +128,7 @@ impl Progress {
     }
 
     pub fn curious(&self) -> Curious {
-        Curious { areas: self.areas.iter().map(|(name, area)| area.progress(name, self.calls, self.policy.new_for)).collect() }
+        Curious { areas: self.areas.iter().map(|(name, area)| area.progress(&name.0, self.calls, self.policy.new_for)).collect() }
     }
 }
 
