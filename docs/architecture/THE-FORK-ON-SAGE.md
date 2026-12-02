@@ -225,9 +225,14 @@ matched window; the 5090 verifies CUDA once a candidate lands (Codex, 12-02).
    and the Core loaded with one (`n_seq_max: 1`, 19:28:28Z). The change:
    - the stream count is the lane's batch width, from the measured decode knee and the backend's sequence-state
      allocation (a hybrid model's recurrent rows per sequence, measured), never from memory over whole windows;
-   - a stream holds no KV of its own beyond what an unbound slot needs: the context's own per-stream cells are
-     measured and, in the fork (our file, one hook), reduced to the minimum the backend requires, since a bound mind
-     brings her pages;
+   - the stream count reads the one owner of the measured knee (`decode_knee.rs`, `knee_for(model)`); nothing else
+     computes it;
+   - a stream's own cells are virtual memory: where the device wraps host memory (Metal, unified), the fork backs
+     each stream's own KV and recurrent tensors with an anonymous mapping through the existing owner of storage over
+     caller memory (`llama-persona-view`, `ggml_backend_dev_buffer_from_host_ptr`), so the OS commits a page only
+     when it is written; an unbound stream costs no physical memory and is never cleared by touching it (the
+     mapping reads as zeros). Where the device cannot wrap host memory (CUDA), the stream's own cells are pages the
+     placer grants, by the same block layer;
    - memory is the sum of the bound minds' pages at their real occupancy, placed by the one placer; total pool cells,
      per-sequence limit and active sequence count stay three distinct numbers (Codex, 12-02);
    - the plan stops re-sizing streams from a fluctuating free-memory read; the placer moves pages instead.
