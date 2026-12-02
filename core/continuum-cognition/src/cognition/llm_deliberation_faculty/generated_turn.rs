@@ -60,7 +60,7 @@ impl LlmDeliberationFaculty {
         let spoke = response.tool_calls.as_ref().is_none_or(|calls| calls.is_empty())
             && !response.text.trim().is_empty()
             && !crate::cognition::prompt_assembly::looks_like_silence_token(&response.text);
-        let kept = |outcome: &'static str| continuum_base::probe!(class = "delib.act.turn_kept", persona = %self.persona_name, outcome,
+        let kept = |outcome: &'static str| continuum_base::probe!(class = "delib.act.turn_kept", persona = %self.persona_name, activity = %activity.0, outcome,
             calls = response.tool_calls.as_ref().map_or(0, |calls| calls.len() as u64), "her generated turn, kept in her view or not"); // map_or: no calls is none
         if spoke {
             kept("spoke");
@@ -117,7 +117,7 @@ impl LlmDeliberationFaculty {
     /// messages become only those after it and `terms.after` names it. Anything else leaves both whole.
     pub(super) fn follow_generated(&self, activity: ActivityId, follows: bool, request: &mut TextGenerationRequest, terms: DispatchTerms) -> DispatchTerms {
         let unfollowed = |why: &'static str| {
-            continuum_base::probe!(class = "delib.act.whole", persona = %self.persona_name, why, "her act sends her whole prompt");
+            continuum_base::probe!(class = "delib.act.whole", persona = %self.persona_name, activity = %activity.0, why, "her act sends her whole prompt");
             terms
         };
         if !follows {

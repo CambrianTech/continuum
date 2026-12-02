@@ -53,6 +53,15 @@ pub(super) async fn await_wake(
             return (Wake::Retry(message), pending_before_wake);
         }
     }
+    // Her thread first: her last turn moved her work, so she keeps working it, in a row, the way a person does, unless a
+    // line addressed to her (or a human's) is waiting. Every other line is already state (her senses hold it, her strip
+    // shows it as one line of her dashboard), never an interruption: before this any peer's line won the next wake and
+    // pulled her off her thread (the M5, 2026-12-02: Aiko served every agent status line in #general).
+    if mind.continuing.is_some() && deferred_input.permits_self_tick() && !quiesced && !crate::cognition::directed_pending::is_pending(me) {
+        let room = mind.continuing.take().flatten();
+        mind.woke_since_retry = true;
+        return (Wake::Mind { why: "continuing", room }, pending_before_wake);
+    }
     let wake = tokio::select! {
         biased;
         ev = next_event(conversation, &mut *outcome) => match ev {
@@ -60,7 +69,7 @@ pub(super) async fn await_wake(
             None => Wake::Stop,
         },
         room = deferred_input.ready_self_room(), if !quiesced => Wake::Mind { why: "capacity", room: Some(room) },
-        // After an inbound line (biased first), her own momentum: continue what she was doing.
+        // Her momentum with a line addressed to her waiting: that line goes first (biased above), then her thread.
         _ = std::future::ready(()), if mind.continuing.is_some() && deferred_input.permits_self_tick() && !quiesced => {
             Wake::Mind { why: "continuing", room: mind.continuing.take().flatten() }
         },
