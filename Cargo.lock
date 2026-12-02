@@ -2957,13 +2957,16 @@ version = "0.1.0"
 name = "continuum-context"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "continuum-base",
+ "continuum-blocks",
  "continuum-sage",
  "continuum-tool-protocol",
  "parking_lot",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
 ]
 
 [[package]]

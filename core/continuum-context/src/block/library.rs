@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 
-use super::{Birth, MemoryBlock};
+use super::{Birth, MemoryBlock, PlaceRefused};
 use crate::cause::ContentHash;
 
 #[derive(Default)]
@@ -32,19 +32,23 @@ pub enum Found {
 }
 
 impl Library {
-    /// The block holding `bytes`: the one alive for that content if any, else one born from `birth`.
-    pub fn bytes(&self, birth: Birth, bytes: Arc<[u8]>) -> (Arc<MemoryBlock>, Found) {
-        let content = ContentHash::of_bytes(&bytes);
+    /// The block holding `bytes`: the one alive for that content if any (adopted under `birth.under` too, so the
+    /// new parent holds the same block), else one born from `birth`.
+    pub fn bytes(&self, birth: Birth, bytes: &[u8]) -> Result<(Arc<MemoryBlock>, Found), PlaceRefused> {
+        let content = ContentHash::of_bytes(bytes);
         let mut shelf = self.shelf.lock();
         if let Some(alive) = shelf.by_content.get(&content).and_then(Weak::upgrade) {
-            return (alive, Found::Shared);
+            if let Some(parent) = birth.under {
+                parent.adopt(Arc::clone(&alive));
+            }
+            return Ok((alive, Found::Shared));
         }
-        let block = MemoryBlock::from_bytes(birth, bytes);
+        let block = MemoryBlock::from_bytes(birth, bytes)?;
         shelf.by_content.insert(content, Arc::downgrade(&block));
         if shelf.by_content.len() >= 2 * shelf.live_at_sweep.max(1) {
             shelf.by_content.retain(|_, held| held.strong_count() > 0);
             shelf.live_at_sweep = shelf.by_content.len();
         }
-        (block, Found::New)
+        Ok((block, Found::New))
     }
 }

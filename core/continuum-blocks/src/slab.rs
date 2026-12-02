@@ -5,6 +5,7 @@
 
 mod space;
 
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
@@ -19,6 +20,8 @@ pub enum SlabRefusal {
     Full { len: usize, free: usize },
     /// A zero-length extent: a form with no bytes holds no extent.
     Empty,
+    /// The region's base is not aligned to the items' type, so no offset in it is.
+    Misaligned { align: usize },
 }
 
 struct Held<K> {
@@ -48,6 +51,21 @@ impl<K> Slab<K> {
         let run = held.space.take(bytes.len(), align).ok_or(SlabRefusal::Full { len: bytes.len(), free })?;
         held.block.region_mut().as_mut_slice()[run.at..run.at + run.len].copy_from_slice(bytes);
         Ok(Extent { slab: Arc::clone(self), run })
+    }
+
+    /// `items` as an extent of their own type, aligned to it: read back as `&[E]` with no cast that can fail.
+    pub fn put_items<E: bytemuck::Pod>(self: &Arc<Self>, items: &[E]) -> Result<Items<K, E>, SlabRefusal> {
+        let align = std::mem::align_of::<E>();
+        if !(self.held.read().block.region().as_slice().as_ptr() as usize).is_multiple_of(align) {
+            return Err(SlabRefusal::Misaligned { align });
+        }
+        let extent = self.put(bytemuck::cast_slice(items), align)?;
+        Ok(Items { extent, kind: PhantomData })
+    }
+
+    /// The bytes its region holds.
+    pub fn capacity(&self) -> usize {
+        self.held.read().block.region().len()
     }
 
     /// Where its bytes are now.
@@ -94,6 +112,34 @@ impl<K> Extent<K> {
 
     pub fn slab(&self) -> &Arc<Slab<K>> {
         &self.slab
+    }
+}
+
+/// An extent written from `&[E]`: its start is aligned to `E` and its length a whole number of `E`.
+pub struct Items<K, E> {
+    extent: Extent<K>,
+    kind: PhantomData<fn() -> E>,
+}
+
+impl<K, E: bytemuck::Pod> Items<K, E> {
+    /// How many items it holds.
+    pub fn count(&self) -> usize {
+        self.extent.len() / std::mem::size_of::<E>()
+    }
+
+    /// Read its items where they lie, the slab pinned in place while `read` runs.
+    pub fn read<R>(&self, read: impl FnOnce(&[E]) -> R) -> R {
+        let count = self.count();
+        self.extent.read(|bytes| {
+            // SAFETY: `put_items` wrote `count` whole `E` at an offset aligned to `E` in a region whose base it checked
+            // is aligned to `E` (a move keeps a region's alignment: links move pages, never shift bytes), and `E: Pod`
+            // makes every bit pattern a valid `E`; `bytes` lives for this call.
+            read(unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<E>(), count) })
+        })
+    }
+
+    pub fn extent(&self) -> &Extent<K> {
+        &self.extent
     }
 }
 

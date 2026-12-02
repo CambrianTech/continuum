@@ -6,11 +6,13 @@
 //! same accessor called earlier, or the block told when it will be read ([`MemoryBlock::expect`]). Holders share a
 //! block by `Arc`; nothing outside it keeps a table about it.
 
+use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Weak};
 
 mod encoders;
 mod form;
+mod home;
 mod history;
 mod library;
 mod reads;
@@ -20,6 +22,7 @@ mod worth;
 
 pub use encoders::{Embed, EmbedRefused, Encode, Revision};
 pub use form::Made;
+pub use home::{PlaceRefused, Regions};
 pub use history::{Cost, Entry, Kind, Origin};
 pub use library::{Found, Library};
 pub use reads::{FormKind, Reads, Usage};
@@ -27,16 +30,19 @@ pub use watch::{Change, Watch};
 pub use tree::Predicted;
 pub use worth::{NextRead, Worth};
 
+use continuum_blocks::slab::Slab;
+
 use crate::cause::{ContentHash, ElementId};
-use form::{Form, Fresh};
+use form::{Form, Fresh, Unmade};
+use home::{Home, Stored};
 use history::History;
 use tree::Tree;
 
 /// The form a block was born in: its source of truth, held for the block's life.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub enum Born {
-    Bytes(Arc<[u8]>),
-    Tokens(Made<Arc<[i32]>>),
+    Bytes(Made<u8>),
+    Tokens(Made<i32>),
 }
 
 /// A token-born block read under a tokenizer it was not born under: its ids mean nothing there.
@@ -46,10 +52,18 @@ pub struct Stale {
     pub now: Revision,
 }
 
-/// Why a block's embedding was not made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EmbeddingRefused {
+/// Why a form was not read.
+#[derive(Clone, Debug)]
+pub enum FormRefused {
     Stale(Stale),
+    /// It found no place to live.
+    Place(PlaceRefused),
+}
+
+/// Why a block's embedding was not made.
+#[derive(Clone, Debug)]
+pub enum EmbeddingRefused {
+    Form(FormRefused),
     Embedder(EmbedRefused),
 }
 
@@ -65,7 +79,10 @@ pub struct Encoders {
 pub struct Birth {
     pub id: ElementId,
     pub origin: Origin,
+    /// The block it is born under: its forms live in that block's region and move with it. None for a root.
+    pub under: Option<Arc<MemoryBlock>>,
     pub encoders: Encoders,
+    pub regions: Arc<dyn Regions>,
     pub cache: Arc<dyn Watch>,
     /// The frame it was born in.
     pub frame: u64,
@@ -82,28 +99,50 @@ pub struct MemoryBlock {
     history: History,
     content: ContentHash,
     born: Born,
-    bytes: Form<Arc<[u8]>>,
-    tokens: Form<Arc<[i32]>>,
-    embedding: Form<Arc<[f32]>>,
+    bytes: Form<u8>,
+    tokens: Form<i32>,
+    embedding: Form<f32>,
     reads: Reads,
     encoders: Encoders,
+    regions: Arc<dyn Regions>,
+    /// The region its children's forms (and its own, as a root) are packed into.
+    home: Home,
+    /// The parent it was born under, whose home holds its forms while it lives.
+    under: Weak<MemoryBlock>,
     tree: Tree,
 }
 
 impl MemoryBlock {
     /// A block born as bytes: a tool result, a message, a file revision.
-    pub fn from_bytes(birth: Birth, bytes: Arc<[u8]>) -> Arc<Self> {
-        Self::born(birth, ContentHash::of_bytes(&bytes), Born::Bytes(bytes))
+    pub fn from_bytes(birth: Birth, bytes: &[u8]) -> Result<Arc<Self>, PlaceRefused> {
+        let home = Home::new(birth.id);
+        let stored = Self::place_in(birth.under.as_deref(), &home, birth.regions.as_ref(), bytes)?;
+        Ok(Self::born(birth, home, ContentHash::of_bytes(bytes), Born::Bytes(Made::new(Revision(0), stored))))
     }
 
     /// A block born as token ids under the encoder's current revision: her generated span.
-    pub fn from_tokens(birth: Birth, ids: Arc<[i32]>) -> Arc<Self> {
+    pub fn from_tokens(birth: Birth, ids: &[i32]) -> Result<Arc<Self>, PlaceRefused> {
         let revision = birth.encoders.encode.revision();
-        Self::born(birth, ContentHash::of_tokens(revision.0, &ids), Born::Tokens(Made { revision, value: ids }))
+        let home = Home::new(birth.id);
+        let stored = Self::place_in(birth.under.as_deref(), &home, birth.regions.as_ref(), ids)?;
+        Ok(Self::born(birth, home, ContentHash::of_tokens(revision.0, ids), Born::Tokens(Made::new(revision, stored))))
     }
 
-    fn born(birth: Birth, content: ContentHash, born: Born) -> Arc<Self> {
-        let Birth { id, origin, encoders, cache, frame, keep } = birth;
+    /// Place items in the home of `under` if born under one, else in `own`.
+    fn place_in<E: bytemuck::Pod>(under: Option<&MemoryBlock>, own: &Home, regions: &dyn Regions, items: &[E]) -> Result<Stored<E>, PlaceRefused> {
+        match under {
+            Some(parent) => parent.home.put(regions, items),
+            None => own.put(regions, items),
+        }
+    }
+
+    /// Place a form it made: beside its siblings in its parent's home while that parent lives, else in its own.
+    fn place<E: bytemuck::Pod>(&self, items: &[E]) -> Result<Stored<E>, PlaceRefused> {
+        Self::place_in(self.under.upgrade().as_deref(), &self.home, self.regions.as_ref(), items)
+    }
+
+    fn born(birth: Birth, home: Home, content: ContentHash, born: Born) -> Arc<Self> {
+        let Birth { id, origin, under, encoders, regions, cache, frame, keep } = birth;
         let block = Arc::new_cyclic(|me| Self {
             me: Weak::clone(me),
             cache,
@@ -117,9 +156,15 @@ impl MemoryBlock {
             embedding: Form::empty(),
             reads: Reads::new(),
             encoders,
+            regions,
+            home,
+            under: under.as_ref().map_or_else(Weak::new, Arc::downgrade),
             tree: Tree::default(),
         });
         block.tell(Entry { frame, change: Change::Born, took: None, bytes: 0 });
+        if let Some(parent) = under {
+            parent.adopt(Arc::clone(&block));
+        }
         block
     }
 
@@ -156,7 +201,8 @@ impl MemoryBlock {
     }
 
     /// What keeping `form` fast is worth at frame `now`, from its own history: the time making it again would cost
-    /// (as it measured), discounted by frames until its next read, per byte it holds. The cache orders by this.
+    /// (as it measured), weighed by how likely and discounted by how soon its next read is, per byte it holds. The
+    /// cache orders by this.
     pub fn worth(&self, form: FormKind, now: u64) -> Worth {
         let made = self.history.form_cost(form);
         let usage = self.reads.usage(form);
@@ -187,52 +233,72 @@ impl MemoryBlock {
         }
     }
 
-    /// Its token ids under the current tokenizer, read in `frame`: born ones as they are, else encoded once.
-    pub fn tokens(&self, frame: u64) -> Result<Made<Arc<[i32]>>, Stale> {
+    /// The regions it is home to: what the pager moves when it moves this subtree.
+    pub fn regions(&self) -> Vec<Arc<Slab<ElementId>>> {
+        self.home.slabs()
+    }
+
+    /// Read its token ids under the current tokenizer where they lie, in `frame`: born ones as they are, else encoded
+    /// once and placed beside its siblings.
+    pub fn tokens<R>(&self, frame: u64, read: impl FnOnce(&[i32]) -> R) -> Result<R, FormRefused> {
         let now = self.encoders.encode.revision();
         let (made, fresh) = match &self.born {
             Born::Tokens(made) if made.revision == now => (made.clone(), Fresh::Held),
-            Born::Tokens(made) => return Err(Stale { born: made.revision, now }),
-            Born::Bytes(bytes) => self.tokens.get_or_make(now, || self.encoders.encode.encode(bytes)),
+            Born::Tokens(made) => return Err(FormRefused::Stale(Stale { born: made.revision, now })),
+            Born::Bytes(bytes) => self
+                .tokens
+                .get_or_make(now, || Ok::<_, Infallible>(bytes.read(|bytes| self.encoders.encode.encode(bytes))), |ids| self.place(ids))
+                .map_err(|unmade| FormRefused::Place(unmade.place()))?,
         };
-        self.read(FormKind::Tokens, frame, fresh, made.value.len() * std::mem::size_of::<i32>());
-        Ok(made)
+        self.read(FormKind::Tokens, frame, fresh, made.bytes());
+        Ok(made.read(read))
     }
 
-    /// Its bytes, read in `frame` by something that needs them (a person, a text tool, the embedder): born ones as
-    /// they are, else decoded once.
-    pub fn bytes(&self, frame: u64) -> Result<Arc<[u8]>, Stale> {
+    /// Read its bytes where they lie, in `frame`, for something that needs them (a person, a text tool, the embedder):
+    /// born ones as they are, else decoded once.
+    pub fn bytes<R>(&self, frame: u64, read: impl FnOnce(&[u8]) -> R) -> Result<R, FormRefused> {
         let (whole, fresh) = self.whole()?;
-        self.read(FormKind::Bytes, frame, fresh, whole.len());
-        Ok(whole)
+        self.read(FormKind::Bytes, frame, fresh, whole.bytes());
+        Ok(whole.read(read))
     }
 
     /// The bytes without counting a read: what the block's own forms are made from.
-    fn whole(&self) -> Result<(Arc<[u8]>, Fresh), Stale> {
+    fn whole(&self) -> Result<(Made<u8>, Fresh), FormRefused> {
         match &self.born {
-            Born::Bytes(bytes) => Ok((Arc::clone(bytes), Fresh::Held)),
+            Born::Bytes(bytes) => Ok((bytes.clone(), Fresh::Held)),
             Born::Tokens(made) => {
                 let now = self.encoders.encode.revision();
                 if made.revision != now {
-                    return Err(Stale { born: made.revision, now });
+                    return Err(FormRefused::Stale(Stale { born: made.revision, now }));
                 }
-                let (decoded, fresh) = self.bytes.get_or_make(now, || self.encoders.encode.decode(&made.value));
-                Ok((decoded.value, fresh))
+                self.bytes
+                    .get_or_make(now, || Ok::<_, Infallible>(made.read(|ids| self.encoders.encode.decode(ids))), |bytes| self.place(bytes))
+                    .map_err(|unmade| FormRefused::Place(unmade.place()))
             }
         }
     }
 
-    /// Its embedding under the current embedder, read in `frame`: made once from its bytes.
-    pub fn embedding(&self, frame: u64) -> Result<Made<Arc<[f32]>>, EmbeddingRefused> {
-        let (made, fresh) = self.embedding.try_get_or_make(self.encoders.embed.revision(), || {
-            let (whole, _decoded_for_it) = self.whole().map_err(EmbeddingRefused::Stale)?;
-            self.encoders.embed.embed(&whole).map_err(EmbeddingRefused::Embedder)
-        })?;
-        self.read(FormKind::Embedding, frame, fresh, made.value.len() * std::mem::size_of::<f32>());
-        Ok(made)
+    /// Read its embedding under the current embedder where it lies, in `frame`: made once from its bytes.
+    pub fn embedding<R>(&self, frame: u64, read: impl FnOnce(&[f32]) -> R) -> Result<R, EmbeddingRefused> {
+        let (made, fresh) = self
+            .embedding
+            .get_or_make(
+                self.encoders.embed.revision(),
+                || {
+                    let (whole, _decoded_for_it) = self.whole().map_err(EmbeddingRefused::Form)?;
+                    whole.read(|bytes| self.encoders.embed.embed(bytes)).map_err(EmbeddingRefused::Embedder)
+                },
+                |vector| self.place(vector),
+            )
+            .map_err(|unmade| match unmade {
+                Unmade::Maker(refused) => refused,
+                Unmade::Place(refused) => EmbeddingRefused::Form(FormRefused::Place(refused)),
+            })?;
+        self.read(FormKind::Embedding, frame, fresh, made.bytes());
+        Ok(made.read(read))
     }
 
-    /// Something expects to read `form` in `frame`; the cache reads it from [`Self::usage`].
+/// Something expects to read `form` in `frame`; the cache reads it from [`Self::usage`].
     pub fn expect(&self, form: FormKind, frame: u64) {
         self.reads.expect(form, frame);
         self.tell(Entry { frame, change: Change::Expected(form), took: None, bytes: 0 });
