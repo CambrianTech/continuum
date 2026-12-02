@@ -48,6 +48,58 @@ struct Recorded {
     /// Each mind's switch transfers as recorded, in order: whatever tier she came back from (a pointer on unified
     /// memory, a DMA from pinned RAM, a read from flash), on this node's hardware. Replayed in turn, never a constant.
     switch_in: HashMap<PersonaId, Vec<Duration>>,
+    /// How the node ran against its whole-record costs over time (heat, contention, whatever was there): from each
+    /// recorded window's start (since the record's), the median of its steps' actual over predicted engine time.
+    /// A step in the world costs its fitted cost times the drift of the window it falls in.
+    drift: Vec<(Duration, f64)>,
+}
+
+/// Each window's drift: its steps' engine time over what the whole-record fits predict for them, the median.
+fn drift(windows: &[&Window], chunk: &HashMap<PersonaId, ChunkFit>, decode: &HashMap<PersonaId, Duration>) -> Vec<(Duration, f64)> {
+    let Some(first) = windows.first().map(|w| w.head.from) else { return Vec::new() };
+    let mut out = Vec::with_capacity(windows.len());
+    for window in windows {
+        let mut issued = HashMap::new();
+        let mut ratios = Vec::new();
+        for (_, event) in window.events.iter() {
+            match event.boundary() {
+                Side::Issued(issue) => {
+                    issued.insert(event.key(), issue);
+                }
+                Side::Terminal(outcome) => {
+                    let Some(issue) = issued.get(&event.key()) else { continue };
+                    let Some(mind) = super::stepped(issue) else { continue };
+                    let Measured::Value(tokens) = outcome.tokens else { continue };
+                    let took = outcome.engine.saturating_sub(outcome.switching).as_secs_f64();
+                    let predicted = match mind.phase {
+                        Phase::Prefill { at, .. } if tokens > 0 => match chunk.get(&mind.mind).map(ChunkFit::fit) {
+                            Some(Measured::Value(cost)) => cost.fixed + tokens as f64 * (cost.per_token + cost.depth * (at as f64 + tokens as f64 / 2.0)),
+                            _ => continue,
+                        },
+                        Phase::Decode => match decode.get(&mind.mind) {
+                            Some(step) => step.as_secs_f64(),
+                            None => continue,
+                        },
+                        Phase::Prefill { .. } => continue,
+                    };
+                    if predicted > 0.0 && took > 0.0 {
+                        ratios.push(took / predicted);
+                    }
+                }
+            }
+        }
+        if let Some(ratio) = median(ratios) {
+            out.push((window.head.from.saturating_sub(first), ratio));
+        }
+    }
+    out
+}
+
+impl Recorded {
+    /// The drift at `at` in the world's time: the last recorded window begun by then (1 before any).
+    fn drift_at(&self, at: Duration) -> f64 {
+        self.drift.iter().take_while(|(from, _)| *from <= at).last().map_or(1.0, |&(_, ratio)| ratio) // map_or: before the first window, the fits as they are
+    }
 }
 
 fn median(mut values: Vec<f64>) -> Option<f64> {
@@ -168,10 +220,13 @@ fn record(windows: &[&Window]) -> Recorded {
     let decoded: u64 = turns.values().flatten().map(|t| t.decode).sum();
     println!("  recorded: {} turns ended, p50 {:.1} s, p90 {:.1} s; {} switches; {} prefill tokens, {} decoded", latencies.len(), q(0.5), q(0.9), swaps, prefill, decoded);
     let seconds = |s: f64| Duration::from_secs_f64(s);
+    let decode: HashMap<PersonaId, Duration> = decode.into_iter().filter_map(|(mind, v)| median(v).map(|m| (mind, seconds(m)))).collect();
+    let drift = drift(windows, &chunk, &decode);
     Recorded {
         turns,
         chunk,
-        decode: decode.into_iter().filter_map(|(mind, v)| median(v).map(|m| (mind, seconds(m)))).collect(),
+        drift,
+        decode,
         batch: batch.into_iter().filter_map(|(width, v)| median(v).map(|m| (width, seconds(m)))).collect(),
         switch_in,
     }
@@ -213,7 +268,6 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
     let minds: Vec<PersonaId> = recorded.turns.keys().copied().collect();
     let mut next_turn: HashMap<PersonaId, usize> = minds.iter().map(|m| (*m, 0)).collect();
     let mut state: HashMap<PersonaId, State> = minds.iter().map(|m| (*m, State::Thinking { until: recorded.turns[m][0].think })).collect();
-    let mut now = Duration::ZERO;
     let mut active: Option<PersonaId> = None;
     let mut out = Result::default();
     let mut transfers: HashMap<PersonaId, usize> = HashMap::new();
@@ -227,6 +281,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
         };
         costs.step + Duration::from_secs_f64(per.max(0.0))
     };
+    let mut now = Duration::ZERO;
     while now < span {
         // arrivals
         for mind in &minds {
@@ -298,6 +353,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
             continue;
         }
         let width = stepped.len() as u32;
+        let drift = recorded.drift_at(now); // the node as it ran at this time in the record
         let mut took_total = Duration::ZERO;
         for (index, mind) in stepped.iter().enumerate() {
             let Some(State::Ready { turn, mut prompt_left, mut at, mut decode_left, began, started, .. }) = state.get(mind).copied() else { continue };
@@ -323,7 +379,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
             }
             let (tokens, prefill, took) = if prompt_left > 0 && width == 1 {
                 let tokens = if whole_chunks { most.get() } else { step.tokens }.min(prompt_left).max(1);
-                let took = chunk_of(mind, tokens, at) + if switched { costs.switch } else { Duration::ZERO };
+                let took = chunk_of(mind, tokens, at).mul_f64(drift) + if switched { costs.switch } else { Duration::ZERO };
                 prompt_left -= tokens;
                 let from = at;
                 at += tokens;
@@ -331,7 +387,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 out.prefill_steps += 1;
                 (tokens, (true, from), took)
             } else {
-                let took = if width > 1 { recorded.batch.get(&width).copied().unwrap_or(decode_of(mind) * width) } else { decode_of(mind) } // unwrap_or: a width never recorded is priced as that many single steps; ESTIMATED
+                let took = (if width > 1 { recorded.batch.get(&width).copied().unwrap_or(decode_of(mind) * width) } else { decode_of(mind) }).mul_f64(drift) // unwrap_or: a width never recorded is priced as that many single steps; ESTIMATED
                     + if switched { costs.switch } else { Duration::ZERO };
                 decode_left = decode_left.saturating_sub(1);
                 out.decode_busy += took / width;
@@ -372,6 +428,8 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
     let recorded = record(windows);
     let turns: usize = recorded.turns.values().map(Vec::len).sum();
     println!("world: {} minds, {} recorded turns, {} fitted chunk costs, {} decode costs, batch widths {:?}", recorded.turns.len(), turns, recorded.chunk.len(), recorded.decode.len(), { let mut w: Vec<_> = recorded.batch.iter().map(|(w, d)| (*w, d.as_millis())).collect(); w.sort(); w });
+    let drifts: Vec<f64> = recorded.drift.iter().map(|&(_, r)| r).collect();
+    println!("  drift over {} windows (actual / whole-record fit): min {:.2}, median {:.2}, max {:.2}", drifts.len(), drifts.iter().copied().fold(f64::INFINITY, f64::min), median(drifts.clone()).unwrap_or(f64::NAN), drifts.iter().copied().fold(0.0, f64::max)); // unwrap_or: no window measured
     let transfers: Vec<f64> = recorded.switch_in.values().flatten().map(Duration::as_secs_f64).collect();
     println!("  switch transfers recorded: {} over {} minds, median {:.3} ms", transfers.len(), recorded.switch_in.len(), median(transfers.clone()).unwrap_or(0.0) * 1e3); // unwrap_or: none recorded
     println!("  node costs: a step's fixed part {} ms, a switch beyond the step it forces {} ms; span {} s", costs.step.as_millis(), costs.switch.as_millis(), span.as_secs());
