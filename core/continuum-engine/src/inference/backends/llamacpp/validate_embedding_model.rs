@@ -12,6 +12,7 @@ pub fn validate_embedding_model(
         ModelParams {
             n_gpu_layers: 0,
             use_mmap: true,
+            layout: llama::WeightLayout::Repacked, // an embedding check runs inference only
         },
     )?;
     let load_ms = started.elapsed().as_millis() as u64;
@@ -119,6 +120,17 @@ impl Default for LlamaCppConfig {
             lane_algorithm: continuum_sage::decide::cases::lane::SERVING,
             lane_capture: LaneCapture::none(),
         }
+    }
+}
+
+impl LlamaCppConfig {
+    /// The layout this engine loads its weights in, for its load and its planner alike: the in-process engine
+    /// learns in place (its LearnPort, MIND-PARTS §8c), and its weights are on the CPU when this build offloads
+    /// nothing or no layer is offloaded (`inference::weight_layout`, where the measurements live).
+    pub fn layout(&self) -> crate::inference::weight_layout::WeightLayout {
+        use crate::inference::weight_layout::{Learning, WeightHome, WeightUse};
+        let home = if !llama::supports_gpu_offload() || self.n_gpu_layers == 0 { WeightHome::Cpu } else { WeightHome::Device };
+        WeightUse { home, learning: Learning::InPlace }.layout()
     }
 }
 

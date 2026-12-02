@@ -65,6 +65,7 @@ impl LlamaCppBackend {
             ModelParams {
                 n_gpu_layers: config.n_gpu_layers,
                 use_mmap: true,
+                layout: config.layout(),
             },
         )?;
         let weights = model.weight_allocation();
@@ -103,7 +104,7 @@ impl LlamaCppBackend {
         let planner = match self.embed_planner.get() {
             Some(planner) => planner,
             None => {
-                let planner = llama::PooledContextPlanner::open(&self.config.model_path, self.config.n_gpu_layers)
+                let planner = llama::PooledContextPlanner::open(&self.config.model_path, self.config.n_gpu_layers, self.config.layout())
                     .map_err(llama::ContextQuoteError::from)?;
                 self.embed_planner.get_or_init(|| planner)
             }

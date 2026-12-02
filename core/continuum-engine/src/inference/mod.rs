@@ -40,6 +40,7 @@ pub mod handle_store;
 pub mod kv_cache_plan;
 pub mod kv_quant;
 pub mod lane_args;
+pub mod weight_layout;
 pub mod lane_demand;
 pub mod lane_send;
 pub mod stream_liveness;

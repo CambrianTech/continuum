@@ -23,6 +23,8 @@ fn main() {
         ModelParams {
             n_gpu_layers: -1,
             use_mmap: true,
+            // serving speed only: the layout the engine serves in when it does not learn on CPU weights
+            layout: llama::WeightLayout::Repacked,
         },
     )
     .expect("load");

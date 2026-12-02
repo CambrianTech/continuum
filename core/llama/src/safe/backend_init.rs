@@ -353,6 +353,19 @@ pub struct ModelParams {
     pub n_gpu_layers: i32,
     /// mmap the file (faster load, usually safe)
     pub use_mmap: bool,
+    /// How quantized weights resident on the CPU are laid out.
+    pub layout: WeightLayout,
+}
+
+/// How quantized weights resident on the CPU are laid out. The engine decides it once, from where its
+/// weights live and whether it learns (`continuum_engine::inference::weight_layout`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeightLayout {
+    /// llama.cpp's CPU repack (its extra buffer types): faster CPU prefill, but only matmul reads it, so a
+    /// learning step's backward (OUT_PROD through the weights) runs on no backend.
+    Repacked,
+    /// The file's own layout: every op reads it, the backward included.
+    Plain,
 }
 
 impl Default for ModelParams {
@@ -360,6 +373,7 @@ impl Default for ModelParams {
         Self {
             n_gpu_layers: -1,
             use_mmap: true,
+            layout: WeightLayout::Repacked,
         }
     }
 }
@@ -436,8 +450,9 @@ impl Weights {
 }
 
 impl PooledContextPlanner {
-    pub fn open(path: &Path, n_gpu_layers: i32) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers, use_mmap: false };
+    /// Sized for the weights `layout` the engine serves them in: a repacked layout's buffers are not a plain one's.
+    pub fn open(path: &Path, n_gpu_layers: i32, layout: WeightLayout) -> Result<Self, ModelLoadError> {
+        let params = ModelParams { n_gpu_layers, use_mmap: false, layout };
         Model::load_impl(path, params, Weights::Unallocated).map(Self)
     }
 
@@ -469,7 +484,7 @@ impl Model {
     /// model with its weights left on disk): tokenizing and rendering pieces, nothing to run.
     #[cfg(test)]
     pub(super) fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers: 0, use_mmap: true };
+        let params = ModelParams { n_gpu_layers: 0, use_mmap: true, layout: WeightLayout::Repacked };
         Self::load_impl(path.as_ref(), params, Weights::None)
     }
 
@@ -480,6 +495,7 @@ impl Model {
 
         let mut ffi_params = unsafe { sys::llama_model_default_params() };
         ffi_params.n_gpu_layers = params.n_gpu_layers;
+        ffi_params.use_extra_bufts = params.layout == WeightLayout::Repacked;
         ffi_params.no_alloc = weights == Weights::Unallocated;
         ffi_params.vocab_only = weights.vocab_only();
         // Upstream 2026-07 replaced `use_mmap: bool` with the load_mode enum
