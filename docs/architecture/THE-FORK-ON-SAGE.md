@@ -178,6 +178,10 @@ gateway's one capture, the M5 days already in `fixtures/dyno/`), other agents' s
 Hermes, opencode, Codex: the outlier-B test of our seams), and published serving traces for arrival shape. Both the Rust
 policy and the fork's objects run the same file.
 
+**The method** (Joel, 2026-12-02: "Find slowness, record, replay and iterate till fixed"): find a slow window on a
+live node; record it as a scenario; replay it through the real code offline and iterate until its numbers pass; deploy
+once and confirm the same numbers live. The scenario stays in the fixtures as a regression.
+
 **What a scenario fails on** (each a number, never a log line):
 - *thrash*: a block paged out and paged back in within the same scenario window while memory was available for both;
 - *needless prefill*: tokens re-processed at an act boundary that were already in her KV (the FIFO health: re-processed

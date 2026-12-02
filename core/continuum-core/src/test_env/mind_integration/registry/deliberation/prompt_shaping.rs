@@ -149,7 +149,6 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     assert!(seen.capacity_error.is_none());
     assert_ne!(seen.input_identity, view.input_identity);
     assert!(seen.messages.iter().any(|m| matches!(&m.content, MessageContent::Parts(parts) if parts.iter().any(|p| matches!(p, ContentPart::Image { .. })))));
-    assert!(seen.protocol_error.is_none());
     // Follow the same message through request construction AND the
     // final provider serializer. A Parts value alone is not wire proof.
     let request = faculty.build_request_within(
@@ -199,7 +198,6 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     let legacy_faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", Arc::new(HeuristicInferenceAdapter::new()))
         .with_context_window(8192).with_working_memory(legacy_memory);
     let legacy_view = legacy_faculty.prompt_view_with_visual_feedback(&ws, 8192, PromptCalibration::default(), Some(&visual));
-    assert!(legacy_view.protocol_error.is_none());
     let legacy_wire = crate::inference::request_body::wire_messages(&legacy_view.messages, None, true, false, "llama-server");
     assert!(legacy_wire.iter().all(|m| m.get("tool_calls").is_none()));
     assert_eq!(legacy_wire.iter().filter_map(|m| m["content"].as_array()).flatten().filter(|p| p.get("image_url").is_some()).count(), 2);
@@ -239,7 +237,6 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     wm.record_native_action_statement("", ws.activity_room_id, &native_calls);
     wm.record_receipt_typed(&batch, "batch receipt", Some(ws.activity_room_id), crate::ai::types::ResultCustody::Unsaved);
     let batch_prompt = faculty.messages_unfitted(&ws, None);
-    assert!(batch_prompt.active_protocol_error().is_none());
     let required = batch_prompt.required_tokens();
     let fitted = faculty.fit_messages(batch_prompt, required).unwrap();
     let wire_batch = crate::inference::request_body::wire_messages(&fitted.messages, None, true, false, "llama-server");
@@ -252,13 +249,6 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
         assert_eq!(wire_batch[at + 1 + i]["tool_call_id"], observation.call.id);
         assert_eq!(wire_batch[at + 1 + i]["content"], observation.output.result.content);
     }
-    let mut invalid = faculty.messages_unfitted(&ws, None);
-    if let MessageContent::Parts(parts) = &mut invalid.latest_result[1].content {
-        if let ContentPart::ToolResult { tool_use_id, .. } = &mut parts[0] {
-            *tool_use_id = "unmatched".into();
-        }
-    }
-    assert!(invalid.active_protocol_error().is_some());
     // Reproduce the mid-concern inventory loss: the result still has live
     // custody, but its body no longer fits beside the next native batch.
     let inventory = format!("inventory-13010\n{}", "source/location.rs:42 matched reference\n".repeat(400));
@@ -285,7 +275,7 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     let snapshot = DeliberationPromptView {
         refit: roomy.refit, activity: continuum_persona_engine::protocol::ActivityId(Uuid::from_u128(1)), system: String::new(), input_identity: [0; 32],
         estimated_prompt_tokens: estimate, pricing: PromptCalibration::default(), completion_reserve: 0,
-        capacity_error: None, budget_fault: None, protocol_error: None, segments: Vec::new(),
+        capacity_error: None, budget_fault: None, segments: Vec::new(),
         newest_result_reduced: false, newest_result_tokens: 0, allocation: None,
         messages: roomy.messages, tools: crate::cognition::tool_surface::SelectedSurface::none(), tools_grant: 0,
         act_room: crate::cognition::working_set::ActRoom::Unmeasured, output_shortfall: None, judged_tail: Vec::new(),

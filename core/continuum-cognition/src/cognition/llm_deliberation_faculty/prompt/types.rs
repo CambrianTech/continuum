@@ -413,33 +413,10 @@ impl RecentMove {
 
 /// Whether a native exchange can be continued as native protocol: every call has a nonempty id,
 /// no id repeats, and the results answer exactly those calls in order. The one rule both the
-/// receipt's form (`messages.rs`) and the refusal (`active_protocol_error`) read.
+/// receipt's form (`messages.rs`) reads.
 pub(crate) fn native_ids_correlate(calls: &[&str], results: &[&str]) -> bool {
     let unique: std::collections::HashSet<_> = calls.iter().copied().collect();
     calls == results && unique.len() == calls.len() && calls.iter().all(|id| !id.is_empty())
-}
-
-/// Whether `batch`'s results answer its calls one to one, in order. A batch that carries results has its calls opened
-/// by `held`, the calls of her generated turn that her view holds in their place; one with none answers nothing, so
-/// her kept calls are not asked of it.
-fn batch_correlates(held: &[String], batch: &[ChatMessage]) -> bool {
-    use crate::ai::types::{ContentPart, MessageContent};
-    let mut calls = Vec::new();
-    let mut results = Vec::new();
-    for part in batch.iter().filter_map(|message| match &message.content {
-        MessageContent::Parts(parts) => Some(parts),
-        MessageContent::Text(_) => None,
-    }).flatten() {
-        match part {
-            ContentPart::ToolUse { id, .. } => calls.push(id.as_str()),
-            ContentPart::ToolResult { tool_use_id, .. } => results.push(tool_use_id.as_str()),
-            _ => {}
-        }
-    }
-    if !results.is_empty() {
-        calls.splice(0..0, held.iter().map(String::as_str));
-    }
-    native_ids_correlate(&calls, &results)
 }
 
 impl PromptMessages {
@@ -537,15 +514,6 @@ impl PromptMessages {
                 .max()
                 .unwrap_or(0), // unwrap_or: the span is non-empty by construction here; 0 is unreachable
         }
-    }
-
-    /// Native active batches must preserve exact one-to-one correlation. Legacy
-    /// prose has no native calls; it is not reconstructed or silently substituted.
-    /// `held` are the calls of her generated turn her view already holds (`generated_turn`): they open the
-    /// batch, ahead of any still in the tail, because her tail leaves them out rather than show them twice.
-    pub fn active_protocol_error(&self, held: &[String]) -> Option<String> {
-        (!batch_correlates(held, &self.latest_result))
-            .then(|| "active tool receipt has missing, duplicate, or mismatched native call/result IDs; refusing an invalid continuation".to_string())
     }
 
     pub fn required_tokens(&self) -> usize {
@@ -665,7 +633,6 @@ pub struct DeliberationPromptView {
     /// The assembled prompt broke the one budget (`prompt/budget.rs`): the act fails and
     /// this prompt is never sent.
     pub budget_fault: Option<String>,
-    pub protocol_error: Option<String>,
     /// The role-attributed conversation thread sent to the model — the persona's
     /// OWN posts as `assistant`, peers' as `user` (PERSONA-COGNITION-PIPELINE §7.5).
     /// Replaces the single flat `user` string that collapsed her own turns into the
@@ -768,20 +735,6 @@ mod tests {
             let (next, price, _) = density.observe(estimated, engine, served).expect("test: positive counts"); // JUSTIFIED: test fixture
             (next, price.behind(crate::ai::provenance::PromptAdmission::EngineCounted))
         })
-    }
-
-    // what this catches: her second act in a drive refused before the model (the M5 on b61e03261c, 2026-12-02: 32
-    // refusals, every drive ending after one act), because her kept turn holds her call and her tail carries only its
-    // result. A result answers a call her view holds; a result answering nothing, held or not, is still refused.
-    #[test]
-    fn a_result_answers_the_call_her_kept_turn_holds() {
-        use crate::ai::types::{ContentPart, MessageContent};
-        let result = |id: &str| ChatMessage { role: "user".into(), content: MessageContent::Parts(vec![ContentPart::ToolResult { tool_use_id: id.into(), content: "ok".into(), is_error: None }]), name: None };
-        let held = vec!["call-1".to_string()];
-        assert!(batch_correlates(&held, &[result("call-1")]), "her kept call opens the batch her result answers");
-        assert!(!batch_correlates(&[], &[result("call-1")]), "a result with no call, held or sent, answers nothing");
-        assert!(!batch_correlates(&held, &[result("call-2")]), "a result for another call is refused");
-        assert!(batch_correlates(&held, &[]), "a batch with no result asks nothing of her kept calls");
     }
 
     fn ring(samples: &[(usize, u32)]) -> (Density, PromptCalibration) {

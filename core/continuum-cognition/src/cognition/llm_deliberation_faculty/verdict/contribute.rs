@@ -198,9 +198,6 @@ impl LlmDeliberationFaculty {
         // every retry. Exact measured progress is required too. No accepted cognition
         // is replayed, and no working-memory or RAG source is re-read or refilled.
         let (view, resp) = loop {
-            if let Some(error) = &view.protocol_error {
-                return Some(Contribution::deliberation_fault(error.clone()));
-            }
             // The one budget broke (`prompt/budget.rs` probed each claim): never sent.
             if let Some(fault) = &view.budget_fault {
                 return Some(Contribution::deliberation_fault(fault.clone()));

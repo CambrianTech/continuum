@@ -99,14 +99,6 @@ impl LlmDeliberationFaculty {
         });
     }
 
-    /// The calls of her generated turn in `activity` her view holds, in her order: her next act's results answer them.
-    pub(super) fn generated_calls(&self, activity: ActivityId) -> Vec<String> {
-        match self.generated.0.lock().get(&activity) {
-            Some(turn) => turn.calls.clone(),
-            None => Vec::new(),
-        }
-    }
-
     /// Her next act's tail without the call her last generated turn made (its tool-use ids): that call is in her view
     /// already as her turn.
     pub(super) fn without_generated_call(&self, activity: ActivityId, judged: &mut Vec<Judged<ContextMessage>>) {
