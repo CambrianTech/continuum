@@ -41,13 +41,13 @@ use super::*;
                      [pattern] Anwen's last 9 messages repeat the same sentiment.";
         assert_eq!(
             focused_query(burst),
-            "Claude: what port does silver-harbor point to?"
+            Some("Claude: what port does silver-harbor point to?")
         );
         // A trailing plain message still wins over everything.
         let burst2 = "[room general]\nAsha: hello\nClaude: the real question";
-        assert_eq!(focused_query(burst2), "Claude: the real question");
-        // All-annotation burst degrades to the trimmed whole (never panics).
-        assert_eq!(focused_query("[room general]"), "[room general]");
+        assert_eq!(focused_query(burst2), Some("Claude: the real question"));
+        // Nothing said, only annotations (a wake briefing): no query, never the briefing's text.
+        assert_eq!(focused_query("[room general]\n[wake] You are Aiko, awake on the continuum grid."), None);
     }
 
     // what this catches: the rendered [recall] line carries STRUCTURAL provenance
@@ -195,6 +195,19 @@ use super::*;
         let (persona, state, _ids) = fixture(0, now);
         let faculty = RecallFaculty::new(persona, state).with_clock(Arc::new(move || now));
         assert!(faculty.contribute(&Workspace::new("hi")).await.is_none());
+    }
+
+    // what this catches (the M5, 2026-12-02 00:37Z, 9fa99a9b60): recall searching a wake briefing's
+    // text when nothing was said, which surfaced the memories formed under earlier briefings, her
+    // past yields, on every quiet wake. With memories in store and nothing said, recall abstains.
+    #[tokio::test]
+    pub(super) async fn recalls_nothing_when_nothing_was_said() {
+        let now = 1_000_000_000;
+        let (persona, state, _ids) = fixture(3, now);
+        let faculty = RecallFaculty::new(persona, state).with_clock(Arc::new(move || now));
+        let briefing = "[room general]\n[wake] You are Aiko, awake on the continuum grid. Nothing has been said in this room since you last looked.";
+        assert!(faculty.contribute(&Workspace::new(briefing)).await.is_none());
+        assert!(faculty.contribute(&Workspace::new("Aris: what's next?")).await.is_some(), "a said line still recalls");
     }
 
     // what this catches: THE BIDIRECTIONAL LOOP — recalling a memory into the

@@ -97,8 +97,13 @@ pub const DEFAULT_RELEVANCE_WEIGHT: f32 = 0.5;
 /// the memory matching the actual message (observed live 2026-06-22; pinned by
 /// `relevance_survives_a_noisy_burst_query`). Focus on the most-recent message: the
 /// last non-empty, non-room-header line, with a `[t=...]` timestamp prefix stripped.
-/// A single-line `world_state` (a tidy query) returns unchanged — backward compatible.
-/// Structural extraction (most-recent line), not content interpretation.
+/// A single-line `world_state` (a tidy query) returns unchanged. Structural extraction
+/// (most-recent line), not content interpretation. `None` when no line was said: every line is
+/// an annotation (a wake briefing, a `[room …]` header), so there is nothing she perceived to
+/// recall or choose genes for. Searching the briefing's text instead recalled the memories formed
+/// under earlier briefings, her past yields ("Yielding — room quiet… my lane"), on every quiet
+/// wake (the M5, 2026-12-02 00:37Z on 9fa99a9b60: every resident's recall query was
+/// "[wake] You are …, awake on the continuum grid").
 ///
 /// Annotation lines are never the stimulus: the burst carries bracket-tagged
 /// STRUCTURAL annotations (`[room …]` headers, the `[pattern]` repetition
@@ -110,19 +115,16 @@ pub const DEFAULT_RELEVANCE_WEIGHT: f32 = 0.5;
 /// only the question). The rule is bracket-tag GRAMMAR — a line starting
 /// with `[` is an annotation unless it is a `[t=…]` message stamp — never
 /// content inspection.
-pub fn focused_query(world_state: &str) -> &str {
+pub fn focused_query(world_state: &str) -> Option<&str> {
     let line = world_state
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && (!l.starts_with('[') || l.starts_with("[t=")))
-        .last()
-        .unwrap_or(world_state.trim());
-    if let Some(rest) = line.strip_prefix("[t=") {
-        if let Some(close) = rest.find("] ") {
-            return rest[close + 2..].trim();
-        }
-    }
-    line
+        .last()?;
+    Some(match line.strip_prefix("[t=").and_then(|rest| rest.find("] ").map(|close| &rest[close + 2..])) {
+        Some(said) => said.trim(),
+        None => line,
+    })
 }
 
 /// Wall-clock seam — injectable so tests are deterministic. Returns ms since
@@ -350,6 +352,8 @@ impl Faculty for RecallFaculty {
         } else {
             surface_count
         };
+        // Nothing was said: nothing to recall for (`focused_query`).
+        let query = focused_query(&ws.world_state)?;
         let candidates = self.admission_state.recall_candidates(now, fetch_n);
         if candidates.is_empty() {
             return None;
@@ -381,7 +385,7 @@ impl Faculty for RecallFaculty {
                 // a starved-FIFO blocker that grew with the over-fetch multiplier.
                 // `join` races the query against the candidate batch as one organic
                 // unit; the cache still collapses repeats to a sync hit.
-                let query_fut = embedder.embed(focused_query(&ws.world_state));
+                let query_fut = embedder.embed(query);
                 let cand_futs =
                     join_all(candidates.iter().map(|(e, _)| embedder.embed(&e.content)));
                 let (query, cand_embeds) = join(query_fut, cand_futs).await;
@@ -524,7 +528,7 @@ impl Faculty for RecallFaculty {
         tracing::info!(
             probe_class = "recall.surface",
             persona_id = %self.persona_id,
-            query = %focused_query(&ws.world_state).chars().take(90).collect::<String>(),
+            query = %query.chars().take(90).collect::<String>(),
             embedder = self.embedder.is_some(),
             relevance_weight = self.relevance_weight,
             null_mean = null.map(|(m, _)| m).unwrap_or(f32::NAN),
