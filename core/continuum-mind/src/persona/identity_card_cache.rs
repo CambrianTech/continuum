@@ -55,8 +55,8 @@ impl CardCache {
     }
 
     /// All cached peer identities, for cross-room grid awareness.
-    pub fn iter(&self) -> impl Iterator<Item = (PeerId, &Option<Identity>)> + '_ {
-        self.entries.iter().map(|e| (*e.key(), &e.value().identity))
+    pub fn iter(&self) -> Vec<(PeerId, Option<Identity>)> {
+        self.entries.iter().map(|e| (*e.key(), e.value().identity.clone())).collect()
     }
 }
 

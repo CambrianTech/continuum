@@ -572,11 +572,8 @@ impl ActionCommand for RoomPeek {
         }
 
         let count = rooms.len() as u32;
-        Ok(RoomPeekResult {
-            rooms,
-            count,
-            summary: summarize_peek(&rooms),
-        })
+        let summary = summarize_peek(&rooms);
+        Ok(RoomPeekResult { rooms, count, summary })
     }
 }
 
