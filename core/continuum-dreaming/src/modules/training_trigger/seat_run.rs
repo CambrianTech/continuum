@@ -124,6 +124,11 @@ pub(crate) struct SeatRun<G> {
     in_flight: Option<(StepId, Position)>,
     /// What each submission has learned since the newest saved generation: volatile.
     progress: HashMap<Uuid, u32>,
+    /// The optimizer steps the engine said her shadow has committed (`Said::Committed`): her
+    /// continuous seat's progress, which no submission carries.
+    committed: u64,
+    /// The optimizer steps the newest saved generation holds.
+    saved: u64,
     /// The positions each told Checkpoint holds, oldest first: a Generation answers the oldest.
     checkpoints: VecDeque<Vec<Position>>,
     /// The leases the engine's views draw on: the weights' from Load, the optimizer's and the
@@ -141,7 +146,7 @@ impl<G: Send> SeatRun<G> {
     pub(crate) fn measure(port: &dyn LearnPort, measure: Measure) -> Result<Self, NotTold> {
         let seat = measure.seat;
         port.tell(Learning::Measure(measure))?;
-        Ok(Self { seat, phase: Phase::Measuring, before: Phase::Measuring, in_flight: None, progress: HashMap::new(), checkpoints: VecDeque::new(), guards: Vec::new(), workspace: None, within: None })
+        Ok(Self { seat, phase: Phase::Measuring, before: Phase::Measuring, in_flight: None, progress: HashMap::new(), committed: 0, saved: 0, checkpoints: VecDeque::new(), guards: Vec::new(), workspace: None, within: None })
     }
 
     /// Whether a lesson can be told now: seated, none in flight.
@@ -206,7 +211,8 @@ impl<G: Send> SeatRun<G> {
         if !self.ready() {
             return Err(NotTold::OutOfOrder("a checkpoint while not seated or with a lesson in flight"));
         }
-        if self.progress.is_empty() {
+        // nothing to save: no credit's positions and no step her prefill committed past the saved generation
+        if self.progress.is_empty() && !self.unsaved_steps() {
             return Ok(false);
         }
         port.tell(Learning::Checkpoint { seat: self.seat, into, binding })?;
@@ -237,8 +243,20 @@ impl<G: Send> SeatRun<G> {
             Said::Seat { seat, state } if *seat == self.seat => Some(self.seat_said(state)),
             Said::Step { seat, step, outcome } if *seat == self.seat => self.step_said(port, *step, outcome),
             Said::Generation { seat, outcome } if *seat == self.seat => self.generation_said(outcome),
+            // her prefill committed steps as she served: progress to save, nothing to act on now
+            Said::Committed { seat, steps } if *seat == self.seat => {
+                self.committed = self.committed.max(*steps);
+                None
+            }
             _ => None,
         }
+    }
+
+    /// Whether her shadow committed optimizer steps the newest saved generation does not hold. A
+    /// continuous seat's lesson opens and commits within one decode (persona-llama `lesson.rs`), so
+    /// a checkpoint told while the engine is settled never captures a half-accumulated lesson.
+    pub(crate) fn unsaved_steps(&self) -> bool {
+        self.committed > self.saved
     }
 
     fn seat_said(&mut self, state: &SeatState) -> Heard {
@@ -325,6 +343,7 @@ impl<G: Send> SeatRun<G> {
         let positions = self.checkpoints.pop_front()?;
         Some(match outcome {
             GenerationOutcome::Saved { into, steps } => {
+                self.saved = self.saved.max(*steps);
                 // what this generation holds is no longer volatile; anything learned after it stays
                 for saved in &positions {
                     if self.progress.get(&saved.submission).is_some_and(|learned| *learned <= saved.learned) {

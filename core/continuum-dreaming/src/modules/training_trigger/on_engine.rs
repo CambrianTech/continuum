@@ -669,7 +669,8 @@ impl TrainingTriggerState {
         let Some(port) = port() else { return Ok(0) };
         let mut told = 0u32;
         for held in self.on_engine.seats.lock().values_mut() {
-            if held.run.ready() && !held.run.progress().is_empty() {
+            // a credit's positions, or her continuous seat's steps committed as she served
+            if held.run.ready() && (!held.run.progress().is_empty() || held.run.unsaved_steps()) {
                 checkpoint(port.as_ref(), held)?;
                 told = told.saturating_add(1);
             }

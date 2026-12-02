@@ -209,6 +209,29 @@ fn a_refused_checkpoint_keeps_its_progress_volatile() {
 }
 
 
+// what this catches (card e9bc43cf): her continuous seat's learning lost at every restart. Her prefill
+// commits steps that no submission carries, so a save gate reading credit progress alone never saved
+// her self gene. Steps the engine says she committed are unsaved until a generation holding them is
+// saved; a later commit makes them unsaved again.
+#[test]
+fn steps_her_prefill_committed_stay_unsaved_until_a_generation_holds_them() {
+    let port = Port::default();
+    let mut run = seated(&port);
+    let id = run.seat;
+    assert!(!run.unsaved_steps(), "nothing committed yet");
+    assert_eq!(run.hear(&port, &Said::Committed { seat: id, steps: 3 }), None, "progress to save, nothing to act on");
+    assert!(run.unsaved_steps() && run.progress().is_empty(), "unsaved steps no submission carries");
+
+    assert!(run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b")).expect("test: seated"));
+    run.hear(&port, &Said::Generation { seat: id, outcome: GenerationOutcome::Saved { into: PathBuf::from("/gen/1"), steps: 3 } });
+    assert!(!run.unsaved_steps(), "the generation holds her three steps");
+
+    run.hear(&port, &Said::Committed { seat: SeatId(Uuid::new_v4()), steps: 9 });
+    assert!(!run.unsaved_steps(), "another seat's commits are not hers");
+    run.hear(&port, &Said::Committed { seat: id, steps: 4 });
+    assert!(run.unsaved_steps(), "a step past the saved generation is unsaved again");
+}
+
 // what this catches (Codex on #6254): a quarantined seat's leases dropped while the engine has not
 // proved its memory released, so the authority lends bytes native code may still hold. Quarantined
 // keeps every guard; only the Released that follows drops them.
