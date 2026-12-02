@@ -399,6 +399,30 @@ compensating for the clutter.
 - *Live*: 15-minute windows before and after on the M5. Median act time, prompt size, posts per resident-hour
   that repeat, and useful acts (tool calls that change something).
 
+**The engine already has it.** The persona-engine protocol (`continuum-persona-engine/src/protocol.rs`,
+CONTINUUM-ENGINE 4.16) says it: "A mind is a multi-activity process. Each `Activity` is one stream of her
+thinking (a card, a conversation, a review, her own reflection); her identity and memory are the prefix her
+activities share", and a late tool result is a `Command::Extend` into the activity that called it. The gap is
+all on the cognition side, which collapses every public room into one stream, one faculty and one view.
+
+**Order of work** (each step measured on the residents' checkpoints, `~/.continuum/personas/<id>/volatile.json`,
+and replayed before a resident gets it):
+1. *One activity id.* The protocol's `ActivityId` is the one type; `tool-working-set`'s duplicate folds into it.
+   A turn carries its activity; her thoughts, entries and acts record it beside the room they already record.
+2. *A view per activity.* The faculty's one view (`LlmDeliberationFaculty::context_view`, about ten lock sites in
+   `prompt/epoch.rs`) becomes her views by activity; her checkpoint keeps each (`WorkingMemory::keep_view`).
+   `continuum_base::mind_room::stream_of` returns the activity's stream, so the engine's held view and KV
+   (`HeldViews`, keyed by stream) follow with no engine change.
+3. *Each view holds its activity only.* Her memory streams (`context_streams::MemoryStreams`) filter by
+   activity; grounding that is about elsewhere (the wall, the roster, other rooms' boards, awareness of every
+   room) leaves the view.
+4. *The fold within an activity.* Her acted-on reasoning and results fold to their conclusions; her newest
+   move stays whole and everything stays reopenable (the codec's levels and `Source::fold`).
+5. *The badges.* Her perception parts publish revisioned one-line facts per activity; the act's tail carries
+   the changes since her last turn in this activity.
+6. *`focus/go` and her mind room as the place she chooses.*
+7. *One activity object for Positron's tabs and her focus,* so a person's tab and her activity are one record.
+
 **Open, to work out together.**
 - *How an activity begins and ends:* who opens one (her claim of a card, a conversation she joins, her own
   decision) and what closes it (its exit criterion met, her release).
