@@ -417,6 +417,15 @@ and replayed before a resident gets it):
      scheduler for the map. Slot ownership is unchanged: the persona stays the owner of fairness, resources and
      learning, while (persona, activity) keys prefix, KV and page custody. Permit before pin before restore is
      preserved, and switching never mints an extra entitlement.
+   - *Switching is a swap, prepared in advance* (Joel, 2026-12-02: "The prefill should be minimal. It's blocked
+     across activities so it can work to prepare just like swap. Should use the same mechanism. Sage component and
+     cache move it in advance."). An activity's KV is blocks in the one block layer (UNIFIED-PAGING.md): it pages
+     to RAM or flash when she leaves and back when she returns, never recomputed. Readiness, the SAGE component
+     that already prepares a resident's turn (THE-LANE-ON-SAGE.md), moves an activity's blocks in before she
+     moves, on the signals that predict it: a badge her attention weighs, her continuation pointing there. What
+     arrived in an activity while she was elsewhere is appended into its blocks in idle Core, the back-buffer
+     pattern (CONTINUUM-ENGINE.md §6). At the switch only the pointer moves; prefill is the genuinely new tail,
+     as for any swap. Measured: switch-to-first-token, warm and prepared, against unprepared.
    - *Release after completion.* A released activity's stream goes only after its outstanding answer or page
      completes, so a late result cannot resurrect it or land on its replacement.
    - *No inferred migration.* The old single view is bound to an activity only with evidence of the last served
