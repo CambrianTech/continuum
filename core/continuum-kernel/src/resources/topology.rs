@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use continuum_blocks::{Claim, Placement, Region, RegionRefusal, Regions, TierKind};
+use continuum_blocks::{Claim, ClaimRefused, Placement, Region, RegionRefusal, Regions, TierKind};
 
 use super::daemon::{LeaseGuard, ResourceDaemon};
 use super::lease::{LeaseRequest, ReclaimPolicy, ResourceKind};
@@ -18,8 +18,8 @@ pub const BLOCKS_CONSUMER_ID: &str = "blocks";
 
 /// A region's leases, held by the region and released when it drops (after its memory is returned). A region is a
 /// file mapping, so its backing can hold every byte on the drive wherever it is: that lease is held for its life
-/// (Codex's review of 33c0c6503f). While it is resident it also holds memory; when a link moves it to flash the
-/// memory lease goes, and when it comes back it is taken again, so the board counts it where it is.
+/// (Codex's review of 33c0c6503f). While it is resident it also holds memory: reserved before a link brings it
+/// back (refused, it stays on flash), released when a link takes it to flash, so the board counts it where it is.
 struct Leased {
     daemon: Arc<ResourceDaemon>,
     /// Held only to be released when the region drops: the file's drive bytes, wherever the region is.
@@ -29,20 +29,35 @@ struct Leased {
 }
 
 impl Claim for Leased {
-    fn moved(&mut self, to: Placement) {
-        match to {
-            Placement::Paged | Placement::Resident(TierKind::Flash) => self.memory = None, // released as it goes
-            Placement::Resident(tier @ (TierKind::Unified | TierKind::Ram | TierKind::Pinned | TierKind::Vram)) => {
-                if self.memory.is_some() {
-                    return;
-                }
-                let kind = memory_kind(tier);
-                match self.daemon.acquire_guarded(&lease(kind, self.bytes)) {
-                    Ok(memory) => self.memory = Some(memory),
-                    // resident but not leased: counted by the scan as physical use, so never under-counted
-                    Err(refused) => continuum_base::probe!(class = "blocks.region.memory_unleased", kind = ?kind, bytes = self.bytes, refused = ?refused, "a region came back to memory but its memory lease was refused"),
-                }
+    /// Memory is leased before a region is brought back to it; a refusal keeps it on flash. Going to flash needs
+    /// nothing new: its backing is already held.
+    fn reserve(&mut self, to: Placement) -> Result<(), ClaimRefused> {
+        let Placement::Resident(tier @ (TierKind::Unified | TierKind::Ram | TierKind::Pinned | TierKind::Vram)) = to else { return Ok(()) };
+        if self.memory.is_some() {
+            return Ok(());
+        }
+        let kind = memory_kind(tier);
+        match self.daemon.acquire_guarded(&lease(kind, self.bytes)) {
+            Ok(memory) => {
+                self.memory = Some(memory);
+                Ok(())
             }
+            Err(refused) => {
+                continuum_base::probe!(class = "blocks.region.promotion_refused", kind = ?kind, bytes = self.bytes, refused = ?refused, "no room in memory for a region on flash: it stays there");
+                Err(ClaimRefused { to })
+            }
+        }
+    }
+
+    fn moved(&mut self, to: Placement) {
+        if let Placement::Paged | Placement::Resident(TierKind::Flash) = to {
+            self.memory = None; // released as it goes
+        }
+    }
+
+    fn unreserved(&mut self, to: Placement) {
+        if let Placement::Resident(_) = to {
+            self.memory = None; // the OS did not bring it back: the memory reserved for it returns
         }
     }
 }

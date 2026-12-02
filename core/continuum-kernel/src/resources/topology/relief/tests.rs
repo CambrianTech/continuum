@@ -93,3 +93,35 @@ async fn a_regions_lease_follows_it_between_memory_and_flash() {
     drop(slab);
     assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (0, 0));
 }
+
+// what this catches (Codex, review of 4fd8319b51): a promotion that moves the bytes first and leases after, leaving an
+// uncharged resident when memory has no room. With memory filled after a demotion, an explicit promotion is refused
+// before any byte moves: the region stays paged and neither ledger changes.
+#[tokio::test]
+async fn a_promotion_with_no_room_in_memory_is_refused_before_anything_moves() {
+    let daemon = ResourceDaemon::start(
+        vec![Arc::new(MockCapacitySource::new(ResourceKind::Ram, 2 * PAGE as u64)), Arc::new(MockCapacitySource::new(ResourceKind::Disk, 1 << 20))],
+        vec![],
+        DaemonConfig { tick_interval: Duration::from_millis(20), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } },
+    );
+    let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
+    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, dir.path().to_path_buf());
+    let Ok(region) = topology.region(PAGE) else { panic!("test: memory has room") };
+    let slab = Slab::new(8u32, region);
+    assert_eq!(move_region(&slab, Placement::Paged), Ok(()));
+    let request = crate::resources::lease::LeaseRequest {
+        consumer_id: "a-game".to_owned(),
+        kind: ResourceKind::Ram,
+        bytes: 2 * PAGE as u64,
+        ttl_ms: u64::MAX,
+        reclaim_policy: crate::resources::lease::ReclaimPolicy::Pinned,
+    };
+    let Ok(game) = daemon.acquire_guarded(&request) else { panic!("test: the game takes memory") };
+    let before = (granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk));
+    assert_eq!(move_region(&slab, Placement::Resident(TierKind::Ram)), Err(PageRefusal::Unclaimed(Placement::Resident(TierKind::Ram))));
+    assert_eq!(slab.placement(), Placement::Paged, "refused before the OS moved a byte");
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), before, "neither ledger moved");
+    drop(game);
+    assert_eq!(move_region(&slab, Placement::Resident(TierKind::Ram)), Ok(()), "room again: it comes back, charged first");
+    assert_eq!(granted(&daemon, ResourceKind::Ram), PAGE as u64);
+}

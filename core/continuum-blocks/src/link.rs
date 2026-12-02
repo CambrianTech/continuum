@@ -23,6 +23,8 @@ pub enum LinkRefusal {
     AlreadyThere(Placement),
     #[error("the OS refused the move: {0}")]
     Io(#[from] std::io::Error),
+    #[error("no room on the grant owner at {0:?}: the region stays where it is")]
+    Unclaimed(Placement),
 }
 
 /// What a move did, for the Streamer's measured link rates.
@@ -127,15 +129,26 @@ impl<K> Link<K> for Mapping {
         if block.placement() == to {
             return Err(LinkRefusal::AlreadyThere(to));
         }
-        let Backing::Mapped(map) = block.region().backing() else { return Err(LinkRefusal::NotMapped) };
-        let started = Instant::now();
-        match to {
-            Placement::Paged => map.demote()?,
-            Placement::Resident(TierKind::Unified | TierKind::Ram) => map.promote()?,
-            // a mapped block is never device memory, and Flash is where Paged already puts it
-            Placement::Resident(TierKind::Flash | TierKind::Vram | TierKind::Pinned) => return Err(LinkRefusal::AlreadyThere(to)),
+        if !matches!(block.region().backing(), Backing::Mapped(_)) {
+            return Err(LinkRefusal::NotMapped);
         }
+        // a mapped block is never device memory, and Flash is where Paged already puts it
+        if let Placement::Resident(TierKind::Flash | TierKind::Vram | TierKind::Pinned) = to {
+            return Err(LinkRefusal::AlreadyThere(to));
+        }
+        // the destination is charged before a byte moves there; a refusal leaves everything where it was
+        block.region_mut().claim_reserve(to).map_err(|refused| LinkRefusal::Unclaimed(refused.to))?;
+        let started = Instant::now();
+        let Backing::Mapped(map) = block.region().backing() else { return Err(LinkRefusal::NotMapped) };
+        let paged = match to {
+            Placement::Paged => map.demote(),
+            Placement::Resident(_) => map.promote(),
+        };
         let bytes = map.len();
+        if let Err(refused) = paged {
+            block.region_mut().claim_unreserved(to);
+            return Err(refused.into());
+        }
         if let Placement::Resident(tier) = to {
             block.region_mut().set_tier(tier);
         }

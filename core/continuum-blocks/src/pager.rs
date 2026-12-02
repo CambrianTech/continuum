@@ -71,6 +71,8 @@ pub enum PageRefusal {
     AlreadyThere(Placement),
     /// The OS refused the move.
     Io(std::io::ErrorKind),
+    /// The grant owner had no room at the destination; it stays where it was.
+    Unclaimed(Placement),
 }
 
 impl From<LinkRefusal> for PageRefusal {
@@ -81,6 +83,7 @@ impl From<LinkRefusal> for PageRefusal {
 
             LinkRefusal::AlreadyThere(at) => Self::AlreadyThere(at),
             LinkRefusal::Io(error) => Self::Io(error.kind()),
+            LinkRefusal::Unclaimed(at) => Self::Unclaimed(at),
         }
     }
 }

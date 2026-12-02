@@ -34,9 +34,20 @@ pub enum Backing {
 /// What a region holds on the one grant owner (a lease on the node's ledger): released when the region drops, after
 /// its memory is returned. Never a private pool: every region of forms is a claim there (SHARED-RESOURCES.md).
 pub trait Claim: Send + Sync {
-    /// The region's bytes moved to `to` (a link moved them): the claim follows, so the board counts them where they
-    /// are now, never where they were.
+    /// Before a link moves the region's bytes to `to`: take what `to` needs on the grant owner, or refuse, and the
+    /// link does not move (Codex's review of 4fd8319b51: a promotion that moved first and leased after left an
+    /// uncharged resident).
+    fn reserve(&mut self, to: crate::Placement) -> Result<(), ClaimRefused>;
+    /// The bytes are at `to` now: let go of what the place they left held.
     fn moved(&mut self, to: crate::Placement);
+    /// The OS refused the move after `reserve`: give back what it took.
+    fn unreserved(&mut self, to: crate::Placement);
+}
+
+/// The grant owner has no room for the region at `to` now; it stays where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaimRefused {
+    pub to: crate::Placement,
 }
 
 /// A run of memory and the tier it is in. Dropping it returns the memory, then its claim.
@@ -88,10 +99,25 @@ impl Region {
         Ok(Self { tier, backing: Backing::Mapped(MappedRegion::scratch(dir, bytes)?), claim: None })
     }
 
+    /// Reserve `to` on its claim before its bytes move there (a region with no claim has nothing to reserve).
+    pub(crate) fn claim_reserve(&mut self, to: crate::Placement) -> Result<(), ClaimRefused> {
+        match self.claim.as_mut() {
+            Some(claim) => claim.reserve(to),
+            None => Ok(()),
+        }
+    }
+
     /// Tell its claim its bytes are now at `to`.
     pub(crate) fn claim_moved(&mut self, to: crate::Placement) {
         if let Some(claim) = self.claim.as_mut() {
             claim.moved(to);
+        }
+    }
+
+    /// Tell its claim the move to `to` did not happen.
+    pub(crate) fn claim_unreserved(&mut self, to: crate::Placement) {
+        if let Some(claim) = self.claim.as_mut() {
+            claim.unreserved(to);
         }
     }
 
