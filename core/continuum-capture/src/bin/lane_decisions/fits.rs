@@ -27,6 +27,8 @@ struct Step {
     live: Option<f64>,
     /// Brought in by this decision (a switch), rather than continuing.
     switched: bool,
+    /// Her prompt tokens still to prefill when the step was issued.
+    remaining: u64,
 }
 
 fn steps(windows: &[&Window]) -> Vec<Step> {
@@ -35,14 +37,14 @@ fn steps(windows: &[&Window]) -> Vec<Step> {
         for (_, standing) in at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff()) {
             let Standing::Terminal(issue, outcome) = standing else { continue };
             let Some(mind) = super::stepped(issue) else { continue };
-            let (Phase::Prefill { at, .. }, Measured::Value(tokens)) = (mind.phase, outcome.tokens) else { continue };
+            let (Phase::Prefill { at, remaining }, Measured::Value(tokens)) = (mind.phase, outcome.tokens) else { continue };
             let took = outcome.engine.saturating_sub(outcome.switching).as_secs_f64();
             if tokens == 0 || !(took > 0.0) {
                 continue;
             }
             let live = lane::chunk_cost(mind).map(|cost| cost.cost(tokens));
             let switched = matches!(&issue.verdict, continuum_capture::decision_frames::RecordedVerdict::Chosen { action: lane::Action::Switch(_), .. } | continuum_capture::decision_frames::RecordedVerdict::Forced(lane::Action::Switch(_)));
-            out.push(Step { mind: mind.mind, tokens, at, took, live, switched });
+            out.push(Step { mind: mind.mind, tokens, at, took, live, switched, remaining });
         }
     }
     out
@@ -72,6 +74,9 @@ struct Fits {
     level: continuum_sage::decide::Ewma,
     quarter: ChunkFit,
     long: ChunkFit,
+    /// Her whole history split by how the step began: continuing her, or bringing her in.
+    continuing: ChunkFit,
+    brought_in: ChunkFit,
     ridge: Ridge<3, 1>,
 }
 
@@ -102,6 +107,8 @@ pub fn run(windows: &[&Window]) {
             level: continuum_sage::decide::Ewma::new(Fraction::QUARTER),
             quarter: ChunkFit::new(Fraction::QUARTER),
             long: ChunkFit::new(Fraction::reciprocal(memory)),
+            continuing: ChunkFit::new(Fraction::reciprocal(memory)),
+            brought_in: ChunkFit::new(Fraction::reciprocal(memory)),
             ridge: Ridge::adapting(memory, [step.took]),
         });
         let cost = |fit: &ChunkFit| match fit.fit() {
@@ -131,6 +138,7 @@ pub fn run(windows: &[&Window]) {
         }
         fit.quarter.observe(chunk);
         fit.long.observe(chunk);
+        if step.switched { fit.brought_in.observe(chunk) } else { fit.continuing.observe(chunk) }
         if let Err(refused) = fit.ridge.observe(&features(step), &[step.took]) {
             println!("  ridge refused a step: {refused:?}");
         }
@@ -148,10 +156,130 @@ pub fn run(windows: &[&Window]) {
         let at = |q: f64| ratios.get(((ratios.len() as f64 - 1.0) * q) as usize).copied().unwrap_or(f64::NAN); // unwrap_or: no steps of this kind, shown as NaN
         println!("  took / predicted {name}: p10 {:.2}, p50 {:.2}, p90 {:.2}", at(0.1), at(0.5), at(0.9));
     }
+    // the swap's cost hidden in the step after it: each mind's fixed part fitted on her continuing steps against her
+    // steps after a switch, and what each predicts for the same 256-token chunk at her median depth
+    let mut paired = Vec::new();
+    for (mind, fit) in &fits {
+        let (Measured::Value(c), Measured::Value(b)) = (fit.continuing.fit(), fit.brought_in.fit()) else { continue };
+        let depth = { let mut d: Vec<u64> = steps.iter().filter(|s| s.mind == *mind).map(|s| s.at).collect(); d.sort_unstable(); d[d.len() / 2] as f64 };
+        let at = |cost: &continuum_sage::decide::ChunkCost| cost.fixed + 256.0 * (cost.per_token + cost.depth * (depth + 128.0));
+        paired.push((c.fixed, b.fixed, at(&c), at(&b)));
+    }
+    paired.sort_by(|a, b| (a.3 - a.2).total_cmp(&(b.3 - b.2)));
+    if !paired.is_empty() {
+        let mid = paired[paired.len() / 2];
+        let mean = |f: fn(&(f64, f64, f64, f64)) -> f64| paired.iter().map(f).sum::<f64>() / paired.len() as f64 * 1e3;
+        println!("swap cost in the next step, {} minds with both kinds fitted: fixed part continuing {:.1} ms, after a switch {:.1} ms (means); a 256-token chunk at her median depth continuing {:.1} ms, after a switch {:.1} ms (means); median mind's difference {:.1} ms", paired.len(), mean(|p| p.0), mean(|p| p.1), mean(|p| p.2), mean(|p| p.3), (mid.3 - mid.2) * 1e3);
+    }
     println!("steps whose size changed at least 4x from her previous step:");
     live_x.report("live", steps.len());
     quarter_x.report("chunkfit 1/4", steps.len());
     long_x.report("chunkfit 1/N", steps.len());
     ridge_x.report("ridge adapting", steps.len());
     leveled_x.report("long shape x 1/4 level", steps.len());
+}
+
+/// The swap's cost outside the engine: for each decision, the wall time until the next decision was issued less the
+/// engine time its step took, the Core's dead time around a step, split by whether the next step brought a mind in
+/// (a swap's binding, paging and the tier's work happen there, where the lane's `engine` and `switching` never see it).
+pub fn gaps(windows: &[&Window]) {
+    use continuum_sage::decide::capture::{Boundary, Side};
+    // per window, issues in order: (issued at, switch?, the step's engine time once its outcome is seen)
+    let (mut before_switch, mut before_continue): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
+    let (mut wall, mut engine_total) = (0.0, 0.0);
+    for window in windows {
+        let mut issues: Vec<(f64, bool, Option<f64>)> = Vec::new();
+        let mut index: HashMap<continuum_sage::decide::capture::Key, usize> = HashMap::new();
+        for (at, event) in window.events.iter() {
+            let t = at.since_origin().as_secs_f64();
+            match event.boundary() {
+                Side::Issued(issue) => {
+                    let switched = matches!(&issue.verdict, continuum_capture::decision_frames::RecordedVerdict::Chosen { action: lane::Action::Switch(_), .. } | continuum_capture::decision_frames::RecordedVerdict::Forced(lane::Action::Switch(_)));
+                    index.insert(event.key(), issues.len());
+                    issues.push((t, switched, None));
+                }
+                Side::Terminal(outcome) => {
+                    if let Some(&at) = index.get(&event.key()) {
+                        issues[at].2 = Some(outcome.engine.as_secs_f64());
+                    }
+                }
+            }
+        }
+        for pair in issues.windows(2) {
+            let ((t0, _, engine), (t1, next_switch, _)) = (pair[0], pair[1]);
+            let Some(engine) = engine else { continue };
+            let gap = t1 - t0;
+            // a gap past a second is the Core idle with nobody ready, not work around a step
+            if !(gap > 0.0 && gap < 1.0) {
+                continue;
+            }
+            wall += gap;
+            engine_total += engine.min(gap);
+            let dead = (gap - engine).max(0.0);
+            if next_switch { before_switch.push(dead) } else { before_continue.push(dead) }
+        }
+    }
+    for (name, dead) in [("before a switch", &mut before_switch), ("before continuing", &mut before_continue)] {
+        dead.sort_by(f64::total_cmp);
+        let at = |q: f64| dead.get(((dead.len() as f64 - 1.0) * q) as usize).copied().unwrap_or(f64::NAN) * 1e3; // unwrap_or: none of this kind, NaN
+        println!("  dead time {name}: {} gaps, p50 {:.1} ms, p90 {:.1} ms, total {:.0} s", dead.len(), at(0.5), at(0.9), dead.iter().sum::<f64>());
+    }
+    println!("  of {:.0} s of wall time between steps under a second apart, the engine ran {:.0} s ({:.0}%)", wall, engine_total, 100.0 * engine_total / wall);
+}
+
+/// What a switch costs, measured over the whole situation (Joel, 2026-12-02: "it thinks it's zero so it can't
+/// optimize... measure the whole situation and use that in the equation"): each prefill, from her first step to her
+/// last, as one sample of `engine time = a + tokens x per_token + depth work x depth + interruptions x switch`. An
+/// interruption is a step that brought her back in after another mind stepped. Every cost a switch causes (the chunk cut
+/// short and the fixed part it adds, a cold cache, a drain, a refetch) lands in her total, so the coefficient on
+/// interruptions is the measured marginal cost of a switch, whatever its mechanism. Fitted by sage's `Ridge` (one
+/// owner of least squares), features divided by their means for conditioning only.
+pub fn switch_cost(windows: &[&Window]) {
+    let steps = steps(windows);
+    // per mind, her prefills in order: (tokens, depth work, interruptions, engine seconds)
+    let mut open: HashMap<PersonaId, (u64, f64, f64, f64, u64)> = HashMap::new();
+    let mut prefills: Vec<[f64; 4]> = Vec::new();
+    for step in &steps {
+        let fresh = |s: &Step| (s.tokens, s.tokens as f64 * (s.at as f64 + s.tokens as f64 / 2.0), 0.0, s.took, s.remaining);
+        match open.get_mut(&step.mind) {
+            // the same prefill continues: her remaining only falls
+            Some(p) if step.remaining < p.4 => {
+                p.0 += step.tokens;
+                p.1 += step.tokens as f64 * (step.at as f64 + step.tokens as f64 / 2.0);
+                p.2 += f64::from(u8::from(step.switched));
+                p.3 += step.took;
+                p.4 = step.remaining;
+            }
+            _ => {
+                if let Some(done) = open.insert(step.mind, fresh(step)) {
+                    prefills.push([done.0 as f64, done.1, done.2, done.3]);
+                }
+            }
+        }
+    }
+    prefills.extend(open.into_values().map(|p| [p.0 as f64, p.1, p.2, p.3]));
+    prefills.retain(|p| p[0] > 0.0 && p[3] > 0.0);
+    if prefills.len() < 8 {
+        println!("  switch cost: {} prefills, too few to fit", prefills.len());
+        return;
+    }
+    let n = prefills.len() as f64;
+    let mean = |i: usize| prefills.iter().map(|p| p[i]).sum::<f64>() / n;
+    let (mt, md, mi) = (mean(0), mean(1), mean(2).max(f64::MIN_POSITIVE));
+    let memory = std::num::NonZeroUsize::new(prefills.len()).unwrap_or(std::num::NonZeroUsize::MIN); // unwrap_or: len is at least 8
+    let mut ridge: Ridge<4, 1> = Ridge::new(memory);
+    for p in &prefills {
+        if let Err(refused) = ridge.observe(&[1.0, p[0] / mt, p[1] / md, p[2] / mi], &[p[3]]) {
+            println!("  ridge refused a prefill: {refused:?}");
+        }
+    }
+    // the coefficient on interruptions: the predicted time with one more, less the time without
+    let at = |interruptions: f64| ridge.predict(&[1.0, 1.0, 1.0, interruptions / mi]).mean[0];
+    let per_switch = at(mi + 1.0) - at(mi);
+    let interrupted: f64 = prefills.iter().map(|p| p[2]).sum();
+    let engine: f64 = prefills.iter().map(|p| p[3]).sum();
+    println!(
+        "  switch cost over the whole situation: {} prefills, mean {:.0} tokens and {:.1} interruptions each; {:.0} ms a switch (marginal, all mechanisms); {:.0} interruptions x that = {:.0} s of {:.0} s prefill engine time ({:.0}%)",
+        prefills.len(), mt, mi, per_switch * 1e3, interrupted, interrupted * per_switch, engine, 100.0 * interrupted * per_switch / engine
+    );
 }
