@@ -111,20 +111,29 @@ impl LlmDeliberationFaculty {
     /// `terms` for `request` in `activity`, following her last generated turn when it still stands: `request`'s
     /// messages become only those after it and `terms.after` names it. Anything else leaves both whole.
     pub(super) fn follow_generated(&self, activity: ActivityId, follows: bool, request: &mut TextGenerationRequest, terms: DispatchTerms) -> DispatchTerms {
+        let unfollowed = |why: &'static str| {
+            continuum_base::probe!(class = "delib.act.whole", persona = %self.persona_name, why, "her act sends her whole prompt");
+            terms
+        };
         if !follows {
-            return terms;
+            return unfollowed("adapter_holds_no_stream");
         }
         let turns = self.generated.0.lock();
-        let Some(turn) = turns.get(&activity) else { return terms };
+        let Some(turn) = turns.get(&activity) else { return unfollowed("no_turn_kept") };
         if turn.surface != surface(request) {
-            return terms;
+            return unfollowed("surface_changed");
         }
         let at = self.views.with(activity, |view| {
             let view = view?;
+            let block = view.block(&turn.placed)?;
             let at = view.message_at(&turn.placed);
-            view.block(&turn.placed).filter(|block| request.messages.get(at).is_some_and(|sent| block.sent_as(sent))).map(|_| at)
+            Some((at, request.messages.get(at).is_some_and(|sent| block.sent_as(sent))))
         });
-        let Some(at) = at else { return terms };
+        let at = match at {
+            None => return unfollowed("turn_no_longer_stands"),
+            Some((_, false)) => return unfollowed("message_at_place_differs"),
+            Some((at, true)) => at,
+        };
         let followed = at + 1;
         continuum_base::probe!(class = "delib.act.follows_generated", persona = %self.persona_name, messages = request.messages.len() as u64, appended = (request.messages.len() - followed) as u64,
             "her act follows her generated turn: only what came after it is sent");
