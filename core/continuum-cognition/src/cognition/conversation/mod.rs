@@ -24,10 +24,6 @@ pub mod transcript_reader;
 pub mod types;
 pub mod workspace_turns;
 
-/// In-process inbox depth between the pump and the loop. A turn in progress
-/// can leave the loop away for minutes; 8k events is hours of a busy room.
-pub const INBOX_CAPACITY: usize = 8_192;
-
 /// Events paged per room per catch-up tick.
 pub const CATCH_UP_PAGE: usize = 32;
 

@@ -28,7 +28,7 @@ pub enum Sensed {
     Joined(Vec<(Uuid, String)>),
     /// Where room events go on to her conversation's admission (replaced on every membership
     /// change, with the pump that reads it).
-    Admit(mpsc::Sender<Arc<TranscriptEvent>>),
+    Admit(mpsc::UnboundedSender<Arc<TranscriptEvent>>),
     /// Her standing board when she joins: her cards and the open reviews in her rooms.
     Standing(crate::persona::work_board::board_index::Standing),
     /// Her turn took in `room` through `cursor`.
@@ -60,7 +60,7 @@ pub(super) struct Senses {
     pub(super) peer: PeerId,
     pub(super) identity: PersonaIdentity,
     pub(super) region: PerceptionRegion,
-    pub(super) admission: Option<mpsc::Sender<Arc<TranscriptEvent>>>,
+    pub(super) admission: Option<mpsc::UnboundedSender<Arc<TranscriptEvent>>>,
     /// What calls her, on her mind's bus.
     pub(super) calling: Publisher<Calling>,
     pub(super) published: Calling,
@@ -200,13 +200,11 @@ impl Senses {
         if matches!(arrival.fed, Fed::NotPerception(_)) {
             return;
         }
+        // a handle to the feed's own event, held until her loop takes it (it drains every turn); a closed admission
+        // is a conversation that ended, which nothing here repairs
         if let Some(admission) = &self.admission {
-            if let Err(mpsc::error::TrySendError::Full(_)) = admission.try_send(Arc::clone(event)) {
-                continuum_base::probe!(
-                    class = "mind.feed.event_dropped",
-                    persona = %self.persona,
-                    "her admission channel is full; the one truth still holds the event for her next page"
-                );
+            if admission.send(Arc::clone(event)).is_err() {
+                self.admission = None;
             }
         }
     }

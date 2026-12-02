@@ -185,9 +185,7 @@ pub(super) async fn settle_to_outcome<'c>(
                         if message.peer_id == body.persona_id
                             || crate::cognition::conversation::seen_ids::is_stale(
                                 message,
-                                seen_inputs.get_or_insert_with(|| crate::cognition::conversation::seen_ids::SeenIds::new(
-                                    crate::cognition::conversation::INBOX_CAPACITY,
-                                )),
+                                seen_inputs.get_or_insert_with(crate::cognition::conversation::seen_ids::SeenIds::all),
                                 input_watermark,
                             )
                         {

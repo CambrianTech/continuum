@@ -43,7 +43,7 @@
 //! their rooms yet.
 
 use crate::persona::airc_citizen::AircCitizen;
-use crate::cognition::conversation::{IncomingMessage, PersonaConversation, CATCH_UP_PAGE, INBOX_CAPACITY};
+use crate::cognition::conversation::{IncomingMessage, PersonaConversation, CATCH_UP_PAGE};
 use airc_core::TranscriptEvent;
 use async_trait::async_trait;
 use std::sync::Arc;

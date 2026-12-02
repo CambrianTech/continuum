@@ -181,7 +181,7 @@ pub struct AircPersonaConversation {
     /// nobody polled for minutes, the daemon's queue filled, the subscriber was
     /// marked lagged and never recovered — the live plane looked dead).
     pub(super) inbox: Option<
-        tokio::sync::mpsc::Receiver<Result<AttentionEvent, airc_lib::LiveLag>>,
+        tokio::sync::mpsc::UnboundedReceiver<Result<AttentionEvent, airc_lib::LiveLag>>,
     >,
     /// The drain task behind `inbox`; aborted and replaced on every re-open.
     pub(super) pump: Option<tokio::task::JoinHandle<()>>,
@@ -295,7 +295,7 @@ impl AircPersonaConversation {
             }
         }
         let senses = mind.senses.as_ref()?.handle().clone();
-        let (tx, rx) = tokio::sync::mpsc::channel(INBOX_CAPACITY);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         if !senses.tell(crate::persona::senses::Sensed::Admit(tx)).await {
             return None;
         }
@@ -329,7 +329,7 @@ impl AircPersonaConversation {
             }
         });
         self.runtime.own_task(task);
-        Some(tokio_stream::wrappers::ReceiverStream::new(rx).map(Ok))
+        Some(tokio_stream::wrappers::UnboundedReceiverStream::new(rx).map(Ok))
     }
 
     /// Borrow the underlying citizen — useful for the supervisor's
@@ -423,7 +423,7 @@ impl AircPersonaConversation {
             Result<Arc<TranscriptEvent>, airc_lib::LiveLag>,
         > = Box::pin(stream);
         self.stop_stream();
-        let (tx, rx) = tokio::sync::mpsc::channel(INBOX_CAPACITY);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let persona = self.own_peer_id;
         let seen = std::sync::Arc::clone(&self.seen);
         self.pump = Some(tokio::spawn(async move {
@@ -449,7 +449,7 @@ impl AircPersonaConversation {
                     drop(s);
                 }
                 let delivered = item.as_ref().ok().cloned();
-                if tx.send(item).await.is_err() {
+                if tx.send(item).is_err() {
                     return; // the conversation dropped its inbox — the pump is done
                 }
                 if let Some(event) = delivered {
