@@ -10,7 +10,7 @@
 //! first; a block's source stays where it is, valid, until its move lands. Her readiness, and when she will be ready
 //! at the measured rate of the bytes it moves, is the parent's table.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -102,7 +102,17 @@ struct InFlight<K> {
     slab: Arc<Slab<K>>,
 }
 
-/// The pager's own state: its links, the tier its consumer uses blocks on, every mind's subtree and the region moving.
+/// A mind's move, ranked once: her regions still away, most worth first, and their bytes. It stays true while no
+/// placement changed but the pager's own (the page table's generation it was made at), so needs and advance read it
+/// instead of walking her subtree.
+struct Plan<K> {
+    away: VecDeque<Arc<Slab<K>>>,
+    bytes: u64,
+    at: u64,
+}
+
+/// The pager's own state: its links, the tier its consumer uses blocks on, every mind's subtree and plan, and the
+/// region moving.
 pub struct Pager<K, L> {
     /// First, so at shutdown a move in flight settles before anything else of the pager's goes.
     moving: Option<InFlight<K>>,
@@ -111,26 +121,48 @@ pub struct Pager<K, L> {
     use_at: Placement,
     /// Every mind's subtree, by key: the newest held for its key.
     held: HashMap<K, Arc<dyn Subtree<K>>>,
+    plans: HashMap<K, Plan<K>>,
 }
 
 impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, L> {
     pub fn new(links: L, use_at: Placement) -> Self {
-        Self { moving: None, links, use_at, held: HashMap::new() }
+        Self { moving: None, links, use_at, held: HashMap::new(), plans: HashMap::new() }
     }
 
-    /// Her regions not yet where her consumer uses them, in her subtree's order.
-    fn away(&self, mind: K) -> Vec<Arc<Slab<K>>> {
-        let use_at = self.use_at;
-        self.held.get(&mind).map_or_else(Vec::new, |subtree| {
-            subtree.ranked().into_iter().map(|ranked| ranked.slab).filter(|slab| slab.placement() != use_at).collect()
-        })
+    /// Her plan, ranked again only if a placement changed since it was made (relief, another link) or she was held
+    /// anew.
+    fn plan(&mut self, mind: K) -> Option<&mut Plan<K>> {
+        let now = crate::block::placements();
+        if self.plans.get(&mind).is_none_or(|plan| plan.at != now) {
+            let subtree = self.held.get(&mind)?;
+            let use_at = self.use_at;
+            let away: VecDeque<Arc<Slab<K>>> = subtree.ranked().into_iter().map(|ranked| ranked.slab).filter(|slab| slab.placement() != use_at).collect();
+            let bytes = away.iter().map(|slab| slab.capacity() as u64).sum();
+            self.plans.insert(mind, Plan { away, bytes, at: now });
+        }
+        self.plans.get_mut(&mind)
     }
 
     /// What is left of her move.
-    fn left_for(&self, mind: K) -> Needs<Move> {
-        match self.away(mind).iter().map(|slab| slab.capacity() as u64).sum() {
+    fn left_for(&mut self, mind: K) -> Needs<Move> {
+        match self.plan(mind).map_or(0, |plan| plan.bytes) {
             0 => Needs::Nothing,
             bytes => Needs::Work(Move { bytes }),
+        }
+    }
+
+    /// Her region landed: it leaves her plan, and the plan stays current if the only placement change since `before`
+    /// was this landing; any other change leaves it stale, ranked again at its next read.
+    fn landed(&mut self, mind: K, slab: &Arc<Slab<K>>, before: u64) {
+        let now = crate::block::placements();
+        if let Some(plan) = self.plans.get_mut(&mind) {
+            if let Some(at) = plan.away.iter().position(|away| Arc::ptr_eq(away, slab)) {
+                plan.away.remove(at);
+                plan.bytes -= slab.capacity() as u64;
+            }
+            if plan.at == before && now == before + 1 {
+                plan.at = now;
+            }
         }
     }
 
@@ -142,14 +174,16 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, 
             self.moving = Some(InFlight { transfer, key: moving, slab });
             return None;
         }
+        let before = crate::block::placements();
         match slab.moving(|block| transfer.land(block, now)) {
-            Ok(_) => Some((
-                key,
-                match self.left_for(key) {
+            Ok(_) => {
+                self.landed(key, &slab, before);
+                let next = match self.left_for(key) {
                     Needs::Nothing => Advanced::Done,
                     Needs::Work(left) => Advanced::More(left),
-                },
-            )),
+                };
+                Some((key, next))
+            }
             Err(unlanded) => {
                 self.moving = Some(InFlight { transfer: unlanded, key, slab }); // told early: still in flight
                 None
@@ -180,11 +214,18 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
     /// (paging, a retag) lands at once; a DMA is in flight until its fence.
     async fn advance(&mut self, mind: K, work: Move) -> Advanced<Move, PageRefusal> {
         let use_at = self.use_at;
-        let Some(slab) = self.away(mind).into_iter().next() else { return Advanced::Done }; // let go or landed meanwhile
+        let Some(slab) = self.plan(mind).and_then(|plan| plan.away.front().cloned()) else { return Advanced::Done }; // let go or landed meanwhile
         let from = slab.placement();
         let Some(link) = self.links.between(from, use_at) else { return Advanced::Refused(PageRefusal::NoLink { from, to: use_at }) };
+        let before = crate::block::placements();
         match slab.moving(|block| link.start(block, use_at)) {
             Ok(transfer) => {
+                // a link that moves as it starts changed the table itself: the plan stays its own
+                if let Some(plan) = self.plans.get_mut(&mind) {
+                    if plan.at == before && crate::block::placements() == before + 1 {
+                        plan.at = before + 1;
+                    }
+                }
                 continuum_base::probe!(class = "blocks.page.started", key = ?mind, link = link.name(), bytes = transfer.bytes, left = work.bytes, "a mind's region began its move to her consumer's tier");
                 self.moving = Some(InFlight { transfer, key: mind, slab });
                 match self.land(mind, Instant::now()) {
@@ -199,6 +240,7 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
     fn act(&mut self, act: PagerAct<K>) -> Option<(K, Advanced<Move, PageRefusal>)> {
         match act {
             PagerAct::Hold(subtree) => {
+                self.plans.remove(&subtree.key());
                 self.held.insert(subtree.key(), subtree);
                 None
             }

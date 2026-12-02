@@ -177,3 +177,43 @@ async fn a_block_held_again_mid_move_never_takes_the_old_moves_landing() {
     assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed('c'))).await);
     until(&mut table, |t| ready(t, 'c')).await;
 }
+
+/// A subtree that counts how often it is ranked.
+struct Counted(One, std::sync::atomic::AtomicU64);
+
+impl Subtree<char> for Counted {
+    fn key(&self) -> char {
+        self.0.key()
+    }
+    fn ranked(&self) -> Vec<Ranked<char>> {
+        self.1.fetch_add(1, Ordering::AcqRel);
+        self.0.ranked()
+    }
+}
+
+// what this catches: a pager that walks and sorts a mind's whole subtree on every needs call (the readiness part asks
+// on every horizon). Her plan is ranked once and read until a placement changes: here, a thousand asks rank her at
+// most once more than the page table moved meanwhile (other tests in this process move blocks too), and a placement
+// change makes the next ask rank her again.
+#[test]
+fn the_pager_ranks_a_mind_once_per_placement_change_never_per_ask() {
+    let (starts, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut pager = Pager::new(Card(Dma { starts, fences: Fences::default() }), VRAM);
+    let Ok(mut region) = Region::host(TierKind::Pinned, 4096, 64) else { panic!("test: a parked block") };
+    region.as_mut_slice().fill(1);
+    let slab = Slab::new('a', region);
+    slab.moving(|block| block.set_placement(PINNED));
+    let counted = Arc::new(Counted(One(Arc::clone(&slab)), std::sync::atomic::AtomicU64::new(0)));
+    let _ = pager.act(PagerAct::Hold(counted.clone()));
+    let before = crate::block::placements();
+    for _ in 0..1000 {
+        assert!(matches!(pager.needs('a'), Needs::Work(Move { bytes: 4096 })));
+    }
+    let moved = crate::block::placements() - before;
+    let ranks = counted.1.load(Ordering::Acquire);
+    assert!(ranks <= 1 + moved, "{ranks} ranks over {moved} placement changes");
+    slab.moving(|block| block.set_placement(Placement::Paged));
+    let at = counted.1.load(Ordering::Acquire);
+    let _ = pager.needs('a');
+    assert_eq!(counted.1.load(Ordering::Acquire), at + 1, "a placement change ranks her again at the next ask");
+}
