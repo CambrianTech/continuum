@@ -458,10 +458,12 @@ impl LlmDeliberationFaculty {
                 acted,
             },
         );
-        // What her hippocampus surfaced for this room: a memory of a line her conversation shows
-        // is that line (`Recall::held_elsewhere`), so the lines' event ids go with it.
+        // What her hippocampus surfaced for this room. A memory of a line her conversation shows
+        // is that line (`Recall::held_elsewhere`): this act's turns, and every line her view
+        // still renders from earlier in its epoch.
         let recall = self.recalled.as_ref().and_then(|recalled| recalled.latest()).filter(|frame| frame.value.room == ws.room_id).map(|frame| {
-            let conversation = ws.turns.iter().filter_map(|turn| turn.source.map(|source| source.event.as_u128())).collect();
+            let this_act = ws.turns.iter().filter_map(|turn| turn.source.map(|source| source.event.as_u128()));
+            let conversation = crate::cognition::context_streams::recall::lines_held(&frame.value.memories, this_act, self.context_view.lock().as_ref());
             crate::cognition::context_streams::recall::Recall { persona: self.persona_id, frame: frame.value, conversation }.source()
         });
         let mut prompt = PromptMessages {

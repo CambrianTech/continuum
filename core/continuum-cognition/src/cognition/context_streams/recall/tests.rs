@@ -33,7 +33,7 @@ fn heard(id: uuid::Uuid, line: uuid::Uuid, content: &str, at_ms: u64) -> Engram 
 
 fn recall(persona: uuid::Uuid, room: uuid::Uuid, memories: Vec<(Engram, u64)>, conversation: Vec<u128>) -> Collected<Recall> {
     let memories = memories.into_iter().map(|(engram, weight)| Recalled { engram, weight }).collect();
-    Recall { persona, frame: Arc::new(RecalledFrame { room, memories }), conversation }.source()
+    Recall { persona, frame: Arc::new(RecalledFrame { room, for_line: None, memories }), conversation }.source()
 }
 
 fn whole(claims: &[Claim]) -> Vec<usize> {
@@ -71,4 +71,39 @@ fn a_memory_of_a_line_her_conversation_shows_is_left_to_the_conversation() {
     let items = source.items();
     assert_eq!(items.len(), 1);
     assert!(items[0].full().text.contains("58057"));
+}
+
+// what this catches: the join reading only this act's burst, so a line her view still shows from
+// earlier in the epoch came back as a recalled memory beside it. The lines her view renders are
+// held, whether or not this act's burst carries them.
+#[test]
+fn a_line_her_view_still_shows_from_an_earlier_act_is_held() -> Result<(), GrantMismatch> {
+    use super::super::conversation::{Conversation, Turn};
+    use super::super::Role;
+    let persona = uuid::Uuid::new_v4();
+    let (earlier, never) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let conversation = Conversation {
+        persona,
+        turns: vec![Turn { key: earlier.to_string(), role: Role::User, line: "Aris: the lane is mine".to_owned(), pointer: None }],
+        arrived: None,
+    };
+    let (view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&conversation as &dyn Source<_>], whole)?;
+    let memories = vec![
+        Recalled { engram: heard(uuid::Uuid::new_v4(), earlier, "the lane is mine", 1), weight: 2 },
+        Recalled { engram: heard(uuid::Uuid::new_v4(), never, "tests pass on main", 1), weight: 1 },
+    ];
+    assert_eq!(lines_held(&memories, std::iter::empty(), Some(&view)), vec![earlier.as_u128()]);
+    Ok(())
+}
+
+// what this catches: every memory a root with no cause, so the causal tree had no edge from what
+// she perceived to what it made her recall. A memory recalled for a line follows from that line's
+// element, the one her conversation and her act's tail hold it under.
+#[test]
+fn a_memory_follows_from_the_line_it_was_recalled_for() {
+    let (persona, room, line) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let memories = vec![Recalled { engram: heard(uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), "tests pass on main", 1), weight: 1 }];
+    let source = Recall { persona, frame: Arc::new(RecalledFrame { room, for_line: Some(line), memories }), conversation: vec![] }.source();
+    let expected = continuum_context::cause::Cause::Of(element(persona, Producer::Turn, line.to_string().as_bytes()));
+    assert_eq!(source.items()[0].cause(), expected);
 }

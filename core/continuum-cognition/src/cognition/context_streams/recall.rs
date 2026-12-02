@@ -28,6 +28,9 @@ pub(crate) struct Recalled {
 #[derive(Clone, Debug)]
 pub(crate) struct RecalledFrame {
     pub room: uuid::Uuid,
+    /// The newest line it was recalled for (its event id): what each memory surfaced because of.
+    /// `None` when the burst had no room line (a self-tick, a fixture).
+    pub for_line: Option<uuid::Uuid>,
     pub memories: Vec<Recalled>,
 }
 
@@ -53,6 +56,26 @@ impl RecallFrames {
     }
 }
 
+/// The lines her conversation holds among those `memories` were formed from: this act's (`this_act`,
+/// their event ids) and every line her view still renders from earlier in its epoch. One identity,
+/// read from what she holds, never matched by text.
+pub(crate) fn lines_held(
+    memories: &[Recalled],
+    this_act: impl IntoIterator<Item = u128>,
+    view: Option<&continuum_context::view::View<ContextMessage>>,
+) -> Vec<u128> {
+    let mut held: Vec<u128> = this_act.into_iter().collect();
+    if let Some(view) = view {
+        held.extend(
+            memories
+                .iter()
+                .filter_map(|memory| said(&memory.engram))
+                .filter(|line| view.renders(super::conversation::NAME, &uuid::Uuid::from_u128(*line).to_string())),
+        );
+    }
+    held
+}
+
 /// Her recall this act: the newest frame for her room, and the lines her conversation holds.
 pub(crate) struct Recall {
     pub persona: uuid::Uuid,
@@ -68,7 +91,7 @@ impl Recall {
 }
 
 /// The line a memory was formed from, when it was a line said in a room.
-fn said(engram: &Engram) -> Option<u128> {
+pub(crate) fn said(engram: &Engram) -> Option<u128> {
     match &engram.origin {
         EngramOrigin::Chat(line) => Some(line.message_id.as_u128()),
         EngramOrigin::Airc(line) => uuid::Uuid::parse_str(&line.message_id).ok().map(|id| id.as_u128()), // ok: an airc id that is not a uuid names no line her conversation keys
@@ -150,9 +173,14 @@ impl Collection for Recall {
         element(self.persona, Producer::Recall, memory.engram.id.as_bytes())
     }
 
-    /// A memory comes from her own store, outside this activity's chain.
+    /// A memory surfaced because of the line it was recalled for: that line's element, the same
+    /// one her conversation and her act's tail hold it under. Recalled with no line, it comes from
+    /// outside this activity's chain.
     fn cause(&self, _memory: &Recalled) -> Cause {
-        Cause::Root(Origin::External)
+        match self.frame.for_line {
+            Some(line) => Cause::Of(element(self.persona, Producer::Turn, line.to_string().as_bytes())),
+            None => Cause::Root(Origin::External),
+        }
     }
 
     /// "I remember" frames it as memory; who and when come from its origin; another's words are

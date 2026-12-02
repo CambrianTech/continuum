@@ -578,7 +578,8 @@ impl Faculty for RecallFaculty {
             .collect::<Vec<_>>()
             .join("\n");
         if let Some(frames) = &self.frames {
-            let frame = crate::cognition::context_streams::recall::RecalledFrame { room: ws.room_id, memories };
+            let for_line = ws.turns.iter().rev().find_map(|turn| turn.source.map(|source| source.event));
+            let frame = crate::cognition::context_streams::recall::RecalledFrame { room: ws.room_id, for_line, memories };
             frames.lock().publish(frame);
         }
         let reasoning = format!(
