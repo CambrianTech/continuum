@@ -58,6 +58,12 @@ pub const REPEAT_CALL_TAIL: &str =
     "times this turn — the result is already in my working memory above; the identical call returns nothing new.";
 /// The pinned full-result block's header: "[result #5; room …; operation code/run] …".
 pub const RESULT_BLOCK_TAG: &str = "[result #";
+/// What her view calls her own thoughts and her settled answers (`context_streams::thoughts`): words of her
+/// interior and her record, never something she says in a room. An answer that opens with one, in any bracket,
+/// is her view read back (Aiko in #general, the M5 2026-12-02 16:35Z: "[my own thought] The room is quiet ...
+/// I've been yielding repeatedly with varied phrasing").
+pub const OWN_THOUGHT_LABEL: &str = "my own thought";
+pub const OWN_SETTLED_LABEL: &str = "I settled";
 /// Tags the substrate writes INTO her window as status lines — working-memory
 /// notices, the repetition/pattern bricks, the answered/pass trail marks, the env
 /// and hands facts. A response that OPENS with one is the window read back, not
@@ -117,6 +123,15 @@ fn identity_recital_tail(rest: &str) -> bool {
     }
 }
 
+/// Whether `t` opens with one of her view's own labels for her interior, whatever bracket or list mark it is wrapped in.
+fn opens_with_view_label(t: &str) -> bool {
+    let opened = t.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '*' | '[' | '(' | '>'));
+    [OWN_THOUGHT_LABEL, OWN_SETTLED_LABEL].iter().any(|label| {
+        opened.get(..label.len()).is_some_and(|head| head.eq_ignore_ascii_case(label))
+            && opened[label.len()..].trim_start().starts_with([']', ')', ':'])
+    })
+}
+
 pub fn echoes_turn_framing(text: &str, own_name: Option<&str>) -> Option<&'static str> {
     let t = text.trim_start();
     if t.starts_with(WAKE_TAG) {
@@ -166,6 +181,9 @@ pub fn echoes_turn_framing(text: &str, own_name: Option<&str>) -> Option<&'stati
         if leads(t, s) {
             return Some("wake_sentence");
         }
+    }
+    if opens_with_view_label(t) {
+        return Some("own_view_label");
     }
     // Bracketed envelope tags belong to the inbound framing ("[room …]",
     // "[Conversation …]"), never to an utterance — anchored at the start.
@@ -320,6 +338,19 @@ fn bracketed_verb_path_then_json(t: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    // what this catches (Aiko in #general, the M5 2026-12-02 16:35Z): her interior spoken in a room, opened with
+    // her view's own label in another bracket than the view writes. Every wrapping is refused; a sentence that
+    // merely uses the words is speech.
+    #[test]
+    fn an_answer_opening_with_her_view_label_is_refused_in_any_bracket() {
+        use super::*;
+        for opened in ["[my own thought] The room is quiet.", "- (my own thought) quiet", "(I settled): done", "**[I settled]** yes"] {
+            assert_eq!(echoes_turn_framing(opened, Some("Aiko")), Some("own_view_label"), "{opened}");
+        }
+        assert_eq!(echoes_turn_framing("my own thought is that the parser is wrong", Some("Aiko")), None);
+    }
+
 
     // what this catches (Codex on 407fd2efca): a quoted, named wake echo missed because quote markup
     // was counted as a word before the marker, while discussion of the sentence must stay speech.

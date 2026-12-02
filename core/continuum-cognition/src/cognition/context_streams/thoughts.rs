@@ -33,6 +33,7 @@ pub(crate) const NAME: &str = "thoughts";
 /// thought lands far below the source banner, and a bare "- text" in the user role read as someone
 /// instructing her ("The user wants me to take a turn", Aiko on the M5, 2026-12-01 20:30Z: 175 of 182
 /// messages user-role, her own reasoning among them, quoted back as her orders).
+/// The labels the speech gate refuses as openers (`framing_echo::OWN_THOUGHT_LABEL`); a test keeps them together.
 const THOUGHT: &str = "- (my own thought) ";
 const SETTLED: &str = "- (I settled) ";
 
@@ -164,6 +165,14 @@ impl Source<ContextMessage> for Thoughts<'_> {
 
 #[cfg(test)]
 mod tests {
+    // what this catches: the view relabelled while the speech gate still refuses the old words, so her
+    // interior opened with the new label is spoken in a room
+    #[test]
+    fn her_view_labels_are_the_ones_the_speech_gate_refuses() {
+        use crate::cognition::framing_echo::{OWN_SETTLED_LABEL, OWN_THOUGHT_LABEL};
+        assert_eq!((super::THOUGHT.to_owned(), super::SETTLED.to_owned()), (format!("- ({OWN_THOUGHT_LABEL}) "), format!("- ({OWN_SETTLED_LABEL}) ")));
+    }
+
     use super::*;
     use continuum_context::cost::{Chars, Estimate};
     use continuum_context::epoch::Block;
