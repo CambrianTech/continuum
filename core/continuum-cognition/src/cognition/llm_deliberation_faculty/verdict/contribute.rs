@@ -513,7 +513,7 @@ impl LlmDeliberationFaculty {
                         response.timing.as_ref(),
                         &response.model,
                     );
-                    self.view_served(ws.activity(), &view); // her tail joins her view of this activity as judged: the next prompt extends this one
+                    self.view_served(crate::cognition::context_streams::activity::of_step(self.persona_id, ws), &view); // her tail joins her view of this activity as judged: the next prompt extends this one
                     break (view, response);
                 }
             }
@@ -621,7 +621,7 @@ impl LlmDeliberationFaculty {
             if crate::cognition::prompt_assembly::looks_like_silence_token(&resp.text) {
                 wm.record_fact("chose silence — said nothing to the room");
             } else if let Some(reasoning) = &resp.reasoning {
-                wm.record(reasoning, ws.room_id);
+                wm.record(reasoning, crate::cognition::context_streams::activity::room_of_step(self.persona_id, ws));
             }
         }
 

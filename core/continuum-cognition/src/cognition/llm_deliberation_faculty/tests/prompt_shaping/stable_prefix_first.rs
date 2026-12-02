@@ -277,7 +277,7 @@ fn a_served_prompt_is_the_whole_head_of_her_next_act() {
             MessageContent::Text(text) => panic!("her call is native protocol, not text: {text}"),
         }
         assert_eq!(now.resumes_at(), Some(now.messages.len() as u32), "the engine checkpoints her prompt's end");
-        faculty.view_served(ws(seq).activity(), &now);
+        faculty.view_served(crate::cognition::context_streams::activity::of_room(ws(seq).activity_room_id), &now);
         previous = Some(now);
     }
 }
