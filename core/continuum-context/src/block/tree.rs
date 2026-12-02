@@ -8,9 +8,10 @@
 //! siblings' mean, so a block with no history is predicted by where it lives.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
-use parking_lot::Mutex;
+use parking_lot::RwLock;
 
 use super::history::Cost;
 use super::reads::FormKind;
@@ -18,22 +19,22 @@ use super::worth::Worth;
 use super::MemoryBlock;
 use crate::cause::ElementId;
 
-/// A child and how it has been read while under this parent.
-struct Child {
-    block: Arc<MemoryBlock>,
-    /// The parent's active frames when it was adopted: its rate counts only what came after.
-    adopted_at: u64,
-    /// Distinct parent-active frames it was read in, and the last one.
-    read_frames: u64,
-    last: Option<u64>,
+/// No frame yet: frames are stored plus one, so zero means never.
+const NEVER: u64 = 0;
+
+/// Mark `frame` as seen in `last` (stored plus one): whether this is the first time in that frame.
+fn first_in(last: &AtomicU64, frame: u64) -> bool {
+    last.fetch_max(frame + 1, Ordering::AcqRel) < frame + 1
 }
 
-/// What a parent holds: its children in order, and the frames any of them was read in.
-#[derive(Default)]
-pub(crate) struct Children {
-    list: Vec<Child>,
-    active: u64,
-    last_active: Option<u64>,
+/// A child's record of one parent it is under: how often it was read in the frames that parent was touched. Kept by
+/// the child, so a read updates its own atomics and never locks or scans the parent.
+struct Under {
+    parent: Weak<MemoryBlock>,
+    /// The parent's touched frames when it was adopted: its rate counts only what came after.
+    adopted_at: u64,
+    frames: AtomicU64,
+    last: AtomicU64,
 }
 
 /// A prediction a parent passed down: the frame, and how likely the read is.
@@ -43,99 +44,105 @@ pub struct Predicted {
     pub likely: f64,
 }
 
-/// The tree's per-block state: its parents (weak: a parent holds its children, never the reverse), its children, and
-/// what its parents predicted for each form.
+/// One form's prediction as two atomics: the frame (plus one; zero is none) and the likelihood's bits. A read spends
+/// it with one load in the common case where there is none.
 #[derive(Default)]
-pub(crate) struct Tree {
-    parents: Mutex<Vec<Weak<MemoryBlock>>>,
-    children: Mutex<Children>,
-    predicted: Mutex<[Option<Predicted>; 3]>,
+struct Prediction {
+    frame: AtomicU64,
+    likely: AtomicU64,
 }
 
-impl Children {
-    /// The likelihood each child is read when this parent is: its own rate, pulled toward its siblings' mean by one
-    /// frame of evidence, so a child with no frames yet gets the mean.
-    fn likelihoods(&self) -> Vec<(Arc<MemoryBlock>, f64)> {
-        let rate = |child: &Child| {
-            let seen = self.active - child.adopted_at;
-            (seen > 0).then(|| child.read_frames as f64 / seen as f64)
-        };
-        let known: Vec<f64> = self.list.iter().filter_map(rate).collect();
-        let mean = match known.len() {
-            0 => 0.0, // nothing under this parent was ever read: it predicts nothing
-            n => known.iter().sum::<f64>() / n as f64,
-        };
-        self.list
-            .iter()
-            .map(|child| {
-                let seen = (self.active - child.adopted_at) as f64;
-                (Arc::clone(&child.block), (child.read_frames as f64 + mean) / (seen + 1.0))
-            })
-            .collect()
-    }
+/// The tree's per-block state: the parents it is under (weak: a parent holds its children, never the reverse), its
+/// children in order, how many distinct frames anything at or under it was read in, and its parents' predictions.
+#[derive(Default)]
+pub(crate) struct Tree {
+    under: RwLock<Vec<Arc<Under>>>,
+    children: RwLock<Vec<Arc<MemoryBlock>>>,
+    touched: AtomicU64,
+    last_touched: AtomicU64,
+    predicted: [Prediction; 3],
 }
 
 impl MemoryBlock {
     /// Hold `child` last among its children: it lives while this block holds it, and its reads now teach this block.
     pub fn adopt(&self, child: Arc<MemoryBlock>) {
-        child.tree.parents.lock().push(Weak::clone(&self.me));
-        let mut children = self.tree.children.lock();
-        let adopted_at = children.active;
-        children.list.push(Child { block: child, adopted_at, read_frames: 0, last: None });
+        let adopted_at = self.tree.touched.load(Ordering::Acquire);
+        child.tree.under.write().push(Arc::new(Under { parent: Weak::clone(&self.me), adopted_at, frames: AtomicU64::new(0), last: AtomicU64::new(NEVER) }));
+        self.tree.children.write().push(child);
     }
 
     /// Let go of the child `id`: it dies unless another parent or holder keeps it.
     pub fn let_go(&self, id: ElementId) -> Option<Arc<MemoryBlock>> {
         let child = {
-            let mut children = self.tree.children.lock();
-            let at = children.list.iter().position(|child| child.block.id() == id)?;
-            children.list.remove(at).block
+            let mut children = self.tree.children.write();
+            let at = children.iter().position(|child| child.id() == id)?;
+            children.remove(at)
         };
-        child.tree.parents.lock().retain(|parent| !Weak::ptr_eq(parent, &self.me));
+        child.tree.under.write().retain(|under| !Weak::ptr_eq(&under.parent, &self.me));
         Some(child)
-    }
-
-    /// The last frame a child of it was read in.
-    pub(crate) fn last_child_read(&self) -> Option<u64> {
-        self.tree.children.lock().last_active
     }
 
     /// Its children in order.
     pub fn children(&self) -> Vec<Arc<MemoryBlock>> {
-        self.tree.children.lock().list.iter().map(|child| Arc::clone(&child.block)).collect()
+        self.tree.children.read().clone()
     }
 
-    /// One of its children was read in `frame`: count it, and tell its own parents it was active.
-    fn child_read(&self, id: ElementId, frame: u64) {
-        {
-            let mut children = self.tree.children.lock();
-            if children.last_active.is_none_or(|last| frame > last) {
-                children.active += 1;
-                children.last_active = Some(frame);
-            }
-            if let Some(child) = children.list.iter_mut().find(|child| child.block.id() == id) {
-                if child.last.is_none_or(|last| frame > last) {
-                    child.read_frames += 1;
-                    child.last = Some(frame);
+    /// Something at or under it was read in `frame`. Only the first time in a frame does anything: each parent's
+    /// record in this block counts the frame, and the parent is touched in turn, so a frame climbs the tree once.
+    pub(crate) fn touched(&self, frame: u64) {
+        if !first_in(&self.tree.last_touched, frame) {
+            return;
+        }
+        self.tree.touched.fetch_add(1, Ordering::AcqRel);
+        let parents: Vec<Arc<MemoryBlock>> = self
+            .tree
+            .under
+            .read()
+            .iter()
+            .filter_map(|under| {
+                if first_in(&under.last, frame) {
+                    under.frames.fetch_add(1, Ordering::AcqRel);
                 }
-            }
+                under.parent.upgrade()
+            })
+            .collect();
+        for parent in parents {
+            parent.touched(frame);
         }
-        self.tell_parents(frame);
     }
 
-    /// It was read in `frame`: every parent learns it.
-    pub(crate) fn tell_parents(&self, frame: u64) {
-        let parents: Vec<Arc<MemoryBlock>> = self.tree.parents.lock().iter().filter_map(Weak::upgrade).collect();
-        for parent in parents {
-            parent.child_read(self.id(), frame);
-        }
+    /// The last frame anything at or under it was read in.
+    pub(crate) fn last_touched(&self) -> Option<u64> {
+        self.tree.last_touched.load(Ordering::Acquire).checked_sub(1)
+    }
+
+    /// The likelihood each child is read when this block is: its own rate, pulled toward its siblings' mean by one
+    /// frame of evidence, so a child with no frames yet gets the mean.
+    fn likelihoods(&self) -> Vec<(Arc<MemoryBlock>, f64)> {
+        let touched = self.tree.touched.load(Ordering::Acquire);
+        let children = self.tree.children.read();
+        let counts: Vec<(u64, u64)> = children
+            .iter()
+            .map(|child| {
+                let under = child.tree.under.read();
+                match under.iter().find(|under| Weak::ptr_eq(&under.parent, &self.me)) {
+                    Some(under) => (under.frames.load(Ordering::Acquire), touched.saturating_sub(under.adopted_at)),
+                    None => (0, 0), // let go meanwhile: it predicts nothing here
+                }
+            })
+            .collect();
+        let known: Vec<f64> = counts.iter().filter(|(_, seen)| *seen > 0).map(|(frames, seen)| *frames as f64 / *seen as f64).collect();
+        let mean = match known.len() {
+            0 => 0.0, // nothing under this block was ever read: it predicts nothing
+            n => known.iter().sum::<f64>() / n as f64,
+        };
+        children.iter().zip(counts).map(|(child, (frames, seen))| (Arc::clone(child), (frames as f64 + mean) / (seen as f64 + 1.0))).collect()
     }
 
     /// Pass an expectation of `form` in `frame`, `likely` to happen here, down to the children by how they are read
     /// with this block. A shared child keeps the strongest prediction it is given.
     pub(crate) fn predict_children(&self, form: FormKind, frame: u64, likely: f64) {
-        let likelihoods = self.tree.children.lock().likelihoods();
-        for (child, rate) in likelihoods {
+        for (child, rate) in self.likelihoods() {
             let passed = likely * rate;
             if passed > 0.0 && child.predicted(form, Predicted { frame, likely: passed }) {
                 child.predict_children(form, frame, passed);
@@ -145,26 +152,29 @@ impl MemoryBlock {
 
     /// Take a prediction if it is stronger, or as strong and sooner, than the one held; whether it was taken.
     fn predicted(&self, form: FormKind, offer: Predicted) -> bool {
-        let mut held = self.tree.predicted.lock();
-        let slot = &mut held[form.slot()];
-        let better = slot.is_none_or(|now| offer.likely > now.likely || (offer.likely == now.likely && offer.frame < now.frame));
+        let better = self.prediction(form).is_none_or(|now| offer.likely > now.likely || (offer.likely == now.likely && offer.frame < now.frame));
         if better {
-            *slot = Some(offer);
+            let held = &self.tree.predicted[form.slot()];
+            held.likely.store(offer.likely.to_bits(), Ordering::Release);
+            held.frame.store(offer.frame + 1, Ordering::Release);
         }
         better
     }
 
-    /// A read of `form` in `frame` meets any prediction due by then.
+    /// A read of `form` in `frame` meets any prediction due by then: one load when there is none.
     pub(crate) fn spend_prediction(&self, form: FormKind, frame: u64) {
-        let mut held = self.tree.predicted.lock();
-        if held[form.slot()].is_some_and(|predicted| predicted.frame <= frame) {
-            held[form.slot()] = None;
+        let held = &self.tree.predicted[form.slot()];
+        let due = held.frame.load(Ordering::Acquire);
+        if due != NEVER && due - 1 <= frame {
+            let _spent_or_replaced = held.frame.compare_exchange(due, NEVER, Ordering::AcqRel, Ordering::Acquire);
         }
     }
 
     /// What its parents predicted for `form`.
     pub fn prediction(&self, form: FormKind) -> Option<Predicted> {
-        self.tree.predicted.lock()[form.slot()]
+        let held = &self.tree.predicted[form.slot()];
+        let frame = held.frame.load(Ordering::Acquire).checked_sub(1)?;
+        Some(Predicted { frame, likely: f64::from_bits(held.likely.load(Ordering::Acquire)) })
     }
 
     /// The worth of keeping `form` fast across the whole subtree at `now`, each shared block counted once.
@@ -191,7 +201,7 @@ impl MemoryBlock {
             return;
         }
         visit(self);
-        for child in self.children() {
+        for child in self.tree.children.read().iter() {
             child.walk(seen, visit);
         }
     }

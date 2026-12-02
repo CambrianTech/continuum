@@ -184,7 +184,7 @@ impl MemoryBlock {
             self.tell(Entry { frame, change: Change::Made(form), took: Some(took), bytes });
         }
         self.tell(Entry { frame, change: Change::Read(form), took: None, bytes: 0 });
-        self.tell_parents(frame);
+        self.touched(frame);
     }
 
     /// What it is and where it came from.
