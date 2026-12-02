@@ -984,6 +984,28 @@ their placement, and moving a block moves everything it owns. No consumer comput
 copies that do today are deleted when their callers move onto the accessors (recall's per-tick embedding of its
 candidates, `recall_faculty.rs`; the held view's tokenizer pass, `held_view.rs`).
 
+**Born in one form, the rest on request** (Joel, 2026-12-02: "This can let you stay in embedding space unless
+someone actually needs it in string form"). A block is born in the form it arrived in and records which:
+her generated span as token ids (and its KV, by prefix), a tool result or a message as bytes, a perception as its
+embedding. Every other form is produced from that one, by the block, the first time something asks for it: tokens
+the first time the engine reads a byte-born block, text the first time a person or a text tool reads a token-born
+one, the embedding the first time recall or the composer compares it. Text is a form for readers only: the engine
+path goes block to tokens to KV and never through a string.
+
+What this replaces, in order (each step deletes the text path it replaces):
+1. `MemoryBlock` in `continuum-context` (`block/`): occurrence id, content hash taken from the bytes it was born in,
+   its born form, `OnceLock` forms behind accessors, its read history; the tokenizer and embedder reached through
+   two traits the crate declares (`Encode`, `Embed`), each carrying its revision, implemented by the engine, so the
+   context crate imports no engine.
+2. `Item` holds an `Arc<MemoryBlock>` in place of `full: T`; the view prices items in tokens the block reports
+   (a byte-born block not yet tokenized is priced by its byte count until its first read, then exactly), and the
+   summary and pointer levels are blocks of their own.
+3. The view hands the engine a sequence of blocks, never a prompt string: the engine appends each block's tokens
+   (the chat template's control tokens are blocks too, born as tokens), so `held_view.rs`'s tokenizer pass and
+   the render-then-retokenize path are deleted.
+4. Recall and the composer read `embedding()`; recall's per-tick embedding of its candidates is deleted.
+5. The fork mirrors it: `llama_persona_tokens` holds the same blocks' token spans by occurrence id.
+
 **The limit, stated:** KV depends on everything before it, so a block is reused as-is only where the prefix
 matches: shared heads, her own turns, a resumed activity. Elsewhere the tokens are reused and the KV is computed
 again: the tokenizer is saved, not the prefill. Partial-recompute reuse of non-prefix KV (CacheBlend-style) is a
