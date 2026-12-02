@@ -87,8 +87,15 @@ pub const PRESENCE_PASS_CLAUSE: &str = "To say nothing, reply with the single wo
 /// A wake sentence ECHOED leads the response; one DISCUSSED sits inside it. A marker leads when
 /// nothing but a name prefix or a quote ("Paige: ", `"`, `>`: at most one word) comes before it.
 fn leads(text: &str, marker: &str) -> bool {
-    text.find(marker).is_some_and(|at| text[..at].split_whitespace().count() <= 1)
+    text.find(marker).is_some_and(|at| {
+        // Quote and blockquote markup is never a word: `> "Paige: ` leads with one name.
+        let prefix = text[..at].trim_start_matches(|c: char| c.is_whitespace() || QUOTE_MARKUP.contains(&c));
+        prefix.split_whitespace().count() <= 1
+    })
 }
+
+/// What quotes or block-quotes an echoed line: never counted as a word before the marker.
+const QUOTE_MARKUP: &[char] = &['>', '"', '\'', '\u{201c}', '\u{2018}', '*', '`'];
 
 /// Which framing marker a response reflects, if any. `None` = it reads as speech.
 ///
@@ -313,6 +320,24 @@ fn bracketed_verb_path_then_json(t: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    // what this catches (Codex on 407fd2efca): a quoted, named wake echo missed because quote markup
+    // was counted as a word before the marker, while discussion of the sentence must stay speech.
+    #[test]
+    fn a_quoted_named_wake_echo_leads_and_discussion_does_not() {
+        use super::*;
+        for echoed in [
+            format!("> Paige: {WAKE_QUIET}."),
+            format!("> \"Paige: {WAKE_QUIET}.\""),
+            format!("\u{201c}{WAKE_QUIET}.\u{201d}"),
+            format!("Paige: {WAKE_QUIET}."),
+        ] {
+            assert!(leads(&echoed, WAKE_QUIET), "{echoed}");
+        }
+        for discussed in [format!("Aris wrote that {WAKE_QUIET}."), format!("> I think {WAKE_QUIET}, but it was")] {
+            assert!(!leads(&discussed, WAKE_QUIET), "{discussed}");
+        }
+    }
     use super::*;
 
     // what this catches: card d41b6fc1 — a citizen speaking under a PEER'S name. The
