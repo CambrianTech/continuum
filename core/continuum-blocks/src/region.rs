@@ -33,7 +33,11 @@ pub enum Backing {
 
 /// What a region holds on the one grant owner (a lease on the node's ledger): released when the region drops, after
 /// its memory is returned. Never a private pool: every region of forms is a claim there (SHARED-RESOURCES.md).
-pub trait Claim: Send + Sync {}
+pub trait Claim: Send + Sync {
+    /// The region's bytes moved to `to` (a link moved them): the claim follows, so the board counts them where they
+    /// are now, never where they were.
+    fn moved(&mut self, to: crate::Placement);
+}
 
 /// A run of memory and the tier it is in. Dropping it returns the memory, then its claim.
 pub struct Region {
@@ -82,6 +86,13 @@ impl Region {
             return Err(RegionRefusal::Empty);
         }
         Ok(Self { tier, backing: Backing::Mapped(MappedRegion::scratch(dir, bytes)?), claim: None })
+    }
+
+    /// Tell its claim its bytes are now at `to`.
+    pub(crate) fn claim_moved(&mut self, to: crate::Placement) {
+        if let Some(claim) = self.claim.as_mut() {
+            claim.moved(to);
+        }
     }
 
     /// This region, holding `claim` until it drops.

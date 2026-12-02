@@ -404,7 +404,7 @@ fn a_subtree_hands_the_pager_its_regions_most_worth_first() {
     }
     hot.expect(FormKind::Tokens, 3);
     quiet.expect(FormKind::Tokens, 3);
-    let order = activity.slabs();
+    let order: Vec<Arc<continuum_blocks::slab::Slab<ElementId>>> = activity.ranked().into_iter().map(|ranked| ranked.slab).collect();
     assert_eq!(order.len(), 3, "the activity's own, and each file's: every region once");
     assert!(Arc::ptr_eq(&order[0], &hot.regions()[0]), "the expensive file expected as soon comes first");
     assert!(order.iter().any(|slab| Arc::ptr_eq(slab, &quiet.regions()[0])));

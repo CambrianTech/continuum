@@ -32,15 +32,21 @@ pub trait Links<K>: Send + 'static {
     fn between(&self, from: Placement, to: Placement) -> Option<&dyn Link<K>>;
 }
 
-/// What the pager moves for a mind: a subtree of blocks (UNIFIED-PAGING.md, "Blocks of blocks: a tree"), as the
-/// regions its forms are packed in. Her KV is a subtree of one region; an activity is the regions of every block
-/// under it. The subtree orders its regions by what keeping each fast is worth, so the pager brings the most worth
-/// first and never decides worth itself.
+/// What the pager and relief move for a mind: a subtree of blocks (UNIFIED-PAGING.md, "Blocks of blocks: a tree"),
+/// as the regions its forms are packed in. Her KV is a subtree of one region; an activity is the regions of every
+/// block under it. The subtree says what keeping each region fast is worth, so the pager brings the most worth first,
+/// relief lets the least go first, and neither decides worth itself.
 pub trait Subtree<K>: Send + Sync {
     /// The mind it is moved for.
     fn key(&self) -> K;
-    /// Its regions, in the order they should reach the consumer's tier.
-    fn slabs(&self) -> Vec<Arc<Slab<K>>>;
+    /// Its regions with their worth, most worth first.
+    fn ranked(&self) -> Vec<Ranked<K>>;
+}
+
+/// A region and what keeping it on a fast tier is worth (seconds saved per byte held), as its subtree says.
+pub struct Ranked<K> {
+    pub slab: Arc<Slab<K>>,
+    pub worth: f64,
 }
 
 /// What only the pager is handed.
@@ -112,7 +118,9 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, 
     /// Her regions not yet where her consumer uses them, in her subtree's order.
     fn away(&self, mind: K) -> Vec<Arc<Slab<K>>> {
         let use_at = self.use_at;
-        self.held.get(&mind).map_or_else(Vec::new, |subtree| subtree.slabs().into_iter().filter(|slab| slab.placement() != use_at).collect())
+        self.held.get(&mind).map_or_else(Vec::new, |subtree| {
+            subtree.ranked().into_iter().map(|ranked| ranked.slab).filter(|slab| slab.placement() != use_at).collect()
+        })
     }
 
     /// What is left of her move.

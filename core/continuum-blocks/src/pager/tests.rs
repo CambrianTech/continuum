@@ -101,8 +101,8 @@ impl Subtree<char> for One {
     fn key(&self) -> char {
         self.0.moving(|block| *block.key())
     }
-    fn slabs(&self) -> Vec<Arc<Slab<char>>> {
-        vec![Arc::clone(&self.0)]
+    fn ranked(&self) -> Vec<Ranked<char>> {
+        vec![Ranked { slab: Arc::clone(&self.0), worth: 1.0 }]
     }
 }
 

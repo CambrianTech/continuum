@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use continuum_blocks::{Claim, Region, RegionRefusal, Regions, TierKind};
+use continuum_blocks::{Claim, Placement, Region, RegionRefusal, Regions, TierKind};
 
 use super::daemon::{LeaseGuard, ResourceDaemon};
 use super::lease::{LeaseRequest, ReclaimPolicy, ResourceKind};
@@ -16,13 +16,43 @@ use super::lease::{LeaseRequest, ReclaimPolicy, ResourceKind};
 /// The consumer every blocks' region is leased to on the board.
 pub const BLOCKS_CONSUMER_ID: &str = "blocks";
 
-/// A region's lease, held by the region and released when it drops (after its memory is returned): the guard is
-/// held only for its drop.
+/// A region's lease, held by the region and released when it drops (after its memory is returned). When a link moves
+/// the region between memory and flash the lease moves with it, so the board counts its bytes where they are.
 struct Leased {
-    _lease: LeaseGuard,
+    daemon: Arc<ResourceDaemon>,
+    lease: LeaseGuard,
+    kind: ResourceKind,
+    bytes: u64,
 }
 
-impl Claim for Leased {}
+impl Claim for Leased {
+    fn moved(&mut self, to: Placement) {
+        let kind = match to {
+            Placement::Paged | Placement::Resident(TierKind::Flash) => ResourceKind::Disk,
+            Placement::Resident(TierKind::Unified | TierKind::Ram | TierKind::Pinned) => ResourceKind::Ram,
+            Placement::Resident(TierKind::Vram) => ResourceKind::Vram,
+        };
+        if kind == self.kind {
+            return;
+        }
+        match self.daemon.acquire_guarded(&lease(kind, self.bytes)) {
+            Ok(moved) => {
+                self.lease = moved; // the old lease is released as it is replaced
+                self.kind = kind;
+            }
+            Err(refused) => {
+                // its bytes are counted twice over (still where they were) until the next move: over, never under
+                continuum_base::probe!(class = "blocks.region.lease_unmoved", from = ?self.kind, to = ?kind, bytes = self.bytes, refused = ?refused, "a region moved but its lease could not follow");
+            }
+        }
+    }
+}
+
+/// A pinned lease for a region's life: the guard releases it when the region drops, and relief is the pager
+/// demoting, never a revocation.
+fn lease(kind: ResourceKind, bytes: u64) -> LeaseRequest {
+    LeaseRequest { consumer_id: BLOCKS_CONSUMER_ID.to_owned(), kind, bytes, ttl_ms: u64::MAX, reclaim_policy: ReclaimPolicy::Pinned }
+}
 
 /// The node's regions for blocks' forms.
 pub struct Topology {
@@ -50,19 +80,14 @@ impl Regions for Topology {
     fn region(&self, bytes: usize) -> Result<Region, RegionRefusal> {
         let wanted = bytes as u64;
         let (tier, kind) = self.tier_for(wanted).ok_or(RegionRefusal::OutOfMemory { bytes })?;
-        let request = LeaseRequest {
-            consumer_id: BLOCKS_CONSUMER_ID.to_owned(),
-            kind,
-            bytes: wanted,
-            ttl_ms: u64::MAX, // held for the region's life; the guard releases it when the region drops
-            reclaim_policy: ReclaimPolicy::Pinned, // relief is the pager demoting, never a revocation
-        };
         // the board can change between reading it and leasing: a refusal here is the same refusal, read again later
-        let guard = self.daemon.acquire_guarded(&request).map_err(|_refused| RegionRefusal::OutOfMemory { bytes })?;
+        let guard = self.daemon.acquire_guarded(&lease(kind, wanted)).map_err(|_refused| RegionRefusal::OutOfMemory { bytes })?;
         continuum_base::probe!(class = "blocks.region.leased", tier = ?tier, kind = ?kind, bytes = wanted, "a home's region leased on the board");
-        Ok(Region::scratch(tier, &self.flash, bytes)?.claimed(Box::new(Leased { _lease: guard })))
+        Ok(Region::scratch(tier, &self.flash, bytes)?.claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), lease: guard, kind, bytes: wanted })))
     }
 }
+
+pub mod relief;
 
 #[cfg(test)]
 mod tests;

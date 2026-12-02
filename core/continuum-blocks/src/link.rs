@@ -140,6 +140,7 @@ impl<K> Link<K> for Mapping {
             block.region_mut().set_tier(tier);
         }
         block.set_placement(to);
+        block.region_mut().claim_moved(to);
         Ok(Transfer::in_place(bytes, started, to, Box::new(Landed))) // the OS's paging returns when it is done
     }
 }

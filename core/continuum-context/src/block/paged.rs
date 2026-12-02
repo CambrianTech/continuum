@@ -3,10 +3,8 @@
 //! brings the most worth first and the block, never the pager, decides worth.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
-use continuum_blocks::pager::Subtree;
-use continuum_blocks::slab::Slab;
+use continuum_blocks::pager::{Ranked, Subtree};
 
 use super::{FormKind, MemoryBlock};
 use crate::cause::ElementId;
@@ -22,17 +20,18 @@ impl MemoryBlock {
         own + self.children().iter().filter(|child| child.under.ptr_eq(&self.me)).map(|child| worth(child)).sum::<f64>()
     }
 
-    /// Every region in its subtree, most worth first, at `now`.
-    pub fn regions_by_worth(&self, now: u64) -> Vec<Arc<Slab<ElementId>>> {
-        let mut homes: Vec<(f64, Vec<Arc<Slab<ElementId>>>)> = Vec::new();
+    /// Every region in its subtree with its worth at `now`, most worth first.
+    pub fn regions_by_worth(&self, now: u64) -> Vec<Ranked<ElementId>> {
+        let mut ranked: Vec<Ranked<ElementId>> = Vec::new();
         self.walk(&mut HashSet::new(), &mut |home| {
             let regions = home.regions();
             if !regions.is_empty() {
-                homes.push((home.home_worth(now), regions));
+                let worth = home.home_worth(now);
+                ranked.extend(regions.into_iter().map(|slab| Ranked { slab, worth }));
             }
         });
-        homes.sort_by(|a, b| b.0.total_cmp(&a.0));
-        homes.into_iter().flat_map(|(_, regions)| regions).collect()
+        ranked.sort_by(|a, b| b.worth.total_cmp(&a.worth));
+        ranked
     }
 
     /// The latest frame anything in reach happened in (its own states, or a read under it): the "now" the pager
@@ -47,7 +46,7 @@ impl Subtree<ElementId> for MemoryBlock {
         self.id()
     }
 
-    fn slabs(&self) -> Vec<Arc<Slab<ElementId>>> {
+    fn ranked(&self) -> Vec<Ranked<ElementId>> {
         self.regions_by_worth(self.now())
     }
 }
