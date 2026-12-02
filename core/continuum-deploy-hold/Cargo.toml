@@ -1,0 +1,17 @@
+[package]
+name = "continuum-deploy-hold"
+version = "0.1.0"
+edition = "2021"
+
+# Standalone deploy hold crate: the one owner of state/deploy-hold.
+# Both continuum (via deploy_tracker) and airc (via its updater) read this file
+# to decide whether to proceed with an update/deploy. Shared types, shared file,
+# single writer path via atomic locking — no two holders can silently overwrite each other.
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { version = "1", features = ["v4", "serde"] }
+fs2 = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -37,6 +37,7 @@ members = [
     "core/continuum-grid",
     "core/continuum-mind",
     "core/continuum-dreaming",
+    "core/continuum-deploy-hold",
     "core/continuum-perception",
     "core/continuum-genome",
     "core/continuum-memory",
@@ -461,6 +462,7 @@ continuum-client = { path = "client/continuum-client" }
 continuum-cognition = { path = "core/continuum-cognition" }
 continuum-context = { path = "core/continuum-context" }
 continuum-dreaming = { path = "core/continuum-dreaming" }
+continuum-deploy-hold = { path = "core/continuum-deploy-hold" }
 continuum-embedding = { path = "core/continuum-embedding" }
 continuum-engine = { path = "core/continuum-engine" }
 continuum-engram = { path = "core/continuum-engram" }
