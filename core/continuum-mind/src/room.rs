@@ -503,7 +503,7 @@ pub struct RoomPeekResult {
     /// to the persona's own subscription set.
     pub summary: String,
 }
-
+pub struct RoomPeek { pub registry: PersonaAircRuntimeRegistry }
 #[async_trait]
 impl ActionCommand for RoomPeek {
     const NAME: &'static str = "room/peek";
@@ -543,17 +543,15 @@ impl ActionCommand for RoomPeek {
         // the identity-card cache which collects peer-identity information from all
         // rooms we observe on the wire (even if not subscribed).
         let mut rooms: Vec<RemoteRoomView> = Vec::new();
-        if let Ok(cache) = crate::persona::identity_card_cache::GLOBAL_CACHE.lock() {
-            for (_peer_id, id) in cache.iter() {
-                if let Some(name) = &id.name {
-                    if !name.is_empty() && !sub_names.contains(name) {
-                        rooms.push(RemoteRoomView {
-                            name: name.clone(),
-                            room_id: _peer_id.as_uuid(),
-                            member_count: None,
-                            is_subscribed: false,
-                        });
-                    }
+        for (_peer_id, opt_identity) in crate::persona::identity_card_cache::global().iter() {
+            if let Some(identity) = opt_identity {
+                if !identity.name.is_empty() && !sub_names.contains(&identity.name) {
+                    rooms.push(RemoteRoomView {
+                        name: identity.name.clone(),
+                        room_id: _peer_id.as_uuid(),
+                        member_count: None,
+                        is_subscribed: false,
+                    });
                 }
             }
         }

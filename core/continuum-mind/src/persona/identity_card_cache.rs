@@ -53,9 +53,14 @@ impl CardCache {
     pub fn invalidate(&self, peer: PeerId) {
         self.entries.remove(&peer);
     }
+
+    /// All cached peer identities, for cross-room grid awareness.
+    pub fn iter(&self) -> impl Iterator<Item = (PeerId, &Option<Identity>)> + '_ {
+        self.entries.iter().map(|e| (*e.key(), &e.value().identity))
+    }
 }
 
-fn global() -> &'static CardCache {
+pub fn global() -> &'static CardCache {
     static CACHE: std::sync::OnceLock<CardCache> = std::sync::OnceLock::new();
     CACHE.get_or_init(CardCache::default)
 }
