@@ -84,7 +84,7 @@ fn bound<T>(items: &mut Vec<T>, overflow: &mut u64, activity: Uuid, what: &'stat
     *overflow += drop as u64;
     continuum_base::probe!(
         class = "mind.region.overflow",
-        activity = %short8(activity),
+        activity = %airc_core::shown_id::shown_form(activity),
         what,
         dropped = drop as u64,
         overflow_since_perceived = *overflow,
@@ -179,7 +179,7 @@ impl PerceptionRegion {
             continuum_base::probe!(
                 class = "mind.resume",
                 persona = %me,
-                activity = %state.continuation.as_ref().map(|c| c.activity.to_string()).unwrap_or_default(),
+                activity = ?state.continuation.as_ref().map(|c| c.activity),
                 "a saved continuation: her first wake continues it"
             );
         }
@@ -269,7 +269,7 @@ impl PerceptionRegion {
     pub fn observe_speech(&mut self, activity: Uuid, line: SpeechLine, now_ms: u64) -> Option<Wake> {
         // her own words are hers, never news to her
         self.news |= line.sender != self.me.as_uuid();
-        let view = self.views.entry(activity).or_insert_with(|| blank(short8(activity)));
+        let view = self.views.entry(activity).or_insert_with(|| blank(airc_core::shown_id::shown_form(activity)));
         if line.occurred_at_ms > 0 {
             view.last_activity_ms = Some(view.last_activity_ms.map_or(line.occurred_at_ms, |m| m.max(line.occurred_at_ms)));
         }
@@ -282,7 +282,7 @@ impl PerceptionRegion {
     /// The activity's board changed above her cursor (bus-fed).
     pub fn observe_board(&mut self, activity: Uuid, changes: Vec<BoardChange>, now_ms: u64) -> Option<Wake> {
         self.news |= !changes.is_empty();
-        let view = self.views.entry(activity).or_insert_with(|| blank(short8(activity)));
+        let view = self.views.entry(activity).or_insert_with(|| blank(airc_core::shown_id::shown_form(activity)));
         // THE TALLY: a verdict on a card she holds, against the verdict she said she
         // expected here. Confirmed or contradicted, it is her surprise record for this
         // activity; the salience below raises the contradiction as Urgent, this keeps the count.
@@ -303,7 +303,7 @@ impl PerceptionRegion {
                         continuum_base::probe!(
                             class = "mind.surprise.duplicate",
                             persona = %self.me,
-                            activity = %short8(activity),
+                            activity = %airc_core::shown_id::shown_form(activity),
                             review = %review,
                             "a review already counted arrived again: her surprise number did not move"
                         );
@@ -322,7 +322,7 @@ impl PerceptionRegion {
                     continuum_base::probe!(
                         class = "mind.surprise",
                         persona = %self.me,
-                        activity = %short8(activity),
+                        activity = %airc_core::shown_id::shown_form(activity),
                         card = %card_id,
                         contradicted,
                         confirmed = view.surprise.confirmed,
@@ -366,7 +366,7 @@ impl PerceptionRegion {
         continuum_base::probe!(
             class = if admitted { "mind.perceive.wake" } else { "mind.perceive.quiet" },
             persona = %self.me,
-            activity = %short8(activity),
+            activity = %airc_core::shown_id::shown_form(activity),
             level = ?salience.level,
             reasons = salience.reasons.len(),
             dial = ?self.state.dial.depth,
@@ -423,12 +423,18 @@ impl PerceptionRegion {
     /// ([`pending_speech`](Self::pending_speech)) and how loud.
     pub fn take_board(&mut self, activity: Uuid) -> Vec<BoardChange> {
         self.mark_moved();
-        self.views.get_mut(&activity).map(|v| std::mem::take(&mut v.board)).unwrap_or_default()
+        match self.views.get_mut(&activity) {
+            Some(view) => std::mem::take(&mut view.board),
+            None => Vec::new(),
+        }
     }
 
     /// How many spoken lines are pending in `activity` above her cursor.
     pub fn pending_speech(&self, activity: Uuid) -> usize {
-        self.views.get(&activity).map(|v| v.speech.len()).unwrap_or(0)
+        match self.views.get(&activity) {
+            Some(view) => view.speech.len(),
+            None => 0,
+        }
     }
 
     /// After a turn: she perceived `activity` through `cursor`. Her cursor moves
@@ -528,7 +534,7 @@ impl PerceptionRegion {
                 name: v.name.clone(),
                 unread: v.unread() as u32,
                 salience: v.salience.clone(),
-                last_activity_ms: v.last_activity_ms.unwrap_or(0),
+                last_activity_ms: v.last_activity_ms,
                 surprise: v.surprise,
                 waiting_on_me: v
                     .board
@@ -554,9 +560,6 @@ impl PerceptionRegion {
     }
 }
 
-fn short8(id: Uuid) -> String {
-    id.to_string()[..8].to_string()
-}
 
 fn blank(name: String) -> ActivityView {
     ActivityView { name, digest: None, speech: Vec::new(), board: Vec::new(), overflow: 0, surprise: SurpriseTally::default(), counted_reviews: Vec::new(), last_activity_ms: None, salience: Salience::QUIET }
@@ -800,9 +803,9 @@ mod tests {
         let mut e = event(A, PEER, airc_core::MentionTarget::All, 1, "old");
         e.occurred_at_ms = 0;
         r.observe_speech(A, line(&e), 50);
-        assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, 0);
+        assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, None);
         r.observe_speech(A, line(&event(A, PEER, airc_core::MentionTarget::All, 2, "new")), 60);
-        assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, 1_002);
+        assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, Some(1_002));
     }
 
     // what this catches: the 2026-10-04 leak — a view growing with every line in a room

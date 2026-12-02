@@ -59,7 +59,7 @@ impl Sealed {
         }
         let step = Step(read.u64()?);
         let count = read.u32()?;
-        let mut arrivals = Vec::with_capacity(count.min(4096) as usize);
+        let mut arrivals = Vec::new();
         for _ in 0..count {
             let id = ElementId::from_u128(read.u128()?);
             let cause = match read.u8()? {

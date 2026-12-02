@@ -106,7 +106,7 @@ pub fn persist_directory(room_id: &Uuid, dir: &HashMap<Uuid, RosterSlotView>) {
     slots.sort_by_key(|s| s.member_id); // deterministic file → clean diffs
     match serde_json::to_vec_pretty(&slots) {
         Ok(bytes) => {
-            if let Err(err) = std::fs::write(&path, bytes) {
+            if let Err(err) = continuum_host::durable::write_replace(&path, &bytes) {
                 tracing::warn!(%err, ?path, "room directory persist failed — membership survives in memory only this session");
             }
         }

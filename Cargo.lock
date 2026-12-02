@@ -3752,6 +3752,7 @@ dependencies = [
  "continuum-base",
  "continuum-cli-lifecycle",
  "continuum-experience",
+ "continuum-host",
  "continuum-kernel",
  "continuum-positron",
  "serde",

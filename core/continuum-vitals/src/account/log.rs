@@ -95,14 +95,18 @@ impl In<'_> {
         self.0 = rest;
         Ok(head)
     }
+    /// The next `N` bytes as an array: the width is the reader's type, never a count typed at the call.
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], Malformed> {
+        self.take(N)?.try_into().map_err(|_| Malformed)
+    }
     fn u8(&mut self) -> Result<u8, Malformed> {
-        self.take(1)?.first().copied().ok_or(Malformed)
+        Ok(u8::from_le_bytes(self.array()?))
     }
     fn u64(&mut self) -> Result<u64, Malformed> {
-        self.take(8)?.try_into().map(u64::from_le_bytes).map_err(|_| Malformed)
+        Ok(u64::from_le_bytes(self.array()?))
     }
     fn uuid(&mut self) -> Result<Uuid, Malformed> {
-        Uuid::from_slice(self.take(16)?).map_err(|_| Malformed)
+        Ok(Uuid::from_bytes(self.array()?))
     }
     fn flag(&mut self) -> Result<bool, Malformed> {
         match self.u8()? {

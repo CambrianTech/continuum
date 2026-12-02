@@ -86,7 +86,7 @@ impl Handle {
     /// When anything she perceives last moved (the newest timed event across her activities);
     /// `None` before any has.
     pub fn moved_at_ms(&self) -> Option<u64> {
-        self.awareness.latest()?.value.lines.iter().map(|line| line.last_activity_ms).filter(|ms| *ms > 0).max()
+        self.awareness.latest()?.value.lines.iter().filter_map(|line| line.last_activity_ms).max()
     }
 
     /// What calls her now.

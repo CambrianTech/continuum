@@ -84,11 +84,11 @@ pub const COLLAPSE_MARKER: &str = "my full thought, collapsed]";
 /// PASS quotes the word, not the sentence.
 pub const PRESENCE_PASS_CLAUSE: &str = "To say nothing, reply with the single word PASS";
 
-/// A wake sentence ECHOED leads the response; one DISCUSSED sits inside it.
-/// Markers must begin within this many chars (room for a name prefix or a quote).
-// context-budget-exempt: an ANCHOR width for an echo test (how far into a reply a wake sentence may
-// start and still count as leading), not a prompt or context size — it does not scale with the window.
-const ECHO_LEAD_CHARS: usize = 24;
+/// A wake sentence ECHOED leads the response; one DISCUSSED sits inside it. A marker leads when
+/// nothing but a name prefix or a quote ("Paige: ", `"`, `>`: at most one word) comes before it.
+fn leads(text: &str, marker: &str) -> bool {
+    text.find(marker).is_some_and(|at| text[..at].split_whitespace().count() <= 1)
+}
 
 /// Which framing marker a response reflects, if any. `None` = it reads as speech.
 ///
@@ -155,10 +155,8 @@ pub fn echoes_turn_framing(text: &str, own_name: Option<&str>) -> Option<&'stati
             return Some("identity_recital");
         }
     }
-    let lead: String = t.chars().take(ECHO_LEAD_CHARS).collect();
     for s in [WAKE_OPENING, WAKE_QUIET, WAKE_NO_WORK, WAKE_PRESENT, WAKE_MID_WORK] {
-        let head = &s[..s.len().min(12)];
-        if lead.contains(head) && t.contains(s) {
+        if leads(t, s) {
             return Some("wake_sentence");
         }
     }
@@ -215,7 +213,10 @@ pub fn echoes_turn_framing(text: &str, own_name: Option<&str>) -> Option<&'stati
         NOTICE_SENTENCES.iter().any(|n| l == *n || l == n.trim_end_matches('.'))
             || (l.starts_with("I have now issued ") && l.ends_with(REPEAT_CALL_TAIL))
             || {
-                let e = l.strip_prefix(ECHO_FACT_TAG).map(str::trim_start).unwrap_or(l);
+                let e = match l.strip_prefix(ECHO_FACT_TAG) {
+                    Some(rest) => rest.trim_start(),
+                    None => l,
+                };
                 let lower = e.to_ascii_lowercase();
                 lower.starts_with("the message ")
                     && lower.contains(ECHO_FACT_MIDDLE)
@@ -248,8 +249,7 @@ pub fn echoes_turn_framing(text: &str, own_name: Option<&str>) -> Option<&'stati
     // LEADS the response. A citizen EMITTING her scaffold starts with it; a citizen
     // DISCUSSING it has said something first.
     for s in [ROLE_PREAMBLE_OPENING, ROLE_PREAMBLE_TURN] {
-        let head = &s[..s.len().min(12)];
-        if lead.contains(head) && t.contains(s) {
+        if leads(t, s) {
             return Some("role_preamble");
         }
     }

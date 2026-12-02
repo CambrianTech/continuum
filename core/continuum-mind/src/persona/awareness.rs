@@ -22,7 +22,7 @@ pub struct ActivityLine {
     pub name: String,
     pub unread: u32,
     pub salience: Salience,
-    pub last_activity_ms: u64,
+    pub last_activity_ms: Option<u64>,
     /// Her surprise here, as a number with its counts (the verdict surprise, step 1).
     pub surprise: super::perception_region::SurpriseTally,
     /// Peers whose work or question waits on her in this activity.
@@ -155,7 +155,7 @@ impl AwarenessSnapshot {
         let mut out = Vec::with_capacity(self.visible().len() + 1);
         if let Some(c) = &self.continuation {
             out.push(if shows_note(c) {
-                format!("[working] {} — {}", short8(c.activity), c.note)
+                format!("[working] {} — {}", airc_core::shown_id::shown_form(c.activity), c.note)
             } else {
                 "[working] private work pending in your mind room".to_string()
             });
@@ -183,9 +183,6 @@ impl AwarenessSnapshot {
     }
 }
 
-fn short8(id: Uuid) -> String {
-    id.to_string()[..8].to_string()
-}
 
 fn reason_word(r: &crate::cognition::conversation::salience::SalienceReason) -> std::borrow::Cow<'static, str> {
     use crate::cognition::conversation::salience::SalienceReason::*;
@@ -221,7 +218,7 @@ mod tests {
             name: name.into(),
             unread,
             salience: Salience { level, reasons: vec![] },
-            last_activity_ms: at,
+            last_activity_ms: Some(at),
             surprise: Default::default(),
             waiting_on_me: vec![],
         }

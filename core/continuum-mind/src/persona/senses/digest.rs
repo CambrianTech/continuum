@@ -30,7 +30,7 @@ impl From<Snapshot<AwarenessSnapshot>> for Strip {
 }
 
 /// The moment of her room the digest was built from: the room, its newest timed moment, its unread.
-type Built = (Uuid, u64, u32);
+type Built = (Uuid, Option<u64>, u32);
 
 pub(super) struct Digest {
     pub(super) persona: Uuid,
@@ -60,7 +60,7 @@ impl Component for Digest {
         // appears on her strip.
         let moment = match moment {
             Some(moment) => moment,
-            None => (room, 0, 0),
+            None => (room, None, 0),
         };
         if self.built.novelty(&moment) == continuum_sage::component::Novelty::KNOWN {
             ctx.need(Urgency::Content);
@@ -164,7 +164,7 @@ mod tests {
             name: "general".into(),
             unread,
             salience: Salience::QUIET,
-            last_activity_ms,
+            last_activity_ms: Some(last_activity_ms),
             surprise: Default::default(),
             waiting_on_me: Vec::new(),
         }

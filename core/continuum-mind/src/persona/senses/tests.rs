@@ -234,9 +234,9 @@ async fn her_thread_holds_a_line_before_it_calls_her() {
 #[tokio::test]
 async fn a_live_rooms_flood_is_one_pending_call_and_one_delta() {
     let kimi = Kimi::start(Uuid::from_u128(0x7f));
-    const LINES: u64 = 5_000;
-    for i in 0..LINES {
-        let from = if i == LINES / 2 { HUMAN } else { Uuid::from_u128(0x1000 + (i % 40) as u128) };
+    let lines = crate::persona::perception_region::UNPERCEIVED_CAP as u64 * 20;
+    for i in 0..lines {
+        let from = if i == lines / 2 { HUMAN } else { Uuid::from_u128(0x1000 + (i % 40) as u128) };
         kimi.tell(heard(speech(ROOM_A, from, "the room keeps talking"), i + 1)).await;
     }
     kimi.settled().await;
@@ -247,7 +247,7 @@ async fn a_live_rooms_flood_is_one_pending_call_and_one_delta() {
         }
         other => panic!("a flood is one pending call: {other:?}"),
     }
-    assert_eq!(kimi.unread(ROOM_A), Some(LINES as u32), "every line counted, none dropped");
+    assert_eq!(kimi.unread(ROOM_A), Some(lines as u32), "every line counted, none dropped");
     kimi.tell(Sensed::Turned).await; // the turn that perceives it began first, as in her loop
     kimi.tell(Sensed::Perceived { room: ROOM_A, cursor: Default::default() }).await;
     kimi.settled().await;

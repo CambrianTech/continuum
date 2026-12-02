@@ -33,10 +33,10 @@ pub(super) fn trigger_inbox_message(
         id: msg.event_id,
         room_id: turn_room,
         sender_id: msg.peer_id,
-        sender_name: roster_names
-            .get(&msg.peer_id)
-            .cloned()
-            .unwrap_or_else(|| crate::persona::roster_slot::provisional_sender_name(msg.peer_id)),
+        sender_name: match roster_names.get(&msg.peer_id) {
+            Some(name) => name.clone(),
+            None => crate::persona::roster_slot::provisional_sender_name(msg.peer_id),
+        },
         sender_type: crate::cognition::conversation::types::SenderType::Persona,
         content: msg.render_content(),
         timestamp: now_ms,

@@ -73,7 +73,7 @@ pub fn looks_like_silence_token(text: &str) -> bool {
         return false;
     }
     // Allow one trailing `.` for LCD-tier punctuation habit.
-    let core = trimmed.strip_suffix('.').unwrap_or(trimmed).trim_end();
+    let core = without_one_period(trimmed).trim_end();
     if core.eq_ignore_ascii_case(SILENCE_TOKEN) {
         return true;
     }
@@ -95,16 +95,23 @@ pub fn looks_like_silence_token(text: &str) -> bool {
     // (glass-boxed live 2026-07-09 round 2: mid-goodbye-loop Asha emitted `[PASS]` as
     // her final line — she took the hatch and the strict match rejected her over two
     // brackets, broadcasting the goodbye anyway and re-fueling the loop).
-    core.lines()
-        .last()
-        .map(|l| {
-            let l = l.trim().trim_matches(|c| {
+    match core.lines().last() {
+        Some(last) => {
+            let last = last.trim().trim_matches(|c| {
                 matches!(c, '[' | ']' | '(' | ')' | '*' | '_' | '`' | '"' | '\'')
             });
-            let l = l.strip_suffix('.').unwrap_or(l).trim_end();
-            l.eq_ignore_ascii_case(SILENCE_TOKEN)
-        })
-        .unwrap_or(false)
+            without_one_period(last).trim_end().eq_ignore_ascii_case(SILENCE_TOKEN)
+        }
+        None => false,
+    }
+}
+
+/// `text` without one trailing `.` (LCD-tier punctuation habit), or as it is.
+fn without_one_period(text: &str) -> &str {
+    match text.strip_suffix('.') {
+        Some(rest) => rest,
+        None => text,
+    }
 }
 
 /// Input to prompt assembly. Carries everything needed to build the

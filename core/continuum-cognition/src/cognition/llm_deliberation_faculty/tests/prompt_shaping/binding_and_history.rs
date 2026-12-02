@@ -315,7 +315,7 @@ fn near_duplicate_own_turns_remain_visible_with_repetition_evidence() {
 fn catalog_fits_the_minimum_serving_window() {
     let persona = Uuid::new_v4();
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
-    let window = crate::inference::planning::MIN_SERVE_CTX; // 2048 floor
+    let window: u32 = 2_048; // a tiny window: the test fixes its own, it does not read the planner's floor
     let tools: Vec<NativeToolSpec> = (0..120)
         .map(|i| NativeToolSpec {
             name: format!("cat{}/command_{i}", i % 8),
