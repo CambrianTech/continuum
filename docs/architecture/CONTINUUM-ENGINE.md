@@ -219,6 +219,10 @@ whole-prompt `TextGenerationRequest` for residents.
 text path untouched for the rest; (3) every source onto `Encoded`, then the deletions above; (4) restart through
 the block layer; (5) the lane's priority tree and batched decode over streams.
 
+**Hard limits (Joel, 2026-12-02), every node:** ONE model on the one Core, never concurrent models; a mind's decode at
+50 tok/s or more, below it is an emergency (the M5 2026-12-02 18:23-18:35Z: 22-40 tok/s); any wait over one second
+(a queue, a gap between her steps, a gap between her inferences) is a failure (the same turns: service gaps of 2.0-6.8 s).
+
 **Gates (measured on the M5 against 2026-12-02's receipts):** tokens prefilled per act equal to the tokens appended
 (today Rewind recomputes 23k); zero prefill on the first act after a restart (today 11.6k-12.5k); tokenizer calls per
 act equal to items arriving; no text rendered for the engine on the resident path; wait between her inferences near
