@@ -641,7 +641,11 @@ impl AIProviderAdapter for LlamaCppAdapter {
             // her held state covered, and the time each phase took.
             usage: facts.usage(),
             response_time_ms: elapsed.as_millis() as u64,
-            request_id: format!("llamacpp-{}", continuum_base::time::EpochMs::now().millis()),
+            // the request it answers: the engine kept her stream under it, and her next act follows it by it
+            request_id: match &request.request_id {
+                Some(id) => id.clone(),
+                None => format!("llamacpp-{}", continuum_base::time::EpochMs::now().millis()),
+            },
             content,
             tool_calls,
             // Split by the model's own reasoning format (the render's parser), never a tag regex.
