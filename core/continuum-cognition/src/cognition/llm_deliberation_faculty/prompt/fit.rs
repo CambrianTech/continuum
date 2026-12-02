@@ -297,7 +297,7 @@ impl LlmDeliberationFaculty {
         let frozen_grounding_tokens = view.pricing.estimate_all(&grounding);
         let tail_reductions = view.messages.len().saturating_add(tail_pointers.len());
         let prompt = PromptMessages {
-            streams: Default::default(),
+            streams: super::types::Streams::empty(),
             input_identity: view.input_identity,
             history: view.messages,
             result_pointers: tail_pointers,

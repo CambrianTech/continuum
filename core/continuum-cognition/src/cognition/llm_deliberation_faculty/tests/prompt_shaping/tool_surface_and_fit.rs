@@ -116,7 +116,7 @@ fn fit_receipt_names_what_it_dropped_and_when_it_emptied_the_history() {
         .collect();
     let stimulus = ChatMessage::text("user", "operator: do the thing ".repeat(40));
     let prompt = |history: Vec<ChatMessage>| PromptMessages {
-        streams: Default::default(),
+        streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32],
         grounding_at: 0,
@@ -169,7 +169,7 @@ fn fit_drops_whole_oldest_messages_and_opens_on_a_cluster_opener() {
         let fit = faculty
             .fit_messages(
                 PromptMessages {
-                    streams: Default::default(),
+                    streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
                     result_pointers: Vec::new(),
                     input_identity: [0; 32],
                     grounding_at: 0,
@@ -215,7 +215,7 @@ fn fit_drops_whole_oldest_messages_and_opens_on_a_cluster_opener() {
     let fit = faculty
         .fit_messages(
             PromptMessages {
-                streams: Default::default(),
+                streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
                 result_pointers: Vec::new(),
                 input_identity: [0; 32],
                 grounding_at: 0,
@@ -241,7 +241,7 @@ fn fit_drops_whole_oldest_messages_and_opens_on_a_cluster_opener() {
     // A quantum larger than the optional history must not evict every
     // message on a quiet self-tick with no external stimulus or result.
     let ambient = || PromptMessages {
-        streams: Default::default(),
+        streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32],
         grounding_at: 0,
@@ -271,7 +271,7 @@ fn the_pinned_result_rides_last_and_nothing_rides_after_the_ask() {
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
     let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "T", "You are T.", adapter);
     let prompt = |result: bool| PromptMessages {
-        streams: Default::default(),
+        streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32], grounding_at: 0,
         history: vec![ChatMessage::text("user", "[work turn] fix the bug")],
@@ -302,7 +302,7 @@ fn continuity_followup_keeps_completed_action_evidence() {
     ];
     let expected = PromptCalibration::default().estimate_all(&history);
     let prompt = PromptMessages {
-        streams: Default::default(),
+        streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32], grounding_at: 0,
         history, stimulus: None, latest_result: Vec::new(), action_statement: None, pricing: PromptCalibration::default(),
@@ -317,7 +317,7 @@ fn continuity_insufficient_capacity_refuses_instead_of_dropping_evidence() {
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
     let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "T", "You are T.", adapter);
     let prompt = PromptMessages {
-        streams: Default::default(),
+        streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32], grounding_at: 0,
         history: vec![
@@ -394,7 +394,7 @@ fn declaring_one_hand(faculty: &LlmDeliberationFaculty) -> Workspace {
 }
 
 fn view_epoch(faculty: &LlmDeliberationFaculty) -> Option<u64> {
-    faculty.context_view.lock().as_ref().map(|view| view.epoch_id())
+    faculty.views.with_any(|view| view.epoch_id())
 }
 
 /// Her hands as the act's one allocation chooses them within `window`, beside her framing alone:
@@ -481,7 +481,7 @@ fn a_view_turnover_keeps_her_tool_set() {
     let (choice, _) = tools_within(&faculty, &declared, 200_000);
     // The fit turns her view over in this act (what `fit_view` does when it outgrows its grant).
     let none: [&dyn Source<crate::cognition::context_streams::ContextMessage>; 0] = [];
-    faculty.context_view.lock().as_mut().expect("a view").turn_over(&continuum_context::cost::Chars, Vec::new(), &none, |_| Vec::new()).expect("no sources, no grants");
+    faculty.views.with_any_mut(|view| view.turn_over(&continuum_context::cost::Chars, Vec::new(), &none, |_| Vec::new())).expect("a view").expect("no sources, no grants");
     let (sent, _) = faculty.retain_tools(choice, false, true);
     assert_eq!(wire(&sent), wire(&first.tools), "the turnover act sends the set she held");
     let next = faculty.prompt_view_within(&declared, 200_000);
@@ -596,7 +596,7 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     // The act that starts her view's next epoch adopts the set her moves select.
     let (choice, _) = tools_within(&faculty, &moved, 200_000);
     let none: [&dyn Source<crate::cognition::context_streams::ContextMessage>; 0] = [];
-    faculty.context_view.lock().as_mut().expect("a view").turn_over(&continuum_context::cost::Chars, Vec::new(), &none, |_| Vec::new()).expect("no sources, no grants");
+    faculty.views.with_any_mut(|view| view.turn_over(&continuum_context::cost::Chars, Vec::new(), &none, |_| Vec::new())).expect("a view").expect("no sources, no grants");
     let (adopted, _) = faculty.retain_tools(choice, false, true);
     assert!(surface.names_of(&adopted).iter().any(|name| name == verb), "the start adopts the set her moves select");
     let next = faculty.prompt_view_within(&moved, 200_000);

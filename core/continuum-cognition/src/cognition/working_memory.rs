@@ -88,6 +88,10 @@ use crate::cognition::result_store::reopen::Reopen;
 pub(crate) type ContextView =
     continuum_context::view::View<crate::cognition::context_streams::ContextMessage>;
 
+/// Her views, one per activity she is in (THE-WHOLE-MIND.md §7, "Focus"): each its own FIFO, never
+/// a share of another's.
+pub(crate) type ActivityViews = std::collections::HashMap<continuum_persona_engine::protocol::ActivityId, ContextView>;
+
 
 
 /// Borrowed provenance already carried by the result ring. Displaying a result
@@ -260,7 +264,7 @@ pub struct WorkingMemory {
     /// kept here so it is checkpointed with the rest of her volatile mind: restored after a
     /// restart it renders the same bytes, and the engine's saved page for them still matches,
     /// where a view rebuilt from scratch cost every resident one cold turn per deploy.
-    view: Mutex<Option<ContextView>>,
+    views: Mutex<ActivityViews>,
     /// Each retained receipt's DEPENDENCIES: the per-call results its saved text shows as
     /// pointers, keyed by the receipt ([`receipt_key`]). They belong to the receipt, not to the
     /// entry that carried its acts: while the receipt is in the ring or collapsed to a pointer,
@@ -424,10 +428,16 @@ pub struct VolatileSnapshot {
     /// as `entries` of kind `Thought`; a restore moves those into the log.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "thought_log::readable")]
     pub thoughts: Vec<ThoughtRecord>,
-    /// Her context view ([`WorkingMemory`]'s `view`), derived: absent, or no longer decodable
-    /// (`derived::or_none`), her first act after the restore starts a new one.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
-    pub(crate) context_view: Option<ContextView>,
+    /// Her views by activity ([`WorkingMemory`]'s `views`), derived: an activity with none, or one
+    /// no longer decodable (`derived::or_empty`), starts a new view at her first act there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "derived::or_empty")]
+    pub(crate) context_views: Vec<(continuum_persona_engine::protocol::ActivityId, ContextView)>,
+    /// The one view a checkpoint from before activities held. It is never bound to an activity:
+    /// nothing in it proves which activity owned it, and it can mix rooms, private speech included
+    /// (Codex on the Focus cut). It is read only to say it was dropped; each activity's view
+    /// starts cold, while her thoughts, acts and entries (her history) restore whole.
+    #[serde(default, skip_serializing, rename = "context_view", deserialize_with = "derived::or_none")]
+    pub(crate) legacy_view: Option<ContextView>,
     /// Each retained receipt's per-call dependencies ([`WorkingMemory`]'s `receipt_children`),
     /// so a restart keeps what a restored receipt points at reachable. Empty on snapshots
     /// written before this field.

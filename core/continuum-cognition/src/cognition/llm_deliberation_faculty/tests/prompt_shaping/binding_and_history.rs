@@ -24,7 +24,7 @@ fn a_binding_fill_budget_keeps_her_own_last_move_and_its_result() {
     history.push(ChatMessage::text("assistant", format!("calling code/write {}", "word ".repeat(40))));
     history.push(ChatMessage::text("user", format!("Full result of code/write {}", "word ".repeat(60))));
     let prompt = || PromptMessages {
-        streams: Default::default(),
+        streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32],
         grounding_at: 0,
@@ -97,7 +97,7 @@ fn a_binding_fill_budget_keeps_her_own_last_move_and_its_result() {
 fn the_recent_move_protection_states_its_own_limits() {
     let msg = |role: &str, body: &str| ChatMessage::text(role, body.to_string());
     let of = |history: Vec<ChatMessage>| PromptMessages {
-        streams: Default::default(),
+        streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32],
         grounding_at: 0,

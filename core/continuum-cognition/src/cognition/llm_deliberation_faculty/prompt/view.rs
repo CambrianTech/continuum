@@ -764,7 +764,7 @@ impl LlmDeliberationFaculty {
         // refit keeps frozen; grounding sources themselves are her view's blocks. It is the first
         // item of her act's tail, named by what it says: a block she already holds is not sent again.
         if let Some(block) = deliberation_prompt::working_context_message(&context) {
-            let judged = self.judge_context(block);
+            let judged = self.judge_context(ws.activity(), block);
             for item in &judged {
                 messages.insert(grounding_at + refit.grounding_len, item.text.to_chat());
                 refit.grounding_len += 1;

@@ -272,7 +272,6 @@ impl PromptFeedback {
     }
 }
 
-#[derive(Default)]
 /// This act's state of the sources her context view is fed by, besides her working memory
 /// (her actions and thoughts are read from it directly).
 pub(in super::super) struct Streams {
@@ -285,9 +284,27 @@ pub(in super::super) struct Streams {
     /// Her act's tail (`context_streams::tail`): what follows her view, judged by it before the
     /// send and joining it once served. Never one of her view's start sources.
     pub(in super::super) tail: crate::cognition::context_streams::tail::Tail,
+    /// The activity this act is in: the view it reads and extends (`prompt/views.rs`).
+    pub(in super::super) activity: continuum_persona_engine::protocol::ActivityId,
     /// What she recalls (`context_streams::recall`): the newest frame her hippocampus surfaced
     /// for this room, `None` before its first.
     pub(in super::super) recall: Option<continuum_context::collection::Collected<crate::cognition::context_streams::recall::Recall>>,
+}
+
+#[cfg(test)]
+impl Streams {
+    /// A test act's sources: none, in one activity.
+    pub(in super::super) fn empty() -> Self {
+        Self {
+            conversation: Default::default(),
+            blocks: Vec::new(),
+            held: Default::default(),
+            facts: Default::default(),
+            tail: Default::default(),
+            recall: None,
+            activity: continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(1)),
+        }
+    }
 }
 
 /// Prompt roles are provider-facing; these slots retain the substrate's meaning

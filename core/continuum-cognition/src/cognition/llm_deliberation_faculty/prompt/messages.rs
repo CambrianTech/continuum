@@ -463,7 +463,7 @@ impl LlmDeliberationFaculty {
         // still renders from earlier in its epoch.
         let recall = self.recalled.as_ref().and_then(|recalled| recalled.latest()).filter(|frame| frame.value.room == ws.room_id).map(|frame| {
             let this_act = ws.turns.iter().filter_map(|turn| turn.source.map(|source| source.event.as_u128()));
-            let conversation = crate::cognition::context_streams::recall::lines_held(&frame.value.memories, this_act, self.context_view.lock().as_ref());
+            let conversation = self.views.with(ws.activity(), |view| crate::cognition::context_streams::recall::lines_held(&frame.value.memories, this_act, view));
             crate::cognition::context_streams::recall::Recall { persona: self.persona_id, frame: frame.value, conversation }.source()
         });
         let mut prompt = PromptMessages {
@@ -476,6 +476,7 @@ impl LlmDeliberationFaculty {
                 facts: crate::cognition::context_streams::facts::Facts { persona: self.persona_id, facts },
                 tail,
                 recall,
+                activity: ws.activity(),
             },
             result_pointers: Vec::new(),
             grounding_at: 0,

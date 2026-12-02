@@ -73,8 +73,8 @@ impl LlmDeliberationFaculty {
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
         // Her live view knows her re-read rates; before her first view there are none.
-        let claims = match self.context_view.lock().as_ref() {
-            Some(view) => view.claims(&cost, &sources),
+        let claims = match self.views.with(streams.activity, |view| view.map(|view| view.claims(&cost, &sources))) {
+            Some(claims) => claims,
             None => continuum_context::view::claims(&cost, &sources),
         };
         claims
@@ -115,7 +115,7 @@ impl LlmDeliberationFaculty {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
-        self.context_view.lock().as_ref().map_or(0, |view| view.collapsed_growth(&cost, &sources)) // map_or: no view yet collapsed nothing
+        self.views.with(streams.activity, |view| view.map_or(0, |view| view.collapsed_growth(&cost, &sources))) // map_or: no view yet collapsed nothing
     }
 
     /// Keep her view within what the window's one allocation granted its sources, plus `room`
@@ -167,10 +167,8 @@ impl LlmDeliberationFaculty {
         // it read as over with 74k of the window unallocated (Atlas, the M5, 2026-10-22).
         // What the epoch being replaced appended per act: the growth the next one reserves.
         let (appended_per_act, view_chars) = self
-            .context_view
-            .lock()
-            .as_ref()
-            .map_or((None, 0), |view| (view.appended_per_act(), view.chars())); // map_or: no view yet, nothing appended
+            .views
+            .with(prompt.streams.activity, |view| view.map_or((None, 0), |view| (view.appended_per_act(), view.chars()))); // map_or: no view yet, nothing appended
         // One act's measured appends, priced at this view's own tokens per character.
         let next_act_tokens = appended_per_act.map(|chars| (chars as u64 * view_tokens as u64).div_ceil(view_chars.max(1) as u64) as usize);
         // An allocator that answered for the wrong number of sources refuses the turn: the held
@@ -267,11 +265,12 @@ impl LlmDeliberationFaculty {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
-        let mut held = self.context_view.lock();
+        let activity = streams.activity;
+        self.views.with_mut(activity, |held| {
         // A restart resumes the view her checkpoint kept, the same bytes the engine's saved
         // page holds, instead of starting a new epoch cold.
         if held.is_none() {
-            *held = memory.and_then(WorkingMemory::take_view);
+            *held = memory.and_then(|memory| memory.take_view(activity));
         }
         let started = held.is_none();
         if let Some(view) = held.as_mut() {
@@ -313,9 +312,10 @@ impl LlmDeliberationFaculty {
             }
         }
         if let Some(memory) = memory {
-            memory.keep_view(held.clone());
+            memory.keep_view(activity, held.clone());
         }
         (Self::render(held.as_ref()), started)
+        })
     }
 
     /// Redo this act's append to her view within `budget_tokens`, every block priced by her view's
@@ -325,7 +325,8 @@ impl LlmDeliberationFaculty {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
-        let mut held = self.context_view.lock();
+        let activity = streams.activity;
+        self.views.with_mut(activity, |held| {
         let view = held.as_mut()?;
         // What a start would grant one arrival at most: `start_grants` gives her growing
         // sources at most half of what the view may hold, so an item larger than half of it is
@@ -333,9 +334,10 @@ impl LlmDeliberationFaculty {
         // whole and the caller turns over, shrinking the oldest (goal 7).
         view.readmit(&cost, &sources, budget_tokens, budget_tokens / 2)?;
         if let Some(memory) = memory {
-            memory.keep_view(held.clone());
+            memory.keep_view(activity, held.clone());
         }
         Some(Self::render(held.as_ref()))
+        })
     }
 
     /// Her act's tail as her view judges it now (`View::judge_tail`), placed in `prompt`'s slots
@@ -359,24 +361,24 @@ impl LlmDeliberationFaculty {
                 Some(actions) => actions,
                 None => &none,
             };
-            match self.context_view.lock().as_ref() {
+            self.views.with(prompt.streams.activity, |view| match view {
                 Some(view) => view.judge_tail(tail, history, level),
                 // No view placed or none could start: a view that holds nothing judges it.
                 None => continuum_context::view::Judged::unheld(tail, level),
-            }
+            })
         };
         prompt.place_tail(judged);
     }
 
     /// Her working-context `block` as her view judges it (an identical block she already holds is
     /// not sent again): the item to send ahead of her framing, or nothing.
-    pub(in super::super) fn judge_context(&self, block: String) -> Vec<continuum_context::view::Judged<ContextMessage>> {
+    pub(in super::super) fn judge_context(&self, activity: continuum_persona_engine::protocol::ActivityId, block: String) -> Vec<continuum_context::view::Judged<ContextMessage>> {
         let context = crate::cognition::context_streams::tail::Tail::context(self.persona_id, block);
         let none = crate::cognition::context_streams::tail::Tail::default();
-        match self.context_view.lock().as_ref() {
+        self.views.with(activity, |view| match view {
             Some(view) => view.judge_tail(&context, &none, |_| continuum_context::level::Level::Full),
             None => continuum_context::view::Judged::unheld(&context, |_| continuum_context::level::Level::Full),
-        }
+        })
     }
 
     /// The prompt built on `view` was served: its tail (what follows her view: her working context,
@@ -385,10 +387,10 @@ impl LlmDeliberationFaculty {
     /// one plus what is new and the engine resumes where it stops matching
     /// (`DeliberationPromptView::resumes_at`); then nothing may rewind this act ([`View::sent`]).
     /// Her result's attachments are never held: the next act shows it as text.
-    pub(in super::super) fn view_served(&self, view: &DeliberationPromptView) {
+    pub(in super::super) fn view_served(&self, activity: continuum_persona_engine::protocol::ActivityId, view: &DeliberationPromptView) {
         let sent: Vec<_> = view.sent_tail().into_iter().map(|(item, _)| item.clone()).collect();
         let memory = self.working_memory.as_deref();
-        let mut held = self.context_view.lock();
+        self.views.with_mut(activity, |held| {
         let Some(context) = held.as_mut() else {
             return; // no view (none could start): nothing holds the tail
         };
@@ -404,8 +406,9 @@ impl LlmDeliberationFaculty {
             "her served tail joined her view as judged: her next prompt extends this one"
         );
         if let Some(memory) = memory {
-            memory.keep_view(held.clone());
+            memory.keep_view(activity, held.clone());
         }
+        })
     }
 
     /// Whether her view, started now under `allocate`'s grants in `cost`, would show her more than
@@ -414,7 +417,7 @@ impl LlmDeliberationFaculty {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
-        self.context_view.lock().as_ref().map_or(Ok(false), |view| view.start_would_restore(&cost, &sources, allocate)) // map_or: no view yet holds nothing to restore
+        self.views.with(streams.activity, |view| view.map_or(Ok(false), |view| view.start_would_restore(&cost, &sources, allocate))) // map_or: no view yet holds nothing to restore
     }
 
     /// Start a new epoch of her view under `allocate`'s grants, each kept as `cost` prices what it
@@ -431,7 +434,8 @@ impl LlmDeliberationFaculty {
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
         let (withheld, sources): (Vec<_>, Vec<_>) =
             Self::view_sources(streams, memory_streams.as_ref()).into_iter().partition(|source| shed.contains(&source.name()));
-        let mut held = self.context_view.lock();
+        let activity = streams.activity;
+        self.views.with_mut(activity, |held| {
         let started = if let Some(view) = held.as_mut() {
             view.turn_over(&cost, Vec::new(), &sources, allocate)
         } else {
@@ -485,9 +489,10 @@ impl LlmDeliberationFaculty {
             }
         }
         if let Some(memory) = memory {
-            memory.keep_view(held.clone());
+            memory.keep_view(activity, held.clone());
         }
         Ok(Self::render(held.as_ref()))
+        })
     }
 
     /// Every source whole, outside her view's state, folded items included: a test fixture's

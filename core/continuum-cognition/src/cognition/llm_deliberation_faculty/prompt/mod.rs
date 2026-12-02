@@ -20,6 +20,8 @@ mod segments;
 pub(super) mod newest_result; // pub(super): the faculty owns her Reading (newest_result::Reading)
 mod tools_epoch;
 mod private_capture;
+mod views;
+pub(super) use views::Views;
 mod framing;
 pub(super) mod grounding;
 pub(super) use self::tools_epoch::ToolsEpoch;

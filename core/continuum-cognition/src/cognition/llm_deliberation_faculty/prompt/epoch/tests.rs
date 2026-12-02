@@ -66,7 +66,11 @@ fn streams(first_turn: usize, recall: &str) -> Streams {
             block("room-kanban", "BOARD: you hold 1 card; 3 claimable"),
             block("recall", recall),
         ],
-        ..Default::default()
+        held: Default::default(),
+        facts: Default::default(),
+        tail: Default::default(),
+        recall: None,
+        activity: continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(1)),
     }
 }
 
@@ -375,7 +379,7 @@ fn the_final_fit_and_a_view_start_price_a_multi_role_sequence_identically() {
         .sum();
     let faculty = LlmDeliberationFaculty::new(uuid::Uuid::new_v4(), "T", "You are T.", std::sync::Arc::new(crate::ai::heuristic_adapter::HeuristicInferenceAdapter::new()));
     let prompt = PromptMessages {
-        streams: Default::default(),
+        streams: Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32],
         grounding_at: 0,

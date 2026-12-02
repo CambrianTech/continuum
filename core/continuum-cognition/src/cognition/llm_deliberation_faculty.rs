@@ -214,11 +214,9 @@ pub struct LlmDeliberationFaculty {
     /// the ceiling; deliberately NOT a process global, because that value feeds a
     /// decision and a global read inside a decision makes tests order-dependent.
     pub working_set: Option<super::working_set::WorkingSetRegistry>,
-    /// Her context view across acts (`prompt/epoch.rs`): one epoch that only appends, turned
-    /// over when it outgrows her history's grant.
-    context_view: parking_lot::Mutex<
-        Option<continuum_context::view::View<crate::cognition::context_streams::ContextMessage>>,
-    >,
+    /// Her views across acts, one per activity (`prompt/views.rs`, `prompt/epoch.rs`): each an epoch
+    /// that only appends, turned over when it outgrows her history's grant.
+    views: prompt::Views,
     /// The tool set her current view epoch chose (`prompt/tools_epoch.rs`).
     tools_epoch: parking_lot::Mutex<Option<prompt::ToolsEpoch>>,
     /// Each standing block's last version per room (`prompt/messages.rs`): a block this
@@ -257,7 +255,7 @@ impl LlmDeliberationFaculty {
             genome: empty_genome(),
             decoding: relaxed_decoding(),
             working_set: None,
-            context_view: parking_lot::Mutex::new(None),
+            views: prompt::Views::default(),
             tools_epoch: parking_lot::Mutex::new(None),
             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
             reading: Default::default(),

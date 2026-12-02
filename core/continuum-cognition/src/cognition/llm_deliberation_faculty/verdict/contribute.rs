@@ -513,7 +513,7 @@ impl LlmDeliberationFaculty {
                         response.timing.as_ref(),
                         &response.model,
                     );
-                    self.view_served(&view); // her tail joins her view as judged: the next prompt extends this one
+                    self.view_served(ws.activity(), &view); // her tail joins her view of this activity as judged: the next prompt extends this one
                     break (view, response);
                 }
             }

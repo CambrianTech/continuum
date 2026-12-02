@@ -8,6 +8,9 @@ use super::actions::Actions;
 use super::notices::Notices;
 use crate::cognition::working_memory::WorkingMemory;
 
+/// The one activity these checkpoint tests run in.
+const ACTIVITY: continuum_persona_engine::protocol::ActivityId = continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(7));
+
 fn rendered(memory: &WorkingMemory) -> String {
     Actions { memory, persona: uuid::Uuid::nil() }.items().iter().map(|item| item.full().text.clone()).collect::<Vec<_>>().join("\n")
 }
@@ -58,13 +61,13 @@ fn her_view_survives_a_restart_in_her_checkpoint() {
     let (view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&actions as &dyn Source<_>], whole).unwrap();
     let rendered = |view: &View<super::ContextMessage>| view.render().map(|m| m.text.clone()).collect::<Vec<_>>();
     let before = rendered(&view);
-    memory.keep_view(Some(view));
+    memory.keep_view(ACTIVITY, Some(view));
 
     let restored = WorkingMemory::new(8);
     restored.restore(memory.snapshot());
-    let resumed = restored.take_view().expect("the checkpoint carried her view");
+    let resumed = restored.take_view(ACTIVITY).expect("the checkpoint carried her view");
     assert_eq!(rendered(&resumed), before);
-    assert!(restored.take_view().is_none(), "taken once, by the act that resumes it");
+    assert!(restored.take_view(ACTIVITY).is_none(), "taken once, by the act that resumes it");
 }
 
 // what this catches: the 2026-10-31 M5 outage. #5639 added `level` to the view's events, so every
@@ -83,12 +86,12 @@ fn a_view_from_an_older_build_is_dropped_and_authoritative_state_survives() {
     let actions = Actions { memory: &memory, persona: uuid::Uuid::nil() };
     let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
     let (view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&actions as &dyn Source<_>], whole).unwrap();
-    memory.keep_view(Some(view));
+    memory.keep_view(ACTIVITY, Some(view));
     // Text, never `serde_json::Value`: the view's element ids are u128, which a Value cannot hold.
     let good = serde_json::to_string(&memory.snapshot()).expect("encode");
 
     // The older build's shape: the same real view, its `level` pairs removed and nothing else.
-    let (head, view_and_rest) = good.split_at(good.find("\"context_view\":").expect("the checkpoint carries her view"));
+    let (head, view_and_rest) = good.split_at(good.find("\"context_views\":").expect("the checkpoint carries her views"));
     let mut older_view = view_and_rest.to_owned();
     let mut stripped = 0;
     for variant in ["Full", "Summary", "Pointer", "Folded"] {
@@ -103,7 +106,7 @@ fn a_view_from_an_older_build_is_dropped_and_authoritative_state_survives() {
     let snap: VolatileSnapshot = serde_json::from_str(&older).expect("an older view never refuses the checkpoint");
     let restored = WorkingMemory::new(8);
     restored.restore(snap);
-    assert!(restored.take_view().is_none(), "the stale view is dropped: her next act opens a new epoch");
+    assert!(restored.take_view(ACTIVITY).is_none(), "the stale view is dropped: her next act opens a new epoch");
     assert!(restored.has_receipt(), "her newest result survives");
     let settled = |m: &WorkingMemory| m.recent_entries().iter().any(|entry| entry.text.contains("listed the four files"));
     assert!(settled(&restored), "her settlement survives");
@@ -112,11 +115,11 @@ fn a_view_from_an_older_build_is_dropped_and_authoritative_state_survives() {
     let current: VolatileSnapshot = serde_json::from_str(&good).expect("the current view decodes");
     let resumed = WorkingMemory::new(8);
     resumed.restore(current);
-    assert!(resumed.take_view().is_some(), "a view that decodes is kept");
+    assert!(resumed.take_view(ACTIVITY).is_some(), "a view that decodes is kept");
 
     // The next save keeps every authoritative field and carries no view until she renders one.
     let saved = serde_json::to_string(&restored.snapshot()).expect("encode");
-    assert!(!saved.contains("\"context_view\""));
+    assert!(!saved.contains("\"context_view\"") && !saved.contains("\"context_views\""), "no view rides a save she rendered none for");
     let again = WorkingMemory::new(8);
     again.restore(serde_json::from_str(&saved).expect("the repaired save decodes"));
     assert!(again.has_receipt() && settled(&again), "authoritative state survives the repaired save");
@@ -424,4 +427,100 @@ fn her_facts_append_once_end_when_they_stop_and_her_perceived_events_stay() -> R
     assert_eq!(later.matches("no longer observed").count(), 1, "ended once, and the event is never ended:\n{later}");
     assert_eq!(later.matches("[context] 3").count(), 1, "{later}");
     Ok(())
+}
+
+/// Focus (THE-WHOLE-MIND.md §7) checkpoint tests: her views are per activity, never shared, never
+/// guessed onto an activity, and her private views stay in her sealed part (Codex on the step 2 cut).
+mod activity_views {
+    use super::*;
+    use continuum_context::cause::{Cause, ElementId, Origin};
+    use continuum_context::perceived::Visibility;
+    use continuum_context::source::Item;
+    use continuum_context::view::{Claim, View};
+    use continuum_persona_engine::protocol::ActivityId;
+
+    use crate::cognition::working_memory::VolatileSnapshot;
+
+    /// One item, shared or private.
+    struct Said(&'static str, Visibility);
+
+    impl Source<super::super::ContextMessage> for Said {
+        fn name(&self) -> &str {
+            "said"
+        }
+        fn priority(&self) -> u8 {
+            5
+        }
+        fn items(&self) -> Vec<Item<super::super::ContextMessage>> {
+            vec![Item::whole(ElementId::of(&[self.0.as_bytes()]), Cause::Root(Origin::External), self.0, super::super::ContextMessage::user(self.0.to_owned())).with_visibility(self.1)]
+        }
+        fn fold(&self, _: &[Item<super::super::ContextMessage>]) -> Option<super::super::ContextMessage> {
+            None
+        }
+    }
+
+    fn view_of(text: &'static str, visibility: Visibility) -> crate::cognition::working_memory::ContextView {
+        let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
+        View::start(&continuum_context::cost::Chars, Vec::new(), &[&Said(text, visibility) as &dyn Source<_>], whole).expect("a view starts").0
+    }
+
+    fn texts(view: &crate::cognition::working_memory::ContextView) -> Vec<String> {
+        view.render().map(|m| m.text.clone()).collect()
+    }
+
+    const A: ActivityId = ActivityId(uuid::Uuid::from_u128(0xA));
+    const B: ActivityId = ActivityId(uuid::Uuid::from_u128(0xB));
+
+    // what this catches: one view for every activity she is in, so every activity's thoughts, results and
+    // boards piled into each prompt (the M5, 2026-12-02 checkpoints: Aris 259k chars, Atlas 559k). Two
+    // activities keep two views through a checkpoint, each restored to its own activity only.
+    #[test]
+    fn each_activity_keeps_its_own_view_through_a_checkpoint() {
+        let memory = WorkingMemory::new(8);
+        memory.keep_view(A, Some(view_of("in A: the parser test fails", Visibility::Shared)));
+        memory.keep_view(B, Some(view_of("in B: review PR 6342", Visibility::Shared)));
+        let restored = WorkingMemory::new(8);
+        restored.restore(memory.snapshot());
+        assert_eq!(texts(&restored.take_view(A).expect("A's view")), ["in A: the parser test fails"]);
+        assert_eq!(texts(&restored.take_view(B).expect("B's view")), ["in B: review PR 6342"]);
+    }
+
+    // what this catches (Codex on the Focus cut): the one view a checkpoint from before activities held,
+    // bound to a guessed activity. It can mix rooms, private speech included, and nothing proves who
+    // owned it: it is dropped, never bound, and her history (acts, settlements) restores whole.
+    #[test]
+    fn a_single_view_from_before_activities_is_dropped_never_bound() {
+        let memory = WorkingMemory::new(8);
+        memory.record_receipt("I ran code/list Result: 4 files");
+        memory.record_settlement("listed the four files", None);
+        // The older shape: one `context_view` at the snapshot's top level, no views by activity.
+        let view = serde_json::to_string(&view_of("from before activities", Visibility::Shared)).expect("encode the view");
+        let current = serde_json::to_string(&memory.snapshot()).expect("encode");
+        assert!(current.starts_with('{') && !current.contains("\"context_views\""));
+        let older = format!("{{\"context_view\":{view},{}", &current[1..]);
+        let snap: VolatileSnapshot = serde_json::from_str(&older).expect("an older checkpoint never refuses");
+        let restored = WorkingMemory::new(8);
+        restored.restore(snap);
+        assert!(restored.take_view(A).is_none() && restored.take_view(B).is_none(), "bound to no activity");
+        assert!(restored.has_receipt(), "her history restores whole");
+    }
+
+    // what this catches (Codex on the Focus cut): a private view's bytes reaching the shared checkpoint or
+    // another activity. A view holding private speech rides her sealed private part whole; the shared part
+    // keeps only shared views, and merging puts each back under its own activity.
+    #[test]
+    fn a_private_view_rides_her_sealed_part_and_returns_to_its_activity() {
+        let memory = WorkingMemory::new(8);
+        memory.keep_view(A, Some(view_of("in A: shared", Visibility::Shared)));
+        memory.keep_view(B, Some(view_of("in B: my private thought", Visibility::Private)));
+        let mut snap = memory.snapshot();
+        let part = snap.split_private(|_| false).expect("a private view makes a private part");
+        let shared = serde_json::to_string(&snap).expect("encode");
+        assert!(!shared.contains("my private thought"), "no private bytes in the shared checkpoint");
+        snap.merge_private(part);
+        let restored = WorkingMemory::new(8);
+        restored.restore(snap);
+        assert_eq!(texts(&restored.take_view(B).expect("B's view")), ["in B: my private thought"]);
+        assert_eq!(texts(&restored.take_view(A).expect("A's view")), ["in A: shared"]);
+    }
 }

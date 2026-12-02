@@ -13,15 +13,15 @@ use super::super::LlmDeliberationFaculty;
 impl LlmDeliberationFaculty {
     /// `request` as a capture may keep it: every message her view rendered from a private block
     /// replaced by a marker. Unchanged when her view holds nothing private.
-    pub(in super::super) fn projected_for_capture(&self, request: &TextGenerationRequest) -> TextGenerationRequest {
-        let private: Vec<ChatMessage> = match self.context_view.lock().as_ref() {
+    pub(in super::super) fn projected_for_capture(&self, activity: continuum_persona_engine::protocol::ActivityId, request: &TextGenerationRequest) -> TextGenerationRequest {
+        let private: Vec<ChatMessage> = self.views.with(activity, |view| match view {
             Some(view) => view
                 .render_visible()
                 .filter(|(_, visibility)| *visibility == Visibility::Private)
                 .map(|(message, _)| message.to_chat())
                 .collect(),
             None => Vec::new(),
-        };
+        });
         project(request, &private)
     }
 }

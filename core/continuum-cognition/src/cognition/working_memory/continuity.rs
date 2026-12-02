@@ -226,7 +226,8 @@ impl WorkingMemory {
                 .collect(),
             actions: records,
             thoughts: self.thoughts(),
-            context_view: self.view.lock().clone(),
+            context_views: self.views.lock().iter().map(|(activity, view)| (*activity, view.clone())).collect(),
+            legacy_view: None,
             receipt_children: self.receipt_children.lock().clone(),
             open_views: self.open_views.lock().saved(),
             act_times: self.act_times.lock().clone(),
@@ -244,16 +245,24 @@ impl WorkingMemory {
     /// labels it recorded as pending. It does not establish when an interruption
     /// happened, whether those operations completed, or what side effects they
     /// produced. The persona decides what to do with that uncertainty.
-    /// Keep her context view as this act left it, for the checkpoint.
-    pub(crate) fn keep_view(&self, view: Option<ContextView>) {
+    /// Keep her view of `activity` as this act left it, for the checkpoint; `None` forgets it.
+    pub(crate) fn keep_view(&self, activity: continuum_persona_engine::protocol::ActivityId, view: Option<ContextView>) {
         self.touch();
-        *self.view.lock() = view;
+        let mut views = self.views.lock();
+        match view {
+            Some(view) => {
+                views.insert(activity, view);
+            }
+            None => {
+                views.remove(&activity);
+            }
+        }
     }
 
-    /// Her context view as a checkpoint restored it, taken once by the act that resumes it.
-    pub fn take_view(&self) -> Option<ContextView> {
+    /// Her view of `activity` as a checkpoint restored it, taken once by the act that resumes it.
+    pub fn take_view(&self, activity: continuum_persona_engine::protocol::ActivityId) -> Option<ContextView> {
         self.touch();
-        self.view.lock().take()
+        self.views.lock().remove(&activity)
     }
 
     pub fn restore(&self, mut snap: VolatileSnapshot) {
@@ -321,7 +330,11 @@ impl WorkingMemory {
         *self.actions.lock() = action_log::ActionLog::from_records(records);
         *self.last_action.lock() = snap.last_action;
         *self.receipt_children.lock() = snap.receipt_children;
-        *self.view.lock() = snap.context_view;
+        if snap.legacy_view.is_some() {
+            continuum_base::probe!(class = "persona.view.legacy_dropped",
+                "a checkpoint from before activities held one view: dropped, never bound to an activity; each activity's view starts cold");
+        }
+        *self.views.lock() = snap.context_views.into_iter().collect();
         *self.act_times.lock() = snap.act_times;
         *self.open_views.lock() = super::super::open_views::OpenViews::from_saved(snap.open_views);
         // Restored bodies stay resident until the memory owner sheds: neither the window (a

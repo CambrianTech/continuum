@@ -25,9 +25,14 @@ pub struct PrivatePart {
     recent_results: Vec<(usize, RetainedResult)>,
     /// Her last act's label, when that act was private.
     last_action: Option<(u64, String)>,
-    /// Her whole view, when it holds any private block: a view is one FIFO and is never cut apart.
-    #[serde(default, deserialize_with = "super::derived::or_none")]
-    context_view: Option<ContextView>,
+    /// Each of her views that holds any private block, whole: a view is one FIFO and is never cut
+    /// apart.
+    #[serde(default, deserialize_with = "super::derived::or_empty")]
+    context_views: Vec<(continuum_persona_engine::protocol::ActivityId, ContextView)>,
+    /// A private part from before activities held one view: read only to be dropped with it
+    /// (`VolatileSnapshot::legacy_view`).
+    #[serde(default, skip_serializing, rename = "context_view", deserialize_with = "super::derived::or_none")]
+    legacy_view: Option<ContextView>,
 }
 
 impl VolatileSnapshot {
@@ -42,10 +47,7 @@ impl VolatileSnapshot {
         };
         let holds_private =
             |view: &ContextView| view.render_visible().any(|(_, seen)| seen == continuum_context::perceived::Visibility::Private);
-        let context_view = match &self.context_view {
-            Some(view) if holds_private(view) => self.context_view.take(),
-            _ => None,
-        };
+        let context_views = take_where(&mut self.context_views, |(_, view)| holds_private(view)).into_iter().map(|(_, view)| view).collect();
         let part = PrivatePart {
             entries: take_where(&mut self.entries, |e| in_private(e.room)),
             action_statements: take_where(&mut self.action_statements, |(_, e)| in_private(e.room)),
@@ -53,7 +55,8 @@ impl VolatileSnapshot {
             thoughts: take_where(&mut self.thoughts, |t| in_private(t.room)),
             recent_results: take_where(&mut self.recent_results, |r| in_private(r.1)),
             last_action,
-            context_view,
+            context_views,
+            legacy_view: None,
         };
         (!part.is_empty()).then_some(part)
     }
@@ -68,8 +71,9 @@ impl VolatileSnapshot {
         if let Some(last) = part.last_action {
             self.last_action = Some(last);
         }
-        if let Some(view) = part.context_view {
-            self.context_view = Some(view);
+        self.context_views.extend(part.context_views);
+        if part.legacy_view.is_some() {
+            self.legacy_view = part.legacy_view;
         }
     }
 }
@@ -82,7 +86,7 @@ impl PrivatePart {
             && self.thoughts.is_empty()
             && self.recent_results.is_empty()
             && self.last_action.is_none()
-            && self.context_view.is_none()
+            && self.context_views.is_empty()
     }
 }
 
