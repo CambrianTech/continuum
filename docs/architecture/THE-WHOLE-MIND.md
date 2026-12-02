@@ -462,6 +462,20 @@ and replayed before a resident gets it):
    learned from her own history, as the lane's policies are (SAGE `decide`), and the same model is what Readiness
    predicts from, so the activity she is likely to move to is prepared before she moves.
 
+**Activities have kinds, and a kind declares its capabilities** (Joel, 2026-12-02: "Activities have different
+capabilities. The mind is special activity kind."). A kind says which verbs its stream offers (the tool working
+set of goal 10, as a room's recipe declares its affordances today), who may read it (shared or private), whether
+what she makes there reaches others (speech, a post, a commit) and what its badges carry. A coding card, a
+conversation, a review, a game and her mind are kinds; a new kind is a declaration, never new machinery.
+
+**The mind is the special kind: her conscious workspace.** Her parts are her unconscious processes, running on her
+bus all the time and publishing facts, most of which never reach her. What her attention lets through arrives in
+her mind activity, where every activity's badges converge and she reflects privately; what she does there is
+choose: stay, switch, start an activity, join one, spawn a sub-activity. Its capabilities are those verbs, its
+visibility is hers alone, and nothing she does in it speaks outward. This is modelled on how a mind works (a
+global workspace over many parallel processes), never a claim that she is conscious; whether it unlocks more is
+something we measure.
+
 **Her mind room is one of her activities: her private one.** It is not how her parts talk to each other: her parts
 meet as events on her bus (MIND-PARTS.md), with no room, stream or prompt. The mind room is where she thinks
 privately (sealed, never trained on, PRIVACY-OF-THOUGHT), and so the natural place she chooses her next focus
