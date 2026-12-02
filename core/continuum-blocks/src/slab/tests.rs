@@ -66,3 +66,59 @@ fn a_slab_paged_to_flash_reads_back_unchanged() {
     assert_eq!(extent.read(|bytes| bytes.to_vec()), b"her result, kept");
     assert!(Arc::ptr_eq(extent.slab(), &slab));
 }
+
+/// A link held inside its start until the test lets it go: the OS paging a region in or out.
+struct Gated {
+    inside: std::sync::mpsc::Sender<()>,
+    go: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Link<u32> for Gated {
+    fn name(&self) -> &'static str {
+        "gated"
+    }
+    fn start(&self, block: &crate::Block<u32>, to: Placement) -> Result<crate::link::Transfer, crate::link::LinkRefusal> {
+        assert!(self.inside.send(()).is_ok(), "the test hears the move begin");
+        let Ok(go) = self.go.lock() else { panic!("test: the gate") };
+        assert!(go.recv().is_ok(), "the test lets the move finish");
+        Ok(crate::link::Transfer::in_place(block.region().len(), std::time::Instant::now(), to, Box::new(crate::link::Landed)))
+    }
+}
+
+// what this catches (Codex, review of 125f916bd1): a move that stalls everything on its slab while the OS pages it.
+// While a link is held inside its start, another thread reads a form, drops one (its space returns) and takes a free
+// run, all without waiting for the move; only writing new bytes waits, since a write between a demote's flush and
+// its release would be dropped with the page.
+#[test]
+fn a_move_in_progress_stalls_no_reader_and_no_free_space() {
+    let slab = Slab::new(3u32, host(PAGE));
+    let (kept, gone) = match (slab.put(b"kept", 8), slab.put(b"gone", 8)) {
+        (Ok(kept), Ok(gone)) => (kept, gone),
+        _ => panic!("test: two extents"),
+    };
+    let (inside, entered) = std::sync::mpsc::channel();
+    let (go, gate) = std::sync::mpsc::channel();
+    let link = Arc::new(Gated { inside, go: std::sync::Mutex::new(gate) });
+    let mover = {
+        let (slab, link) = (Arc::clone(&slab), Arc::clone(&link));
+        std::thread::spawn(move || slab.start(link.as_ref() as &dyn Link<u32>, Placement::Resident(TierKind::Unified)).is_ok())
+    };
+    assert!(entered.recv().is_ok(), "the move is inside its link");
+    let beside = {
+        let slab = Arc::clone(&slab);
+        std::thread::spawn(move || {
+            let read = kept.read(<[u8]>::to_vec);
+            drop(gone);
+            let free = slab.space.lock().take(8, 8).is_some();
+            (read, free)
+        })
+    };
+    let (read, free) = match beside.join() {
+        Ok(done) => done,
+        Err(_) => panic!("test: the reader beside the move"),
+    };
+    assert_eq!((read, free), (b"kept".to_vec(), true), "read, given back and taken while the move was held");
+    assert!(go.send(()).is_ok());
+    assert!(matches!(mover.join(), Ok(true)));
+    assert_eq!(slab.placement(), Placement::Resident(TierKind::Unified));
+}

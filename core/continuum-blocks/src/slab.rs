@@ -8,7 +8,7 @@ mod space;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use parking_lot::{RwLock, RwLockUpgradableReadGuard};
+use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 
 use std::time::Instant;
 
@@ -33,21 +33,19 @@ pub enum SlabRefusal {
     Misaligned { align: usize },
 }
 
-struct Held<K> {
-    block: Block<K>,
-    space: Space,
-}
-
-/// Many small forms in one region, moved together.
+/// Many small forms in one region, moved together. Its block (region, tier, placement) and its free space have
+/// separate owners: a move holds only the block, so taking a run or giving one back never waits on a move (Codex's
+/// review of 125f916bd1).
 pub struct Slab<K> {
-    held: RwLock<Held<K>>,
+    held: RwLock<Block<K>>,
+    space: Mutex<Space>,
 }
 
 impl<K> Slab<K> {
     /// A slab over `region`, keyed `key` for the pager.
     pub fn new(key: K, region: Region) -> Arc<Self> {
         let space = Space::new(region.len());
-        Arc::new(Self { held: RwLock::new(Held { block: Block::new(key, region), space }) })
+        Arc::new(Self { held: RwLock::new(Block::new(key, region)), space: Mutex::new(space) })
     }
 
     /// An extent of `bytes.len()` bytes aligned to `align`, holding `bytes`: written once, here, as the form is made.
@@ -56,21 +54,23 @@ impl<K> Slab<K> {
             return Err(SlabRefusal::Empty);
         }
         let run = {
-            let mut held = self.held.write(); // only to take the run from the free space
-            let free = held.space.free_bytes();
-            held.space.take(bytes.len(), align).ok_or(SlabRefusal::Full { len: bytes.len(), free })?
+            let mut space = self.space.lock();
+            let free = space.free_bytes();
+            space.take(bytes.len(), align).ok_or(SlabRefusal::Full { len: bytes.len(), free })?
         };
-        let held = self.held.read(); // readers of other runs read on while this one is written
+        // An upgradable read: readers of other runs read on, but no move runs while the bytes are written (a write
+        // between a demote's flush and its release would be dropped with the page).
+        let block = self.held.upgradable_read();
         // SAFETY: `run` was just taken from the free space and no extent over it exists yet, so it is ours alone.
-        unsafe { held.block.region().write_run(run.at, bytes) };
-        drop(held);
+        unsafe { block.region().write_run(run.at, bytes) };
+        drop(block);
         Ok(Extent { slab: Arc::clone(self), run })
     }
 
     /// `items` as an extent of their own type, aligned to it: read back as `&[E]` with no cast that can fail.
     pub fn put_items<E: bytemuck::Pod>(self: &Arc<Self>, items: &[E]) -> Result<Items<K, E>, SlabRefusal> {
         let align = std::mem::align_of::<E>();
-        if !(self.held.read().block.region().as_ptr().as_ptr() as usize).is_multiple_of(align) {
+        if !(self.held.read().region().as_ptr().as_ptr() as usize).is_multiple_of(align) {
             return Err(SlabRefusal::Misaligned { align });
         }
         let extent = self.put(bytemuck::cast_slice(items), align)?;
@@ -79,17 +79,17 @@ impl<K> Slab<K> {
 
     /// The bytes its region holds.
     pub fn capacity(&self) -> usize {
-        self.held.read().block.region().len()
+        self.held.read().region().len()
     }
 
     /// Where its bytes are now.
     pub fn placement(&self) -> Placement {
-        self.held.read().block.placement()
+        self.held.read().placement()
     }
 
     /// Whether every extent has been returned: the slab's region can go.
     pub fn empty(&self) -> bool {
-        self.held.read().space.empty()
+        self.space.lock().empty()
     }
 
     /// Start a move through `link`. Readers read on while the OS or the device moves the bytes; only another mover
@@ -97,12 +97,12 @@ impl<K> Slab<K> {
     /// write for the tag; one in flight comes back to land at its fence.
     pub fn start(&self, link: &dyn Link<K>, to: Placement) -> Result<Started, LinkRefusal> {
         let held = self.held.upgradable_read();
-        let transfer = link.start(&held.block, to)?;
+        let transfer = link.start(&held, to)?;
         if !transfer.landed() {
             return Ok(Started::Flying(transfer));
         }
         let mut held = RwLockUpgradableReadGuard::upgrade(held);
-        match transfer.land(&mut held.block, Instant::now()) {
+        match transfer.land(&mut held, Instant::now()) {
             Ok(moved) => Ok(Started::Landed(moved)),
             Err(flying) => Ok(Started::Flying(flying)), // landed() said so; its completion says otherwise now
         }
@@ -111,7 +111,7 @@ impl<K> Slab<K> {
     /// Land `transfer`: the block takes its new region, tier and placement under a brief write lock. One not yet
     /// landed comes back untouched.
     pub fn land(&self, transfer: Transfer, now: Instant) -> Result<Moved, Transfer> {
-        transfer.land(&mut self.held.write().block, now)
+        transfer.land(&mut self.held.write(), now)
     }
 
     /// Its key.
@@ -119,16 +119,16 @@ impl<K> Slab<K> {
     where
         K: Copy,
     {
-        *self.held.read().block.key()
+        *self.held.read().key()
     }
 
     #[cfg(test)]
     pub(crate) fn block_mut<R>(&self, change: impl FnOnce(&mut Block<K>) -> R) -> R {
-        change(&mut self.held.write().block)
+        change(&mut self.held.write())
     }
 
     fn give(&self, run: Run) {
-        self.held.write().space.give(run);
+        self.space.lock().give(run);
     }
 }
 
@@ -149,9 +149,9 @@ impl<K> Extent<K> {
 
     /// Read its bytes where they lie: the slab is pinned in place while `read` runs, and a move waits for it.
     pub fn read<R>(&self, read: impl FnOnce(&[u8]) -> R) -> R {
-        let held = self.slab.held.read();
-        let _pin = held.block.pin();
-        read(held.block.region().run(self.run.at, self.run.len))
+        let block = self.slab.held.read();
+        let _pin = block.pin();
+        read(block.region().run(self.run.at, self.run.len))
     }
 
     pub fn slab(&self) -> &Arc<Slab<K>> {
