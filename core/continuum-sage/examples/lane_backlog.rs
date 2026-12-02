@@ -57,7 +57,9 @@ impl Load {
         Self { name, foreground: false, prefill: 0, decode: 900, step, fixed: Duration::ZERO, per_token: Duration::ZERO, switch_in, last: Duration::ZERO, first: None, done: None, decoded: 0 }
     }
 
-    fn prefilling(name: &'static str, prefill: u64, fixed: Duration, per_token: Duration, switch_in: Duration) -> Self {
+    /// A dream still reading `prefill` prompt tokens, each chunk costing `chunk` (its fixed part and its time a token).
+    fn prefilling(name: &'static str, prefill: u64, chunk: (Duration, Duration), switch_in: Duration) -> Self {
+        let (fixed, per_token) = chunk;
         Self { prefill, fixed, per_token, ..Self::dream(name, us(22_000), switch_in) }
     }
 
@@ -219,8 +221,8 @@ fn minds(act: u64) -> Vec<Load> {
         Load::dream("2238b5f6", us(23_603), ms(2)),
         Load::dream("5085a24c", us(22_840), ms(5)),
         Load::dream("594505ef", us(21_337), ms(5)),
-        Load::prefilling("471d5c58", 3_347, ms(82), us(601), ms(7)),
-        Load::prefilling("2e8b365d", 11, ms(167), us(2_661), ms(7)),
+        Load::prefilling("471d5c58", 3_347, (ms(82), us(601)), ms(7)),
+        Load::prefilling("2e8b365d", 11, (ms(167), us(2_661)), ms(7)),
     ]
 }
 

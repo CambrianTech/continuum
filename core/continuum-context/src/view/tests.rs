@@ -947,7 +947,7 @@ fn her_generated_turn_joins_where_she_wrote_it_and_covers_what_her_sources_make_
     let mut board = Fake::new("board", 3);
     let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&thoughts, &board], all_full)?;
     let turn = SourceId("generated/act-1".into());
-    let placed = view.generated(turn.clone(), ElementId::of(&[b"act-1"]), "<think>so</think> I'll read it".into(), crate::perceived::Visibility::default());
+    let placed = view.generated(turn, ElementId::of(&[b"act-1"]), "<think>so</think> I'll read it".into(), crate::perceived::Visibility::default());
     let before = rendered(&view);
     assert_eq!(view.message_at(&placed), 1 + view.epoch.events().len() - 1, "after the head, the newest block");
     view.cover(SourceId("thoughts/1".into()));
