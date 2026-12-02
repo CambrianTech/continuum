@@ -417,7 +417,7 @@ use super::*;
 
         // Without a re-ranker: salience wins → the irrelevant (more salient) memory.
         let plain = RecallFaculty::new(persona, seed())
-            .with_limit(1)
+            .with_limit(std::num::NonZeroUsize::MIN)
             .with_clock(Arc::new(move || now));
         let pc = plain.contribute(&Workspace::new(query)).await.unwrap();
         assert!(
@@ -429,7 +429,7 @@ use super::*;
         // With the relevance re-ranker: the auth-flow memory wins DESPITE lower
         // salience — recall now surfaces what's relevant to the burst.
         let smart = RecallFaculty::new(persona, seed())
-            .with_limit(1)
+            .with_limit(std::num::NonZeroUsize::MIN)
             .with_clock(Arc::new(move || now))
             .with_embedder(Arc::new(LexicalEmbedder::new()));
         let sc = smart.contribute(&Workspace::new(query)).await.unwrap();
@@ -512,7 +512,7 @@ use super::*;
 
         let persona = Uuid::new_v4();
         let smart = RecallFaculty::new(persona, seed())
-            .with_limit(1)
+            .with_limit(std::num::NonZeroUsize::MIN)
             .with_clock(Arc::new(move || now))
             .with_embedder(Arc::new(LexicalEmbedder::new()));
         let c = smart
@@ -582,7 +582,7 @@ use super::*;
 
         let persona = Uuid::new_v4();
         let recall = RecallFaculty::new(persona, seed())
-            .with_limit(1)
+            .with_limit(std::num::NonZeroUsize::MIN)
             .with_clock(Arc::new(move || now))
             .with_embedder(Arc::new(LexicalEmbedder::new()));
         let c = recall.contribute(&Workspace::new(query)).await.unwrap();

@@ -23,7 +23,6 @@ pub(in super::super) use allocation_estimate::AllocationEstimate;
 
 use super::*;
 use crate::cognition::context_streams::{ContextMessage, MemoryStreams};
-use crate::cognition::working_memory::WorkingMemory;
 
 /// The prefix of a view source's claim id in the window's one allocation.
 const VIEW_CLAIM: &str = continuum_context::allocation::id::VIEW;

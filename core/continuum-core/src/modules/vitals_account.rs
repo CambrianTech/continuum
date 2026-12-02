@@ -56,13 +56,13 @@ impl ServiceModule for VitalsAccountModule {
     async fn handle_command(&self, command: &str, params: Value) -> Result<CommandResult, String> {
         match command {
             "vitals/window" => {
-                let asked: WindowParams = serde_json::from_value(params).map_err(|error| format!("{command}: {error}: from_ms and to_ms are required"))?;
+                let asked: WindowParams = serde_json::from_value(params).map_err(|error| format!("{command}: {error}: from_ms and to_ms are required"))?; // command boundary: the caller's params arrive as JSON over IPC
                 let window = asked.window(command)?;
                 let read = store().write().read(window, EpochMs::now().millis());
                 CommandResult::json(&read)
             }
             "vitals/compare" => {
-                let asked: CompareParams = serde_json::from_value(params).map_err(|error| format!("{command}: {error}: before and after, each {{from_ms, to_ms}}, are required"))?;
+                let asked: CompareParams = serde_json::from_value(params).map_err(|error| format!("{command}: {error}: before and after, each {{from_ms, to_ms}}, are required"))?; // command boundary: the caller's params arrive as JSON over IPC
                 let (before, after) = (asked.before.window(command)?, asked.after.window(command)?);
                 let now = EpochMs::now().millis();
                 let mut store = store().write();

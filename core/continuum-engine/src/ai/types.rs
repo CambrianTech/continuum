@@ -36,7 +36,7 @@ pub enum MessageContent {
 }
 
 /// Content part for multimodal and tool protocol messages
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/ContentPart.ts")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentPart {
@@ -67,7 +67,7 @@ pub enum ContentPart {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/ImageInput.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct ImageInput {
@@ -82,7 +82,7 @@ pub struct ImageInput {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/AudioInput.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct AudioInput {
@@ -97,7 +97,7 @@ pub struct AudioInput {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/VideoInput.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct VideoInput {

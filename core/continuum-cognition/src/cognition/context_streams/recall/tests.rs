@@ -13,7 +13,7 @@ fn heard(id: uuid::Uuid, line: uuid::Uuid, content: &str, at_ms: u64) -> Engram 
         content: content.to_owned(),
         origin: EngramOrigin::Airc(AircMessageRef {
             transport: "airc".to_owned(),
-            room_id: "general".to_owned(),
+            room_id: uuid::Uuid::from_u128(0x6E).to_string(),
             message_id: line.to_string(),
             sender_id: "a-peer".to_owned(),
             sent_at_ms: at_ms,

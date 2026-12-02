@@ -45,9 +45,7 @@ fn same(a: &ChatMessage, b: &ChatMessage) -> bool {
     a.role == b.role
         && match (&a.content, &b.content) {
             (MessageContent::Text(a), MessageContent::Text(b)) => a == b,
-            (MessageContent::Parts(a), MessageContent::Parts(b)) => {
-                serde_json::to_value(a).ok().is_some_and(|a| serde_json::to_value(b).ok().is_some_and(|b| a == b))
-            }
+            (MessageContent::Parts(a), MessageContent::Parts(b)) => a == b,
             _ => false,
         }
 }

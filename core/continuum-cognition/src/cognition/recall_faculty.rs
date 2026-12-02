@@ -47,11 +47,6 @@ use super::workspace::{Contribution, Faculty, FacultyId, Workspace};
 use crate::cognition::admission_state::AdmissionState;
 use crate::cognition::engram::Engram;
 
-/// Hard safety ceiling on memories surfaced per tick, regardless of model size —
-/// [`recall_count_for_window`] picks the ACTUAL count (smaller) within this.
-/// `with_limit` can lower it for tests/bench.
-const DEFAULT_RECALL_LIMIT: usize = 16;
-
 /// Fallback absolute cosine floor handed to the default [`SignificanceRanker`]
 /// for an UNCALIBRATED embedding space only. An absolute floor can never be the
 /// primary gate: it is calibrated against one embedder's similarity distribution
@@ -144,7 +139,9 @@ fn wall_clock() -> Clock {
 pub struct RecallFaculty {
     persona_id: Uuid,
     admission_state: Arc<AdmissionState>,
-    limit: usize,
+    /// A test's or bench's cap on memories per tick; `None` in a life, where the served model's
+    /// capability alone decides ([`recall_count_for_window`]).
+    limit: Option<std::num::NonZeroUsize>,
     clock: Clock,
     /// Optional relevance re-ranker. When set, recall surfaces the memory most
     /// RELEVANT to the current burst (cosine, blended with salience), not just
@@ -197,7 +194,7 @@ impl RecallFaculty {
         Self {
             persona_id,
             admission_state,
-            limit: DEFAULT_RECALL_LIMIT,
+            limit: None,
             clock: wall_clock(),
             embedder: None,
             relevance_weight: DEFAULT_RELEVANCE_WEIGHT,
@@ -215,11 +212,10 @@ impl RecallFaculty {
         self
     }
 
-    /// Override the hard safety ceiling on memories surfaced per tick. The
-    /// [`RecallBudget`] still picks the actual count within this — `with_limit`
-    /// only lowers the cap (tests / bench).
-    pub fn with_limit(mut self, limit: usize) -> Self {
-        self.limit = limit.max(1);
+    /// Cap the memories surfaced per tick (tests, bench): the served model's capability still picks
+    /// the count within it ([`recall_count_for_window`]).
+    pub fn with_limit(mut self, limit: std::num::NonZeroUsize) -> Self {
+        self.limit = Some(limit);
         self
     }
 
@@ -273,11 +269,11 @@ impl RecallFaculty {
 /// test, not a fuzzy match. A non-action reasoning trace (no stamp) is returned
 /// unchanged; it won't prefix an act engram, so it never spuriously dedups.
 fn strip_action_stamp(entry: &str) -> &str {
-    entry
-        .strip_prefix("[action #")
-        .and_then(|rest| rest.find("] ").map(|i| &rest[i + 2..]))
-        .unwrap_or(entry)
-        .trim()
+    match entry.strip_prefix("[action #").and_then(|rest| rest.find("] ").map(|i| &rest[i + 2..])) {
+        Some(body) => body.trim(),
+        // No action stamp: the line is its own body.
+        None => entry.trim(),
+    }
 }
 
 /// #166 near-duplicate collapse: are two surfaced memories "the same thing restated"?
@@ -339,7 +335,11 @@ impl Faculty for RecallFaculty {
         // How many memories, by the served model's capability (its cognitive load, measured);
         // never how many tokens: her view's one allocation prices the block and picks its
         // level (FLOW-IMPLEMENTATION-PLAN §2d), where a window share cut it before.
-        let surface_count = recall_count_for_window(self.context_window).min(self.limit);
+        let capable = recall_count_for_window(self.context_window);
+        let surface_count = match self.limit {
+            Some(cap) => capable.min(cap.get()),
+            None => capable,
+        };
 
         // Fetch candidates WITHOUT recording hits — we record the hit on what we
         // actually SURFACE (below), not on candidates that lose the re-rank.
@@ -403,8 +403,11 @@ impl Faculty for RecallFaculty {
                             }
                         })
                         .collect();
-                let ranker: Arc<dyn crate::cognition::recall_ranker::RecallRanker> =
-                    self.ranker.clone().unwrap_or_else(|| {
+                let ranker: Arc<dyn crate::cognition::recall_ranker::RecallRanker> = match &self.ranker {
+                    // An injected ranker (a trained head, a bench arm) decides.
+                    Some(ranker) => Arc::clone(ranker),
+                    // Otherwise the statistical ranker, its bar from her focus.
+                    None => {
                         // The significance bar comes from the focus junction:
                         // σ(focus), anchored so NEUTRAL == the conventional 3σ.
                         let mut r = crate::cognition::recall_ranker::SignificanceRanker::new(
@@ -414,17 +417,19 @@ impl Faculty for RecallFaculty {
                         // The scalar comes from HER focus kernel, per tick —
                         // peek only (a persona who never touched focus reads
                         // the resting setpoint; no state is created for her).
-                        let scalar = crate::cognition::focus::registry()
-                            .get(&self.persona_id)
-                            .map(|h| {
-                                h.lock()
-                                    .expect("focus state mutex poisoned by a prior panic")
-                                    .focus()
-                            })
-                            .unwrap_or(crate::cognition::focus::RESTING_FOCUS);
+                        let scalar = match crate::cognition::focus::registry().get(&self.persona_id) {
+                            // A poisoned lock still holds her last focus: read it, never invent one.
+                            Some(held) => match held.lock() {
+                                Ok(state) => state.focus(),
+                                Err(poisoned) => poisoned.into_inner().focus(),
+                            },
+                            // She never touched focus: her resting setpoint.
+                            None => crate::cognition::focus::RESTING_FOCUS,
+                        };
                         r.sigma = self.focus_policy.recall_sigma(scalar);
                         Arc::new(r)
-                    });
+                    }
+                };
                 let verdicts = ranker
                     .rank(
                         &query,
@@ -441,7 +446,7 @@ impl Faculty for RecallFaculty {
                         (v.score, engram, salience, v.passes, v.attention_bid)
                     })
                     .collect();
-                s.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+                s.sort_by(|a, b| b.0.total_cmp(&a.0));
                 s
             }
             None => candidates
@@ -534,16 +539,15 @@ impl Faculty for RecallFaculty {
         tracing::info!(
             probe_class = "recall.surface",
             persona_id = %self.persona_id,
-            query = %query.chars().take(90).collect::<String>(),
+            query = %query,
             embedder = self.embedder.is_some(),
             relevance_weight = self.relevance_weight,
-            null_mean = null.map(|(m, _)| m).unwrap_or(f32::NAN),
-            null_std = null.map(|(_, s)| s).unwrap_or(f32::NAN),
+            unrelated_null = ?null,
             surfaced = %scored
                 .iter()
                 .map(|(blended, e, sal, _)| format!(
                     "[blend={blended:.3} sal={sal:.3} | {}]",
-                    e.content.chars().take(60).collect::<String>().replace('\n', " ")
+                    e.id
                 ))
                 .collect::<Vec<_>>()
                 .join(" "),

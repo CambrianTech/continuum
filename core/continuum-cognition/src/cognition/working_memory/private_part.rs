@@ -124,7 +124,7 @@ pub struct SealedPrivate(pub Vec<u8>);
 impl serde::Serialize for SealedPrivate {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use base64::Engine;
-        serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(&self.0))
+        serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(&self.0)) // disk boundary: sealed bytes inside her checkpoint's on-disk JSON file
     }
 }
 
@@ -132,7 +132,7 @@ impl<'de> serde::Deserialize<'de> for SealedPrivate {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use base64::Engine;
         let text = <String as serde::Deserialize>::deserialize(deserializer)?;
-        base64::engine::general_purpose::STANDARD.decode(text).map(Self).map_err(serde::de::Error::custom)
+        base64::engine::general_purpose::STANDARD.decode(text).map(Self).map_err(serde::de::Error::custom) // disk boundary: sealed bytes read back from her checkpoint's on-disk JSON file
     }
 }
 
