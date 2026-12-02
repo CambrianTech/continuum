@@ -494,7 +494,7 @@ pub struct RoomPeekParams {
     pub room: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct RoomPeekResult {
     /// Rooms discovered on the grid beyond (or including) our subscriptions.
     pub rooms: Vec<RemoteRoomView>,
