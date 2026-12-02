@@ -130,7 +130,7 @@ Each is a parent in the fork with leaves for its differences, each in its own fi
 | `llama_persona` (a stream) | her blocks (`llama_kv_stream_blocks`, recurrent storage), her token history (`llama_persona_tokens`), her sampler state on the device, her marks | one per activity of a mind (CONTINUUM-ENGINE §5.1) | built; tokens unused by the driver; sampler on the CPU |
 | `frame` | the step's draw list: entries from the lane, composed into one graph; double-buffered (frame N executes while N+1 is built and encoded) | entries: `decode_rows` (one token per stream, batched), `prefill_chunk`, `labelled_rows` (learning), `embed_batch` | the driver's single `Step`; `sage::frame` in Rust, not called |
 | `graph_cache` | graphs keyed by frame shape (entry kinds, stream count, chunk length bucket), reused across frames | upstream's graph reuse extended to batched shapes | upstream reuse for one stream |
-| `pool` | the Core's KV cells as one unified pool (`kv_unified`), every stream addressing the whole window, cells by occupancy; size set by the placer | per-tier leaves: unified memory (pointer exchange), VRAM with pinned staging (DMA) | n_ctx = window x streams, one stream |
+| `pool` | the Core's stream slots (views) and the minds' pages they view, cells by real occupancy; sized by the placer | per-tier leaves: unified memory (pointer exchange), VRAM with pinned staging (DMA) | each stream charged a whole window; one to three streams by free memory |
 | `sampler` (on the device) | the distribution chain as graph ops: penalties, top-k/p, temperature, the draw; the token written into the next frame's input on the device | upstream backend samplers (`backend_init`/`backend_apply`: greedy, dist, top_k, top_p, min_p, temp, penalties, logit_bias); our lazy grammar as a device mask applied only when it is active | `common_sampler` on the CPU each token |
 | `cache` | blocks keyed by content: a token block's prefix KV keyed by the hash chain of the tokens before it (shared across minds and activities, S5), so a span any stream already computed is attached by handle, never prefilled again; one owner for every stream on the node | leaves per kind: attention KV rows, recurrent checkpoints at block boundaries | none: each stream holds only its own KV |
 | `emitter` | detokenizing, stop detection by token id and byte tail (#6279), reasoning boundaries; a component on the worker set fed by the token stream | none | inside the engine thread |
@@ -189,7 +189,7 @@ matched window; the 5090 verifies CUDA once a candidate lands (Codex, 12-02).
 
 | Lane | Depends on | Owner |
 |---|---|---|
-| 1 one pool, the batch fires | none | Fable, with Codex's serving fit (agreed 12-02 19:47Z) |
+| 1 streams as view slots, the batch fires | none | Fable, with Codex's serving fit (agreed 12-02 19:47Z) |
 | 2 `llama-sage`: worker set by priority, state, stream, component | none | Fable |
 | 4 sampling on the device | none (validated alone on recorded seeds) | Fable |
 | T the priority tree (`Demand`) published per frame | none | Fable (tree), Codex (lane reads it) |
@@ -198,16 +198,24 @@ matched window; the 5090 verifies CUDA once a candidate lands (Codex, 12-02).
 | 6 restart is page-in | 5 | Fable |
 | 7 pages for everything held | 1, T | Fable, Codex (placer) |
 
-1. **One pool, the batch fires (F2).** Expose `kv_unified` in the binding; the Core's context is one unified pool
-   sized by the placer's grant, `n_seq_max` the lane's batch width from the measured decode knee, constrained by the
-   backend and by sequence-state allocation (a hybrid model's recurrent state per sequence, measured); total pool
-   cells, per-sequence limit and active sequence count stay three distinct numbers. Serving's fit publishes that
-   width through the one placement owner; the other fits' callers migrate (keeping their admission and footprint
-   duties) before the fits are deleted (Codex, 12-02). Live gate: two resident ids in one submitted decode batch,
-   each output and position attributed to its stream, each resuming its raw blocks; completion, latency, peak bytes
-   and worst wait compared over matched 900 s windows.
-   Validator: the dyno's contention replay at four minds, per-stream tok/s and p50/p90 wait. Live: `batched > 0`,
-   switches per turn under 10.
+1. **Streams are view slots; memory is minds' pages; the batch fires (F2).** Measured after the first draft: each
+   mind's KV and recurrent state already live in her own storage (`llama_kv_stream_blocks`, her mapped file) that a
+   Core stream views by pointer while she is bound, yet serving charges every stream a whole window of its own
+   (`lane_footprint.rs:90`: `lanes x window x per_token`) against free host memory re-read every ~90 s, so the stream
+   count flaps between 1 and 3 (`serving.plan` 19:42:55Z `lanes=1` at 4.3 GB usable, 19:44:25Z `lanes=2` at 7.6 GB)
+   and the Core loaded with one (`n_seq_max: 1`, 19:28:28Z). The change:
+   - the stream count is the lane's batch width, from the measured decode knee and the backend's sequence-state
+     allocation (a hybrid model's recurrent rows per sequence, measured), never from memory over whole windows;
+   - a stream holds no KV of its own beyond what an unbound slot needs: the context's own per-stream cells are
+     measured and, in the fork (our file, one hook), reduced to the minimum the backend requires, since a bound mind
+     brings her pages;
+   - memory is the sum of the bound minds' pages at their real occupancy, placed by the one placer; total pool cells,
+     per-sequence limit and active sequence count stay three distinct numbers (Codex, 12-02);
+   - the plan stops re-sizing streams from a fluctuating free-memory read; the placer moves pages instead.
+   Serving's fit publishes the width through the one placement owner; the other fits' callers migrate (keeping their
+   admission and footprint duties) before those fits are deleted. Live gate (Codex): two resident ids in one
+   submitted decode batch, each output and position attributed to its stream, each resuming its raw blocks;
+   completion, latency, peak bytes and worst wait compared over matched 900 s windows.
 2. **`llama-sage` in the fork (F1, F6).** `sage::state`, `sage::stream`, `sage::workers` (a priority queue per worker
    read from the tree, stealing between workers, never preempting a running handler), `sage::component`,
    `sage::frame_no`, in our own files; unit tests of ordering, coalescing and rest under contention; no upstream
