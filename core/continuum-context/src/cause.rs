@@ -130,7 +130,18 @@ pub struct ContentHash([u8; 32]);
 impl ContentHash {
     /// The hash of a whole's text.
     pub fn of(whole: &str) -> Self {
-        Self(Sha256::digest(whole.as_bytes()).into())
+        Self::of_bytes(whole.as_bytes())
+    }
+
+    /// The hash of a whole's bytes.
+    pub fn of_bytes(whole: &[u8]) -> Self {
+        Self(Sha256::digest(whole).into())
+    }
+
+    /// The hash of a whole born as token ids under tokenizer revision `revision`: its identity before it has bytes.
+    pub fn of_tokens(revision: u64, ids: &[i32]) -> Self {
+        let ids: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+        Self(length_prefixed_digest([b"tokens".as_slice(), &revision.to_le_bytes(), &ids]))
     }
 
     /// The address a stored whole is filed under: the hash's leading 64 bits as 16 hex digits,

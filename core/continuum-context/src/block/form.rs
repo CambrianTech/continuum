@@ -1,0 +1,60 @@
+//! One form a block holds: made once under a revision, served as long as that revision is current, released when the
+//! block's tier lets it go. The slot's lock is held while the form is made, so two readers asking at once share one
+//! making instead of making it twice.
+
+use parking_lot::Mutex;
+
+use super::encoders::Revision;
+
+/// A form and the revision it was made under.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made<T> {
+    pub revision: Revision,
+    pub value: T,
+}
+
+pub(crate) struct Form<T> {
+    slot: Mutex<Option<Made<T>>>,
+}
+
+impl<T: Clone> Form<T> {
+    pub(crate) fn empty() -> Self {
+        Self { slot: Mutex::new(None) }
+    }
+
+    /// The form under `revision`: the one held, or made now by `make` and kept.
+    pub(crate) fn get_or_make(&self, revision: Revision, make: impl FnOnce() -> T) -> Made<T> {
+        let mut slot = self.slot.lock();
+        match slot.as_ref() {
+            Some(held) if held.revision == revision => held.clone(),
+            Some(_) | None => {
+                let made = Made { revision, value: make() };
+                *slot = Some(made.clone());
+                made
+            }
+        }
+    }
+
+    /// As [`Self::get_or_make`], for a form whose making can be refused: a refusal keeps nothing.
+    pub(crate) fn try_get_or_make<E>(&self, revision: Revision, make: impl FnOnce() -> Result<T, E>) -> Result<Made<T>, E> {
+        let mut slot = self.slot.lock();
+        match slot.as_ref() {
+            Some(held) if held.revision == revision => Ok(held.clone()),
+            Some(_) | None => {
+                let made = Made { revision, value: make()? };
+                *slot = Some(made.clone());
+                Ok(made)
+            }
+        }
+    }
+
+    /// Whether the form is held under `revision` now, without making it.
+    pub(crate) fn holds(&self, revision: Revision) -> bool {
+        self.slot.lock().as_ref().is_some_and(|held| held.revision == revision)
+    }
+
+    /// Let the form go: the block's tier no longer keeps it. The next read makes it again.
+    pub(crate) fn release(&self) {
+        *self.slot.lock() = None;
+    }
+}

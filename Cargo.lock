@@ -2958,6 +2958,7 @@ dependencies = [
  "continuum-base",
  "continuum-sage",
  "continuum-tool-protocol",
+ "parking_lot",
  "serde",
  "serde_json",
  "sha2",
