@@ -3429,6 +3429,7 @@ dependencies = [
  "chrono",
  "continuum-airc-protocol",
  "continuum-base",
+ "continuum-blocks",
  "continuum-cli-lifecycle",
  "continuum-client",
  "continuum-flow",

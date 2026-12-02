@@ -23,7 +23,8 @@ mod worth;
 
 pub use encoders::{Embed, EmbedRefused, Encode, Revision};
 pub use form::Made;
-pub use home::{PlaceRefused, Regions};
+pub use continuum_blocks::Regions;
+pub use home::PlaceRefused;
 pub use history::{Cost, Entry, Kind, Origin};
 pub use library::{Found, Library};
 pub use reads::{FormKind, Reads, Usage};

@@ -6,16 +6,10 @@
 use std::sync::Arc;
 
 use continuum_blocks::slab::{Items, Slab, SlabRefusal};
-use continuum_blocks::{Region, RegionRefusal};
+use continuum_blocks::{RegionRefusal, Regions};
 use parking_lot::Mutex;
 
 use crate::cause::ElementId;
-
-/// The node's source of regions for forms: which tier new forms go on now, and its page (Topology, from the board).
-pub trait Regions: Send + Sync {
-    /// A region of at least `bytes`, aligned at least to a page.
-    fn region(&self, bytes: usize) -> Result<Region, RegionRefusal>;
-}
 
 /// Why a form found no place.
 #[derive(Clone, Debug)]

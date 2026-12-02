@@ -18,5 +18,5 @@ pub mod slab; // many small forms in one region, moved together (UNIFIED-PAGING 
 
 pub use block::{Block, Pin, Placement};
 pub use instances::{Instance, Reclaimed};
-pub use region::{Backing, Region, RegionRefusal};
+pub use region::{Backing, Claim, Region, RegionRefusal, Regions};
 pub use tier::TierKind;

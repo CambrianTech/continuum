@@ -31,10 +31,23 @@ pub enum Backing {
     Mapped(MappedRegion),
 }
 
-/// A run of memory and the tier it is in. Dropping it returns the memory.
+/// What a region holds on the one grant owner (a lease on the node's ledger): released when the region drops, after
+/// its memory is returned. Never a private pool: every region of forms is a claim there (SHARED-RESOURCES.md).
+pub trait Claim: Send + Sync {}
+
+/// A run of memory and the tier it is in. Dropping it returns the memory, then its claim.
 pub struct Region {
     tier: TierKind,
     backing: Backing,
+    /// Declared after `backing`, so it drops after the memory is returned (`Drop` frees a host region first).
+    claim: Option<Box<dyn Claim>>,
+}
+
+/// The node's source of regions for blocks' forms (UNIFIED-PAGING.md): which tier new forms go on now, from the
+/// board's live budgets, and the claim each region holds on the one grant owner.
+pub trait Regions: Send + Sync {
+    /// A region of at least `bytes`, aligned at least to a page.
+    fn region(&self, bytes: usize) -> Result<Region, RegionRefusal>;
 }
 
 // SAFETY: a region owns plain memory with no thread-bound state; access is ordered by `&`/`&mut`.
@@ -50,7 +63,7 @@ impl Region {
         let layout = Layout::from_size_align(bytes, align).map_err(|_| RegionRefusal::Layout { bytes, align })?;
         // SAFETY: a non-zero layout; zeroed so no padding a kernel reads is garbage.
         let base = NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) }).ok_or(RegionRefusal::OutOfMemory { bytes })?;
-        Ok(Self { tier, backing: Backing::Host { base, layout } })
+        Ok(Self { tier, backing: Backing::Host { base, layout }, claim: None })
     }
 
     /// `bytes` of the file at `path` mapped shared and writable, resident in `tier` until demoted to
@@ -59,7 +72,22 @@ impl Region {
         if bytes == 0 {
             return Err(RegionRefusal::Empty);
         }
-        Ok(Self { tier, backing: Backing::Mapped(MappedRegion::create(path, bytes)?) })
+        Ok(Self { tier, backing: Backing::Mapped(MappedRegion::create(path, bytes)?), claim: None })
+    }
+
+    /// `bytes` of a nameless file in `dir`, mapped and resident in `tier` until demoted to `Flash`: gone with the
+    /// region or the process, so nothing is left to sweep.
+    pub fn scratch(tier: TierKind, dir: &Path, bytes: usize) -> Result<Self, RegionRefusal> {
+        if bytes == 0 {
+            return Err(RegionRefusal::Empty);
+        }
+        Ok(Self { tier, backing: Backing::Mapped(MappedRegion::scratch(dir, bytes)?), claim: None })
+    }
+
+    /// This region, holding `claim` until it drops.
+    pub fn claimed(mut self, claim: Box<dyn Claim>) -> Self {
+        self.claim = Some(claim);
+        self
     }
 
     pub fn tier(&self) -> TierKind {
