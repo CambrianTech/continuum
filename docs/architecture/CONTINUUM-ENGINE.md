@@ -990,7 +990,11 @@ her generated span as token ids (and its KV, by prefix), a tool result or a mess
 embedding. Every other form is produced from that one, by the block, the first time something asks for it: tokens
 the first time the engine reads a byte-born block, text the first time a person or a text tool reads a token-born
 one, the embedding the first time recall or the composer compares it. Text is a form for readers only: the engine
-path goes block to tokens to KV and never through a string.
+path goes block to tokens to KV and never through a string. Ahead of need is the same accessor called earlier (Joel: "if you need it earlier or
+predictively you can still do it ahead of lazily just it's calling into the object or informing its state of this
+earlier usage. Sometimes I just call the lazy property itself"): the cache calls the form's accessor on a worker
+before the read, or tells the block when it expects to be read, and the block keeps that in its state; there is no
+second, prefetching path.
 
 What this replaces, in order (each step deletes the text path it replaces):
 1. `MemoryBlock` in `continuum-context` (`block/`): occurrence id, content hash taken from the bytes it was born in,
