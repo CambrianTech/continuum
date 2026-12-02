@@ -1,7 +1,5 @@
 //! What a stop says it did: each module's drain, save and join, and the custody each stop participant left.
 
-use super::*;
-
 /// What one module did when the node was told to stop.
 ///
 /// Three phases, in the order the runtime broadcasts them, each with its own outcome —
