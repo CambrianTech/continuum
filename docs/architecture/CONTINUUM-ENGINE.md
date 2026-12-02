@@ -972,6 +972,18 @@ stalls"; "an id (uuidv7) or hash as identification and lazy access to embedding,
 - *One owner, many tiers:* the content objects are pages of the block layer (UNIFIED-PAGING), placed by the placer;
   no consumer keeps a private cache of tokens, embeddings or KV.
 
+**The block owns its forms: encapsulation** (Joel, 2026-12-02: "The memory block object can just keep its
+embeddings or pointers to as part of it. And do this lazily once, or only if the block was dropped. It's like
+reference counting... And we can do the same for cache levels themselves."). A memory block is an object whose forms
+(token ids, span bounds, embedding, KV handle) are its private state, reached only through its own accessors
+(`tokens()`, `embedding()`, `kv(prefix)`): each returns what the block holds, or produces it once and keeps it. A form
+is produced again only when its bytes were dropped or its producer's revision changed. Holders are counted, as
+`continuum-blocks::Block` counts its pins: while an occurrence holds the block it stays; when the last lets go it
+moves down the tiers, its forms with it. The cache levels are objects of the same kind: a tier owns its blocks and
+their placement, and moving a block moves everything it owns. No consumer computes a form outside its block; the
+copies that do today are deleted when their callers move onto the accessors (recall's per-tick embedding of its
+candidates, `recall_faculty.rs`; the held view's tokenizer pass, `held_view.rs`).
+
 **The limit, stated:** KV depends on everything before it, so a block is reused as-is only where the prefix
 matches: shared heads, her own turns, a resumed activity. Elsewhere the tokens are reused and the KV is computed
 again: the tokenizer is saved, not the prefill. Partial-recompute reuse of non-prefix KV (CacheBlend-style) is a
