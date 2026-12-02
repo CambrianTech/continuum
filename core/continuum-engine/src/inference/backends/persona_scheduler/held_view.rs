@@ -61,6 +61,14 @@ pub enum ContinuationLost {
     SeamUnmarked,
 }
 
+/// An act's place in her stream: the stream, the generation it answers as, and how many tokens its prompt was.
+#[derive(Debug, Clone, Copy)]
+pub struct Strand {
+    pub stream: uuid::Uuid,
+    pub generation: GenerationKey,
+    pub prompt_tokens: usize,
+}
+
 /// Each stream's held state, one entry a stream, replaced at every act: bounded by the streams this engine
 /// serves (a one-off carries none), about two bytes a character of her view plus four a token.
 #[derive(Default)]
@@ -132,16 +140,16 @@ impl HeldViews {
         Ok(Ok((tokens, seam)))
     }
 
-    /// Her act on `stream` was answered as `generation`: her strand becomes her prompt and the
-    /// `generated` token ids the engine decoded, `held` tokens in all (`TurnFacts::held`). An entry whose prompt
-    /// is not the one answered (a newer act already prepared) is left alone.
-    pub fn answered(&self, stream: uuid::Uuid, generation: GenerationKey, prompt_tokens: usize, generated: &[i32], held: usize) {
-        let Some(mut entry) = self.take(stream) else { return };
-        if entry.answered.is_none() && entry.tokens.len() == prompt_tokens {
+    /// Her act (`act`) was answered: her strand becomes her prompt and the `generated` token ids the engine
+    /// decoded, `held` tokens in all (`TurnFacts::held`). An entry whose prompt is not the one answered (a newer act
+    /// already prepared) is left alone.
+    pub fn answered(&self, act: Strand, generated: &[i32], held: usize) {
+        let Some(mut entry) = self.take(act.stream) else { return };
+        if entry.answered.is_none() && entry.tokens.len() == act.prompt_tokens {
             strand(&mut entry.tokens, generated, held);
-            entry.answered = Some(generation);
+            entry.answered = Some(act.generation);
         }
-        self.put(stream, entry);
+        self.put(act.stream, entry);
     }
 }
 
@@ -191,12 +199,13 @@ mod tests {
         let her = uuid::Uuid::from_u128(1);
         views.put(her, Held { text: "view".into(), tokens: vec![1, 2, 3], view_len: 2, answered: None });
         let (first, second) = (GenerationKey::of("act-1"), GenerationKey::of("act-2"));
-        views.answered(her, first, 3, &[7, 8], 5);
-        views.answered(her, first, 3, &[9], 6);
+        let act = |generation| Strand { stream: her, generation, prompt_tokens: 3 };
+        views.answered(act(first), &[7, 8], 5);
+        views.answered(act(first), &[9], 6);
         let held = views.take(her).expect("test: her entry");
         assert_eq!((held.tokens.as_slice(), held.answered), (&[1, 2, 3, 7, 8][..], Some(first)), "answered once: a second answer for it changes nothing");
         views.put(her, Held { tokens: vec![1, 2, 3, 4], answered: None, ..held });
-        views.answered(her, second, 3, &[5], 4);
+        views.answered(act(second), &[5], 4);
         let held = views.take(her).expect("test: her entry");
         assert_eq!((held.tokens.len(), held.answered), (4, None), "an answer for a prompt it no longer holds (a newer act prepared) leaves it alone");
     }

@@ -94,13 +94,13 @@ impl Salience {
     pub const QUIET: Salience = Salience { level: SalienceLevel::Quiet, reasons: Vec::new() };
 
     /// Fold a newer arrival's salience into what is pending (THE-WHOLE-MIND law 10): the level is
-    /// the loudest either reached, and each distinct reason is kept once, the oldest first, at most
-    /// `bound` of them. What she has not perceived keeps its loudest moment even after the lines
-    /// that carried it are let go, and a flood costs one fold per arrival, never a rescan.
-    pub fn absorb(&mut self, newer: Salience, bound: usize) {
+    /// the loudest either reached, and each distinct reason is kept once, the oldest first: distinct
+    /// reasons are bounded by who spoke and which cards moved since she last perceived, never by a cap.
+    /// A flood costs one fold per arrival, never a rescan.
+    pub fn absorb(&mut self, newer: Salience) {
         self.level = self.level.max(newer.level);
         for reason in newer.reasons {
-            if self.reasons.len() < bound && !self.reasons.contains(&reason) {
+            if !self.reasons.contains(&reason) {
                 self.reasons.push(reason);
             }
         }
@@ -133,6 +133,19 @@ pub enum BoardChange {
 }
 
 impl BoardChange {
+    /// The card it is about: with the change's kind, what a later change of the same kind on it supersedes.
+    pub fn card(&self) -> Uuid {
+        match self {
+            BoardChange::Reviewed { card_id, .. }
+            | BoardChange::Moved { card_id, .. }
+            | BoardChange::Blocked { card_id, .. }
+            | BoardChange::WaitingOnMe { card_id, .. }
+            | BoardChange::Opened { card_id, .. }
+            | BoardChange::Settled { card_id, .. }
+            | BoardChange::Released { card_id, .. } => *card_id,
+        }
+    }
+
     /// Who caused this change; `None` for a fact no one acted (a blocker, a wait). Her own act's
     /// echo is hers, never news.
     pub fn actor(&self) -> Option<Uuid> {

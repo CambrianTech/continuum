@@ -51,13 +51,6 @@ pub const CALLING: TopicName = TopicName("mind/calling");
 /// dial. The one copy her readers and her parts read (her digest watches it).
 pub const AWARENESS: TopicName = TopicName("mind/awareness");
 
-/// How many room events her parts keep unheard while busy: as many as her room view keeps
-/// unperceived, so the stage before her senses never holds less than they do.
-const UNHEARD: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(super::perception_region::UNPERCEIVED_CAP) {
-    Some(unheard) => unheard,
-    None => std::num::NonZeroUsize::MIN,
-};
-
 /// Where her verbs and readers reach her senses. Cheap to clone.
 #[derive(Clone)]
 pub struct Handle {
@@ -202,7 +195,7 @@ pub fn start(
     let awareness = bus.reader::<AwarenessSnapshot>(AWARENESS, Key::ONE);
     // Her thread starts with the rooms her saved mind state holds, so no line in them can reach the
     // feed before she threads it.
-    let thread = crate::cognition::room::thread::Thread::new(Arc::clone(&bus), reader, UNHEARD, &region.activities())?;
+    let thread = crate::cognition::room::thread::Thread::new(Arc::clone(&bus), reader, &region.activities())?;
     let senses = Senses {
         persona,
         peer: airc_core::PeerId::from_uuid(persona),
@@ -217,6 +210,7 @@ pub fn start(
         resume_pending,
         served_due: None,
         speakers: std::collections::HashMap::new(),
+        slack: continuum_sage::component::Slack::default(),
     };
     let mut parts = Mind::new(Arc::clone(&bus), OwnerId(persona), now)?;
     // Her senses first, so they are listening before her thread hands anything on.

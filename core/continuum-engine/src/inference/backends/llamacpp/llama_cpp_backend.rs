@@ -588,7 +588,10 @@ impl LlamaCppBackend {
         };
         let prompt_tokens = prompt.len();
         // her strand is recorded once her act is answered, for an act that follows it
-        let strand = stream.zip(turn.request).map(|(stream, request)| Strand { views: Arc::clone(&self.held_views), stream, generation: crate::inference::llama_server::GenerationKey::of(request), prompt_tokens });
+        let strand = stream.zip(turn.request).map(|(stream, request)| {
+            let act = super::super::persona_scheduler::Strand { stream, generation: crate::inference::llama_server::GenerationKey::of(request), prompt_tokens };
+            (Arc::clone(&self.held_views), act)
+        });
         let req = GenerationRequest {
             prompt,
             view_end,
@@ -644,17 +647,9 @@ pub struct TurnAnswer {
     decode: Decode,
     /// The most tokens the answer can hold: its id buffer is sized to this once.
     max_tokens: usize,
-    /// Where her stream is kept once she is answered; `None` for a turn with no stream or no request id.
-    strand: Option<Strand>,
-}
-
-/// Her stream's held state and this act's place in it: once answered, the stream holds this act's prompt and the
-/// generation the engine decoded, under this act's request id (`HeldViews::answered`).
-struct Strand {
-    views: Arc<super::super::persona_scheduler::HeldViews>,
-    stream: uuid::Uuid,
-    generation: crate::inference::llama_server::GenerationKey,
-    prompt_tokens: usize,
+    /// Where her stream is kept once she is answered, and this act's place in it (`HeldViews::answered`); `None` for
+    /// a turn with no stream or no request id.
+    strand: Option<(Arc<super::super::persona_scheduler::HeldViews>, super::super::persona_scheduler::Strand)>,
 }
 
 /// The answer's text from its `ids`, decoded once, with any trailing stop sequence trimmed (Emit
@@ -707,8 +702,8 @@ impl TurnAnswer {
                         facts.elapsed.as_millis(),
                         self.prompt_chars
                     ));
-                    if let Some(strand) = &self.strand {
-                        strand.views.answered(strand.stream, strand.generation, strand.prompt_tokens, &ids, facts.held);
+                    if let Some((views, act)) = &self.strand {
+                        views.answered(*act, &ids, facts.held);
                     }
                     let text = answer_text(&ids, &self.decode, &self.stops).map_err(|refused| InferenceError::Protocol(refused.to_string()))?;
                     return Ok(Answer { text, facts });

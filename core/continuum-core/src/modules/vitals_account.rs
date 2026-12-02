@@ -37,7 +37,8 @@ enum Refused {
     Arguments(ArgumentsRefusal),
     #[error("[{from_ms}, {to_ms}) holds no time")]
     Empty { from_ms: u64, to_ms: u64 },
-    #[error("vitals takes vitals/window and vitals/compare")]
+    /// A command this module does not answer: its callers read the commands it does from the command list.
+    #[error("no vitals command answers that name")]
     Unknown,
 }
 

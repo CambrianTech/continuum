@@ -78,6 +78,8 @@ pub(super) struct Senses {
     /// revision when asked: asked again only when that set has changed, so a live room's flood is one
     /// lookup per speaker per change, never a process-wide lock per line (THE-WHOLE-MIND law 10).
     pub(super) speakers: std::collections::HashMap<Uuid, (bool, u64)>,
+    /// How many of her threads' events she keeps unheard while busy, grown by each overrun it measures.
+    pub(super) slack: continuum_sage::component::Slack,
 }
 
 impl Component for Senses {
@@ -86,13 +88,21 @@ impl Component for Senses {
     const QOS: Qos = Qos::Interactive;
 
     fn wire(&self, wiring: &mut Wiring<'_, Self>) {
-        wiring.hear::<Threaded>(THREADED, super::UNHEARD);
+        wiring.hear::<Threaded>(THREADED, self.slack.holds());
     }
 
     async fn handle(&mut self, input: Sensed, ctx: &mut Ctx<Self>) {
         let now = EpochMs::now().millis();
         match input {
-            Sensed::Heard(event) => self.hear(&event.value.0, now),
+            Sensed::Heard(event) => {
+                if let Some(overrun) = self.slack.heard(event.revision.through) {
+                    // lines she never heard are missing from her counts until she reads the room; her window grows by them
+                    ctx.resize(THREADED, overrun.holds);
+                    continuum_base::probe!(class = "mind.senses.gap", persona = %self.identity.id, missed = overrun.missed, holds = overrun.holds.get() as u64,
+                        "her senses fell behind her threads: their window grows by what they missed");
+                }
+                self.hear(&event.value.0, now)
+            }
             Sensed::Joined(rooms) => {
                 for (room, name) in rooms {
                     self.region.join(room, name);

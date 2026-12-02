@@ -234,7 +234,7 @@ async fn her_thread_holds_a_line_before_it_calls_her() {
 #[tokio::test]
 async fn a_live_rooms_flood_is_one_pending_call_and_one_delta() {
     let kimi = Kimi::start(Uuid::from_u128(0x7f));
-    let lines = crate::persona::perception_region::UNPERCEIVED_CAP as u64 * 20;
+    let lines = 5_120u64;
     for i in 0..lines {
         let from = if i == lines / 2 { HUMAN } else { Uuid::from_u128(0x1000 + (i % 40) as u128) };
         kimi.tell(heard(speech(ROOM_A, from, "the room keeps talking"), i + 1)).await;

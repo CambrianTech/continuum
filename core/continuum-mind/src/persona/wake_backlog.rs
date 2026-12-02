@@ -157,10 +157,8 @@ impl PendingInput {
             if self.work_witnesses[index].1 == *work { return; }
             self.work_witnesses.remove(index);
         }
+        // one witness per room, card and kind (the newest replaced it above): the cards of her rooms bound it
         self.work_witnesses.push_back((message.room_id, work.clone()));
-        if self.work_witnesses.len() > super::perception_region::UNPERCEIVED_CAP {
-            self.work_witnesses.pop_front();
-        }
         self.payload_changed(message);
     }
     pub(crate) fn take_ready_self(&mut self, room: Option<Uuid>) -> bool {

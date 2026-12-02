@@ -43,53 +43,27 @@ pub struct ActivityView {
     pub name: String,
     /// The room's digest, when a turn has composed one (for depth); never built here.
     pub digest: Option<Arc<ChannelDigest>>,
-    /// Spoken lines above her cursor, reduced for salience (fed per event). Bounded
-    /// by [`UNPERCEIVED_CAP`]: a view holds the newest lines she has not perceived,
-    /// never every line since her cursor (see `overflow`).
-    pub speech: Vec<SpeechLine>,
-    /// Board changes above her cursor, typed (the kanban view's delta). Same bound.
+    /// How many lines were spoken above her cursor. A count, never the lines: each is folded into the
+    /// salience as it arrives, and her turn pages their words from the one truth (the room digest), so
+    /// holding them here only copied every line of every room to be counted (it once held up to 256
+    /// clones an activity, behind a fixed cap).
+    pub speech: usize,
+    /// Board changes above her cursor, typed (the kanban view's delta), in arrival order: the newest of
+    /// each kind on each card (a later move supersedes the move before it, never the review), so the
+    /// board's own size bounds it.
     pub board: Vec<BoardChange>,
-    /// Unperceived lines and changes the bound let go of, oldest first, since she last
-    /// perceived this activity. The truth that there is MORE above her cursor than the
-    /// view holds, kept as a count so the strip can say so; cleared by `perceived`.
-    pub overflow: u64,
     /// Her surprise in this activity, as a number she can read (GENE-REUSE-FORK-MINT.md
     /// §3, step 1): of the expectations she stated here, how many the world contradicted.
     /// Never cleared by `perceived`; it is a window over her record, not unread news.
     pub surprise: SurpriseTally,
-    /// The reviews already counted into `surprise`, newest last, bounded by
-    /// [`UNPERCEIVED_CAP`]. A review delivered twice (a replayed gap, a re-sent event)
-    /// is counted once: her surprise number gates whether she trains, so a duplicate
-    /// delivery must never move it.
-    pub counted_reviews: Vec<Uuid>,
+    /// The reviews already counted into `surprise`, with the card each reviews: only cards she holds,
+    /// since a review of any other is never counted (`observe_board`). A review delivered twice (a
+    /// replayed gap, a re-sent event) is counted once: her surprise number gates whether she trains,
+    /// so a duplicate delivery must never move it.
+    pub counted_reviews: Vec<(Uuid, Uuid)>,
     /// Newest TIMED event above her cursor; untimed events do not set this.
     pub last_activity_ms: Option<u64>,
     pub salience: Salience,
-}
-
-/// The most unperceived lines (and, separately, board changes) one activity's view
-/// holds. A producer with no bound was live on the 5090 for hours on 2026-10-04 (the
-/// consumer that drains a view landed in a later PR), growing with every line in forty
-/// rooms; a bound belongs at the source, whatever calls `perceived`. Past the cap the
-/// view halves, oldest first, and counts what it let go; one probe per halving, so a
-/// busy room cannot turn the probe stream into the leak.
-pub const UNPERCEIVED_CAP: usize = 256;
-
-fn bound<T>(items: &mut Vec<T>, overflow: &mut u64, activity: Uuid, what: &'static str) {
-    if items.len() <= UNPERCEIVED_CAP {
-        return;
-    }
-    let drop = items.len() - UNPERCEIVED_CAP / 2;
-    items.drain(..drop);
-    *overflow += drop as u64;
-    continuum_base::probe!(
-        class = "mind.region.overflow",
-        activity = %airc_core::shown_id::shown_form(activity),
-        what,
-        dropped = drop as u64,
-        overflow_since_perceived = *overflow,
-        "an activity's unperceived view passed its bound and let its oldest go — she is far behind here"
-    );
 }
 
 /// The verdict surprise: her stated expectations against what the room then did, in one
@@ -130,7 +104,7 @@ impl std::fmt::Debug for ActivityView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ActivityView")
             .field("name", &self.name)
-            .field("speech", &self.speech.len())
+            .field("speech", &self.speech)
             .field("board", &self.board)
             .field("last_activity_ms", &self.last_activity_ms)
             .field("salience", &self.salience)
@@ -141,7 +115,7 @@ impl std::fmt::Debug for ActivityView {
 impl ActivityView {
     /// Everything she has not perceived here: what the view holds and what its bound let go.
     fn unread(&self) -> usize {
-        self.speech.len() + self.board.len() + self.overflow as usize
+        self.speech + self.board.len()
     }
 }
 
@@ -236,9 +210,8 @@ impl PerceptionRegion {
         self.views.entry(activity).or_insert_with(|| ActivityView {
             name: name.into(),
             digest: None,
-            speech: Vec::new(),
+            speech: 0,
             board: Vec::new(),
-            overflow: 0,
             surprise: SurpriseTally::default(),
             counted_reviews: Vec::new(),
             last_activity_ms: None,
@@ -273,10 +246,8 @@ impl PerceptionRegion {
         if line.occurred_at_ms > 0 {
             view.last_activity_ms = Some(view.last_activity_ms.map_or(line.occurred_at_ms, |m| m.max(line.occurred_at_ms)));
         }
-        let fresh = [line.clone()];
-        view.speech.push(line);
-        bound(&mut view.speech, &mut view.overflow, activity, "speech");
-        self.recompute(activity, ActivityDelta { speech: &fresh, board: &[] }, now_ms)
+        view.speech += 1;
+        self.recompute(activity, ActivityDelta { speech: std::slice::from_ref(&line), board: &[] }, now_ms)
     }
 
     /// The activity's board changed above her cursor (bus-fed).
@@ -299,7 +270,7 @@ impl PerceptionRegion {
                     if !self.held_cards.contains(card_id) {
                         continue;
                     }
-                    if view.counted_reviews.contains(review) {
+                    if view.counted_reviews.iter().any(|(_, counted)| counted == review) {
                         continuum_base::probe!(
                             class = "mind.surprise.duplicate",
                             persona = %self.me,
@@ -315,10 +286,7 @@ impl PerceptionRegion {
                         _ => false,
                     };
                     view.surprise.note(contradicted, now_ms);
-                    view.counted_reviews.push(*review);
-                    if view.counted_reviews.len() > UNPERCEIVED_CAP {
-                        view.counted_reviews.remove(0);
-                    }
+                    view.counted_reviews.push((*card_id, *review));
                     continuum_base::probe!(
                         class = "mind.surprise",
                         persona = %self.me,
@@ -333,8 +301,14 @@ impl PerceptionRegion {
                 }
             }
         }
-        view.board.extend(changes.iter().cloned());
-        bound(&mut view.board, &mut view.overflow, activity, "board");
+        // what it counted stays only for cards she holds: a review of any other is never counted
+        let held = &self.held_cards;
+        view.counted_reviews.retain(|(card, _)| held.contains(card));
+        for change in &changes {
+            // the newest of each kind on each card: a later move supersedes the move, never the review
+            view.board.retain(|kept| kept.card() != change.card() || std::mem::discriminant(kept) != std::mem::discriminant(change));
+            view.board.push(change.clone());
+        }
         view.last_activity_ms = Some(now_ms);
         self.recompute(activity, ActivityDelta { speech: &[], board: &changes }, now_ms)
     }
@@ -357,7 +331,7 @@ impl PerceptionRegion {
             .and_then(|c| c.expectation.as_ref());
         let view = self.views.get_mut(&activity)?;
         let before = view.salience.level;
-        view.salience.absorb(salience::salience(&fresh, &me, expectation, now_ms), UNPERCEIVED_CAP);
+        view.salience.absorb(salience::salience(&fresh, &me, expectation, now_ms));
         let salience = view.salience.clone();
         self.mark_moved();
         let admitted = self.state.dial.admits(salience.level);
@@ -432,7 +406,7 @@ impl PerceptionRegion {
     /// How many spoken lines are pending in `activity` above her cursor.
     pub fn pending_speech(&self, activity: Uuid) -> usize {
         match self.views.get(&activity) {
-            Some(view) => view.speech.len(),
+            Some(view) => view.speech,
             None => 0,
         }
     }
@@ -455,9 +429,8 @@ impl PerceptionRegion {
     pub fn perceived(&mut self, activity: Uuid, cursor: &ActivityCursor) {
         self.state.perceived(activity, cursor);
         if let Some(view) = self.views.get_mut(&activity) {
-            view.speech.clear();
+            view.speech = 0;
             view.board.clear();
-            view.overflow = 0;
             view.salience = Salience::QUIET;
         }
         self.mark_moved();
@@ -562,7 +535,7 @@ impl PerceptionRegion {
 
 
 fn blank(name: String) -> ActivityView {
-    ActivityView { name, digest: None, speech: Vec::new(), board: Vec::new(), overflow: 0, surprise: SurpriseTally::default(), counted_reviews: Vec::new(), last_activity_ms: None, salience: Salience::QUIET }
+    ActivityView { name, digest: None, speech: 0, board: Vec::new(), surprise: SurpriseTally::default(), counted_reviews: Vec::new(), last_activity_ms: None, salience: Salience::QUIET }
 }
 
 #[cfg(test)]
@@ -808,25 +781,30 @@ mod tests {
         assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, Some(1_002));
     }
 
-    // what this catches: the 2026-10-04 leak — a view growing with every line in a room
-    // nobody drained. Past the cap the view halves (newest kept), the count says how far
-    // behind she is, and perceiving the activity clears both.
+    // what this catches: the 2026-10-04 leak (a view growing with every line in a room nobody drained),
+    // answered by holding what is read, never a cap: spoken lines are counted, not copied (their words
+    // are paged from the room digest), and a board change supersedes only the same kind on the same card,
+    // so a flood of moves keeps one while a review beside them stays. Perceiving clears both.
     #[test]
-    fn an_unperceived_view_is_bounded_and_counts_what_it_let_go() {
+    fn an_unperceived_view_holds_a_count_of_lines_and_the_newest_change_of_each_kind_per_card() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut r = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000);
         r.join(A, "a");
-        let n = UNPERCEIVED_CAP as u64 + 10;
-        for i in 0..n {
+        for i in 0..1_000 {
             r.observe_speech(A, SpeechLine { sender: Uuid::new_v4(), addressed_to_me: false, occurred_at_ms: 1_000 + i }, 2_000 + i);
         }
+        let card = Uuid::from_u128(0xCA7D);
+        let review = BoardChange::Reviewed { card_id: card, outcome: ObservedVerdict::Passed, reviewer: PEER, review: Uuid::from_u128(1) };
+        r.observe_board(A, vec![review.clone()], 3_000);
+        for _ in 0..50 {
+            r.observe_board(A, vec![BoardChange::Moved { card_id: card, by: PEER }], 3_001);
+        }
         let view = r.views.get(&A).expect("the view");
-        assert_eq!(view.speech.len(), UNPERCEIVED_CAP / 2 + 9, "halved at the cap, then one per line");
-        assert_eq!(view.overflow, (UNPERCEIVED_CAP as u64 + 1) - (UNPERCEIVED_CAP as u64 / 2));
-        assert_eq!(view.speech.last().map(|l| l.occurred_at_ms), Some(1_000 + n - 1), "the newest line is kept");
-        r.perceived(A, &ActivityCursor { chat_lamport: n, chat_event_id: None, views: Default::default() });
+        assert_eq!(view.speech, 1_000, "every line counted, none held");
+        assert_eq!(view.board, vec![review, BoardChange::Moved { card_id: card, by: PEER }], "one move, and the review beside it");
+        r.perceived(A, &ActivityCursor { chat_lamport: 1_000, chat_event_id: None, views: Default::default() });
         let view = r.views.get(&A).expect("the view");
-        assert!(view.speech.is_empty() && view.overflow == 0, "perceiving the activity clears the view and the count");
+        assert!(view.speech == 0 && view.board.is_empty(), "perceiving the activity clears the count and the changes");
     }
 
 
