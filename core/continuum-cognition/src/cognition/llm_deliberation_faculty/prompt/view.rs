@@ -555,7 +555,7 @@ impl LlmDeliberationFaculty {
             "turn demand vs served window"
         );
 
-        let protocol_error = all_messages.active_protocol_error();
+        let protocol_error = all_messages.active_protocol_error(&self.generated_calls(crate::cognition::context_streams::activity::of_step(ws)));
         // HER VIEW IS NOT THE FIT'S TO CUT. The allocation sized it once (`fit_view`); the fit
         // sees only the fresh tail and the required input, within their own grants. Handed
         // the view too, it evicted from the front, where the view leads, to make room for a
