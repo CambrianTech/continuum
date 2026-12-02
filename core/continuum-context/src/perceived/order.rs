@@ -10,7 +10,8 @@ use super::Arrival;
 /// `batch` in its one order. An element waits for each cause or wait inside the batch; among the ready, the earliest
 /// said goes first, then the lowest id. A cycle (no element ready) is broken at its earliest said, lowest id, so the
 /// order stays total and deterministic whatever producers claim.
-pub fn causes_first(batch: Vec<Arrival>) -> Vec<Arrival> {
+pub fn causes_first(batch: impl IntoIterator<Item = Arrival>) -> Vec<Arrival> {
+    let batch: Vec<Arrival> = batch.into_iter().collect();
     let index: HashMap<ElementId, usize> = batch.iter().enumerate().map(|(i, arrival)| (arrival.id, i)).collect();
     let mut blocked_by = vec![0usize; batch.len()];
     let mut unblocks: Vec<Vec<usize>> = vec![Vec::new(); batch.len()];

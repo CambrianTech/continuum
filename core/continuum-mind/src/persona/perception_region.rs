@@ -162,12 +162,12 @@ impl PerceptionRegion {
 
     /// Her cards as the board holds them when she joins: every card she owns that has not settled,
     /// Review included. From then on [`Self::track_her_card`] keeps them from what she hears.
-    pub fn seed_her_cards(&mut self, cards: Vec<Uuid>) {
-        self.held_cards = cards;
+    pub fn seed_her_cards(&mut self, cards: impl IntoIterator<Item = Uuid>) {
+        self.held_cards = cards.into_iter().collect();
     }
 
     /// Review cards and the cards they review, from her standing board when she joins.
-    pub fn link_reviews(&mut self, links: Vec<(Uuid, Uuid)>) {
+    pub fn link_reviews(&mut self, links: impl IntoIterator<Item = (Uuid, Uuid)>) {
         self.reviews.extend(links);
     }
 

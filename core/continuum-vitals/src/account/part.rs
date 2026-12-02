@@ -333,7 +333,7 @@ fn missed(last: Option<u64>, through: u64) -> u64 {
 impl Account {
     /// The account for this process: what earlier processes on this node said over the horizon is read back from its
     /// log, then this process's segment begins under `build`.
-    pub fn start(build: String) -> Self {
+    pub fn start(build: &str) -> Self {
         let now = EpochMs::now().millis();
         let mut store = store().write();
         match continuum_capture::capture::decision_class() {
@@ -347,7 +347,7 @@ impl Account {
             },
             Err(error) => continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the decision class did not resolve: windows before this process are not covered"),
         }
-        store.begin(now, Segment { build, pid: std::process::id() });
+        store.begin(now, Segment { build: build.to_owned(), pid: std::process::id() });
         Self { heard: std::collections::HashMap::new() }
     }
 }
