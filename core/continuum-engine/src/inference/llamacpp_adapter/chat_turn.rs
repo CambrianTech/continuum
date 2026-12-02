@@ -45,9 +45,22 @@ pub(super) struct Described {
     generation_prompt: String,
     #[serde(default)]
     pub(super) additional_stops: Vec<String>,
+    /// The tags that close her reasoning (`</think>`): none for a template without reasoning.
+    #[serde(default)]
+    thinking_end_tags: Vec<String>,
 }
 
 impl Described {
+    /// Her reasoning close and how many her answer may write: none when the generation prompt
+    /// already closed her reasoning (thinking off), one when her answer opens inside it.
+    pub(super) fn reasoning_close(&self) -> Option<crate::inference::backends::persona_scheduler::ReasoningClose> {
+        if self.thinking_end_tags.is_empty() {
+            return None;
+        }
+        let closed = self.thinking_end_tags.iter().any(|tag| self.generation_prompt.contains(tag.as_str()));
+        Some(crate::inference::backends::persona_scheduler::ReasoningClose { tags: self.thinking_end_tags.clone().into(), legal: u8::from(!closed) })
+    }
+
     /// The prompt without its generation prompt: what a later act that keeps these messages holds
     /// unchanged. `None` when the prompt does not end in its own generation prompt.
     fn held(&self) -> Option<&str> {

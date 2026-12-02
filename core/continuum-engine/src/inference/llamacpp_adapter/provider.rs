@@ -404,6 +404,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let template_stops: Vec<String> = chat_render.iter().flat_map(|(_, described)| described.additional_stops.iter()).filter(|stop| !stop_owned.contains(stop)).cloned().collect();
         stop_owned.extend(template_stops);
 
+        let reasoning_close_for_blocking = chat_render.as_ref().and_then(|(_, described)| described.reasoning_close());
         let gen_start = Instant::now();
         let backend_for_blocking = backend.clone();
         let prompt_for_blocking = prompt.clone();
@@ -487,7 +488,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                     );
                     backend_for_blocking.submit_for_persona(
                         allocation, persona_id, stream,
-                        crate::inference::backends::llamacpp::TurnPrompt { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)), urgency, request: request_for_blocking.as_deref() },
+                        crate::inference::backends::llamacpp::TurnPrompt { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)), urgency, request: request_for_blocking.as_deref(), reasoning_close: reasoning_close_for_blocking },
                         max_tokens,
                         sampler,
                         &stop_refs,

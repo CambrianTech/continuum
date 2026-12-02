@@ -11,7 +11,7 @@ fn open(stops: &[&str]) -> Open {
     let stops: Vec<String> = stops.iter().map(|stop| stop.to_string()).collect();
     let stops = Stops::of(&stops, control);
     let (sink, _) = tokio::sync::mpsc::unbounded_channel();
-    Open { tail: Tail::with_capacity(stops.longest()), sink, stops, cancel: Arc::new(AtomicBool::new(false)), piece: Vec::new() }
+    Open { tail: Tail::with_capacity(stops.longest()), sink, stops, close: None, cancel: Arc::new(AtomicBool::new(false)), piece: Vec::new() }
 }
 
 /// Feed `pieces` (each with its token id); the index of the piece that stopped it, if any.
@@ -66,4 +66,24 @@ fn no_stops_and_empty_stops_hold_no_tail_and_never_stop() {
     let mut answer = open(&["", ""]);
     assert_eq!(answer.tail.bytes.len(), 0);
     assert_eq!(first_stop(&mut answer, &[("anything", 100), ("at all", 101)]), None);
+}
+
+// what this catches (Aris on the M5, 2026-12-02 01:03Z): an answer that closed its reasoning, wrote
+// its reply, then wrote `</think>` and the reply again, five times, to the output limit, all posted.
+// Her first close is hers when her turn opens inside her reasoning; the next ends the answer. When
+// the prompt already closed it, the first close she writes ends it.
+#[test]
+fn a_reasoning_close_past_what_she_may_write_ends_the_answer() {
+    let feed = |legal: u8| {
+        let mut answer = open(&[]);
+        answer.close = Some((ReasoningClose { tags: vec!["</think>".to_owned()].into(), legal }, 0));
+        answer.tail = Tail::with_capacity("</think>".len());
+        let pieces = ["weighing it", "</think>", "\n\nI'm done.", "</think>", "\n\nI'm done."];
+        pieces.iter().position(|piece| {
+            answer.tail.push(piece.as_bytes());
+            answer.closed_past_legal()
+        })
+    };
+    assert_eq!(feed(1), Some(3), "inside her reasoning: the second close ends it");
+    assert_eq!(feed(0), Some(1), "reasoning already closed by the prompt: the first close ends it");
 }

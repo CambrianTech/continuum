@@ -3,7 +3,7 @@ use crate::ai::inference_error::InferenceError;
 
 /// A turn's prompt and the head of it her next act will hold unchanged (her view, without the
 /// generation prompt), which the engine checkpoints her at. `None` for a turn with no view.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct TurnPrompt<'a> {
     pub text: &'a str,
     pub stable_prefix: Option<&'a str>,
@@ -11,6 +11,8 @@ pub struct TurnPrompt<'a> {
     pub urgency: continuum_sage::component::Urgency,
     /// The submitted request's id, carried into the engine's transitions.
     pub request: Option<&'a str>,
+    /// Her template's reasoning close and how many her answer may write.
+    pub reasoning_close: Option<crate::inference::backends::persona_scheduler::ReasoningClose>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -568,6 +570,7 @@ impl LlamaCppBackend {
             max_tokens,
             sampler,
             stop_sequences: stop_sequences.iter().map(|s| s.to_string()).collect(),
+            reasoning_close: turn.reasoning_close,
             active_loras: resolved_loras,
             response_tx,
             persona_id,

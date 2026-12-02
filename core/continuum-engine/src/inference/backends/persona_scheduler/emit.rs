@@ -26,11 +26,21 @@ use super::TokenEvent;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct AnswerSeq(pub u64);
 
+/// The template's reasoning close, and how many her answer may write: one when her turn opens
+/// inside her reasoning, none when the prompt already closed it. One past that is the model looping:
+/// her answer ends there, and the close is not shown (Aris on the M5, 2026-12-02 01:03Z: one
+/// paragraph and `</think>` five times over, until the output limit, posted to her room whole).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReasoningClose {
+    pub tags: Arc<[String]>,
+    pub legal: u8,
+}
+
 /// What the engine hands Emit.
 pub(super) enum Out {
     /// An answer starts: where its pieces go, the sequences that end it, and the flag that tells
     /// the engine to stop decoding for it.
-    Open { answer: AnswerSeq, sink: UnboundedSender<TokenEvent>, stops: Arc<[String]>, cancel: Arc<AtomicBool> },
+    Open { answer: AnswerSeq, sink: UnboundedSender<TokenEvent>, stops: Arc<[String]>, close: Option<ReasoningClose>, cancel: Arc<AtomicBool> },
     /// The next token the engine decoded for it.
     Token { answer: AnswerSeq, token: i32 },
     /// The answer ended (done or refused), after its last token.
@@ -101,6 +111,8 @@ impl Tail {
 struct Open {
     sink: UnboundedSender<TokenEvent>,
     stops: Stops,
+    /// Her reasoning close and how many she has written.
+    close: Option<(ReasoningClose, u8)>,
     cancel: Arc<AtomicBool>,
     tail: Tail,
     piece: Vec<u8>,
@@ -110,6 +122,21 @@ impl Open {
     /// Whether `token`, whose piece was just added to the tail, ends the answer.
     fn stopped_by(&self, token: i32) -> bool {
         self.stops.tokens.contains(&token) || self.stops.texts.iter().any(|stop| self.tail.ends_with(stop))
+    }
+
+    /// Whether the piece just added closed her reasoning once more than she may: counted here.
+    fn closed_past_legal(&mut self) -> bool {
+        let Some((close, written)) = &mut self.close else { return false };
+        if !close.tags.iter().any(|tag| self.tail.ends_with(tag.as_bytes())) {
+            return false;
+        }
+        *written = written.saturating_add(1);
+        *written > close.legal
+    }
+
+    /// Whether its tokens' bytes are needed: a text stop or a reasoning close is watched on them.
+    fn watches_text(&self) -> bool {
+        !self.stops.texts.is_empty() || self.close.is_some()
     }
 }
 
@@ -138,23 +165,30 @@ impl Stage for Emit {
 
     async fn handle(&mut self, out: Out) {
         match out {
-            Out::Open { answer, sink, stops, cancel } => {
+            Out::Open { answer, sink, stops, close, cancel } => {
                 let stops = Stops::of(&stops, |stop| self.control_token(stop));
-                let tail = Tail::with_capacity(stops.longest());
-                self.open.insert(answer, Open { sink, stops, cancel, tail, piece: Vec::new() });
+                let closes = close.iter().flat_map(|close| close.tags.iter()).map(String::len).max().unwrap_or(0); // unwrap_or: no close needs no tail
+                let tail = Tail::with_capacity(stops.longest().max(closes));
+                self.open.insert(answer, Open { sink, stops, close: close.map(|close| (close, 0)), cancel, tail, piece: Vec::new() });
             }
             Out::Token { answer, token } => {
                 let Some(open) = self.open.get_mut(&answer) else { return };
                 if open.cancel.load(Ordering::Acquire) {
                     return; // stopped: tokens the engine decoded before it saw the flag are not shown
                 }
-                // only an answer with a text stop renders its bytes, into its own buffer
-                if !open.stops.texts.is_empty() {
+                // only an answer that watches text renders its bytes, into its own buffer
+                if open.watches_text() {
                     match self.model.piece_into(token, &mut open.piece) {
                         Ok(piece) => open.tail.push(piece),
                         Err(refused) => continuum_base::probe!(class = "persona.engine.piece_refused", token, reason = %refused,
                             "a token's bytes were not rendered: its text stops are not checked on it"),
                     }
+                }
+                if open.closed_past_legal() {
+                    continuum_base::probe!(class = "persona.engine.reasoning_closed_again", token,
+                        "her answer closed its reasoning once more than it may: it ends here, without that close");
+                    open.cancel.store(true, Ordering::Release);
+                    return;
                 }
                 let hung_up = open.sink.send(TokenEvent::Token(token)).is_err();
                 if hung_up || open.stopped_by(token) {
