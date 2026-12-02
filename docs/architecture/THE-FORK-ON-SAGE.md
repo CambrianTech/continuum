@@ -188,10 +188,12 @@ deriving averages from logs afterwards: that throws away exactly what found the 
 the content objects of the window (CONTINUUM-ENGINE §6, "One cache system") and each occurrence that pointed at one:
 its span bounds (the start and stop codons recorded when it was encoded), and for each form (tokens, embedding, KV,
 text) the state the object already carries: produced when, under which producer revision, read when and by whom.
-Replay moves those same objects through the same cache owner; a needless prefill shows on the object as one form key
-produced twice, a decode-then-encode as a text form produced on the engine's path, a stall as a form not ready at its
-read. That same state is what the cache learns from: which forms each kind of object's readers need and how far
-ahead, so it produces them before the read, or never.
+An object never encodes twice: its form is its state, so asking for it again returns the form it holds (Joel: "Stuff
+can't get encoded twice if it's carried as an object's state and properties"). Nothing detects a double encoding;
+the design makes one impossible. What replay measures is what the objects cannot settle alone: a form not ready
+when it is read (a stall the cache did not predict), and KV computed again because the prefix before an object
+changed (the stated limit, CONTINUUM-ENGINE §6). The read history on each object is what the cache learns from:
+which forms each kind of object's readers need and how far ahead, so it produces them before the read, or never.
 
 **What a scenario fails on** (each a number, never a log line):
 - *thrash*: a block paged out and paged back in within the same scenario window while memory was available for both;
