@@ -31,7 +31,7 @@ pub enum SealRefusal {
     #[error("she has private state and no seal on this node; it is never written or read plain")]
     NoSeal,
     #[error("her seal refused: {0}")]
-    Refused(String),
+    Refused(#[source] continuum_saved_state::SealError),
 }
 
 impl From<SealRefusal> for std::io::Error {

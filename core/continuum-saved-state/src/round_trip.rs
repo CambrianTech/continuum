@@ -254,12 +254,12 @@ mod tests {
     /// and opens through the medium; the real seal is her mind key's.
     struct Xor(u8);
     impl crate::kind::Seal for Xor {
-        fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, String> {
+        fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, crate::kind::SealError> {
             Ok(binding.iter().chain(plain).map(|b| b ^ self.0).collect())
         }
-        fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, String> {
+        fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, crate::kind::SealError> {
             let opened: Vec<u8> = sealed.iter().map(|b| b ^ self.0).collect();
-            opened.strip_prefix(binding).map(<[u8]>::to_vec).ok_or_else(|| "bound to another file".to_string())
+            opened.strip_prefix(binding).map(<[u8]>::to_vec).ok_or_else(|| crate::kind::SealError::of(std::io::Error::new(std::io::ErrorKind::InvalidData, "bound to another file")))
         }
     }
 

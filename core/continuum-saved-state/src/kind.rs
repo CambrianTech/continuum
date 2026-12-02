@@ -81,21 +81,33 @@ impl Key for uuid::Uuid {
 /// medium. A kind names its medium; the store holds one.
 pub trait Medium: Clone + Send + Sync {
     /// The bytes placed on disk for an envelope's `plain` bytes.
-    fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, String>;
+    fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, SealError>;
     /// An envelope's bytes from what is on disk; `Err` when they cannot be had (a seal that does
     /// not open), which loads as [`crate::loaded::CorruptCause::Unopened`].
-    fn from_disk(&self, placed: Vec<u8>) -> Result<Vec<u8>, String>;
+    fn from_disk(&self, placed: Vec<u8>) -> Result<Vec<u8>, SealError>;
 }
 
 /// The core writes the whole value as one small file, replaced atomically on every save.
 #[derive(Clone, Copy, Debug)]
 pub struct OwnedFile;
 impl Medium for OwnedFile {
-    fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, SealError> {
         Ok(plain)
     }
-    fn from_disk(&self, placed: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn from_disk(&self, placed: Vec<u8>) -> Result<Vec<u8>, SealError> {
         Ok(placed)
+    }
+}
+
+/// Why a seal could not seal or open: the seal's own error, kept typed (its owner's key store, a
+/// binding that does not match), never flattened to text.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct SealError(Box<dyn std::error::Error + Send + Sync + 'static>);
+
+impl SealError {
+    pub fn of(cause: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self(Box::new(cause))
     }
 }
 
@@ -103,8 +115,8 @@ impl Medium for OwnedFile {
 /// by the owner, so this floor names no key or cipher. Sealing binds the bytes to `binding`
 /// (the kind and key), so a sealed file can never be opened as another.
 pub trait Seal: Send + Sync {
-    fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, String>;
-    fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, String>;
+    fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, SealError>;
+    fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, SealError>;
 }
 
 /// A value hers alone (CONTINUUM-ENGINE 5.1): the same one small file, sealed, so nothing private
@@ -117,10 +129,10 @@ pub struct Sealed {
     pub binding: std::sync::Arc<[u8]>,
 }
 impl Medium for Sealed {
-    fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, SealError> {
         self.seal.seal(&self.binding, &plain)
     }
-    fn from_disk(&self, placed: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn from_disk(&self, placed: Vec<u8>) -> Result<Vec<u8>, SealError> {
         self.seal.open(&self.binding, &placed)
     }
 }

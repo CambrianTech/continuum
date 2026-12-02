@@ -5,13 +5,13 @@ use super::*;
 /// private reaches disk plain and that a wrong binding does not open.
 struct XorSeal(u8);
 impl continuum_saved_state::Seal for XorSeal {
-    fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, String> {
+    fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, continuum_saved_state::SealError> {
         let mut out = binding.to_vec();
         out.extend(plain.iter().map(|b| b ^ self.0));
         Ok(out)
     }
-    fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, String> {
-        let body = sealed.strip_prefix(binding).ok_or("bound to another state")?;
+    fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, continuum_saved_state::SealError> {
+        let body = sealed.strip_prefix(binding).ok_or_else(|| continuum_saved_state::SealError::of(std::io::Error::new(std::io::ErrorKind::InvalidData, "bound to another state")))?;
         Ok(body.iter().map(|b| b ^ self.0).collect())
     }
 }

@@ -59,11 +59,11 @@ pub fn sealed_continuation(persona: Uuid) -> Option<crate::cognition::attention:
 struct MindStoreSeal(airc_identity::mind::MindStore);
 
 impl continuum_saved_state::Seal for MindStoreSeal {
-    fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, String> {
-        self.0.seal_state(binding, plain).map_err(|e| e.to_string())
+    fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, continuum_saved_state::SealError> {
+        self.0.seal_state(binding, plain).map_err(continuum_saved_state::SealError::of)
     }
-    fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, String> {
-        self.0.open_state(binding, sealed).map_err(|e| e.to_string())
+    fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, continuum_saved_state::SealError> {
+        self.0.open_state(binding, sealed).map_err(continuum_saved_state::SealError::of)
     }
 }
 

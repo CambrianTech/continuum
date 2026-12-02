@@ -33,7 +33,7 @@ pub enum SaveError {
     /// The value did not encode.
     Encode(serde_json::Error),
     /// Its medium could not place it (a seal that failed).
-    Medium(String),
+    Medium(crate::kind::SealError),
     /// The directory, the lock or the atomic placement failed.
     Io(std::io::Error),
 }
@@ -50,13 +50,23 @@ impl std::fmt::Display for SaveError {
     }
 }
 
-impl std::error::Error for SaveError {}
+impl std::error::Error for SaveError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            SaveError::Unrooted | SaveError::StaleGeneration { .. } => None,
+            SaveError::Encode(e) => Some(e),
+            SaveError::Medium(e) => Some(e),
+            SaveError::Io(e) => Some(e),
+        }
+    }
+}
 
 impl From<SaveError> for std::io::Error {
     fn from(e: SaveError) -> Self {
         match e {
             SaveError::Io(e) => e,
-            other => std::io::Error::other(other.to_string()),
+            // The whole save error rides as the io error's typed source, never its text.
+            other => std::io::Error::other(other),
         }
     }
 }
