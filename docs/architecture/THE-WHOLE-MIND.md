@@ -516,7 +516,10 @@ each starting from today's rule as its baseline.
    traded: a human or a line that names her is broadcast; no badge ages past the lane's bound unseen. Outcome: whether
    what it caused produced something downstream, as a sentinel attributes it (MIND-PARTS §8a), never a grade. Baseline
    arm: today's gate, `new_message_attention(..).requires_priority()` (`serve_persona_loop_inner.rs:182-194`):
-   priority broadcasts, the rest holds.
+   priority broadcasts, the rest holds. Attend decides only what her views show; it is never a scheduler signal
+   (Codex, 2026-12-02). Her urgency stays with the resident-need owner: a badge that changes it reaches intake as the
+   one coalesced `NeedsChanged`, intake folds the latest values onto existing turns, and there is no per-badge wake
+   and no second wake queue (THE-LANE-ON-SAGE, Readiness).
 4. **Her turn in the workspace is the lane's, her choice is a verb.** The mind activity is one more stream (Focus step
    2), small (her identity head, the broadcast badges, her threads, her intents per activity), so it stays warm and a
    return to it is the pointer swap. Whether she takes a turn there now is the Wake case (MIND-PARTS §8a), its baseline
@@ -542,7 +545,8 @@ threads and intents, and the deletions above.
 
 **Proven before a resident gets it.** *Simulator*, every seed: a `Private` kind's content never reaches a shared
 view, a capture or a training row; a badge appears at most once per revision; an unchanged fact never re-renders;
-the workspace view only appends between starts. *Replay*: Aris's, Atlas's and Aiko's captured turns of 2026-12-01/02
+the workspace view only appends between starts; two revisions of one badge before a single fold show only the newer;
+a held badge whose activity's need changed independently keeps the newer need. *Replay*: Aris's, Atlas's and Aiko's captured turns of 2026-12-01/02
 rebuilt as a workspace turn plus a focused activity turn, run on the prod model (`cognition/replay`). Measured, never
 graded: tokens in front of her per turn (Aris 512,079 chars today), how often a turn ends in a choice (a verb) rather
 than a yield post, repeats of her own yields. *Live*: 15-minute windows before and after on the M5. This measures
