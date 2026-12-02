@@ -180,20 +180,24 @@ where her new input starts. Everything that comparison misses is KV computed aga
   `ContinuationLost` and a receipt gate that refused 32 of her acts, 18:43-19:00Z). Each was a patch on the text
   path; this section replaces all three.
 
-**The objects.**
+**The objects: nothing new where SAGE has the owner** (Joel, 2026-12-02: "systems that can efficiently divide and
+allocate resources centrally and in streams with tree priority determined predicted ... Not a bunch of separate copies
+of the same logic for anything EVER"). Each row names the one owner; the live path is moved onto it, never beside it.
 
-| Object | Side | Owns | Never |
+| Role | The one owner (exists) | Live today (2026-12-02) | What this section changes |
 |---|---|---|---|
-| `Stream` (today `PersonaUnit` keyed by `Activity`) | engine | one activity of one mind: its blocks, its `History` (every token it holds, her decoded ones included, and its checkpoints), its basis, its marks | a second token copy anywhere; a text prompt |
-| `Streams` | engine, a SAGE component | every stream on the node; applies `protocol::Command`s in order per activity; publishes `Event`s (answer tokens, marks reached, refusals naming the command) and one snapshot | waits on a mind; re-derives a stream's start |
-| `Encoded` | shared, one per content hash and its typed derivation (tokenizer revision, boundary; §6 "An item carries its form") | an item's token block, its span bounds, its embedding | is produced twice for the same bytes |
-| `ActivityContext` | mind, a SAGE component per mind | her view per activity as an ordered list of `Encoded` handles plus her own generated spans, and the mark the engine holds it through | renders text for the engine; sends what the engine already holds |
-| the lane | engine (THE-LANE-ON-SAGE) | which streams step next: a priority tree by activity temperature; ready streams decode in one batch when the cost model says so | a step-by-step round robin of whole turns |
+| A stream: one activity of one mind, its blocks, tokens, checkpoints, basis | `PersonaUnit` with `History` (`continuum-persona-engine`, the driver's `Mind`) | yes, keyed per stream | `History` becomes the only copy of her tokens; `HeldViews` and `generated_turn` are deleted |
+| Allocation of everything finite: KV bytes on each tier, minds awake, the model hot | `continuum_sage::place` (one claim law, the `Placer`), folded through `place::composite` (a mind over her streams, the Core over its minds, the node over its engines; one flexbox grows and shrinks by priority) | in the kernel's resource ledger, not under the engine's streams | each stream is a `Resident` holder in that tree; no engine-side seat count, pool or second ledger |
+| Priority: who needs the Core next, predicted | the lane's `decide` case (`decide/cases/lane`, history and conditional remainder) over the need each mind's parts publish, with `readiness`'s `Horizon` (who may step soon) | the lane case is live; priority is per mind, sliced step by step | priority is per stream (her activity's temperature), and the horizon is the prediction readiness works ahead of |
+| Getting a stream ready while the Core steps | `continuum_sage::readiness` (`Readies` leaves: KV hot, genes attached, new tail encoded, graph built) | one use in `driver/residents.rs` | encoding her new blocks is a `Readies` leaf: done before she is chosen, never in her turn |
+| One dispatch per step: the lead stream and other streams' decode rows composed | `continuum_sage::frame` (draw list of `Units` leaves, `fit` per entry) | not called by the driver | the driver executes the frame: ready streams decode in one batch when the cost model says so |
+| An item's encoded form: tokens and span bounds, once per content hash | the codec's item (`continuum-context`, keyed by `ElementId` and content hash) | text only | the item carries its tokens (§6 "An item carries its form"); no separate cache |
+| The seam | `protocol::Command` / `Event` | defined, unused | the mind sends `Extend`/`Think`/`Mark`/`Rewind` per activity |
 
 **The flow of one act.**
-1. A source's change (a line in a room, a tool result, a card move) is encoded once where it enters, by a SAGE worker,
-   into `Encoded` (tokens and span bounds), before any act asks for it.
-2. Her `ActivityContext` appends the handles to that activity's view and sends `Extend { activity, spans }`: only
+1. A source's change (a line in a room, a tool result, a card move) is encoded once where it enters, by a `readiness`
+   leaf, into the codec item's tokens and span bounds, before any act asks for it.
+2. Her view of that activity (the codec's `View`, held by her deliberation part) appends the items and sends `Extend { activity, spans }`: only
    what the engine does not hold. The engine prefills it as soon as the lane schedules the stream, during her tool
    calls and while other minds decode.
 3. Her act is `Think { activity, answer, .. }`. The tokens she decodes are pushed into the stream's `History` as
@@ -204,8 +208,8 @@ where her new input starts. Everything that comparison misses is KV computed aga
 5. A rewrite she chooses (a new epoch: a basis change, a turnover, a revocation) is `Rewind { to: mark }` then
    `Extend`, an explicit command naming its cost, never a divergence discovered by comparing text.
 
-**Restart.** `Streams` pages each stream out through the block layer (UNIFIED-PAGING) as raw blocks with its
-`History` and marks; her `ActivityContext` keeps its handles and the mark the engine held. Restarting pages the
+**Restart.** The `Placer` pages each stream out through the block layer (UNIFIED-PAGING) as raw blocks with its
+`History` and marks; her view keeps its items and the mark the engine held. Restarting pages the
 blocks in, and her context resumes at that mark: zero prefill, by construction rather than by matching bytes.
 
 **What it deletes, each when its replacement passes the gates below:** `HeldViews` (`held_view.rs`); `PromptText`
@@ -214,10 +218,12 @@ driver gateway for external clients, line 16); `History::reuse` as a comparison 
 command); `generated_turn.rs`, `ContinuationLost`, `DispatchTerms::after` and the receipt pairing gate; the faculty's
 whole-prompt `TextGenerationRequest` for residents.
 
-**Order.** (1) `Encoded` and a token-block source for one layer (tool results), proven offline on the replay;
-(2) `Streams` applying `Extend`/`Think`/`Mark`/`Rewind` over today's driver, one resident activity end to end, the
-text path untouched for the rest; (3) every source onto `Encoded`, then the deletions above; (4) restart through
-the block layer; (5) the lane's priority tree and batched decode over streams.
+**Order, each step onto the existing owner and deleting what it replaces.** (1) the codec's item carries its tokens,
+encoded by a `readiness` leaf, proven on the replay for tool results; (2) the driver applies `protocol::Command` for one
+resident activity, `History` the one copy of her tokens (deletes `HeldViews`, `generated_turn`, `ContinuationLost`, the
+receipt gate); (3) the driver executes `sage::frame` (batched decode rows) chosen by the lane case per stream;
+(4) streams as `place::composite` residents, restart paging them through the block layer at her mark; (5) every source
+on encoded items, then the resident text path deleted.
 
 **Hard limits (Joel, 2026-12-02), every node:** ONE model on the one Core, never concurrent models; a mind's decode at
 50 tok/s or more, below it is an emergency (the M5 2026-12-02 18:23-18:35Z: 22-40 tok/s); any wait over one second
