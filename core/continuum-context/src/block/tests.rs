@@ -69,8 +69,14 @@ fn encoders() -> (Arc<Bytewise>, Arc<Lengthwise>, Encoders) {
     (encode, embed, both)
 }
 
+/// A birth for test block `id`, keeping its last four states.
+fn birth(id: u128, kind: Kind, encoders: Encoders, cache: Arc<dyn Watch>) -> Birth {
+    let Some(keep) = std::num::NonZeroUsize::new(4) else { panic!("four is not zero") };
+    Birth { id: ElementId::from_u128(id), origin: Origin { kind, from: ElementId::from_u128(100 + id) }, encoders, cache, frame: 0, keep }
+}
+
 fn result(encoders: Encoders) -> Arc<MemoryBlock> {
-    MemoryBlock::from_bytes(ElementId::from_u128(1), Arc::from(b"cargo check: ok".as_slice()), encoders, Arc::new(Heard::default()))
+    MemoryBlock::from_bytes(birth(1, Kind::ToolResult, encoders, Arc::new(Heard::default())), Arc::from(b"cargo check: ok".as_slice()))
 }
 
 // what this catches: a form made again by every reader. A block read by many threads and many frames encodes once.
@@ -94,7 +100,7 @@ fn a_byte_born_block_encodes_once_however_many_read_it() {
 #[test]
 fn a_token_born_block_stays_tokens_until_someone_reads_its_bytes() {
     let (encode, _, encoders) = encoders();
-    let span = MemoryBlock::from_tokens(ElementId::from_u128(2), Arc::from([104, 105].as_slice()), encoders, Arc::new(Heard::default()));
+    let span = MemoryBlock::from_tokens(birth(2, Kind::Generated, encoders, Arc::new(Heard::default())), Arc::from([104, 105].as_slice()));
     for frame in 0..4 {
         assert!(span.tokens(frame).is_ok());
     }
@@ -111,7 +117,7 @@ fn a_token_born_block_stays_tokens_until_someone_reads_its_bytes() {
 fn a_new_tokenizer_remakes_tokens_and_refuses_stale_born_ids() {
     let (encode, _, encoders) = encoders();
     let block = result(encoders.clone());
-    let span = MemoryBlock::from_tokens(ElementId::from_u128(3), Arc::from([104].as_slice()), encoders, Arc::new(Heard::default()));
+    let span = MemoryBlock::from_tokens(birth(3, Kind::Generated, encoders, Arc::new(Heard::default())), Arc::from([104].as_slice()));
     assert!(block.tokens(0).is_ok());
     encode.revision.store(2, Ordering::Relaxed);
     assert_eq!(block.tokens(1).map(|made| made.revision), Ok(Revision(2)));
@@ -155,7 +161,7 @@ fn a_refused_embedding_keeps_nothing_and_is_made_once_when_it_can_be() {
 fn the_cache_and_the_block_hold_one_state_until_the_last_holder_lets_go() {
     let (encode, _, encoders) = encoders();
     let cache = Arc::new(Heard::default());
-    let block = MemoryBlock::from_bytes(ElementId::from_u128(4), Arc::from(b"fn a() {}".as_slice()), encoders, cache.clone());
+    let block = MemoryBlock::from_bytes(birth(4, Kind::FileRevision, encoders, cache.clone()), Arc::from(b"fn a() {}".as_slice()));
     block.expect(FormKind::Tokens, 3);
     assert!(block.tokens(3).is_ok() && block.tokens(4).is_ok());
     let tokens = FormKind::Tokens;
@@ -176,4 +182,24 @@ fn the_cache_and_the_block_hold_one_state_until_the_last_holder_lets_go() {
     drop(seen);
     assert_eq!(cache.told().last(), Some(&Change::Died));
     assert!(handle.upgrade().is_none());
+}
+
+// what this catches: a block that cannot say what it is, where it came from or what it cost, so the expensive ones
+// cannot be found. Its origin is what it was born with; its history keeps its newest states in order; its cost sums
+// every making over its life, measured, with the bytes each form holds.
+#[test]
+fn a_block_keeps_what_it_is_where_it_came_from_and_what_it_cost() {
+    let (_, _, encoders) = encoders();
+    let block = result(encoders);
+    assert_eq!(block.origin(), Origin { kind: Kind::ToolResult, from: ElementId::from_u128(101) });
+    assert!(block.tokens(1).is_ok() && block.embedding(2).is_ok() && block.tokens(3).is_ok());
+    let cost = block.cost();
+    assert_eq!((cost.makes, cost.bytes), (2, 15 * 4 + 2 * 4), "tokens and the embedding, each made once");
+    let kept: Vec<(u64, Change)> = block.history().iter().map(|entry| (entry.frame, entry.change)).collect();
+    assert_eq!(
+        kept,
+        vec![(1, Change::Read(FormKind::Tokens)), (2, Change::Made(FormKind::Embedding)), (2, Change::Read(FormKind::Embedding)), (3, Change::Read(FormKind::Tokens))],
+        "the newest four of its six states (born, made and read tokens, made and read the embedding, read tokens)"
+    );
+    assert!(block.history().iter().filter(|entry| matches!(entry.change, Change::Made(_))).all(|entry| entry.took.is_some()));
 }

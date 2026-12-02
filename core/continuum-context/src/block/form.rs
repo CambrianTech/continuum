@@ -2,6 +2,8 @@
 //! block. The slot's lock is held while the form is made, so two readers asking at once share one
 //! making instead of making it twice.
 
+use std::time::{Duration, Instant};
+
 use parking_lot::Mutex;
 
 use super::encoders::Revision;
@@ -17,7 +19,8 @@ pub struct Made<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fresh {
     Held,
-    Made,
+    /// Made by this read, taking this long.
+    Made(Duration),
 }
 
 pub(crate) struct Form<T> {
@@ -35,9 +38,10 @@ impl<T: Clone> Form<T> {
         match slot.as_ref() {
             Some(held) if held.revision == revision => (held.clone(), Fresh::Held),
             Some(_) | None => {
+                let started = Instant::now();
                 let made = Made { revision, value: make() };
                 *slot = Some(made.clone());
-                (made, Fresh::Made)
+                (made, Fresh::Made(started.elapsed()))
             }
         }
     }
@@ -48,9 +52,10 @@ impl<T: Clone> Form<T> {
         match slot.as_ref() {
             Some(held) if held.revision == revision => Ok((held.clone(), Fresh::Held)),
             Some(_) | None => {
+                let started = Instant::now();
                 let made = Made { revision, value: make()? };
                 *slot = Some(made.clone());
-                Ok((made, Fresh::Made))
+                Ok((made, Fresh::Made(started.elapsed())))
             }
         }
     }
