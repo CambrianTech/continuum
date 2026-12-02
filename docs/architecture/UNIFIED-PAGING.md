@@ -74,6 +74,25 @@ frame-numbered state so a reader sees how stale a number is:
 - **Our share against everything else**, so another process's pressure shows as a shrinking budget, not as our
   misses. A budget that grows is an input too: blocks move back up ahead of use, in steps, re-measured between.
 
+**Given less at any tier, at any time** (Joel, 2026-12-02: "adapt to the memory we've been given. Deal with being
+given less at any tier at any time, always measured, not assumed or only at launch. Monitored. Someone could start or
+stop a game"). Every block (CONTINUUM-ENGINE §6: a message, a result, her span, its tokens, its embedding, the KV
+over a run of them) is bound to its tier and lives while held, so drops, moves and deletes follow from the budget
+alone, with nothing to call:
+- the budget per tier is the resource board's live reading (`resources/board`: capacity, other processes' bytes,
+  ours, available), re-read on every poll, never a launch-time number; a person starting a game shows as other
+  processes' bytes rising and our available falling at the next poll;
+- a shrinking budget demotes the coldest blocks of that tier one tier down, chosen from each block's own read state
+  and expected read, until the tier fits; nothing is recomputed (each form moves with its block) and nothing is lost
+  (only a block whose last holder let go ends); a block of hers the lane needs next is the last to go;
+- a growing budget (the game stops) promotes blocks back up in steps, re-measured between, soonest read first;
+- an embedding, a tokenization or a prefill is therefore done once per block and revision, whatever the memory does.
+
+**Gate: the game scenario** (replayed, then live). A recorded window of residents working; at a set moment another
+process takes most of the fastest tier, holds it, then lets it go. Passes when: no form is made twice (encoder
+calls per block per revision stay one), no block a holder still holds is lost, the lane's worst wait stays within its
+bound while the budget falls, and the blocks come back up before their predicted reads after it returns.
+
 ## Regions and blocks
 
 ```rust
