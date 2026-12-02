@@ -2909,6 +2909,7 @@ dependencies = [
  "continuum-live",
  "continuum-memory",
  "continuum-perception",
+ "continuum-persona-engine",
  "continuum-positron",
  "continuum-prompt",
  "continuum-rooms",
@@ -11900,6 +11901,7 @@ name = "tool-working-set"
 version = "0.1.0"
 dependencies = [
  "continuum-base",
+ "continuum-persona-engine",
  "serde",
  "serde_json",
  "uuid",

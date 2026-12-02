@@ -412,7 +412,20 @@ and replayed before a resident gets it):
 2. *A view per activity.* The faculty's one view (`LlmDeliberationFaculty::context_view`, about ten lock sites in
    `prompt/epoch.rs`) becomes her views by activity; her checkpoint keeps each (`WorkingMemory::keep_view`).
    `continuum_base::mind_room::stream_of` returns the activity's stream, so the engine's held view and KV
-   (`HeldViews`, keyed by stream) follow with no engine change.
+   (`HeldViews`, keyed by stream) follow with no engine change. Codex's review of the cut (2026-12-02):
+   - *Logical views, not warm streams.* N views per mind now, with only the foreground request admitted; no new
+     scheduler for the map. Slot ownership is unchanged: the persona stays the owner of fairness, resources and
+     learning, while (persona, activity) keys prefix, KV and page custody. Permit before pin before restore is
+     preserved, and switching never mints an extra entitlement.
+   - *Release after completion.* A released activity's stream goes only after its outstanding answer or page
+     completes, so a late result cannot resurrect it or land on its replacement.
+   - *No inferred migration.* The old single view is bound to an activity only with evidence of the last served
+     view and compatible visibility and content. Otherwise her sealed history is kept and each activity's view
+     is rebuilt cold, with the original checkpoint left intact until the new one is published. Legacy persona KV
+     is never attached to an inferred activity.
+   - *Tests:* a tool act in room A, later private speech B, a continuation C, then a restart: no B bytes visible
+     to A or C, and no false KV hit. Two activities on one physical slot under one persona entitlement. A failed
+     save preserves the old custody.
 3. *Each view holds its activity only.* Her memory streams (`context_streams::MemoryStreams`) filter by
    activity; grounding that is about elsewhere (the wall, the roster, other rooms' boards, awareness of every
    room) leaves the view.
