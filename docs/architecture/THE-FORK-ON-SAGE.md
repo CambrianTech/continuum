@@ -85,6 +85,7 @@ Each is a parent in the fork with leaves for its differences, each in its own fi
 | `graph_cache` | graphs keyed by frame shape (entry kinds, stream count, chunk length bucket), reused across frames | upstream's graph reuse extended to batched shapes | upstream reuse for one stream |
 | `pool` | the Core's KV cells as one unified pool (`kv_unified`), every stream addressing the whole window, cells by occupancy; size set by the placer | per-tier leaves: unified memory (pointer exchange), VRAM with pinned staging (DMA) | n_ctx = window x streams, one stream |
 | `sampler` (on the device) | the distribution chain as graph ops: penalties, top-k/p, temperature, the draw; the token written into the next frame's input on the device | upstream backend samplers (`backend_init`/`backend_apply`: greedy, dist, top_k, top_p, min_p, temp, penalties, logit_bias); our lazy grammar as a device mask applied only when it is active | `common_sampler` on the CPU each token |
+| `cache` | blocks keyed by content: a token block's prefix KV keyed by the hash chain of the tokens before it (shared across minds and activities, S5), so a span any stream already computed is attached by handle, never prefilled again; one owner for every stream on the node | leaves per kind: attention KV rows, recurrent checkpoints at block boundaries | none: each stream holds only its own KV |
 | `emitter` | detokenizing, stop detection by token id and byte tail (#6279), reasoning boundaries; a component on the worker set fed by the token stream | none | inside the engine thread |
 | `link` | moves of pages: `exchange` (pointer), `dma` (copy queue + event), `mapping` (OS paging) | UNIFIED-PAGING.md | exchange and mapping built in Rust's `continuum-blocks` |
 
@@ -152,9 +153,9 @@ before the next. Each names the failures it removes.
 4. **Sampling on the device (F1).** The persona's sampler chain as backend samplers; the next frame's token input
    bound to the sampled token's buffer; grammar rows sampled on a worker only while active; `emitter` on the worker
    set. Validator: token-identical output to the CPU chain on recorded seeds, then tok/s at depth.
-5. **Her tokens have one owner (F3-F5, F7).** The driver's `History` becomes a view of `llama_persona_tokens`;
+5. **Her tokens have one owner, spans shared by content (F3-F5, F7).** The driver's `History` becomes a view of `llama_persona_tokens`;
    `protocol::Command::Extend` appends through its header (expected frontier, sequence, identity); the deletions
-   listed above. Validator: replay of 12-02's acts with zero tokens prefilled beyond those appended; retry and
+   listed above; `cache` attaches any span already computed, by content. Validator: replay of 12-02's acts with zero tokens prefilled beyond those appended; retry and
    cancel cases append once.
 6. **Restart is page-in (F3).** The pool's pages and her token history leave through the block layer and return at
    her acknowledged mark. Live: zero prefill on her first act after `continuum reboot`.
