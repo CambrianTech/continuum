@@ -1,46 +1,36 @@
-## Summary
+## What it does for the minds
 
-**Brief description of changes and why they're needed**
+<!-- One or two sentences: how this serves persistent, multi-activity citizens, and which line of the plan it advances
+(CLAUDE.md, "THE PLAN"). A reviewer refuses a PR that cannot say. -->
 
-## Change Type & Scale
-- [ ] 🐛 Bug fix (fixes an issue)
-- [ ] ✨ New feature (adds functionality) 
-- [ ] 📚 Documentation (README, guides, comments)
-- [ ] 🔧 Configuration (ESLint, CI, build tools)
-- [ ] 🧹 Cleanup (refactor, remove dead code)
-- [ ] 💥 Breaking change (existing functionality changes)
+## Shape (answer each; a reviewer refuses a blank or "n/a" without a reason)
 
-**Scale:**
-- [ ] 📏 Small (<50 files changed)
-- [ ] 📐 Medium (50-200 files changed)
-- [ ] 📊 Large integration (200+ files changed)
+Read first: `docs/architecture/DEVELOPMENT-DOCTRINE.md`, `docs/architecture/SAGE.md`, and the chapter of
+`docs/architecture/CONTINUUM-ENGINE.md` for the area you touch.
 
-## Testing & Verification
-- [ ] ✅ Local testing completed
-- [ ] 🧪 `npm run lint` passes 
-- [ ] 🔍 `npm test` passes
-- [ ] 📸 Screenshot/visual verification (if UI changes)
-- [ ] 🤖 Portal commands tested: `python python-client/ai-portal.py --cmd tests`
+- **Objects.** Which object owns each new piece of state, and which file it lives in? Name the parent (the trait or
+  base) its leaves implement, and what each leaf adds beyond the shared logic.
+- **SAGE components and events.** Each new concern is a `Component`. List its stimuli (topics it hears), its outputs
+  (topics or keyed state it publishes), and its need. A hand-spawned task, thread, interval or sleep is refused, and
+  the `spawned_workers` / `timer_loops` ratchets fail it.
+- **Locks.** Every lock added makes a few words atomic, briefly. Name it, and show it is never held across work
+  (an encode, an allocation, I/O, a device sync, an await).
+- **Reused owner.** Which existing owner does this extend (the Rust SAGE owner first, then the fork's C++ SAGE
+  mirror, then the domain's owner)? Name a copy of the same logic that this deletes. Logic is never written twice.
+- **Defaults that carry the burden of proof.** Does it use serial steps, JSON or text for a fact, tokenizing again,
+  leaving embedding space, an encode/decode round trip, a copy, a wait or a poll? For each, where is it justified in
+  the code, and what shows it is not the bottleneck?
+- **No constants where a measurement exists.** Each threshold, bound or rate: the measurement it is derived from, or
+  the expression or learned policy that sets it. A hard limit standing in for a cost is refused.
 
-## AI Development Notes
-- [ ] 🔄 Maintains backward compatibility with existing AI agents
-- [ ] 📋 Updated CLAUDE.md if process changes
-- [ ] 🎯 Follows modular architecture principles
-- [ ] 🚨 Emergency verification system still works
+## Proof
 
-## Status & Readiness
-- [ ] 🟢 Ready to merge (all checks pass, no known issues)
-- [ ] 🟡 Merge with caution (some issues documented below)
-- [ ] 🔴 Do not merge yet (major issues need resolution)
+- **Offline.** The validator, replay or simulation that ran, and its numbers before and after.
+- **Deployed.** The node, the running build SHA (`continuum ping`), and the time.
+- **Live window.** A fixed window against a named baseline build: acts or turns, turn p50/p90, swaps, re-prefilled
+  vs appended tokens, memory, plus this change's own number.
+- **Residents.** What they noticed, asked on airc in their rooms (never graded where they read).
 
-**Known Issues:** (if any)
-- 
+## Removed
 
-## Files Changed
-**List key files and why they changed**
-
-## Related Issues
-Fixes #(issue) or Relates to #(issue)
-
----
-**For AI Agents**: Use `python python-client/ai-portal.py --dashboard` to verify system health after merging
+Lines and files deleted, the duplicate migrated, and the old path that no longer exists.
