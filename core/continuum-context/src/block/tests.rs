@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use parking_lot::Mutex;
 
 use super::*;
 
@@ -43,6 +44,24 @@ impl Embed for Lengthwise {
     }
 }
 
+/// A cache that keeps only what the blocks tell it: the block itself and the change, never a copy of its state.
+#[derive(Default)]
+struct Heard {
+    changes: Mutex<Vec<(Weak<MemoryBlock>, Change)>>,
+}
+
+impl Watch for Heard {
+    fn changed(&self, block: Weak<MemoryBlock>, change: Change) {
+        self.changes.lock().push((block, change));
+    }
+}
+
+impl Heard {
+    fn told(&self) -> Vec<Change> {
+        self.changes.lock().iter().map(|(_, change)| *change).collect()
+    }
+}
+
 fn encoders() -> (Arc<Bytewise>, Arc<Lengthwise>, Encoders) {
     let encode = Arc::new(Bytewise { revision: AtomicU64::new(1), encodes: AtomicU64::new(0), decodes: AtomicU64::new(0) });
     let embed = Arc::new(Lengthwise { loaded: AtomicBool::new(true), embeds: AtomicU64::new(0) });
@@ -51,7 +70,7 @@ fn encoders() -> (Arc<Bytewise>, Arc<Lengthwise>, Encoders) {
 }
 
 fn result(encoders: Encoders) -> Arc<MemoryBlock> {
-    Arc::new(MemoryBlock::from_bytes(ElementId::from_u128(1), Arc::from(b"cargo check: ok".as_slice()), encoders))
+    MemoryBlock::from_bytes(ElementId::from_u128(1), Arc::from(b"cargo check: ok".as_slice()), encoders, Arc::new(Heard::default()))
 }
 
 // what this catches: a form made again by every reader. A block read by many threads and many frames encodes once.
@@ -75,7 +94,7 @@ fn a_byte_born_block_encodes_once_however_many_read_it() {
 #[test]
 fn a_token_born_block_stays_tokens_until_someone_reads_its_bytes() {
     let (encode, _, encoders) = encoders();
-    let span = MemoryBlock::from_tokens(ElementId::from_u128(2), Arc::from([104, 105].as_slice()), encoders);
+    let span = MemoryBlock::from_tokens(ElementId::from_u128(2), Arc::from([104, 105].as_slice()), encoders, Arc::new(Heard::default()));
     for frame in 0..4 {
         assert!(span.tokens(frame).is_ok());
     }
@@ -106,7 +125,7 @@ fn a_released_form_is_made_again_and_the_born_form_is_never_released() {
 fn a_new_tokenizer_remakes_tokens_and_refuses_stale_born_ids() {
     let (encode, _, encoders) = encoders();
     let block = result(encoders.clone());
-    let span = MemoryBlock::from_tokens(ElementId::from_u128(3), Arc::from([104].as_slice()), encoders);
+    let span = MemoryBlock::from_tokens(ElementId::from_u128(3), Arc::from([104].as_slice()), encoders, Arc::new(Heard::default()));
     assert!(block.tokens(0).is_ok());
     encode.revision.store(2, Ordering::Relaxed);
     assert_eq!(block.tokens(1).map(|made| made.revision), Ok(Revision(2)));
@@ -141,4 +160,28 @@ fn a_refused_embedding_keeps_nothing_and_is_made_once_when_it_can_be() {
     embed.loaded.store(true, Ordering::Relaxed);
     assert!(block.embedding(1).is_ok() && block.embedding(2).is_ok());
     assert_eq!(embed.embeds.load(Ordering::Relaxed), 1);
+}
+
+// what this catches: a cache whose picture of a block disagrees with the block. The cache is told each change with the
+// block itself, and what it reads back through that handle is the block's own state: born, expected, made on the
+// first read only, read, released.
+#[test]
+fn the_cache_and_the_block_hold_one_state() {
+    let (_, _, encoders) = encoders();
+    let cache = Arc::new(Heard::default());
+    let block = MemoryBlock::from_bytes(ElementId::from_u128(4), Arc::from(b"fn a() {}".as_slice()), encoders, cache.clone());
+    block.expect(FormKind::Tokens, 3);
+    assert!(block.tokens(3).is_ok() && block.tokens(4).is_ok());
+    block.release(FormKind::Tokens);
+    let tokens = FormKind::Tokens;
+    assert_eq!(
+        cache.told(),
+        vec![Change::Born, Change::Expected(tokens), Change::Made(tokens), Change::Read(tokens), Change::Read(tokens), Change::Released(tokens)]
+    );
+    let changes = cache.changes.lock();
+    let Some((held, _)) = changes.first() else { panic!("the cache heard the block's birth") };
+    let Some(seen) = held.upgrade() else { panic!("the cache's handle is the live block") };
+    assert!(Arc::ptr_eq(&seen, &block));
+    assert_eq!(seen.usage(tokens), Usage { reads: 2, last: Some(4), expected: None });
+    assert!(!seen.holds(tokens));
 }

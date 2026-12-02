@@ -13,6 +13,13 @@ pub struct Made<T> {
     pub value: T,
 }
 
+/// Whether a read found the form held or made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fresh {
+    Held,
+    Made,
+}
+
 pub(crate) struct Form<T> {
     slot: Mutex<Option<Made<T>>>,
 }
@@ -23,27 +30,27 @@ impl<T: Clone> Form<T> {
     }
 
     /// The form under `revision`: the one held, or made now by `make` and kept.
-    pub(crate) fn get_or_make(&self, revision: Revision, make: impl FnOnce() -> T) -> Made<T> {
+    pub(crate) fn get_or_make(&self, revision: Revision, make: impl FnOnce() -> T) -> (Made<T>, Fresh) {
         let mut slot = self.slot.lock();
         match slot.as_ref() {
-            Some(held) if held.revision == revision => held.clone(),
+            Some(held) if held.revision == revision => (held.clone(), Fresh::Held),
             Some(_) | None => {
                 let made = Made { revision, value: make() };
                 *slot = Some(made.clone());
-                made
+                (made, Fresh::Made)
             }
         }
     }
 
     /// As [`Self::get_or_make`], for a form whose making can be refused: a refusal keeps nothing.
-    pub(crate) fn try_get_or_make<E>(&self, revision: Revision, make: impl FnOnce() -> Result<T, E>) -> Result<Made<T>, E> {
+    pub(crate) fn try_get_or_make<E>(&self, revision: Revision, make: impl FnOnce() -> Result<T, E>) -> Result<(Made<T>, Fresh), E> {
         let mut slot = self.slot.lock();
         match slot.as_ref() {
-            Some(held) if held.revision == revision => Ok(held.clone()),
+            Some(held) if held.revision == revision => Ok((held.clone(), Fresh::Held)),
             Some(_) | None => {
                 let made = Made { revision, value: make()? };
                 *slot = Some(made.clone());
-                Ok(made)
+                Ok((made, Fresh::Made))
             }
         }
     }

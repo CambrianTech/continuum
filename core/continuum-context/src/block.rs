@@ -6,18 +6,20 @@
 //! same accessor called earlier, or the block told when it will be read ([`MemoryBlock::expect`]). Holders share a
 //! block by `Arc`; nothing outside it keeps a table about it.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 mod encoders;
 mod form;
 mod reads;
+mod watch;
 
 pub use encoders::{Embed, EmbedRefused, Encode, Revision};
 pub use form::Made;
 pub use reads::{FormKind, Reads, Usage};
+pub use watch::{Change, Watch};
 
 use crate::cause::{ContentHash, ElementId};
-use form::Form;
+use form::{Form, Fresh};
 
 /// The form a block was born in: its source of truth, never released.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +50,9 @@ pub struct Encoders {
 }
 
 pub struct MemoryBlock {
+    /// Itself, as its cache holds it: every change it tells the cache hands the block, never a copy of its state.
+    me: Weak<MemoryBlock>,
+    cache: Arc<dyn Watch>,
     id: ElementId,
     content: ContentHash,
     born: Born,
@@ -59,19 +64,45 @@ pub struct MemoryBlock {
 }
 
 impl MemoryBlock {
-    /// A block born as bytes: a tool result, a message, a file revision.
-    pub fn from_bytes(id: ElementId, bytes: Arc<[u8]>, encoders: Encoders) -> Self {
-        Self::born(id, ContentHash::of_bytes(&bytes), Born::Bytes(bytes), encoders)
+    /// A block born as bytes in `cache`: a tool result, a message, a file revision.
+    pub fn from_bytes(id: ElementId, bytes: Arc<[u8]>, encoders: Encoders, cache: Arc<dyn Watch>) -> Arc<Self> {
+        Self::born(id, ContentHash::of_bytes(&bytes), Born::Bytes(bytes), encoders, cache)
     }
 
-    /// A block born as token ids under the encoder's current revision: her generated span.
-    pub fn from_tokens(id: ElementId, ids: Arc<[i32]>, encoders: Encoders) -> Self {
+    /// A block born as token ids under the encoder's current revision, in `cache`: her generated span.
+    pub fn from_tokens(id: ElementId, ids: Arc<[i32]>, encoders: Encoders, cache: Arc<dyn Watch>) -> Arc<Self> {
         let revision = encoders.encode.revision();
-        Self::born(id, ContentHash::of_tokens(revision.0, &ids), Born::Tokens(Made { revision, value: ids }), encoders)
+        Self::born(id, ContentHash::of_tokens(revision.0, &ids), Born::Tokens(Made { revision, value: ids }), encoders, cache)
     }
 
-    fn born(id: ElementId, content: ContentHash, born: Born, encoders: Encoders) -> Self {
-        Self { id, content, born, bytes: Form::empty(), tokens: Form::empty(), embedding: Form::empty(), reads: Reads::new(), encoders }
+    fn born(id: ElementId, content: ContentHash, born: Born, encoders: Encoders, cache: Arc<dyn Watch>) -> Arc<Self> {
+        let block = Arc::new_cyclic(|me| Self {
+            me: Weak::clone(me),
+            cache,
+            id,
+            content,
+            born,
+            bytes: Form::empty(),
+            tokens: Form::empty(),
+            embedding: Form::empty(),
+            reads: Reads::new(),
+            encoders,
+        });
+        block.tell(Change::Born);
+        block
+    }
+
+    fn tell(&self, change: Change) {
+        self.cache.changed(Weak::clone(&self.me), change);
+    }
+
+    /// A read of `form` in `frame`, and whether it made the form: both told to the cache.
+    fn read(&self, form: FormKind, frame: u64, fresh: Fresh) {
+        self.reads.read(form, frame);
+        if fresh == Fresh::Made {
+            self.tell(Change::Made(form));
+        }
+        self.tell(Change::Read(form));
     }
 
     pub fn id(&self) -> ElementId {
@@ -91,48 +122,53 @@ impl MemoryBlock {
 
     /// Its token ids under the current tokenizer, read in `frame`: born ones as they are, else encoded once.
     pub fn tokens(&self, frame: u64) -> Result<Made<Arc<[i32]>>, Stale> {
-        self.reads.read(FormKind::Tokens, frame);
         let now = self.encoders.encode.revision();
-        match &self.born {
-            Born::Tokens(made) if made.revision == now => Ok(made.clone()),
-            Born::Tokens(made) => Err(Stale { born: made.revision, now }),
-            Born::Bytes(bytes) => Ok(self.tokens.get_or_make(now, || self.encoders.encode.encode(bytes))),
-        }
+        let (made, fresh) = match &self.born {
+            Born::Tokens(made) if made.revision == now => (made.clone(), Fresh::Held),
+            Born::Tokens(made) => return Err(Stale { born: made.revision, now }),
+            Born::Bytes(bytes) => self.tokens.get_or_make(now, || self.encoders.encode.encode(bytes)),
+        };
+        self.read(FormKind::Tokens, frame, fresh);
+        Ok(made)
     }
 
     /// Its bytes, read in `frame` by something that needs them (a person, a text tool, the embedder): born ones as
     /// they are, else decoded once.
     pub fn bytes(&self, frame: u64) -> Result<Arc<[u8]>, Stale> {
-        self.reads.read(FormKind::Bytes, frame);
-        self.whole()
+        let (whole, fresh) = self.whole()?;
+        self.read(FormKind::Bytes, frame, fresh);
+        Ok(whole)
     }
 
     /// The bytes without counting a read: what the block's own forms are made from.
-    fn whole(&self) -> Result<Arc<[u8]>, Stale> {
+    fn whole(&self) -> Result<(Arc<[u8]>, Fresh), Stale> {
         match &self.born {
-            Born::Bytes(bytes) => Ok(Arc::clone(bytes)),
+            Born::Bytes(bytes) => Ok((Arc::clone(bytes), Fresh::Held)),
             Born::Tokens(made) => {
                 let now = self.encoders.encode.revision();
                 if made.revision != now {
                     return Err(Stale { born: made.revision, now });
                 }
-                Ok(self.bytes.get_or_make(now, || self.encoders.encode.decode(&made.value)).value)
+                let (decoded, fresh) = self.bytes.get_or_make(now, || self.encoders.encode.decode(&made.value));
+                Ok((decoded.value, fresh))
             }
         }
     }
 
     /// Its embedding under the current embedder, read in `frame`: made once from its bytes.
     pub fn embedding(&self, frame: u64) -> Result<Made<Arc<[f32]>>, EmbeddingRefused> {
-        self.reads.read(FormKind::Embedding, frame);
-        self.embedding.try_get_or_make(self.encoders.embed.revision(), || {
-            let whole = self.whole().map_err(EmbeddingRefused::Stale)?;
+        let (made, fresh) = self.embedding.try_get_or_make(self.encoders.embed.revision(), || {
+            let (whole, _) = self.whole().map_err(EmbeddingRefused::Stale)?;
             self.encoders.embed.embed(&whole).map_err(EmbeddingRefused::Embedder)
-        })
+        })?;
+        self.read(FormKind::Embedding, frame, fresh);
+        Ok(made)
     }
 
     /// Something expects to read `form` in `frame`; the cache reads it from [`Self::usage`].
     pub fn expect(&self, form: FormKind, frame: u64) {
         self.reads.expect(form, frame);
+        self.tell(Change::Expected(form));
     }
 
     pub fn usage(&self, form: FormKind) -> Usage {
@@ -157,6 +193,7 @@ impl MemoryBlock {
             FormKind::Tokens => self.tokens.release(),
             FormKind::Embedding => self.embedding.release(),
         }
+        self.tell(Change::Released(form));
     }
 }
 
