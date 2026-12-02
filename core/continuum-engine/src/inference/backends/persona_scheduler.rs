@@ -21,7 +21,6 @@ mod driver;
 /// Where a lane's decisions are captured, passed in by the engine's owner.
 pub mod lane_capture;
 mod emit;
-pub use emit::ReasoningClose;
 mod gene;
 pub use gene::Gene;
 mod held_view;
@@ -220,8 +219,6 @@ pub struct GenerationRequest {
     /// (`LlamaCppBackend::turn_sampler`): the engine thread only samples with it.
     pub sampler: llama::TurnSampler,
     pub stop_sequences: Vec<String>,
-    /// Her template's reasoning close and how many her answer may write (`ReasoningClose`).
-    pub reasoning_close: Option<ReasoningClose>,
     /// Genes for this turn, each with its handle, resolved by the backend before enqueue. Empty is
     /// the base model.
     pub active_loras: Vec<(Gene, Arc<LoraAdapter>)>,

@@ -132,8 +132,7 @@ extern "C" void continuum_chat_render_free(continuum_chat_render *render) noexce
     delete render;
 }
 
-// What the caller needs, once: the prompt, its generation prompt, the extra stops and the tags that
-// close her reasoning. The grammar,
+// What the caller needs, once: the prompt, its generation prompt and the extra stops. The grammar,
 // its triggers, the preserved tokens and the thinking tags stay native: the render builds her
 // sampler from them (continuum_turn_sampler_from_render), as it keeps its parser.
 extern "C" int continuum_chat_render_describe(const continuum_chat_render *render, continuum_chat_reply *reply) noexcept {
@@ -143,7 +142,6 @@ extern "C" int continuum_chat_render_describe(const continuum_chat_render *rende
             {"prompt", params.prompt.str()},
             {"generation_prompt", params.generation_prompt},
             {"additional_stops", params.additional_stops},
-            {"thinking_end_tags", params.thinking_end_tags},
         };
         reply->out = owned(description.dump());
     }, reply);
