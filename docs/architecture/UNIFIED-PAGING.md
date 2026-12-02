@@ -112,6 +112,15 @@ ancestors' other children, so an expectation (`expect`) propagates down from the
 how that ancestor's children have historically been read together; a block's worth includes its ancestors' path as
 features, so the learned policy predicts by where a block lives, not only by its own history.
 
+Shared across minds, and compressed by sharing (Joel, 2026-12-02: "It'll be shared across persona or the
+predictions could. Gives you compression ideas"). The tree is content-addressed, so it is a DAG: a file, a directory,
+a tool's schema read by several minds is one block held by each of their parents, made, encoded and embedded once for
+all of them. A new revision of a file shares every unchanged child with the old one, so an edit costs only its
+changed blocks, never a re-read or re-embed of the whole. Predictions split the same way: how a subtree's children
+are read together is a property of the content, learned once and held on the shared block as a prior; each mind
+holds only her difference from it, as her genome holds her difference from the base. A pattern one mind taught the
+shared block predicts for every mind that reaches it.
+
 A move of a subtree keeps the rules every move keeps (Codex's review, 2026-12-02): the region stays a claim on the
 one grant owner, never a private pool; the destination is published to readers only after the transfer's fence; the
 source stays pinned and valid until its last reader lets go; and a returned extent carries a generation, so a stale
