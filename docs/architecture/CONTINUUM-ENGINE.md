@@ -984,6 +984,29 @@ their placement, and moving a block moves everything it owns. No consumer comput
 copies that do today are deleted when their callers move onto the accessors (recall's per-tick embedding of its
 candidates, `recall_faculty.rs`; the held view's tokenizer pass, `held_view.rs`).
 
+**Every datum is a block, bound to the managers that serve all its consumers** (Joel, 2026-12-02: "this is for all
+data really. KV caches, anything going into and out of an LLM. And we can share them, append or prepend a little
+like a vector, and do so efficiently. We can have encoders that prioritize and even the resources performing them
+(GPU vs cpu) depending on time and priority. But it requires both the encapsulation within these blocks and the
+entanglement with the holistic managers that satisfy all consumers."). Two halves, neither enough alone:
+- *Encapsulation.* Everything entering or leaving the model is a block that owns its forms and its state: a message,
+  a tool result, a file revision, her generated span, a perception, a shared head (identity, tool schemas, a
+  template's control tokens), and the KV computed over a sequence of them. No caller reaches inside one or keeps a
+  table about it.
+- *Entanglement.* Each block is bound to the managers that serve every consumer at once, and tells them each change
+  with itself: the cache (what to hold, on which tier, what to make ahead), the placer (where its bytes live), the
+  lane (when the KV over it is used). A manager decides from the blocks' own state, never from a copy.
+
+What that makes possible:
+- *A sequence is a vector of blocks.* A context, a shared head, a turn: an ordered list of `Arc` blocks, shared by
+  pointer across minds and activities. Appending a block extends it and its KV by the new block's tokens only;
+  prepending or inserting is cheap for the tokens (they are the block's) and recomputes KV only after the change
+  (KV depends on its prefix; the KV over a run of blocks is itself a block keyed by that run's prefix chain).
+- *Encoding is scheduled work.* Making a form (tokenizing, embedding, prefilling KV) is a job the manager places by
+  the block's priority and when it will be read: on the GPU when it is needed soon and the Core has room, on the CPU
+  or an idle core when it can wait, never on a consumer's path. The encoder is a resource like any other; the
+  block's accessor, called by the manager ahead of need, is the only way a form is made.
+
 **Born in one form, the rest on request** (Joel, 2026-12-02: "This can let you stay in embedding space unless
 someone actually needs it in string form"). A block is born in the form it arrived in and records which:
 her generated span as token ids (and its KV, by prefix), a tool result or a message as bytes, a perception as its
