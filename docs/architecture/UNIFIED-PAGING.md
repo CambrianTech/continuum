@@ -93,15 +93,16 @@ process takes most of the fastest tier, holds it, then lets it go. Passes when: 
 calls per block per revision stay one), no block a holder still holds is lost, the lane's worst wait stays within its
 bound while the budget falls, and the blocks come back up before their predicted reads after it returns.
 
-**Small forms share slabs; slabs move** (2026-12-02). Most forms are small (a result's tokens, an embedding), and a
-region or a mapped file each would cost more than the bytes. As an OS packs small objects into pages, a block's form
-is an extent in a slab: a page-aligned region of one tier, one file mapping where it can be paged to flash. The pager
-moves slabs, never individual small forms, through the links a region already has. Blocks are packed by affinity, so
-what is used together moves together: the blocks born in one activity of one mind share her slab (a switch to that
-activity brings one slab up), blocks shared across minds (identity, tool schemas, template tokens) share a shared
-slab, and a form larger than a slab is its own region, as her KV already is. A slab's worth is the sum of its
-blocks' worth; an extent returns to its slab's free space when its block dies, and a slab whose blocks are all dead
-returns its region.
+**Blocks of blocks: a tree** (Joel, 2026-12-02: "Usually it's trees so like blocks of blocks of blocks. That's how
+information works everywhere."). A block's children are blocks. One node kind serves every level: a form's extent, a
+message, an act, an activity, a mind, the node; a sequence is a block whose children are in order, and shared prefix
+KV is the same tree keyed by prefix (a child shared by many parents is held by each, alive while any holds it). What
+each level adds is only its difference: a leaf owns bytes in a form; an inner block owns the region its children's
+small forms are packed into (what an OS calls a slab) and the sum of their history, cost and worth. The pager moves a
+subtree as one transfer at whatever level its worth says: an activity's block when she switches activity, a mind's
+when she is swapped, a single large leaf (her KV) alone. A child larger than its parent's region is its own region.
+A child's death returns its extent to its parent; a parent with no live children returns its region and tells its
+own parent.
 
 ## Regions and blocks
 
