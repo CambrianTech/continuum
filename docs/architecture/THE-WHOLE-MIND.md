@@ -317,6 +317,17 @@ model was doing the perceiving: what changed, what is hers, what is noise, what 
 whether she was repeating herself. It could not, so the loudest thing in the wall decided, usually her own past
 yields.
 
+**It is the design we already had, made structural.** This is how a person works in Positron: one tab is the
+activity in front of them, the other tabs show a badge (unread, a state change), and opening a tab brings that
+activity back exactly as it was. A mind's activities are the same object as a person's tabs, rendered for her:
+her focus is the open tab, her one-line deltas are the badges, `focus/go` is opening a tab. FOCUS-CONTRACT.md
+(2026-10-28) is the contract this implements: one allocation, the current activity in detail, the others
+"reachable at cheaper levels", switching that "changes their claims, without erasing their context". It did not
+take effect, for two reasons the 2026-12-02 checkpoints show: every public room shares her one stream and one view
+(`continuum_base::mind_room::stream_of`), so another activity could only ever be smaller in her view, never out of
+it; and her 262k window fits everything, so the allocation never granted any of it a cheaper level. A stream per
+activity makes the other tabs' cheapest level (their badge) the structure rather than a policy that never fires.
+
 **The design.**
 
 1. **She works small. Her focus is one activity**, and it is her choice. An activity is a continuing
