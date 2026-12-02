@@ -234,13 +234,13 @@ pub fn gaps(windows: &[&Window]) {
 /// short and the fixed part it adds, a cold cache, a drain, a refetch) lands in her total, so the coefficient on
 /// interruptions is the measured marginal cost of a switch, whatever its mechanism. Fitted by sage's `Ridge` (one
 /// owner of least squares), features divided by their means for conditioning only.
-pub fn switch_cost(windows: &[&Window]) {
+pub fn switch_cost(windows: &[&Window]) -> Option<super::world::NodeCosts> {
     let steps = steps(windows);
     // per mind, her prefills in order: (tokens, depth work, interruptions, engine seconds)
-    let mut open: HashMap<PersonaId, (u64, f64, f64, f64, u64)> = HashMap::new();
-    let mut prefills: Vec<[f64; 4]> = Vec::new();
+    let mut open: HashMap<PersonaId, (u64, f64, f64, f64, u64, f64)> = HashMap::new();
+    let mut prefills: Vec<[f64; 5]> = Vec::new();
     for step in &steps {
-        let fresh = |s: &Step| (s.tokens, s.tokens as f64 * (s.at as f64 + s.tokens as f64 / 2.0), 0.0, s.took, s.remaining);
+        let fresh = |s: &Step| (s.tokens, s.tokens as f64 * (s.at as f64 + s.tokens as f64 / 2.0), 0.0, s.took, s.remaining, 1.0);
         match open.get_mut(&step.mind) {
             // the same prefill continues: her remaining only falls
             Some(p) if step.remaining < p.4 => {
@@ -249,23 +249,37 @@ pub fn switch_cost(windows: &[&Window]) {
                 p.2 += f64::from(u8::from(step.switched));
                 p.3 += step.took;
                 p.4 = step.remaining;
+                p.5 += 1.0;
             }
             _ => {
                 if let Some(done) = open.insert(step.mind, fresh(step)) {
-                    prefills.push([done.0 as f64, done.1, done.2, done.3]);
+                    prefills.push([done.0 as f64, done.1, done.2, done.3, done.5]);
                 }
             }
         }
     }
-    prefills.extend(open.into_values().map(|p| [p.0 as f64, p.1, p.2, p.3]));
+    prefills.extend(open.into_values().map(|p| [p.0 as f64, p.1, p.2, p.3, p.5]));
     prefills.retain(|p| p[0] > 0.0 && p[3] > 0.0);
     if prefills.len() < 8 {
         println!("  switch cost: {} prefills, too few to fit", prefills.len());
-        return;
+        return None;
     }
     let n = prefills.len() as f64;
     let mean = |i: usize| prefills.iter().map(|p| p[i]).sum::<f64>() / n;
     let (mt, md, mi) = (mean(0), mean(1), mean(2).max(f64::MIN_POSITIVE));
+    let ms = mean(4);
+    // the same with her step count beside her interruptions: the steps' fixed parts apart, so the coefficient on
+    // interruptions is what a switch costs beyond the extra step it forces (what a replay that steps her chunks itself adds)
+    let memory_steps = std::num::NonZeroUsize::new(prefills.len()).unwrap_or(std::num::NonZeroUsize::MIN); // unwrap_or: len is at least 8
+    let mut with_steps: Ridge<5, 1> = Ridge::new(memory_steps);
+    for p in &prefills {
+        if let Err(refused) = with_steps.observe(&[1.0, p[0] / mt, p[1] / md, p[2] / mi, p[4] / ms], &[p[3]]) {
+            println!("  ridge refused a prefill: {refused:?}");
+        }
+    }
+    let at_steps = |interruptions: f64, steps: f64| with_steps.predict(&[1.0, 1.0, 1.0, interruptions / mi, steps / ms]).mean[0];
+    let (step_cost, switch_beyond) = (at_steps(mi, ms + 1.0) - at_steps(mi, ms), at_steps(mi + 1.0, ms) - at_steps(mi, ms));
+    println!("  with steps apart: {:.0} ms a step (its fixed part), {:.0} ms a switch beyond the step it forces; {:.1} steps a prefill", step_cost * 1e3, switch_beyond * 1e3, ms);
     let memory = std::num::NonZeroUsize::new(prefills.len()).unwrap_or(std::num::NonZeroUsize::MIN); // unwrap_or: len is at least 8
     let mut ridge: Ridge<4, 1> = Ridge::new(memory);
     for p in &prefills {
@@ -282,4 +296,5 @@ pub fn switch_cost(windows: &[&Window]) {
         "  switch cost over the whole situation: {} prefills, mean {:.0} tokens and {:.1} interruptions each; {:.0} ms a switch (marginal, all mechanisms); {:.0} interruptions x that = {:.0} s of {:.0} s prefill engine time ({:.0}%)",
         prefills.len(), mt, mi, per_switch * 1e3, interrupted, interrupted * per_switch, engine, 100.0 * interrupted * per_switch / engine
     );
+    Some(super::world::NodeCosts { step: std::time::Duration::from_secs_f64(step_cost.max(0.0)), switch: std::time::Duration::from_secs_f64(switch_beyond.max(0.0)) })
 }

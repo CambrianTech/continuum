@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 mod fits;
+mod world;
 mod sim;
 
 use continuum_capture::decision_frames::{RecordedIssue, RecordedVerdict, RecordedWindow, LANE_OWNER};
@@ -130,13 +131,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|arg| arg == "--chunk") {
         return race(&class);
     }
+    if std::env::args().any(|arg| arg == "--world") {
+        // one core run (a session): its turns' think times are only meaningful within it; the busiest by events
+        let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
+        let Some(session) = recording.sessions.iter().max_by_key(|s| s.windows.iter().map(|w| w.events.len()).sum::<usize>() + s.unsealed.len()) else { return Ok(()) };
+        let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
+        let windows: Vec<&Window> = session.windows.iter().chain(open.iter()).collect();
+        let span = windows.last().map_or(Duration::ZERO, |w| w.head.to).saturating_sub(windows.first().map_or(Duration::ZERO, |w| w.head.from));
+        println!("session {:016x}: {} windows over {} s", session.id, windows.len(), span.as_secs());
+        let Some(costs) = fits::switch_cost(&windows) else { return Ok(()) };
+        world::replay(&windows, costs, span);
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--fits") {
         let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
         let opens: Vec<Option<Window>> = recording.sessions.iter().map(|session| session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() })).collect();
         let windows: Vec<&Window> = recording.sessions.iter().zip(&opens).flat_map(|(session, open)| session.windows.iter().chain(open.iter())).collect();
         fits::run(&windows);
         fits::gaps(&windows);
-        fits::switch_cost(&windows);
+        let _ = fits::switch_cost(&windows);
         return Ok(());
     }
     let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;

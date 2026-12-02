@@ -1,0 +1,368 @@
+//! A replay world for the lane (`--world`), driven by a node's own record (Joel, 2026-12-02: "take in data to design
+//! algorithms around and try it out till it matches desired outcome"). The lane deciding is the live code
+//! (`LaneCore`: the algorithm by name, its history, the chunk race and its calibration); the world it decides against
+//! is the record:
+//! - the work: each mind's turns as recorded (her prompt's tokens and depth, her decoded tokens), each next turn
+//!   arriving her recorded think time after her last one ended, so a faster lane brings work sooner as it would live;
+//! - the costs, measured on this node: each mind's prefill chunk over her whole history (`ChunkFit` over the lane's
+//!   decision window), each step's fixed part and a switch's cost beyond the step it forces over the whole situation
+//!   (`fits::switch_cost`), her decode step as recorded, and a batch step at its width as recorded.
+//! The incumbent is replayed first: its numbers here are compared with the live record before any candidate is judged
+//! (Codex: "compare simulated incumbent to these before comparing policies").
+
+use std::collections::HashMap;
+use std::num::NonZeroU64;
+use std::time::Duration;
+
+use continuum_capture::decision_frames::RecordedVerdict;
+use continuum_persona_engine::persona::PersonaId;
+use continuum_sage::component::Urgency;
+use continuum_sage::decide::capture::{Boundary, Side};
+use continuum_sage::decide::cases::lane::{self, Action, Mind, Phase};
+use continuum_sage::decide::cases::lane_core::{Closed, LaneCore};
+use continuum_sage::decide::cases::lane_history::Observation;
+use continuum_sage::decide::cases::chunk;
+use continuum_sage::decide::{Chunk, ChunkFit, Decider, Fraction, Measured};
+
+use super::Window;
+
+/// One recorded turn of one mind.
+#[derive(Debug, Clone, Copy)]
+struct Turn {
+    prompt: u64,
+    /// Where her prefill starts: what she reused.
+    at: u64,
+    decode: u64,
+    urgency: Urgency,
+    /// Ready this long after her previous turn ended (her first: after the record began).
+    think: Duration,
+}
+
+/// Each mind's recorded turns and costs.
+struct Recorded {
+    turns: HashMap<PersonaId, Vec<Turn>>,
+    chunk: HashMap<PersonaId, ChunkFit>,
+    decode: HashMap<PersonaId, Duration>,
+    /// A batch step's engine time by width, the node's median.
+    batch: HashMap<u32, Duration>,
+}
+
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    values.get(values.len() / 2).copied()
+}
+
+/// Read the work and its costs from the record: issues in time order, each mind's turns from her phases, her costs from
+/// her steps.
+fn record(windows: &[&Window]) -> Recorded {
+    #[derive(Default)]
+    struct Open {
+        turn: Option<(Turn, f64)>,
+        last_remaining: u64,
+        last_seen: f64,
+        ended: Option<f64>,
+    }
+    let mut open: HashMap<PersonaId, Open> = HashMap::new();
+    let mut turns: HashMap<PersonaId, Vec<Turn>> = HashMap::new();
+    let mut chunk: HashMap<PersonaId, ChunkFit> = HashMap::new();
+    let mut decode: HashMap<PersonaId, Vec<f64>> = HashMap::new();
+    let mut batch: HashMap<u32, Vec<f64>> = HashMap::new();
+    let mut origin: Option<f64> = None;
+    let mut latencies: Vec<f64> = Vec::new();
+    let mut swaps: u64 = 0;
+    for window in windows {
+        let mut issued: HashMap<continuum_sage::decide::capture::Key, (f64, &continuum_capture::decision_frames::RecordedIssue<lane::Situation<PersonaId>, Action>)> = HashMap::new();
+        for (at, event) in window.events.iter() {
+            let t = at.since_origin().as_secs_f64();
+            origin.get_or_insert(t);
+            match event.boundary() {
+                Side::Issued(issue) => {
+                    issued.insert(event.key(), (t, issue));
+                    let situation = &issue.situation;
+                    let present: Vec<&Mind<PersonaId>> = situation.running.iter().chain(situation.ready.iter()).collect();
+                    for mind in &present {
+                        let entry = open.entry(mind.mind).or_default();
+                        let (remaining, depth) = match mind.phase {
+                            Phase::Prefill { remaining, at } => (remaining, at),
+                            Phase::Decode => (0, 0),
+                        };
+                        // a new turn: first sight after her last ended, or a prompt larger than what she had left
+                        let new_turn = entry.turn.is_none() || (remaining > entry.last_remaining && matches!(mind.phase, Phase::Prefill { .. }));
+                        if new_turn {
+                            if let Some((done, began)) = entry.turn.take() {
+                                turns.entry(mind.mind).or_default().push(done);
+                                entry.ended = Some(entry.last_seen);
+                                latencies.push(entry.last_seen - began);
+                            }
+                            let ready_at = t - mind.waited.as_secs_f64();
+                            let since = entry.ended.or(origin).unwrap_or(ready_at); // unwrap_or: origin is set above
+                            let think = Duration::from_secs_f64((ready_at - since).max(0.0));
+                            // her work is what her steps move (her prompt past what she reused, known only once she resumes)
+                            let _ = (remaining, depth);
+                            entry.turn = Some((Turn { prompt: 0, at: 0, decode: 0, urgency: mind.urgency, think }, ready_at));
+                        }
+                        entry.last_remaining = remaining;
+                        entry.last_seen = t;
+                    }
+                }
+                Side::Terminal(outcome) => {
+                    let Some((_, issue)) = issued.get(&event.key()) else { continue };
+                    let took = outcome.engine.saturating_sub(outcome.switching);
+                    let action = match &issue.verdict {
+                        RecordedVerdict::Chosen { action, .. } | RecordedVerdict::Forced(action) | RecordedVerdict::Refused { action, .. } => *action,
+                        RecordedVerdict::Deferred(_) | RecordedVerdict::Vacant => continue,
+                    };
+                    match action {
+                        Action::Batch(mask) => {
+                            batch.entry(1 + mask.count_ones()).or_default().push(took.as_secs_f64());
+                            for mind in issue.situation.running.iter().chain(issue.situation.ready.iter().enumerate().filter(|(bit, _)| (mask >> bit) & 1 == 1).map(|(_, mind)| mind)) {
+                                if let Some((turn, _)) = open.get_mut(&mind.mind).and_then(|entry| entry.turn.as_mut()) {
+                                    turn.decode += 1;
+                                }
+                            }
+                        }
+                        Action::Continue | Action::Switch(_) => {
+                            swaps += u64::from(matches!(action, Action::Switch(_)));
+                            let Some(mind) = super::stepped(issue) else { continue };
+                            let Measured::Value(tokens) = outcome.tokens else { continue };
+                            match mind.phase {
+                                Phase::Prefill { at, .. } if tokens > 0 => {
+                                    chunk.entry(mind.mind).or_insert_with(|| ChunkFit::new(Fraction::reciprocal(lane::DECISIONS))).observe(Chunk { tokens, at, took });
+                                    if let Some((turn, _)) = open.get_mut(&mind.mind).and_then(|entry| entry.turn.as_mut()) {
+                                        if turn.prompt == 0 {
+                                            turn.at = at;
+                                        }
+                                        turn.prompt += tokens;
+                                    }
+                                }
+                                Phase::Decode => {
+                                    decode.entry(mind.mind).or_default().push(took.as_secs_f64());
+                                    if let Some((turn, _)) = open.get_mut(&mind.mind).and_then(|entry| entry.turn.as_mut()) {
+                                        turn.decode += tokens;
+                                    }
+                                }
+                                Phase::Prefill { .. } => {}
+                            }
+                        }
+                        Action::Idle => {}
+                    }
+                }
+            }
+        }
+    }
+    for (mind, entry) in open {
+        if let Some((done, _)) = entry.turn {
+            turns.entry(mind).or_default().push(done);
+        }
+    }
+    latencies.sort_by(f64::total_cmp);
+    let q = |p: f64| latencies.get(((latencies.len() as f64 - 1.0) * p) as usize).copied().unwrap_or(f64::NAN); // unwrap_or: no turn ended, NaN
+    let prefill: u64 = turns.values().flatten().map(|t| t.prompt).sum();
+    let decoded: u64 = turns.values().flatten().map(|t| t.decode).sum();
+    println!("  recorded: {} turns ended, p50 {:.1} s, p90 {:.1} s; {} switches; {} prefill tokens, {} decoded", latencies.len(), q(0.5), q(0.9), swaps, prefill, decoded);
+    let seconds = |s: f64| Duration::from_secs_f64(s);
+    Recorded {
+        turns,
+        chunk,
+        decode: decode.into_iter().filter_map(|(mind, v)| median(v).map(|m| (mind, seconds(m)))).collect(),
+        batch: batch.into_iter().filter_map(|(width, v)| median(v).map(|m| (width, seconds(m)))).collect(),
+    }
+}
+
+/// What a run of the world measured.
+#[derive(Debug, Default)]
+struct Result {
+    turns: Vec<Duration>,
+    swaps: u64,
+    prefill_tokens: u64,
+    prefill_steps: u64,
+    busy: Duration,
+    decode_busy: Duration,
+    worst_wait: Duration,
+}
+
+/// The node-wide costs the whole-situation regression measured: a step's fixed part, and a switch beyond it.
+#[derive(Debug, Clone, Copy)]
+pub struct NodeCosts {
+    pub step: Duration,
+    pub switch: Duration,
+}
+
+/// Run the world for `span` of simulated time with the lane algorithm `algorithm`.
+fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Duration, most: NonZeroU64, whole_chunks: bool) -> Option<Result> {
+    #[derive(Clone, Copy)]
+    enum State {
+        Thinking { until: Duration },
+        Ready { turn: Turn, prompt_left: u64, at: u64, decode_left: u64, ready_since: Duration, began: Duration, started: bool },
+        Done,
+    }
+    let decider = Decider::new(lane::algorithms::<PersonaId>().ok()?.create(algorithm).ok()?, lane::DECISIONS);
+    let sizing = Decider::new(chunk::algorithms().ok()?.create(chunk::RACE).ok()?, chunk::DECISIONS);
+    let mut core = LaneCore::new(decider, sizing);
+    // as wide as the widest batch the node recorded (its streams), or one
+    core.batch_up_to(std::num::NonZeroU32::new(recorded.batch.keys().copied().max().unwrap_or(1))?); // unwrap_or: no batch recorded is a one-stream Core
+    let minds: Vec<PersonaId> = recorded.turns.keys().copied().collect();
+    let mut next_turn: HashMap<PersonaId, usize> = minds.iter().map(|m| (*m, 0)).collect();
+    let mut state: HashMap<PersonaId, State> = minds.iter().map(|m| (*m, State::Thinking { until: recorded.turns[m][0].think })).collect();
+    let mut now = Duration::ZERO;
+    let mut active: Option<PersonaId> = None;
+    let mut out = Result::default();
+    let decode_of = |mind: &PersonaId| recorded.decode.get(mind).copied().or_else(|| recorded.decode.values().copied().min()).unwrap_or(Duration::from_millis(30)); // unwrap_or: a node with no decode recorded; ESTIMATED
+    let chunk_of = |mind: &PersonaId, tokens: u64, at: u64| -> Duration {
+        let per = match recorded.chunk.get(mind).map(ChunkFit::fit) {
+            Some(Measured::Value(cost)) => tokens as f64 * (cost.per_token + cost.depth * (at as f64 + tokens as f64 / 2.0)),
+            _ => tokens as f64 * 0.002, // ESTIMATED: a mind with no fitted chunk, 2 ms a token
+        };
+        costs.step + Duration::from_secs_f64(per.max(0.0))
+    };
+    while now < span {
+        // arrivals
+        for mind in &minds {
+            if let Some(State::Thinking { until }) = state.get(mind).copied() {
+                if until <= now {
+                    let index = next_turn[mind];
+                    let turn = recorded.turns[mind][index];
+                    if turn.prompt == 0 && turn.decode == 0 {
+                        // a turn that moved nothing in the record: she is ready again her next think later
+                        next_turn.insert(*mind, index + 1);
+                        state.insert(*mind, match recorded.turns[mind].get(index + 1) { Some(next) => State::Thinking { until: now + next.think }, None => State::Done });
+                        continue;
+                    }
+                    state.insert(*mind, State::Ready { turn, prompt_left: turn.prompt, at: turn.at, decode_left: turn.decode, ready_since: now, began: now, started: false });
+                }
+            }
+        }
+        core.begin();
+        let mut offered: Vec<PersonaId> = Vec::new();
+        let mut running_offered = None;
+        for mind in &minds {
+            let Some(State::Ready { turn, prompt_left, at, ready_since, .. }) = state.get(mind).copied() else { continue };
+            let _ = turn;
+            let m = Mind {
+                mind: *mind,
+                urgency: turn.urgency,
+                waited: now.saturating_sub(ready_since),
+                deadline: turn.urgency.wait_bound(),
+                phase: if prompt_left > 0 { Phase::Prefill { remaining: prompt_left, at } } else { Phase::Decode },
+                kv_bytes: Measured::Unmeasured,
+                cold_bytes: Measured::Unmeasured,
+                remaining: Measured::Unmeasured,
+                step: Measured::Unmeasured,
+                switch_in: Measured::Unmeasured,
+                overhead: Measured::Unmeasured,
+                depth: Measured::Unmeasured,
+                prefix_hit: Measured::Unmeasured,
+            };
+            if active == Some(*mind) {
+                core.offer(m, true);
+                running_offered = Some(*mind);
+            } else if core.offer(m, false) {
+                offered.push(*mind);
+            }
+        }
+        if offered.is_empty() && running_offered.is_none() {
+            // nobody ready: the next arrival
+            let wake = state.values().filter_map(|s| if let State::Thinking { until } = s { Some(*until) } else { None }).min();
+            match wake {
+                Some(wake) => {
+                    now = wake.max(now + Duration::from_micros(1));
+                    continue;
+                }
+                None => break,
+            }
+        }
+        let step = match core.decide(now, most, 0) {
+            Closed::Decided(step) => step,
+            Closed::Undecided => return None,
+        };
+        let stepped: Vec<PersonaId> = match step.action {
+            Action::Continue => running_offered.into_iter().collect(),
+            Action::Switch(slot) => offered.get(usize::from(slot)).copied().into_iter().collect(),
+            Action::Batch(mask) => running_offered.into_iter().chain(offered.iter().enumerate().filter(|(bit, _)| (mask >> bit) & 1 == 1).map(|(_, m)| *m)).collect(),
+            Action::Idle => Vec::new(),
+        };
+        if stepped.is_empty() {
+            now += Duration::from_millis(1);
+            continue;
+        }
+        let width = stepped.len() as u32;
+        let mut took_total = Duration::ZERO;
+        for (index, mind) in stepped.iter().enumerate() {
+            let Some(State::Ready { turn, mut prompt_left, mut at, mut decode_left, began, started, .. }) = state.get(mind).copied() else { continue };
+            let switched = active != Some(*mind) && index == 0;
+            if switched {
+                out.swaps += 1;
+                core.observe(Observation::SwitchedIn { mind: *mind, took: Duration::from_micros(19) });
+                active = Some(*mind);
+            }
+            if !started {
+                core.observe(Observation::Reused { mind: *mind, reused: turn.at, prompt: turn.at + turn.prompt });
+            }
+            let (tokens, prefill, took) = if prompt_left > 0 && width == 1 {
+                let tokens = if whole_chunks { most.get() } else { step.tokens }.min(prompt_left).max(1);
+                let took = chunk_of(mind, tokens, at) + if switched { costs.switch } else { Duration::ZERO };
+                prompt_left -= tokens;
+                let from = at;
+                at += tokens;
+                out.prefill_tokens += tokens;
+                out.prefill_steps += 1;
+                (tokens, (true, from), took)
+            } else {
+                let took = if width > 1 { recorded.batch.get(&width).copied().unwrap_or(decode_of(mind) * width) } else { decode_of(mind) } // unwrap_or: a width never recorded is priced as that many single steps; ESTIMATED
+                    + if switched { costs.switch } else { Duration::ZERO };
+                decode_left = decode_left.saturating_sub(1);
+                out.decode_busy += took / width;
+                (1, (false, at), took)
+            };
+            took_total = took_total.max(took);
+            core.observe(Observation::Stepped { mind: *mind, took, tokens, at: prefill.1, prefill: prefill.0, switched });
+            if prompt_left == 0 && decode_left == 0 {
+                core.observe(Observation::TurnEnded { mind: *mind, decoded: turn.decode });
+                out.turns.push(now + took_total - began);
+                let index = next_turn[mind] + 1;
+                next_turn.insert(*mind, index);
+                let next = recorded.turns[mind].get(index).copied();
+                state.insert(*mind, match next { Some(next) => State::Thinking { until: now + took_total + next.think }, None => State::Done });
+                if active == Some(*mind) {
+                    active = None;
+                }
+            } else {
+                state.insert(*mind, State::Ready { turn, prompt_left, at, decode_left, ready_since: now + took_total, began, started: true });
+            }
+        }
+        // the longest wait of a bounded mind not stepped
+        for (mind, s) in &state {
+            if let State::Ready { turn, ready_since, .. } = s {
+                if turn.urgency.wait_bound().is_some() && !stepped.contains(mind) {
+                    out.worst_wait = out.worst_wait.max((now + took_total).saturating_sub(*ready_since));
+                }
+            }
+        }
+        now += took_total;
+        out.busy += took_total;
+    }
+    Some(out)
+}
+
+pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
+    let recorded = record(windows);
+    let turns: usize = recorded.turns.values().map(Vec::len).sum();
+    println!("world: {} minds, {} recorded turns, {} fitted chunk costs, {} decode costs, batch widths {:?}", recorded.turns.len(), turns, recorded.chunk.len(), recorded.decode.len(), { let mut w: Vec<_> = recorded.batch.iter().map(|(w, d)| (*w, d.as_millis())).collect(); w.sort(); w });
+    println!("  node costs: a step's fixed part {} ms, a switch beyond the step it forces {} ms; span {} s", costs.step.as_millis(), costs.switch.as_millis(), span.as_secs());
+    let Some(most) = NonZeroU64::new(2048) else { return };
+    for (algorithm, whole) in [("linear-ucb", false), ("need-first", false), ("cost-model", false), ("linear-ucb", true), ("need-first", true)] {
+        let Some(mut result) = run(&recorded, costs, algorithm, span, most, whole) else {
+            println!("  {algorithm}: could not run");
+            continue;
+        };
+        result.turns.sort();
+        let q = |p: f64| result.turns.get(((result.turns.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no turn finished
+        println!(
+            "  {algorithm:>11}{}: {} turns, p50 {:.1} s, p90 {:.1} s; {} swaps; prefill {:.0} tokens a step, {:.0} tok/s of busy; worst bounded wait {:.1} s; busy {:.0} s, decoding {:.0} s ({:.0}%)",
+            if whole { " whole chunks" } else { "" }, result.turns.len(), q(0.5), q(0.9), result.swaps,
+            result.prefill_tokens as f64 / result.prefill_steps.max(1) as f64,
+            result.prefill_tokens as f64 / result.busy.as_secs_f64().max(f64::MIN_POSITIVE),
+            result.worst_wait.as_secs_f64(), result.busy.as_secs_f64(), result.decode_busy.as_secs_f64(), 100.0 * result.decode_busy.as_secs_f64() / result.busy.as_secs_f64().max(f64::MIN_POSITIVE)
+        );
+    }
+}
