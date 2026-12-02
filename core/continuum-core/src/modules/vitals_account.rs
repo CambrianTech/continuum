@@ -9,8 +9,9 @@ use continuum_base::time::EpochMs;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::cognition::account::{compare, store, Window};
-use crate::runtime::{CommandResult, CommandSchema, ModuleConfig, ModulePriority, ParamSchema, ServiceModule};
+use crate::cognition::account::{compare, store, Comparison, Window, WindowRead};
+use crate::runtime::arguments::ArgumentsRefusal;
+use crate::runtime::{CommandRequest, CommandResult, CommandSchema, ModuleConfig, ModulePriority, ParamSchema, ServiceModule};
 
 /// The window asked for: both ends required, in milliseconds since the epoch (a caller's default, such as "the last
 /// fifteen minutes", is resolved by the caller).
@@ -21,8 +22,53 @@ struct WindowParams {
 }
 
 impl WindowParams {
-    fn window(&self, command: &str) -> Result<Window, String> {
-        Window::new(self.from_ms, self.to_ms).ok_or_else(|| format!("{command}: [{}, {}) holds no time", self.from_ms, self.to_ms))
+    fn window(&self) -> Result<Window, Refused> {
+        match Window::new(self.from_ms, self.to_ms) {
+            Some(window) => Ok(window),
+            None => Err(Refused::Empty { from_ms: self.from_ms, to_ms: self.to_ms }),
+        }
+    }
+}
+
+/// Why a vitals call was refused: typed, and rendered once, where the module's string seam asks.
+#[derive(Debug, thiserror::Error)]
+enum Refused {
+    #[error("{0}")]
+    Arguments(ArgumentsRefusal),
+    #[error("[{from_ms}, {to_ms}) holds no time")]
+    Empty { from_ms: u64, to_ms: u64 },
+    #[error("vitals takes vitals/window and vitals/compare")]
+    Unknown,
+}
+
+/// What a vitals call answers.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Answer {
+    Window(WindowRead),
+    Compare(Comparison),
+}
+
+/// The call's params, decoded by the one envelope decoder (its own fields kept apart).
+fn asked<P: serde::de::DeserializeOwned>(params: &Value) -> Result<P, Refused> {
+    CommandRequest::<P>::decode(params).map(|request| request.params).map_err(Refused::Arguments)
+}
+
+fn answer(command: &str, params: &Value) -> Result<Answer, Refused> {
+    let now = EpochMs::now().millis();
+    match command {
+        "vitals/window" => {
+            let window = asked::<WindowParams>(params)?.window()?;
+            Ok(Answer::Window(store().write().read(window, now)))
+        }
+        "vitals/compare" => {
+            let asked: CompareParams = asked(params)?;
+            let (before, after) = (asked.before.window()?, asked.after.window()?);
+            let mut store = store().write();
+            let (before, after) = (store.read(before, now), store.read(after, now));
+            Ok(Answer::Compare(compare(before, after)))
+        }
+        _ => Err(Refused::Unknown),
     }
 }
 
@@ -54,23 +100,8 @@ impl ServiceModule for VitalsAccountModule {
     }
 
     async fn handle_command(&self, command: &str, params: Value) -> Result<CommandResult, String> {
-        match command {
-            "vitals/window" => {
-                let asked: WindowParams = serde_json::from_value(params).map_err(|error| format!("{command}: {error}: from_ms and to_ms are required"))?; // command boundary: the caller's params arrive as JSON over IPC
-                let window = asked.window(command)?;
-                let read = store().write().read(window, EpochMs::now().millis());
-                CommandResult::json(&read)
-            }
-            "vitals/compare" => {
-                let asked: CompareParams = serde_json::from_value(params).map_err(|error| format!("{command}: {error}: before and after, each {{from_ms, to_ms}}, are required"))?; // command boundary: the caller's params arrive as JSON over IPC
-                let (before, after) = (asked.before.window(command)?, asked.after.window(command)?);
-                let now = EpochMs::now().millis();
-                let mut store = store().write();
-                let (before, after) = (store.read(before, now), store.read(after, now));
-                CommandResult::json(&compare(before, after))
-            }
-            other => Err(format!("vitals_account: unknown command '{other}': try 'vitals/window' or 'vitals/compare'")),
-        }
+        let answer = answer(command, &params).map_err(|refused| refused.to_string())?; // command boundary: ServiceModule's refusal channel is text
+        CommandResult::json(&answer)
     }
 
     fn command_schemas(&self) -> Vec<CommandSchema> {
