@@ -104,6 +104,14 @@ when she is swapped, a single large leaf (her KV) alone. A child larger than its
 A child's death returns its extent to its parent; a parent with no live children returns its region and tells its
 own parent.
 
+The tree is also the prediction context (Joel, 2026-12-02: "The data from like a block of a file for example or a
+group of them are all the same directory, in the same activity and so on up. So they typically move together. And it
+gives the prediction context"). Data placed together is used together: a file's blocks under its file, files under
+their directory, directories under her activity, activities under her. A read is evidence about its siblings and its
+ancestors' other children, so an expectation (`expect`) propagates down from the ancestor a read lands in, weighted by
+how that ancestor's children have historically been read together; a block's worth includes its ancestors' path as
+features, so the learned policy predicts by where a block lives, not only by its own history.
+
 A move of a subtree keeps the rules every move keeps (Codex's review, 2026-12-02): the region stays a claim on the
 one grant owner, never a private pool; the destination is published to readers only after the transfer's fence; the
 source stays pinned and valid until its last reader lets go; and a returned extent carries a generation, so a stale
