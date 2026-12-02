@@ -225,6 +225,14 @@ receipt gate); (3) the driver executes `sage::frame` (batched decode rows) chose
 (4) streams as `place::composite` residents, restart paging them through the block layer at her mark; (5) every source
 on encoded items, then the resident text path deleted.
 
+**Seam conditions (Codex on 4c26becafa):** an `Extend` carries the stream's typed identity and the mark it expects to
+append after; the engine acknowledges a mark only once the work behind it completed, and accounts that work against the
+existing resource owner; a stale or duplicate `Extend` (a cancel, then a retry) never appends twice; a rewind or an
+eviction invalidates work queued for the old generation; the acknowledged mark is persisted with its exact native
+snapshot, with a test of an interrupted publication; external drivers' text is translated at the gateway's ingress, and
+resident commands enter directly. Step (3) also measures per-stream useful tokens per grant and resident completions
+(the 5090 2026-12-02: 133 swaps in 23.52 s of Core, zero resident completions in 900 s).
+
 **Hard limits (Joel, 2026-12-02), every node:** ONE model on the one Core, never concurrent models; a mind's decode at
 50 tok/s or more, below it is an emergency (the M5 2026-12-02 18:23-18:35Z: 22-40 tok/s); any wait over one second
 (a queue, a gap between her steps, a gap between her inferences) is a failure (the same turns: service gaps of 2.0-6.8 s).
