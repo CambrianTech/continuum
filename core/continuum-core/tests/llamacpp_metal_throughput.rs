@@ -22,7 +22,7 @@
 //! Marked #[ignore] because it requires the qwen3.5-4b GGUF file at the DMR
 //! path, takes 10-30s, and isn't part of the regular CI test loop.
 
-use continuum_core::inference::backends::llamacpp::{GenerationAllocation, TurnPrompt};
+use continuum_core::inference::backends::llamacpp::{GenerationAllocation, PromptText, TurnPrompt};
 use continuum_core::inference::backends::llamacpp::{LlamaCppBackend, LlamaCppConfig};
 use continuum_core::inference::backends::SamplingConfig;
 use llama::FlashAttn;
@@ -131,7 +131,7 @@ async fn qwen35_4b_metal_throughput_via_bundled_llamacpp() {
             GenerationAllocation::new(std::num::NonZeroU32::MIN, std::num::NonZeroU32::new(32768).expect("explicit test allocation")),
             None,
             None,
-            TurnPrompt { text: "Reply OK.", stable_prefix: None, urgency: Default::default(), request: None }, 10, backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"), &[], &[])
+            TurnPrompt { text: PromptText::Whole { text: "Reply OK.", stable_prefix: None }, urgency: Default::default(), request: None }, 10, backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"), &[], &[])
         .expect("submit test turn")
         .collect()
         .await
@@ -152,7 +152,7 @@ async fn qwen35_4b_metal_throughput_via_bundled_llamacpp() {
             GenerationAllocation::new(std::num::NonZeroU32::MIN, std::num::NonZeroU32::new(32768).expect("explicit test allocation")),
             None,
             None,
-            TurnPrompt { text: "Count from 1 to 50, separated by commas.", stable_prefix: None, urgency: Default::default(), request: None },
+            TurnPrompt { text: PromptText::Whole { text: "Count from 1 to 50, separated by commas.", stable_prefix: None }, urgency: Default::default(), request: None },
             100,
             backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"),
             &[],

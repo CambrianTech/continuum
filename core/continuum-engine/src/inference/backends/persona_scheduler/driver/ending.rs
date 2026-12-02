@@ -26,7 +26,7 @@ pub(super) struct Suspension {
 /// How an admitted turn left the engine.
 pub(super) enum Ending {
     /// She answered: EOG, a stop sequence, or max_tokens.
-    Answered { tokens_generated: usize, end: super::super::TurnEnd },
+    Answered { tokens_generated: usize, end: super::super::TurnEnd, held: usize },
     /// A step was refused or failed, or her caller hung up.
     Refused(TurnError),
     /// The engine is stopping: what her blocks computed stays hers.
@@ -54,15 +54,18 @@ impl Driver<'_, '_> {
     pub(super) fn end(&mut self, turn: Turn, ending: Ending) {
         if let Some(r) = &turn.req.request { crate::inference::llama_server::engine_ended(crate::inference::llama_server::GenerationKey::of(r.as_str())); }
         let event = match ending {
-            Ending::Answered { tokens_generated, end } => {
+            Ending::Answered { tokens_generated, end, held } => {
                 self.record.send(record::Fact::Turn(Self::row(&turn, tokens_generated)));
-                TokenEvent::Done(Self::facts(&turn, tokens_generated, end))
+                TokenEvent::Done(Self::facts(&turn, tokens_generated, end, held))
             }
             unanswered => {
                 self.withdraw_view(&turn);
                 let reason = unanswered.reason();
                 self.transition(&turn, transition::At::Refused { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), reason: reason.clone() });
-                TokenEvent::Error(reason)
+                match unanswered {
+                    Ending::Refused(TurnError::ContinuationLost(lost)) => TokenEvent::ContinuationLost(lost),
+                    _ => TokenEvent::Error(reason),
+                }
             }
         };
         self.finish_one_off(&turn);

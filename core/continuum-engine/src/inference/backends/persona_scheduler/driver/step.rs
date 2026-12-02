@@ -193,7 +193,8 @@ impl Driver<'_, '_> {
     /// Before her token is decoded: her turn's end if it ends at this token (end of generation, a stop, her cap,
     /// her context's last position), else the token emitted and counted.
     pub(super) fn before_decode(&mut self, turn: &mut Turn, token: i32, pos: Pos, generated: usize) -> Before {
-        let done = |generated, end| Before::Ends(Advanced::Done { tokens_generated: generated, end });
+        let held = pos.get() as usize; // u32 to usize: lossless
+        let done = |generated, end| Before::Ends(Advanced::Done { tokens_generated: generated, end, held });
         if self.model.is_eog_token(token) {
             return done(generated, super::super::TurnEnd::Finished);
         }

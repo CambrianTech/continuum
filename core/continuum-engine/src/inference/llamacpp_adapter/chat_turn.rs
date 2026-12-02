@@ -33,6 +33,10 @@ pub(super) enum ChatTurnError {
     /// Carries the choice she asked for, as she asked it.
     #[error("tool_choice {choice:?} is not supported in-process yet")]
     SpecificToolChoice { choice: ToolChoice },
+    /// A continuation's render holds its stub turn's mark other than exactly once, so where her turn ends in it
+    /// is unknown.
+    #[error("the continuation's render holds its stub turn {found} times, not once")]
+    TailUnmarked { found: usize },
 }
 
 /// What the render describes, read as a type: the prompt the engine decodes from, the generation
@@ -157,6 +161,33 @@ pub(super) fn thinking_request(request: &TextGenerationRequest, thinking: bool) 
     let mut body = chat_request(request)?;
     body["enable_thinking"] = json!(thinking);
     Ok(body)
+}
+
+/// A stub ask and turn ahead of a continuation's messages, each a private-use character no text of hers holds: the
+/// template renders the messages after an assistant turn exactly as it does after hers, and the stub turn's mark
+/// says where her turn's words end ([`tail_of`]). The ask is there because a template may require a user query
+/// before an assistant turn (Qwen's raises without one).
+const STUB_ASK: &str = "\u{E000}";
+const STUB_TURN: &str = "\u{E001}";
+
+/// [`thinking_request`] for a request that follows a generation of hers (`after_generation`): its messages are
+/// only what comes after her turn, rendered after the stub turn.
+pub(super) fn continuation_request(request: &TextGenerationRequest, thinking: bool) -> Result<Value, ChatTurnError> {
+    let mut messages = Vec::with_capacity(request.messages.len() + 2);
+    messages.push(crate::ai::types::ChatMessage::text("user", STUB_ASK));
+    messages.push(crate::ai::types::ChatMessage::text("assistant", STUB_TURN));
+    messages.extend(request.messages.iter().cloned());
+    thinking_request(&TextGenerationRequest { messages, ..request.clone() }, thinking)
+}
+
+/// What a continuation's render holds after the stub turn's words: her turn's end (the template's own
+/// end-of-turn), then what follows it, ending with the generation prompt. Refused unless the mark is held once.
+pub(super) fn tail_of(prompt: &str) -> Result<&str, ChatTurnError> {
+    let marks: Vec<usize> = prompt.match_indices(STUB_TURN).map(|(at, _)| at).collect();
+    match marks.as_slice() {
+        [at] => Ok(&prompt[at + STUB_TURN.len()..]),
+        _ => Err(ChatTurnError::TailUnmarked { found: marks.len() }),
+    }
 }
 
 /// The prompt the render describes, which the engine decodes from.
@@ -348,5 +379,15 @@ mod tests {
         assert!(!carries_media(&turn(MessageContent::Parts(vec![ContentPart::Text { text: "hello".into() }]))));
         let video = crate::ai::types::VideoInput { url: None, base64: None, mime_type: None };
         assert!(carries_media(&turn(MessageContent::Parts(vec![ContentPart::Video { video }]))));
+    }
+
+    // what this catches: a continuation's tail cut anywhere but right after the stub turn's words, so her turn's
+    // end is held twice or never at the seam; and a render holding the mark twice (or not at all) used anyway.
+    #[test]
+    fn a_continuations_tail_opens_where_the_stub_turns_words_end() {
+        let rendered = format!("<|im_start|>user\n{STUB_ASK}<|im_end|>\n<|im_start|>assistant\n{STUB_TURN}<|im_end|>\n<|im_start|>user\nnew<|im_end|>\n<|im_start|>assistant\n");
+        assert_eq!(tail_of(&rendered).expect("test: one mark"), "<|im_end|>\n<|im_start|>user\nnew<|im_end|>\n<|im_start|>assistant\n");
+        assert!(matches!(tail_of("no mark"), Err(ChatTurnError::TailUnmarked { found: 0 })));
+        assert!(matches!(tail_of(&format!("{STUB_TURN}{STUB_TURN}")), Err(ChatTurnError::TailUnmarked { found: 2 })));
     }
 }

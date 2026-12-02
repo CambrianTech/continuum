@@ -284,7 +284,11 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let render_started = Instant::now();
         let (prompt, collected_media, chat_render) = if !super::chat_turn::carries_media(&request) {
             let rendered = continuum_base::time_sync!("inference.render_chat", {
-                super::chat_turn::thinking_request(&request, thinking).and_then(|body| render_body(&body))
+                match dispatched.terms().after {
+                    Some(_) => super::chat_turn::continuation_request(&request, thinking),
+                    None => super::chat_turn::thinking_request(&request, thinking),
+                }
+                .and_then(|body| render_body(&body))
             });
             let turn = rendered.and_then(|render| {
                 let described = super::chat_turn::described(&render)?;
@@ -374,9 +378,10 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // Where her next act stops matching this prompt (her view, CONTINUUM-ENGINE 4.15): the engine
         // checkpoints her there and her next act prefills only what follows.
         let rendered_at = Instant::now();
-        let stable_prefix = match &chat_render {
-            Some((_, described)) => super::chat_turn::view_text(&request, described, thinking, &render_body).map_err(|refused| refused.to_string())?,
-            None => None,
+        // a continuation's tail is no view: it is checkpointed at its seam (`HeldViews::after`), never rendered again
+        let stable_prefix = match (&chat_render, dispatched.terms().after) {
+            (Some((_, described)), None) => super::chat_turn::view_text(&request, described, thinking, &render_body).map_err(|refused| refused.to_string())?,
+            _ => None,
         };
         // Where an act's submit time goes before her turn reaches the Core (the M5, 2026-11-26: submit to
         // queue 0.6 to 9.5 s at 70k to 226k tokens): her prompt's render, and her view's second render.
@@ -408,6 +413,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let backend_for_blocking = backend.clone();
         let prompt_for_blocking = prompt.clone();
         let stable_for_blocking = stable_prefix;
+        let after_for_blocking = dispatched.terms().after;
         let stop_for_closure = stop_owned.clone();
         let request_for_blocking = request.request_id.clone();
         // Her need rides this call's scope; read here, before the blocking hop leaves it.
@@ -487,7 +493,10 @@ impl AIProviderAdapter for LlamaCppAdapter {
                     );
                     backend_for_blocking.submit_for_persona(
                         allocation, persona_id, stream,
-                        crate::inference::backends::llamacpp::TurnPrompt { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)), urgency, request: request_for_blocking.as_deref() },
+                        crate::inference::backends::llamacpp::TurnPrompt { text: match after_for_blocking {
+                            Some(generation) => crate::inference::backends::llamacpp::PromptText::After { generation, tail: super::chat_turn::tail_of(&prompt_for_blocking).map_err(|refused| InferenceError::Protocol(refused.to_string()))? },
+                            None => crate::inference::backends::llamacpp::PromptText::Whole { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)) },
+                        }, urgency, request: request_for_blocking.as_deref() },
                         max_tokens,
                         sampler,
                         &stop_refs,

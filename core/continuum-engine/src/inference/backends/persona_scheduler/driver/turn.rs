@@ -74,6 +74,8 @@ pub(super) struct Spent {
 pub(super) enum Advanced {
     Continues,
     /// She answered: what her `TokenEvent::Done` will say.
-    Done { tokens_generated: usize, end: super::super::TurnEnd },
+    /// `held`: the tokens her stream holds as it ends, read where it ended (the position her undecoded last token
+    /// would have taken): her prompt and every token of hers the engine decoded, never a count inferred from `end`.
+    Done { tokens_generated: usize, end: super::super::TurnEnd, held: usize },
 }
 

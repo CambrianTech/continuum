@@ -70,6 +70,9 @@ pub enum TokenEvent {
     /// Refused at the door: her prompt and the reply she asked for do not fit one stream. Her caller
     /// refits to `capacity`; resending the same request cannot succeed.
     Exceeded(Exceeded),
+    /// The act followed a generation of hers the engine no longer holds her stream through: nothing was
+    /// prefilled; her caller sends her whole prompt once.
+    ContinuationLost(ContinuationLost),
     /// Generation failed: a refused move, a decode error.
     Error(String),
 }
@@ -93,6 +96,10 @@ pub struct TurnFacts {
     pub reused_tokens: usize,
     /// Tokens she wrote.
     pub generated: usize,
+    /// The tokens her stream holds as the turn ends: her prompt and every one of hers the engine decoded (a
+    /// sampled end-of-generation, or a token cut at her cap, is never decoded). What a continuation of this
+    /// generation appends after.
+    pub held: usize,
     pub prefill: std::time::Duration,
     pub decode: std::time::Duration,
     /// From submission to her last token.
@@ -167,7 +174,7 @@ fn rate(tokens: usize, took: std::time::Duration) -> f64 {
     tokens as f64 / took.as_secs_f64()
 }
 
-pub use held_view::HeldViews;
+pub use held_view::{ContinuationLost, HeldViews};
 
 /// A turn's prompt as token ids and where her view ends in them, computed by the submitter on its
 /// own thread (each act runs on its own), so many acts tokenize at once and the engine thread never
@@ -214,6 +221,10 @@ pub struct GenerationRequest {
     /// turn with no view. The engine checkpoints her there, so her next act prefills only what
     /// follows.
     pub view_end: Option<usize>,
+    /// The seam an act following a generation of hers appends after (`HeldViews::after`): the engine must hold her
+    /// stream through it and append, or refuse her turn (`TokenEvent::ContinuationLost`), never prefill it whole.
+    /// `None` for a whole prompt.
+    pub continues: Option<usize>,
     pub max_tokens: usize,
     /// Her turn's sampler, built on her own thread by the render that produced her prompt
     /// (`LlamaCppBackend::turn_sampler`): the engine thread only samples with it.
@@ -468,6 +479,7 @@ mod tests {
             prompt_tokens: 24_000,
             reused_tokens: 22_000,
             generated: 300,
+            held: 24_300,
             prefill: Duration::from_secs(10),
             decode: Duration::from_secs(15),
             elapsed: Duration::from_secs(26),

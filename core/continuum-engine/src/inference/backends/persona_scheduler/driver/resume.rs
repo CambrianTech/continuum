@@ -11,6 +11,13 @@ impl Driver<'_, '_> {
         let basis = turn.basis.clone();
         let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
         let reuse::Decision { shared, action: decided } = reuse_for(her, &turn.prompt, &basis);
+        // an act following a generation of hers appends after it or is refused: her stream moved between her acts
+        // (a rewind, a restore, a genes change), and prefilling what she wrote again is what it exists to end
+        if let Some(seam) = turn.req.continues {
+            if !matches!(decided, reuse::Reuse::Append { from } if from >= seam) {
+                return Err(TurnError::ContinuationLost(super::super::ContinuationLost::StreamMoved { shared, seam }));
+            }
+        }
         // her context matched and her genes did not: her blocks were computed under another phenotype, so what matched
         // is prefilled again (the M5, 2026-11-29 05:15Z: 75,919 tokens, 137 s, after a restart reweighted Atlas)
         let held = her.parts().tokens.tokens().len();

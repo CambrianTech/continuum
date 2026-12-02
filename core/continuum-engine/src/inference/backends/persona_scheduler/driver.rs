@@ -45,6 +45,8 @@ pub(super) enum TurnError {
     Batch(#[from] BatchError),
     #[error("no mind is active after the switch")]
     NoneActive,
+    #[error(transparent)]
+    ContinuationLost(super::ContinuationLost),
     #[error("only her genes' identity was kept (she was resumed from disk): her prefix cannot be prefilled under them")]
     GenesNotHeld,
     #[error("her history is longer than a context position holds")]
@@ -409,7 +411,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         for (index, advanced) in stepped {
             match advanced {
                 Ok(Advanced::Continues) => { if let Some(r) = &turns[index].req.request { crate::inference::llama_server::engine_step(crate::inference::llama_server::GenerationKey::of(r.as_str())); } } // completed progress the act deadline reads
-                Ok(Advanced::Done { tokens_generated, end }) => ended.push((index, Ending::Answered { tokens_generated, end })),
+                Ok(Advanced::Done { tokens_generated, end, held }) => ended.push((index, Ending::Answered { tokens_generated, end, held })),
                 Err(refused) => {
                     log.warn(&format!("turn refused: {refused}"));
                     ended.push((index, Ending::Refused(refused)));
