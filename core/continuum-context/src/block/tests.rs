@@ -105,20 +105,6 @@ fn a_token_born_block_stays_tokens_until_someone_reads_its_bytes() {
     assert_eq!(encode.decodes.load(Ordering::Relaxed), 1);
 }
 
-// what this catches: a released form served from nowhere, or a block that loses what it was born as. A released form
-// is made again at its next read; the born form survives every release.
-#[test]
-fn a_released_form_is_made_again_and_the_born_form_is_never_released() {
-    let (encode, _, encoders) = encoders();
-    let block = result(encoders);
-    assert!(block.tokens(0).is_ok());
-    block.release(FormKind::Tokens);
-    block.release(FormKind::Bytes);
-    assert!(!block.holds(FormKind::Tokens) && block.holds(FormKind::Bytes));
-    assert!(block.tokens(1).is_ok());
-    assert_eq!(encode.encodes.load(Ordering::Relaxed), 2);
-}
-
 // what this catches: token ids from one tokenizer served under another. A byte-born block re-encodes under the new
 // revision; a token-born one is refused as stale, never read as if current.
 #[test]
@@ -162,26 +148,32 @@ fn a_refused_embedding_keeps_nothing_and_is_made_once_when_it_can_be() {
     assert_eq!(embed.embeds.load(Ordering::Relaxed), 1);
 }
 
-// what this catches: a cache whose picture of a block disagrees with the block. The cache is told each change with the
-// block itself, and what it reads back through that handle is the block's own state: born, expected, made on the
-// first read only, read, released.
+// what this catches: a cache whose picture of a block disagrees with the block, or a block that dies while held. The
+// cache is told each change with the block itself, and reads the block's own state through that handle; the block
+// dies only when its last holder lets go, and the cache hears it then.
 #[test]
-fn the_cache_and_the_block_hold_one_state() {
-    let (_, _, encoders) = encoders();
+fn the_cache_and_the_block_hold_one_state_until_the_last_holder_lets_go() {
+    let (encode, _, encoders) = encoders();
     let cache = Arc::new(Heard::default());
     let block = MemoryBlock::from_bytes(ElementId::from_u128(4), Arc::from(b"fn a() {}".as_slice()), encoders, cache.clone());
     block.expect(FormKind::Tokens, 3);
     assert!(block.tokens(3).is_ok() && block.tokens(4).is_ok());
-    block.release(FormKind::Tokens);
     let tokens = FormKind::Tokens;
-    assert_eq!(
-        cache.told(),
-        vec![Change::Born, Change::Expected(tokens), Change::Made(tokens), Change::Read(tokens), Change::Read(tokens), Change::Released(tokens)]
-    );
-    let changes = cache.changes.lock();
-    let Some((held, _)) = changes.first() else { panic!("the cache heard the block's birth") };
-    let Some(seen) = held.upgrade() else { panic!("the cache's handle is the live block") };
+    assert_eq!(cache.told(), vec![Change::Born, Change::Expected(tokens), Change::Made(tokens), Change::Read(tokens), Change::Read(tokens)]);
+    let handle = {
+        let changes = cache.changes.lock();
+        let Some((held, _)) = changes.first() else { panic!("the cache heard the block's birth") };
+        Weak::clone(held)
+    };
+    let Some(seen) = handle.upgrade() else { panic!("the cache's handle is the live block") };
     assert!(Arc::ptr_eq(&seen, &block));
     assert_eq!(seen.usage(tokens), Usage { reads: 2, last: Some(4), expected: None });
-    assert!(!seen.holds(tokens));
+    // a second holder (another activity) keeps it alive and its forms made after the first lets go
+    drop(block);
+    assert!(seen.holds(tokens) && cache.told().last() == Some(&Change::Read(tokens)));
+    assert!(seen.tokens(5).is_ok());
+    assert_eq!(encode.encodes.load(Ordering::Relaxed), 1);
+    drop(seen);
+    assert_eq!(cache.told().last(), Some(&Change::Died));
+    assert!(handle.upgrade().is_none());
 }

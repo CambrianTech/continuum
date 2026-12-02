@@ -17,10 +17,10 @@ pub enum Change {
     Read(FormKind),
     /// Something now expects to read a form (its earliest expected frame is in the block's usage).
     Expected(FormKind),
-    /// A form was made (its first read, or a read after it was released or its encoder changed).
+    /// A form was made (its first read, or the first read after its encoder changed).
     Made(FormKind),
-    /// Its tier let a form go.
-    Released(FormKind),
+    /// Its last holder let it go: the handle no longer upgrades, and the cache drops it (matched by `Weak::ptr_eq`).
+    Died,
 }
 
 /// The cache a block is bound to.

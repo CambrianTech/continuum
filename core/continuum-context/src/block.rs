@@ -21,7 +21,7 @@ pub use watch::{Change, Watch};
 use crate::cause::{ContentHash, ElementId};
 use form::{Form, Fresh};
 
-/// The form a block was born in: its source of truth, never released.
+/// The form a block was born in: its source of truth, held for the block's life.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Born {
     Bytes(Arc<[u8]>),
@@ -186,14 +186,13 @@ impl MemoryBlock {
         }
     }
 
-    /// Its tier lets `form` go; the form it was born in is never let go.
-    pub fn release(&self, form: FormKind) {
-        match form {
-            FormKind::Bytes => self.bytes.release(),
-            FormKind::Tokens => self.tokens.release(),
-            FormKind::Embedding => self.embedding.release(),
-        }
-        self.tell(Change::Released(form));
+}
+
+/// A block dies when its last holder lets go, and only then: its forms go with it, and its cache is told so it drops
+/// the handle. Before that a form is never discarded; the pager moves it down the tiers and back (UNIFIED-PAGING).
+impl Drop for MemoryBlock {
+    fn drop(&mut self) {
+        self.tell(Change::Died);
     }
 }
 

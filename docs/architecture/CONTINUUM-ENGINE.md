@@ -997,6 +997,14 @@ entanglement with the holistic managers that satisfy all consumers."). Two halve
   with itself: the cache (what to hold, on which tier, what to make ahead), the placer (where its bytes live), the
   lane (when the KV over it is used). A manager decides from the blocks' own state, never from a copy.
 
+*Never recomputed, never on the wrong tier, never lost while held* (Joel, 2026-12-02: "From vram, to ram to flash,
+to even disk and this depends on the hardware. All about making fast switches or swaps of persona or their
+activities. So these blocks aren't recalculated or in the wrong cache level. Or lost unless they're dead."). A block
+lives while anything holds it, counted as references are; letting go of a form is a move down the tiers the node
+has (VRAM or unified, pinned, RAM, flash, cold disk: `continuum-blocks`, UNIFIED-PAGING), never a discard, and the
+pager brings it back up before its predicted read. A block and its forms end only when its last holder drops it. A
+persona or activity switch then finds every block of hers already made and on the tier her next step reads from.
+
 What that makes possible:
 - *A sequence is a vector of blocks.* A context, a shared head, a turn: an ordered list of `Arc` blocks, shared by
   pointer across minds and activities. Appending a block extends it and its KV by the new block's tokens only;

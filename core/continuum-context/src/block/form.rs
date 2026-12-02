@@ -1,5 +1,5 @@
-//! One form a block holds: made once under a revision, served as long as that revision is current, released when the
-//! block's tier lets it go. The slot's lock is held while the form is made, so two readers asking at once share one
+//! One form a block holds: made once under a revision, served as long as that revision is current, gone only with its
+//! block. The slot's lock is held while the form is made, so two readers asking at once share one
 //! making instead of making it twice.
 
 use parking_lot::Mutex;
@@ -60,8 +60,4 @@ impl<T: Clone> Form<T> {
         self.slot.lock().as_ref().is_some_and(|held| held.revision == revision)
     }
 
-    /// Let the form go: the block's tier no longer keeps it. The next read makes it again.
-    pub(crate) fn release(&self) {
-        *self.slot.lock() = None;
-    }
 }
