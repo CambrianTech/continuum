@@ -163,7 +163,30 @@ pub fn restore(store: &Path, key: &str, out: &Path) -> Found {
             Err(e) => return unusable(&entry, format!("{relative}: {e}")),
         }
     }
+    // the restored CMakeCache.txt names the checkout that published it: a later miss in this OUT_DIR
+    // must configure afresh, never run cmake over another tree's cache (`forget_restored`)
+    if let Err(e) = fs::write(out.join(RESTORED), key) {
+        return Found::Unusable(format!("{}: {e}", out.join(RESTORED).display()));
+    }
     Found::Restored { files }
+}
+
+/// Marks an OUT_DIR whose cmake cache was restored from the store, not configured here.
+const RESTORED: &str = "native-build.restored";
+
+/// Before a miss builds in `out`: drop a restored cmake cache, which names the checkout that
+/// published it, so cmake configures this checkout afresh (cmake refuses a cache made in another
+/// source tree).
+pub fn forget_restored(out: &Path) -> io::Result<()> {
+    if !out.join(RESTORED).is_file() {
+        return Ok(());
+    }
+    match fs::remove_file(out.join("build").join("CMakeCache.txt")) {
+        Ok(()) => {}
+        Err(missing) if missing.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    fs::remove_file(out.join(RESTORED))
 }
 
 fn unusable(entry: &Path, why: String) -> Found {

@@ -286,6 +286,7 @@ fn main() {
     let dst = if restored {
         producer_out.clone()
     } else {
+        native_cache::forget_restored(&producer_out).expect("cannot drop the restored cmake cache before configuring this checkout");
         let mut cfg = cmake::Config::new(&submodule);
         for (name, value) in &options {
             cfg.define(name, value);

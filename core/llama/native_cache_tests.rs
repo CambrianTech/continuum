@@ -79,6 +79,14 @@ fn a_restore_is_whole_or_refused_and_a_damaged_entry_goes() {
     assert_eq!(fs::read(fresh.path().join("lib/libllama.a")).expect("test: restored"), b"archive-bytes"); // test: just restored
     assert!(matches!(restore(store.path(), "absent", fresh.path()), Found::Absent));
 
+    // a later miss in the restored dir must not run cmake over the publisher's cache, which names
+    // another source tree; a dir configured here keeps its own
+    native_cache::forget_restored(fresh.path()).expect("test: forget"); // test: a dir this test owns
+    assert!(!fresh.path().join("build/CMakeCache.txt").exists(), "a restored cmake cache is dropped before a miss configures");
+    assert!(fs::read(fresh.path().join("lib/libllama.a")).is_ok(), "the archives stay for cmake to replace");
+    native_cache::forget_restored(built.path()).expect("test: forget"); // test: a dir this test owns
+    assert!(built.path().join("build/CMakeCache.txt").exists(), "a dir configured here keeps its cache");
+
     fs::write(store.path().join("k1/lib/libllama.a"), b"tampered").expect("test: damage"); // test fixture
     assert!(matches!(restore(store.path(), "k1", tempfile::tempdir().expect("test").path()), Found::Unusable(_)), "a digest mismatch is refused"); // test fixture
     assert!(!store.path().join("k1").exists(), "and the damaged entry is removed for the next build to republish");
