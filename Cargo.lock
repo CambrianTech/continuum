@@ -2764,10 +2764,12 @@ dependencies = [
 name = "continuum-blocks"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "continuum-base",
  "continuum-flow",
  "continuum-host",
  "continuum-sage",
+ "parking_lot",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

@@ -14,6 +14,7 @@ mod region;
 mod tier;
 pub mod link;
 pub mod pager;
+pub mod slab; // many small forms in one region, moved together (UNIFIED-PAGING "Small forms share slabs")
 
 pub use block::{Block, Pin, Placement};
 pub use instances::{Instance, Reclaimed};
