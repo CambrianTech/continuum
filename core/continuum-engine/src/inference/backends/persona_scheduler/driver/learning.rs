@@ -192,12 +192,14 @@ impl Driver<'_, '_> {
         }
     }
 
-    /// Her shadow's optimizer block (MIND-PARTS §8c point 3): a file in this engine's home, mapped by the block layer
+    /// Her shadow's optimizer block (MIND-PARTS §8c point 3): a file in this core's live directory, mapped by the block layer
     /// for the optimizer's life. A generation that saved one starts from its copy (a clone on APFS: no bytes move).
     /// `None` on a node with no home: native code allocates her optimizer state, and it lives only as long as the engine.
     fn gene_block(&self, mind: PersonaId, seat: SeatId, source: &ShadowSource) -> Result<Option<llama::OptimizerStore>, GeneBlockUnplaced> {
-        let Some(home) = &self.store else { return Ok(None) };
-        let path = gene_block_path(home.dir(), mind, seat);
+        if self.store.is_none() {
+            return Ok(None);
+        }
+        let path = gene_block_path(&self.live, mind, seat);
         let gene = match source {
             ShadowSource::Fresh(_) => continuum_persona_llama::GeneBlock::fresh(&path),
             ShadowSource::Generation(dir) => {
@@ -443,8 +445,8 @@ impl Driver<'_, '_> {
         // The last native reference goes before the trainer hears nothing remains.
         drop(shadow);
         // her live optimizer block goes with the seat: what lasts is the generation a checkpoint cloned from it
-        if let Some(home) = &self.store {
-            let path = gene_block_path(home.dir(), entry.mind, seat);
+        if self.store.is_some() {
+            let path = gene_block_path(&self.live, entry.mind, seat);
             if let Err(kept) = std::fs::remove_file(&path) {
                 if kept.kind() != std::io::ErrorKind::NotFound {
                     continuum_base::probe!(class = "learning.gene_block_kept", path = %path.display(), error = %kept,
@@ -748,7 +750,7 @@ mod tests {
     }
 }
 
-/// Her live optimizer block for one seat, in the engine's home.
+/// Her live optimizer block for one seat, in this core's live directory.
 /// Her saved optimizer block could not be copied into place for this seat: where it was, and why.
 #[derive(Debug, thiserror::Error)]
 #[error("her saved optimizer block {} could not be copied: {failed}", saved.display())]

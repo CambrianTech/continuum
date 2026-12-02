@@ -61,7 +61,9 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
         (
             "persona-blocks",
             "persona engine manifest (continuum-engine persona_scheduler::preserve): remove the files \
-             of minds the published manifest does not name; never a file the manifest names",
+             of minds the published manifest does not name; never a file the manifest names. What lasts \
+             only one process (live KV, a seat's optimizer block) is under live/<instance>, reclaimed with \
+             an instance whose lease no running core holds",
         ),
         // Registered by card 75dd8bfe. Each writer now bounds its own files per persona
         // (prompt captures: two 64 MiB segments; workspace traces: 2 x MAX_LOG_BYTES), but

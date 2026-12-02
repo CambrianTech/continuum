@@ -66,10 +66,12 @@ fn her_mind_room_is_sealed_in_her_checkpoint_and_restored_whole() {
 
 // what this catches: the deploy that ships the inline part strands a resident whose checkpoint was
 // written by the sidecar builds (717cefbd07..40a15a9a93): the checkpoint names a sidecar file with
-// JSON inside the seal. The one-release migration reads it, merges it, deletes the file, and her next
-// checkpoint carries it inline. Remove with the migration.
+// JSON inside the seal. The one-release migration reads it and merges it; the file goes only once her
+// next checkpoint, carrying it inline, has replaced the one naming it, so a crash between restore and
+// save never leaves a checkpoint naming a file that is gone (Cormac on #6334: deleted at load, every
+// later respawn refused her). Remove with the migration.
 #[test]
-fn a_sidecar_from_the_previous_builds_is_merged_once_and_deleted() {
+fn a_sidecar_from_the_previous_builds_is_merged_and_deleted_only_once_superseded() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let _home = crate::paths::NativeHomeOverride::install(&dir.path().join("native"));
     let persona = Uuid::new_v4();
@@ -99,5 +101,15 @@ fn a_sidecar_from_the_previous_builds_is_merged_once_and_deleted() {
         restored.wm.action_statements.iter().any(|(_, e)| e.text.contains("a doubt from before")),
         "the sidecar's private part is merged"
     );
-    assert!(!sidecar.exists(), "and its file deleted");
+    assert!(sidecar.exists(), "kept while the checkpoint on disk still names it");
+    // the process dies after the migration and before her first ordinary save: she reopens, twice
+    let _first_reopen = load_volatile(persona).expect("test: a reopen before her save still loads").expect("test: a checkpoint");
+    let again = load_volatile(persona).expect("test: and again").expect("test: a checkpoint");
+    assert!(again.wm.action_statements.iter().any(|(_, e)| e.text.contains("a doubt from before")), "each reopen merges her private part");
+    let memory = WorkingMemory::new(8);
+    memory.restore(again.wm);
+    save_volatile(persona, SaveReason::Seam, None, &memory).expect("test: the checkpoint that carries it inline");
+    assert!(!sidecar.exists(), "deleted once a checkpoint without it replaced the one naming it");
+    let carried = load_volatile(persona).expect("test: load").expect("test: a checkpoint");
+    assert!(carried.wm.action_statements.iter().any(|(_, e)| e.text.contains("a doubt from before")), "her private part, inline now");
 }

@@ -28,6 +28,14 @@ struct Mark {
 }
 
 /// The mark of each persona's last written checkpoint, one row per resident.
+/// MIGRATION, ONE RELEASE: each persona's sidecar file her restored memory merged, deleted only once a checkpoint
+/// that carries her private part inline has replaced the one naming it (Cormac on #6334, 6fd550ebdc: deleted at
+/// load, a crash before her first save left a checkpoint naming a file that was gone, and every respawn refused her).
+fn superseded_sidecars() -> &'static parking_lot::Mutex<std::collections::HashMap<Uuid, std::path::PathBuf>> {
+    static SIDECARS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<Uuid, std::path::PathBuf>>> = std::sync::OnceLock::new();
+    SIDECARS.get_or_init(Default::default)
+}
+
 fn last_marks() -> &'static parking_lot::Mutex<std::collections::HashMap<Uuid, Mark>> {
     static MARKS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<Uuid, Mark>>> = std::sync::OnceLock::new();
     MARKS.get_or_init(Default::default)
@@ -126,6 +134,14 @@ pub(super) fn save_volatile(
     let mut staging = continuum_host::durable::Staging::new(&root)?;
     staging.write_all(&bytes)?;
     staging.replace(std::path::Path::new(name))?;
+    // the checkpoint just placed carries her private part inline: the sidecar it superseded goes now, never before
+    if let Some(file) = superseded_sidecars().lock().remove(&persona_id) {
+        match std::fs::remove_file(&file) {
+            Ok(()) => continuum_base::probe!(class = "persona.volatile.sidecar_migrated", persona = %persona_id, "her private part moved from its sidecar file into her checkpoint"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
     if list_moves {
         handles::write(&path, &names)?;
     }
@@ -159,21 +175,41 @@ pub(super) fn load_volatile(persona_id: Uuid) -> std::io::Result<Option<Persiste
         persisted.wm.merge_private(part);
     }
     // MIGRATION, ONE RELEASE: a checkpoint written by 717cefbd07..40a15a9a93 named a sidecar file (JSON
-    // inside the seal). Read it once, merge it, delete it: her next checkpoint carries it inline.
-    if let Some(sidecar) = persisted.wm.private_sidecar.take() {
-        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no checkpoint file", path.display())));
-        };
+    // inside the seal). Read it and merge it; it is deleted once her next checkpoint, which carries it inline,
+    // has replaced this one (`save_volatile`). A checkpoint that names none leaves no sidecar of its own: any
+    // beside it is one a crash left between that replacement and its deletion.
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no checkpoint file", path.display())));
+    };
+    let Some(sidecar) = persisted.wm.private_sidecar.take() else {
+        remove_orphan_sidecars(dir, name)?;
+        return Ok(Some(persisted));
+    };
+    {
         let file = dir.join(sidecar.file_name(name));
         let sealed = std::fs::read(&file)?;
         let plain = crate::cognition::mind_seal::open(persona_id, PRIVATE_BINDING, &sealed)?;
         let part: crate::cognition::working_memory::PrivatePart =
             serde_json::from_slice(&plain).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?; // disk boundary: the one-release sidecar's format
         persisted.wm.merge_private(part);
-        std::fs::remove_file(&file)?;
-        continuum_base::probe!(class = "persona.volatile.sidecar_migrated", persona = %persona_id, "her private part moved from its sidecar file into her checkpoint");
+        superseded_sidecars().lock().insert(persona_id, file);
     }
     Ok(Some(persisted))
+}
+
+/// Delete the sidecar files beside checkpoint `name` in `dir` (`<checkpoint>.private.<sha256>`): called only for a
+/// checkpoint that names none, so each is one its replacement superseded.
+fn remove_orphan_sidecars(dir: &std::path::Path, name: &std::ffi::OsStr) -> std::io::Result<()> {
+    let mut prefix = name.to_os_string();
+    prefix.push(".private.");
+    let prefix = prefix.as_encoded_bytes();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name().as_encoded_bytes().starts_with(prefix) {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// What her seal binds her checkpoint's private part to, so it never opens as any other state of hers.

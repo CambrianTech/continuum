@@ -168,6 +168,11 @@ struct Driver<'c, 'm> {
     /// Where the stop preserves minds and the start resumes them (`None`: this node has no home to
     /// write them to, and its minds are dropped at a stop, said once at start).
     store: Option<preserve::Preserved>,
+    /// This core's own live directory (`live/<instance>`, held under its lease while it runs): what lasts only as long
+    /// as this process, its seats' optimizer blocks, lives here, so a stop that never releases them (a kill, a
+    /// panic) leaves nothing the next core does not reclaim with the instance (Cormac on #6334, 6fd550ebdc: a
+    /// `<persona>.<seat>.opt` in the preserved home was named by no reclaim owner).
+    live: std::path::PathBuf,
     /// The model this engine serves: preserved minds resume only on it.
     model_id: String,
     /// Which turn takes the next step: the SAGE lane (driver/lane.rs).
@@ -303,6 +308,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let mut lane = lane;
     lane.resume(store.dir(), &config.model);
     lane.batch_up_to(config.streams);
+    let live = instance.dir().to_path_buf();
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance });
     let parked = resume(&mut tier, &mut store, &config.model, &log);
     crate::inference::applied_basis::begin(&parked.keys().map(|id| id.0).collect::<Vec<_>>()); // the minds not resumed hold no blocks now
@@ -320,6 +326,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         log_failures: continuum_base::probe_writes::Reading::now(),
         answers: 0,
         store: Some(store),
+        live,
         model_id: config.model.clone(),
         stopping: false,
         learning: learning::Learning::default(),
