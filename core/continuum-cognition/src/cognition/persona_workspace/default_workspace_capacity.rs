@@ -452,7 +452,11 @@ pub(super) fn assemble_workspace_cycle(
     // The CognitionModule tick checkpoints the registry's current residents.
     // Construction must not spawn a writer: forks share the persona UUID and
     // replaced cycles can remain alive in callers (#3918).
+    // What recall surfaces reaches her view as its recall Collection: the hippocampus
+    // publishes each frame, her deliberation reads the newest (`context_streams::recall`).
+    let (recall_frames, recalled) = crate::cognition::context_streams::recall::frames(cfg.persona_id);
     let recall = RecallFaculty::new(cfg.persona_id, cfg.admission)
+        .with_frames(recall_frames)
         .with_embedder(embedder)
         // Budget recall by the served model's capability: a tight 4B window
         // gets fewer memories (and a closest-match floor drops topically-
@@ -561,6 +565,7 @@ pub(super) fn assemble_workspace_cycle(
                 ws.rehydrate(cfg.persona_id);
                 ws
             });
+    let deliberation = deliberation.with_recalled(recalled);
     let mut deliberation = if cfg.forked { deliberation.forked() } else { deliberation };
     // A fork copies the living config but never marks her rooms read: it acts beside her.
     if let Some(receipt) = cfg.read_receipt.clone().filter(|_| !cfg.forked) {

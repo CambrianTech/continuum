@@ -15,6 +15,7 @@ pub(crate) mod held_work;
 pub(crate) mod native;
 pub(crate) mod notices;
 pub(crate) mod open_views;
+pub(crate) mod recall;
 pub(crate) mod tail;
 pub(crate) mod tasks;
 pub(crate) mod thoughts;
@@ -44,6 +45,7 @@ pub(crate) enum Producer {
     /// A line of her act's tail named by what it says (`tail`): her framing, her working context,
     /// her statement, an empty room's world state, her call. Last, so no earlier id moves.
     Tail,
+    Recall,
 }
 
 /// An occurrence's id from its producer's own stable identity: whose (`persona`), which producer,

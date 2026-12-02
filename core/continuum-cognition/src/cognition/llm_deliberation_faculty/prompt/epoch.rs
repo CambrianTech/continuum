@@ -534,6 +534,7 @@ impl LlmDeliberationFaculty {
         sources.push(&streams.held);
         sources.extend(memory.map(|m| &m.actions as &dyn Source<ContextMessage>));
         sources.push(&streams.conversation);
+        sources.extend(streams.recall.as_ref().map(|recall| recall as &dyn Source<ContextMessage>));
         sources.extend(memory.map(|m| &m.thoughts as &dyn Source<ContextMessage>));
         // A task's state changes within an epoch (running, then its end), so it rides with the
         // sources that change, where her dispatched list rendered before.

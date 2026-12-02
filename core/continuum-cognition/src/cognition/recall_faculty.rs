@@ -45,20 +45,12 @@ use crate::ai::embedding::EmbeddingProvider;
 use super::working_memory::WorkingMemory;
 use super::workspace::{Contribution, Faculty, FacultyId, Workspace};
 use crate::cognition::admission_state::AdmissionState;
-use crate::cognition::engram::{Engram, EngramOrigin};
+use crate::cognition::engram::Engram;
 
 /// Hard safety ceiling on memories surfaced per tick, regardless of model size —
 /// [`recall_count_for_window`] picks the ACTUAL count (smaller) within this.
 /// `with_limit` can lower it for tests/bench.
 const DEFAULT_RECALL_LIMIT: usize = 16;
-
-/// How many consecutive turns the sticky recall rendering may hold its bytes
-/// against LOW-RANK set churn before a refresh re-renders with accumulated
-/// novelty (a NEW TOP memory always refreshes immediately, countdown or not).
-/// The exploitation half of the ladder's promotion mix, applied at the recall
-/// tier; deliberately small so staleness is bounded at a few acts. Tunable as
-/// the rent ledger accumulates ("tune it as we go", 2026-09-01).
-const RECALL_STICKY_TURNS: u8 = 3;
 
 /// Fallback absolute cosine floor handed to the default [`SignificanceRanker`]
 /// for an UNCALIBRATED embedding space only. An absolute floor can never be the
@@ -192,14 +184,9 @@ pub struct RecallFaculty {
     /// read per tick from the persona focus kernel
     /// ([`crate::cognition::focus::registry`]) — one home for focus state.
     focus_policy: Arc<dyn crate::cognition::focus_policy::FocusPolicy>,
-    /// STICKY RENDER CACHE (rung 3): per room, the last surfaced set (ids, in
-    /// order), its rendered block, and the refresh countdown. The block is
-    /// reused byte-identical under the hysteresis rules at the reuse site —
-    /// killing the mutation sources (re-scored ordering, ticking age labels)
-    /// the rent ledger attributed warm KV breaks to, with staleness bounded at
-    /// [`RECALL_STICKY_TURNS`] turns and a new TOP memory always fresh. Tiny:
-    /// N-rooms entries of a few KB each, per persona.
-    sticky: parking_lot::Mutex<std::collections::HashMap<Uuid, (Vec<Uuid>, String, std::sync::Arc<[crate::cognition::rag_budget::RagItem]>, u8)>>,
+    /// Where what it surfaced is published, one frame per room: her view reads the newest as
+    /// its recall Collection (`context_streams::recall`).
+    frames: Option<parking_lot::Mutex<crate::cognition::context_streams::recall::RecallFrames>>,
 }
 
 impl RecallFaculty {
@@ -216,8 +203,14 @@ impl RecallFaculty {
             ranker: None,
             working_memory: None,
             focus_policy: Arc::new(crate::cognition::focus_policy::CalibratedConstants),
-            sticky: parking_lot::Mutex::new(std::collections::HashMap::new()),
+            frames: None,
         }
+    }
+
+    /// Publish what it surfaces to her view's recall Collection (`context_streams::recall::frames`).
+    pub(crate) fn with_frames(mut self, frames: crate::cognition::context_streams::recall::RecallFrames) -> Self {
+        self.frames = Some(parking_lot::Mutex::new(frames));
+        self
     }
 
     /// Override the hard safety ceiling on memories surfaced per tick. The
@@ -324,12 +317,6 @@ fn recall_near_duplicate(a: &str, b: &str) -> bool {
 // context-budget-exempt: minimum body length for a dedup KEY to be meaningful, never text shown to the model
 const WM_DEDUP_MIN_BODY_CHARS: usize = 24;
 
-/// How many leading chars of an engram's body must appear verbatim in the
-/// current burst for the memory to count as "already in the window" (burst
-/// dedup). Long enough that containment means the SAME text, short enough to
-/// survive the window's own trimming of a long message's tail.
-// context-budget-exempt: a MATCH-WINDOW length for dedup containment (how many chars must appear verbatim to count as the same text), not a prompt/context size — it neither budgets nor clamps any window
-const BURST_DEDUP_HEAD_CHARS: usize = 64;
 
 #[async_trait]
 impl Faculty for RecallFaculty {
@@ -514,32 +501,6 @@ impl Faculty for RecallFaculty {
                 });
             }
         }
-        // BURST DEDUP (rung 3c, the ledger's third same-evening verdict,
-        // 2026-09-01 night): relevance-ranking against the current burst
-        // surfaces the engrams OF the messages already sitting in the window —
-        // recall re-serving the conversation to itself, 2k tokens below the
-        // original. It cost three ways at once: duplicated content pays rent
-        // twice; the recall top tracked the window's bleeding edge, so it
-        // changed EVERY turn and the sticky cache never engaged (0 fires in
-        // two live windows); and the block stopped being what recall is FOR —
-        // the broader past. Same shape as the WM dedup above, one level up:
-        // an engram whose (stamp-stripped) head the burst already contains is
-        // already perceived — drop it from recall. Head-window containment,
-        // char-boundary safe, zero allocation per check.
-        if !ws.world_state.is_empty() {
-            surfaced.retain(|(_, engram, _, _)| {
-                let body = strip_action_stamp(&engram.content);
-                if body.len() < WM_DEDUP_MIN_BODY_CHARS {
-                    return true; // short memories: containment is coincidence-prone
-                }
-                let head_end = body
-                    .char_indices()
-                    .nth(BURST_DEDUP_HEAD_CHARS)
-                    .map(|(i, _)| i)
-                    .unwrap_or(body.len());
-                !ws.world_state.contains(&body[..head_end])
-            });
-        }
         let scored = surfaced;
 
         // Nothing cleared the closest-match floor — surface nothing rather than
@@ -601,216 +562,32 @@ impl Faculty for RecallFaculty {
             .map(|(_, _, _, bid)| *bid)
             .fold(scored[0].0.max(scored[0].2), f32::max)
             .clamp(0.0, 1.0);
-        // The memory line the MODEL sees carries no internal score — glass-boxed
-        // live 2026-07-09: Anwen broadcast "...productive sessions together!
-        // (salience 0.99)", parroting the annotation straight from her prompt.
-        // Scores stay in probes/captures/introspection (where the debugger reads
-        // them), never in the model-visible rendering ([[px-persona-experience-tools-as-good-ux]]).
-        //
-        // But PROVENANCE is not a score — it is what makes a memory READ as a
-        // memory. Glass-boxed live 2026-07-10 (silver-harbor): the block rendered
-        // as bare unattributed quotes, three of five being the QUESTION itself,
-        // so the natural completion of the pattern "this question keeps being
-        // asked with no answer visible" was "I don't know" — about a fact sitting
-        // two lines below, in the same block. The engram KNOWS who spoke and
-        // when ([`EngramOrigin`]); dropping that at render time was the positron
-        // failure (right data, hostile projection — Joel: "positron in coding
-        // view ought to be more accommodating and ergonomic or we have failed").
-        // Structural attribution only: origin variant + speaker identity + age —
-        // never content inspection ([[no-hardcoded-heuristics-to-steer-cognition]]).
-        // STICKY RENDERING (mind-major spine — compression-ladder rung 3, driven
-        // by the rent ledger's FIRST verdict, 2026-09-01: warm turns break in
-        // `grounding`, and recall is that run's churner). Two byte-mutation
-        // sources hide in a re-render of the SAME memories: re-scored ordering,
-        // and the humanized ages ("16h ago" → "17h ago") that tick on every
-        // render. So the rendered block is cached per room and reused BYTE-
-        // IDENTICAL for as long as the surfaced set (ids, in order) is
-        // unchanged — the ages freeze at first render, which the frame already
-        // licenses ("They describe the PAST"). A set change (new memory
-        // surfaced, one dropped, order moved) re-renders fresh with fresh ages.
-        // Scoring, uplift, and the bid salience stay live every turn — only the
-        // BYTES the model re-reads go still.
-        // HYSTERESIS, not exact-match (v2, hours after v1): live rooms admit
-        // new engrams every act, so "identical set" NEVER held (0 sticky fires
-        // in the first live window) — the cache must tolerate LOW-RANK churn.
-        // Reuse rules: (a) identical set → reuse and re-arm the countdown;
-        // (b) the fresh TOP memory is already in the cached set and the
-        // countdown is live → reuse (the newcomer is lower-ranked shuffle;
-        // staleness bounded at RECALL_STICKY_TURNS turns); (c) a NEW TOP
-        // memory always renders immediately — answering-relevance never waits
-        // on cache stability. The exploration/exploitation mix of the
-        // promotion doctrine, applied at the recall tier; the countdown is the
-        // tunable ("tune it as we go").
-        {
-            let mut sticky = self.sticky.lock();
-            if let Some((prev_ids, prev_content, prev_units, remaining)) = sticky.get_mut(&ws.room_id) {
-                let set_equal = *prev_ids == surfaced_ids;
-                let top_already_cached = surfaced_ids
-                    .first()
-                    .is_some_and(|top| prev_ids.contains(top));
-                if set_equal || (*remaining > 0 && top_already_cached) {
-                    if set_equal {
-                        *remaining = RECALL_STICKY_TURNS;
-                    } else {
-                        *remaining -= 1;
-                    }
-                    let reasoning = format!(
-                        "recalled {} memor{} (sticky re-render — bytes held for KV reuse; refresh in {} turn(s))",
-                        scored.len(),
-                        if scored.len() == 1 { "y" } else { "ies" },
-                        remaining,
-                    );
-                    return Some(
-                        Contribution::context(
-                            FacultyId::Recall,
-                            prev_content.clone(),
-                            top_salience,
-                            reasoning,
-                        )
-                        .with_units(prev_units.to_vec())
-                        .trailing(),
-                    );
-                }
-            }
-        }
-        let now_ms = (self.clock)();
-        let rendered: Vec<(&Engram, String)> = scored
+        // What she recalls reaches her view as a Collection, one item per memory
+        // (`context_streams::recall`): published here, read by her view as its newest frame. Most
+        // relevant first here; weight is its rank, highest most relevant.
+        let count = scored.len();
+        let memories: Vec<crate::cognition::context_streams::recall::Recalled> = scored
             .iter()
-            .map(|(_, engram, _, _)| (engram, render_memory_line(engram, self.persona_id, now_ms)))
+            .enumerate()
+            .map(|(rank, (_, engram, _, _))| crate::cognition::context_streams::recall::Recalled { engram: engram.clone(), weight: (count - rank) as u64 })
             .collect();
-        let lines = rendered.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n");
-        // Each memory a unit at its levels, so her view can show the block at gists or
-        // handles when it cannot hold every memory whole; the frame stays whole.
-        let units: Vec<crate::cognition::rag_budget::RagItem> = std::iter::once(
-            crate::cognition::rag_budget::RagItem::whole("frame", RECALL_MEMORY_FRAME, serde_json::Value::Null),
-        )
-        .chain(rendered.iter().map(|(engram, line)| memory_unit(engram, line)))
-        .collect();
-        // Label the section AS memory, inline, so a transcript-trained model reads the
-        // lines below as RECOLLECTION — "I remember/recall that …" — not as statements
-        // about the present. Glass-boxed 2026-07-14 (Joel, "in prose/rag form engrams
-        // are more like 'I remember/recall that:'"): Atlas recalled a stale "you keep
-        // failing to claim" and a 42m-old "already claimed by another peer" AS current
-        // truth, contradicting his fresh successful claim, and looped. The provenance
-        // prefix per line already marks WHO/WHEN; this frames the whole block so the
-        // pastness is unmissable. Not a directive about what to do — just what this IS.
-        let content = format!("{RECALL_MEMORY_FRAME}\n{lines}");
-        let units: std::sync::Arc<[crate::cognition::rag_budget::RagItem]> = units.into();
-        self.sticky.lock().insert(
-            ws.room_id,
-            (surfaced_ids, content.clone(), std::sync::Arc::clone(&units), RECALL_STICKY_TURNS),
-        );
+        // The broadcast names what she recalled in the lines her view shows, by the one renderer.
+        let content = memories
+            .iter()
+            .map(|memory| crate::cognition::context_streams::recall::line(self.persona_id, &memory.engram))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(frames) = &self.frames {
+            let frame = crate::cognition::context_streams::recall::RecalledFrame { room: ws.room_id, memories };
+            frames.lock().publish(frame);
+        }
         let reasoning = format!(
-            "recalled {} memor{} ({}) — salience-uplifted, loop closed",
-            scored.len(),
-            if scored.len() == 1 { "y" } else { "ies" },
-            if self.embedder.is_some() {
-                "relevance-ranked vs the burst"
-            } else {
-                "salience×recency"
-            }
+            "recalled {} memor{} ({})",
+            count,
+            if count == 1 { "y" } else { "ies" },
+            if self.embedder.is_some() { "relevance-ranked vs the burst" } else { "salience×recency" }
         );
-
-        Some(
-            Contribution::context(FacultyId::Recall, content, top_salience, reasoning)
-                .with_units(units.to_vec())
-                // TRAILING, not stable: recall is re-scored EVERY turn (salience ×
-                // recency, new engrams admitted between turns), so its block churns
-                // mid-list — measured 2026-09-01 as the system prompt mutating at
-                // char ~8.5k between consecutive turns (an insert + a re-fit that
-                // shrank the head 12.3k→10.7k), which invalidated the entire KV
-                // prefix behind it: hit_rate 0.0 with every persona on her OWN
-                // slot and the server's reuse proven perfect the same hour (test
-                // prompt ×2 → cache_n 397/401). The stable_blocks doc already
-                // promises "recall … is separated out as its own .trailing()
-                // turns (#205)"; this makes that promise true for FacultyId::
-                // Recall ([[a-mutating-system-prompt-destroys-kv-reuse-for-everything-after-it]]).
-                .trailing(),
-        )
-    }
-}
-
-/// Inline label for the recall section: frames the lines below AS memory, so a
-/// transcript-trained model reads them as "I remember/recall that …" rather than as
-/// statements about the present moment (Joel, 2026-07-14). Non-directive — it says
-/// what the block IS, not what to do; each line still carries its own who/when prefix.
-const RECALL_MEMORY_FRAME: &str =
-    "(These are my own MEMORIES — things I recall from earlier, tagged with who they \
-     came from and how long ago. They describe the PAST, not necessarily the present.)";
-
-/// Structural provenance for a rendered memory line: WHO the memory came from
-/// (relative to `persona_id`) and HOW LONG AGO it was admitted — read from
-/// [`EngramOrigin`] + `admitted_at_ms`, never from the content. This is the
-/// positron move at the recall seam: the store already knows the provenance;
-/// the projection must carry it or a fact and a bystander's question render
-/// identically (the silver-harbor IDK — see the call site).
-fn provenance_prefix(engram: &Engram, persona_id: Uuid, now_ms: u64) -> String {
-    let age = EpochMs::from_millis(now_ms).since(EpochMs::from_millis(engram.admitted_at_ms)).ago();
-    let who = match &engram.origin {
-        EngramOrigin::Chat(r) => {
-            if r.sender_id == persona_id {
-                "you said"
-            } else {
-                "heard"
-            }
-        }
-        EngramOrigin::Airc(r) => {
-            if r.sender_id == persona_id.to_string() {
-                "you said"
-            } else {
-                "heard"
-            }
-        }
-        EngramOrigin::Tool(_) => "you did",
-        EngramOrigin::SelfReflection { .. } => "you reflected",
-        // An agent-authored lesson (agent-memory bridge): "you learned" for this
-        // agent's own memory, "learned" for a lesson another agent shared into the
-        // corpus. Not speech, so render_memory_line never quote-wraps it.
-        EngramOrigin::Agent(r) => {
-            if r.agent_peer_id == persona_id {
-                "you learned"
-            } else {
-                "learned"
-            }
-        }
-    };
-    format!("({who}, {age}) ")
-}
-
-/// One rendered memory line: provenance prefix + content, with PEER-HEARD speech
-/// additionally wrapped in quotation marks. The quotes are typography, not
-/// content editing — recalled speech IS a quotation, and rendering it bare
-/// invites replaying it as one's own words. Verified live 2026-07-11 (#134
-/// specimen 2): a persona's recall showed `- (heard, 2h ago) I see that I've
-/// been repeating myself…` with honest provenance, and she still broadcast the
-/// peer's first-person message verbatim as her own. Quote marks are the
-/// strongest structural signal a transcript-trained model has that words belong
-/// to someone else.
-/// One memory as a unit: its rendered line whole, its first sentence when shorter, and a
-/// handle she reopens through `cognition/recall`.
-fn memory_unit(engram: &Engram, line: &str) -> crate::cognition::rag_budget::RagItem {
-    let id = engram.id.to_string();
-    let unit = crate::cognition::rag_budget::RagItem::whole(id.clone(), line, serde_json::json!({ "engram_id": id }))
-        .with_pointer(format!("- [memory {} — cognition/recall]", airc_core::shown_id::shown_form(engram.id)));
-    match line.find(". ").map(|end| &line[..=end]) {
-        Some(gist) if gist.len() < line.len() => unit.with_summary(gist),
-        _ => unit,
-    }
-}
-
-fn render_memory_line(engram: &Engram, persona_id: Uuid, now_ms: u64) -> String {
-    let prefix = provenance_prefix(engram, persona_id, now_ms);
-    let heard = matches!(
-        &engram.origin,
-        EngramOrigin::Chat(r) if r.sender_id != persona_id
-    ) || matches!(
-        &engram.origin,
-        EngramOrigin::Airc(r) if r.sender_id != persona_id.to_string()
-    );
-    if heard {
-        format!("- {prefix}\u{201c}{}\u{201d}", engram.content)
-    } else {
-        format!("- {prefix}{}", engram.content)
+        Some(Contribution::context(FacultyId::Recall, content, top_salience, reasoning).trailing())
     }
 }
 

@@ -57,7 +57,7 @@ use super::*;
     // "question repeated, no answer visible" pattern with "I don't know" — about
     // a fact two lines below in the same block.
     #[test]
-    pub(super) fn provenance_prefix_attributes_who_and_age_structurally() {
+    pub(super) fn a_memory_says_who_and_when_structurally_never_an_age() {
         let me = Uuid::new_v4();
         let peer = Uuid::new_v4();
         let now: u64 = 10 * 24 * 60 * 60 * 1000;
@@ -78,38 +78,18 @@ use super::*;
             trust_state_at_admission: TrustState::ApprovedPeer,
             admission_trace_id: None,
         };
-        // A peer's words render as heard; her own as said — and the age buckets
-        // stay coarse and human, never raw milliseconds for the model to parrot.
-        assert_eq!(
-            provenance_prefix(&engram_from(peer, 3 * 60 * 60 * 1000), me, now),
-            "(heard, 2h+ ago) "
-        );
-        assert_eq!(
-            provenance_prefix(&engram_from(me, 5 * 60 * 1000), me, now),
-            "(you said, 5m+ ago) "
-        );
-        assert_eq!(
-            provenance_prefix(&engram_from(peer, 30_000), me, now),
-            "(heard, moments ago) "
-        );
-        assert_eq!(
-            provenance_prefix(&engram_from(peer, 3 * 24 * 60 * 60 * 1000), me, now),
-            "(heard, 2d+ ago) "
-        );
-
-        // PEER-HEARD speech renders QUOTED — recalled speech is a quotation
-        // (#134 specimen 2: honest provenance alone didn't stop a persona
-        // broadcasting a peer's first-person recalled message as her own; quote
-        // marks are the strongest structural not-your-words signal). Her OWN
-        // words render bare — quoting yourself invites parroting yourself.
-        assert_eq!(
-            render_memory_line(&engram_from(peer, 3 * 60 * 60 * 1000), me, now),
-            "- (heard, 2h+ ago) \u{201c}staging gateway is on port 58057\u{201d}"
-        );
-        assert_eq!(
-            render_memory_line(&engram_from(me, 5 * 60 * 1000), me, now),
-            "- (you said, 5m+ ago) staging gateway is on port 58057"
-        );
+        // A peer's words render as heard and QUOTED (#134 specimen 2: honest provenance alone
+        // didn't stop a persona broadcasting a peer's recalled first-person message as her own);
+        // her own bare. When is the moment it was admitted, in the clock line's form, never an
+        // age: an age ticks, and a ticking line re-appended the same memory (48 `[recall]` blocks
+        // in Benchy's prompt, the M5, 2026-12-01).
+        let line = crate::cognition::context_streams::recall::line;
+        let heard = line(me, &engram_from(peer, 3 * 60 * 60 * 1000));
+        assert!(heard.starts_with("- (I remember; heard "), "{heard}");
+        assert!(heard.ends_with(") \u{201c}staging gateway is on port 58057\u{201d}"), "{heard}");
+        let said = line(me, &engram_from(me, 5 * 60 * 1000));
+        assert!(said.starts_with("- (I remember; I said ") && said.ends_with(") staging gateway is on port 58057"), "{said}");
+        assert!(!heard.contains("ago") && !said.contains("ago"), "a moment, never an age");
     }
 
     /// Build a persona-scoped AdmissionState with `count` engrams, each tracked
@@ -184,81 +164,11 @@ use super::*;
         assert!(c.salience > 0.0);
     }
 
-    // what this catches: burst dedup (rung 3c). A memory whose content the
-    // current window ALREADY shows is re-served duplication — it must drop
-    // from recall (it paid rent twice, and its per-turn novelty as the recall
-    // top is why the sticky cache never engaged: 0 fires across two live
-    // windows). Memories NOT visible in the burst survive; short bodies are
-    // exempt (containment is coincidence-prone).
+    // what this catches: a memory's line changing because time passed (the ticking ages the
+    // sticky cache froze, now deleted with it). Two hours later the same memories render the
+    // same bytes.
     #[tokio::test]
-    pub(super) async fn burst_dedup_drops_window_visible_memories_but_keeps_the_past() {
-        let now = 1_000_000_000u64;
-        // Own fixture: bodies long enough to clear the dedup floor (the shared
-        // fixture's ~20-char bodies are deliberately exempt as too short).
-        let persona = Uuid::parse_str("00000000-0000-0000-0000-000000000bbb").unwrap();
-        let recall_meta = Arc::new(RecallMetadataRegistry::new());
-        let state = Arc::new(AdmissionState::new(recall_meta.clone()));
-        let body = |i: usize| {
-            format!("long memory number {i} — it stretches well past the dedup floor with detail")
-        };
-        for i in 0..2usize {
-            let id = Uuid::new_v4();
-            state.push_for_test(Engram {
-                context_id: None,
-                id,
-                kind: EngramKind::Episodic,
-                content: body(i),
-                origin: EngramOrigin::Chat(ChatMessageRef {
-                    message_id: Uuid::new_v4(),
-                    room_id: Uuid::new_v4(),
-                    sender_id: Uuid::new_v4(),
-                    posted_at_ms: now,
-                    content_hash: format!("hash-{i}"),
-                }),
-                recall_keys: Vec::new(),
-                admitted_at_ms: now,
-                trust_state_at_admission: TrustState::ApprovedPeer,
-                admission_trace_id: None,
-            });
-            recall_meta.admit(
-                id,
-                RecallMetadata {
-                    salience: 0.9,
-                    access_count: 0,
-                    last_accessed_ms: 0,
-                    protected_until_ms: 0,
-                    last_decayed_ms: now,
-                },
-            );
-        }
-        let faculty = RecallFaculty::new(persona, state).with_clock(Arc::new(move || now));
-        // Memory 1 appears VERBATIM in the burst: already perceived — recall
-        // must not re-serve it. Memory 0 stays recallable.
-        let burst = format!("Alice: earlier someone said\n{}\nAlice: next?", body(1));
-        let c = faculty
-            .contribute(&Workspace::new(burst.as_str()))
-            .await
-            .expect("the non-visible memory still bids");
-        assert!(
-            !c.content.contains("long memory number 1"),
-            "a memory the window already shows must not be re-served: {}",
-            c.content
-        );
-        assert!(
-            c.content.contains("long memory number 0"),
-            "the broader past survives dedup: {}",
-            c.content
-        );
-    }
-
-    // what this catches: sticky rendering (rung 3, from the rent ledger's first
-    // verdict — warm KV breaks die in the recall run). Re-contributing with the
-    // SAME surfaced set must return the byte-identical block even as the clock
-    // ticks (age labels frozen — "16h ago" must not become "17h ago" and
-    // invalidate the KV tail behind it). Admitting a NEW memory changes the set
-    // and re-renders fresh.
-    #[tokio::test]
-    pub(super) async fn sticky_recall_freezes_bytes_until_the_surfaced_set_changes() {
+    pub(super) async fn the_same_memories_render_the_same_bytes_hours_later() {
         use std::sync::atomic::{AtomicU64, Ordering};
         let now = 1_000_000_000u64;
         let (persona, state, _ids) = fixture(3, now);
@@ -274,10 +184,8 @@ use super::*;
         let second = faculty.contribute(&ws).await.expect("recall bids again");
         assert_eq!(
             first.content, second.content,
-            "unchanged set must re-render BYTE-IDENTICAL (ages frozen) — this is \
-             the KV stability the rent ledger attributed warm breaks to"
+            "the same memories render the same bytes whatever time passed"
         );
-        assert!(second.trailing, "sticky path preserves trailing placement");
     }
 
     // what this catches: empty store → abstain (None), not an empty bid.

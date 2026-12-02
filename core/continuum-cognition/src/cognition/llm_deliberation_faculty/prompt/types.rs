@@ -285,6 +285,9 @@ pub(in super::super) struct Streams {
     /// Her act's tail (`context_streams::tail`): what follows her view, judged by it before the
     /// send and joining it once served. Never one of her view's start sources.
     pub(in super::super) tail: crate::cognition::context_streams::tail::Tail,
+    /// What she recalls (`context_streams::recall`): the newest frame her hippocampus surfaced
+    /// for this room, `None` before its first.
+    pub(in super::super) recall: Option<continuum_context::collection::Collected<crate::cognition::context_streams::recall::Recall>>,
 }
 
 /// Prompt roles are provider-facing; these slots retain the substrate's meaning

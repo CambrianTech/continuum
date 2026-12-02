@@ -93,6 +93,12 @@ impl LlmDeliberationFaculty {
         self
     }
 
+    /// Her hippocampus's frames: what it surfaced, read as her view's recall Collection.
+    pub(crate) fn with_recalled(mut self, recalled: continuum_flow::dataflow::Reader<crate::cognition::context_streams::recall::RecalledFrame>) -> Self {
+        self.recalled = Some(recalled);
+        self
+    }
+
     /// The page this faculty's turns in `room` warm: the mind's ONE page, or a fork's own.
     /// Must agree with the engine's `SlotClass::page_key` over [`Self::turn_purpose`].
     pub(super) fn page(&self, room: Uuid) -> Option<crate::inference::slots::PageKey> {

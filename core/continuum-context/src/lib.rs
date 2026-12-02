@@ -25,6 +25,7 @@
 
 pub mod allocation;
 pub mod cause;
+pub mod collection;
 pub mod cost;
 pub mod depth;
 pub mod epoch;

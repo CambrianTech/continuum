@@ -226,6 +226,8 @@ pub struct LlmDeliberationFaculty {
     held_blocks: parking_lot::Mutex<std::collections::HashMap<(Uuid, String), crate::cognition::context_streams::blocks::Grounding>>,
     /// A measurement fork's (`fork_eval_cycle`): its turns warm their own page, never hers.
     forked: bool,
+    /// What her hippocampus surfaced, newest frame per room (`context_streams::recall`).
+    recalled: Option<continuum_flow::dataflow::Reader<crate::cognition::context_streams::recall::RecalledFrame>>,
 }
 
 impl LlmDeliberationFaculty {
@@ -260,6 +262,7 @@ impl LlmDeliberationFaculty {
             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
             reading: Default::default(),
             forked: false,
+            recalled: None,
         }
     }
 
