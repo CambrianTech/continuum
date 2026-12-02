@@ -172,6 +172,8 @@ impl LlmDeliberationFaculty {
         // Her destination refused the tail her learned head promised: rebuilt once on the
         // activity's own surface, so she is never offered a verb she cannot call.
         let mut tail_refused = false;
+        // her act follows her last generated turn until the engine says her stream moved (`generated_turn.rs`)
+        let mut following = true;
         // Her newest result was refit once at a refusal's measured density
         // (`verdict/newest_refit.rs`): a second refusal parks, never resends.
         let mut newest_refit_sent = false;
@@ -335,6 +337,8 @@ impl LlmDeliberationFaculty {
             // bound the reply to a window the prompt no longer leaves.
             request.max_tokens = Some(allowance);
             let (terms, output_room) = self.dispatch_terms(kind, &view, calibration, (fit_window, rendered_lease), &request);
+            let written_under = super::super::generated_turn::surface(&request);
+            let terms = if following { self.follow_generated(crate::cognition::context_streams::activity::of_step(ws), &mut request, terms) } else { terms };
             sent_reasoning_budget = terms.think.budget().map(|think| think.0);
             let allocation = view.allocation.clone().map(|allocation| crate::ai::provenance::AllocationReceipt { output_room, ..allocation });
             let estimated_prompt_tokens = view.estimated_prompt_tokens;
@@ -488,6 +492,11 @@ impl LlmDeliberationFaculty {
                     calibration = calibration.behind(crate::ai::provenance::PromptAdmission::Estimated);
                     view = self.prompt_view_with_visual_feedback(ws, fit_window, calibration, visual.as_ref());
                 }
+                Err(crate::ai::inference_error::InferenceError::ContinuationLost(lost)) if following => {
+                    continuum_base::probe!(class = "delib.act.follow_lost", persona = %self.persona_name, lost = %lost, "her stream no longer ends with her last turn: her whole prompt is sent");
+                    self.generated_lost(crate::cognition::context_streams::activity::of_step(ws));
+                    following = false;
+                }
                 Err(crate::ai::inference_error::InferenceError::TailToolsUnreachable { model }) if !tail_refused => {
                     continuum_base::probe!(
                         class = "delib.tool_head.tail_refused",
@@ -514,6 +523,7 @@ impl LlmDeliberationFaculty {
                         &response.model,
                     );
                     self.view_served(crate::cognition::context_streams::activity::of_step(ws), &view); // her tail joins her view of this activity as judged: the next prompt extends this one
+                    self.turn_generated(crate::cognition::context_streams::activity::of_step(ws), written_under, &response); // her turn joins it as she wrote it
                     break (view, response);
                 }
             }
@@ -620,8 +630,8 @@ impl LlmDeliberationFaculty {
         if let Some(wm) = &self.working_memory {
             if crate::cognition::prompt_assembly::looks_like_silence_token(&resp.text) {
                 wm.record_fact("chose silence — said nothing to the room");
-            } else if let Some(reasoning) = &resp.reasoning {
-                wm.record(reasoning, ws.activity_room_id);
+            } else if let Some(occurrence) = resp.reasoning.as_deref().and_then(|reasoning| wm.record(reasoning, ws.activity_room_id)) {
+                self.thought_generated(crate::cognition::context_streams::activity::of_step(ws), occurrence); // in her view already, as her turn
             }
         }
 

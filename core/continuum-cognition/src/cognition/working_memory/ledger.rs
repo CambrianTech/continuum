@@ -190,15 +190,16 @@ impl WorkingMemory {
 
     /// Record the reasoning the persona just produced in her thought log ([`thought_log`]): one
     /// record, never aged out by the `entries` ring. Blank/empty is ignored (suppressed-thinking
-    /// turns record nothing).
-    pub fn record(&self, reasoning: &str, room: uuid::Uuid) {
+    /// turns record nothing). Returns the thought's occurrence.
+    pub fn record(&self, reasoning: &str, room: uuid::Uuid) -> Option<u64> {
         let r = reasoning.trim();
         if r.is_empty() {
-            return;
+            return None;
         }
         let occurrence = self.next_entry_seq.fetch_add(1, Ordering::Relaxed);
         self.touch();
         self.thoughts.lock().push(thought_log::ThoughtRecord::new(occurrence, r.to_string(), continuum_base::time::EpochMs::now().millis(), Some(room)));
+        Some(occurrence)
     }
 
     /// Her thoughts, oldest first.
