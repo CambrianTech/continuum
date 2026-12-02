@@ -74,9 +74,9 @@ pub(super) struct Senses {
     /// The due time of the continuation she already took a wake for: it stops calling until
     /// she sets a new one.
     pub(super) served_due: Option<u64>,
-    /// Each speaker she has heard and whether the one directory said human, with when it was asked:
-    /// asked again only after the directory's own refresh, so a live room's flood is one lookup per
-    /// speaker per minute, never a process-wide lock per line (THE-WHOLE-MIND law 10).
+    /// Each speaker she has heard and whether the one directory said human, at the directory's
+    /// revision when asked: asked again only when that set has changed, so a live room's flood is one
+    /// lookup per speaker per change, never a process-wide lock per line (THE-WHOLE-MIND law 10).
     pub(super) speakers: std::collections::HashMap<Uuid, (bool, u64)>,
 }
 
@@ -146,14 +146,14 @@ impl Component for Senses {
 
 impl Senses {
     /// Whether `speaker` is human, from her own memo of the one directory's answer; asked again once
-    /// the directory has refreshed (`room_directory::HUMANS_REFRESH`).
-    fn is_human(&mut self, speaker: Uuid, now: u64) -> bool {
-        let refresh = crate::cognition::room_directory::HUMANS_REFRESH.as_millis() as u64;
+    /// the directory's human set has changed (`room_directory::humans_revision`).
+    fn is_human(&mut self, speaker: Uuid) -> bool {
+        let revision = crate::cognition::room_directory::humans_revision();
         match self.speakers.get(&speaker) {
-            Some((human, asked)) if now.saturating_sub(*asked) < refresh => *human,
+            Some(&(human, asked)) if asked == revision => human,
             _ => {
                 let human = crate::cognition::room_directory::is_human_peer(speaker);
-                self.speakers.insert(speaker, (human, now));
+                self.speakers.insert(speaker, (human, revision));
                 human
             }
         }
@@ -170,8 +170,8 @@ impl Senses {
         match &arrival.fed {
             Fed::Speech => {
                 let line = SpeechLine::from_event_for(event, &self.identity);
-                // Who is human is the one directory's fact, asked of a speaker once per its refresh.
-                if self.is_human(line.sender, now) {
+                // Who is human is the one directory's fact, asked of a speaker once per its change.
+                if self.is_human(line.sender) {
                     self.region.note_human(line.sender);
                 }
                 self.region.observe_speech(room, line, now);
