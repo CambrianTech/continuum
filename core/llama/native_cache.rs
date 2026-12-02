@@ -24,6 +24,8 @@ pub const CLASS: &str = "native-build";
 const SCHEMA: &str = "native-build-v1";
 const MANIFEST: &str = "manifest";
 const INPUTS: &str = "inputs";
+/// The store's content-addressed archives, one file per digest, shared by every entry that names it.
+const BLOBS: &str = "blobs";
 
 /// Why this build is not cached. It builds as before; the reason is printed, never hidden.
 #[derive(Debug)]
@@ -145,25 +147,37 @@ pub fn restore(store: &Path, key: &str, out: &Path) -> Found {
         Err(unreadable) => return unusable(&entry, format!("manifest unreadable: {unreadable}")),
     };
     let mut files = 0usize;
+    // each blob is read once per restore however many paths name it (cmake installs lib/ copies of build/ archives)
+    let mut verified = std::collections::HashSet::new();
     for line in manifest.lines() {
         let Some((digest, relative)) = line.split_once("  ") else {
             return unusable(&entry, format!("manifest line unreadable: {line}"));
         };
-        let (from, to) = (entry.join(relative), out.join(relative));
+        let (blob, to) = (store.join(BLOBS).join(digest), out.join(relative));
         if let Some(parent) = to.parent() {
             if let Err(e) = fs::create_dir_all(parent) {
                 return unusable(&entry, format!("{}: {e}", parent.display()));
             }
         }
-        // `fs::copy` clones where the filesystem can (APFS clonefile, a reflink on btrfs/xfs)
-        if let Err(e) = fs::copy(&from, &to) {
-            return unusable(&entry, format!("{}: {e}", from.display()));
+        // `fs::copy` clones where the filesystem can (APFS clonefile, a reflink on btrfs/xfs): no bytes move
+        if let Err(e) = fs::copy(&blob, &to) {
+            return unusable(&entry, format!("{}: {e}", blob.display()));
         }
-        match super::producer_outputs::digest_file(&to).map(|restored| super::producer_outputs::hex(&restored)) {
-            Ok(restored) if restored == digest => files += 1,
-            Ok(restored) => return unusable(&entry, format!("{relative}: digest {restored}, recorded {digest}")),
-            Err(e) => return unusable(&entry, format!("{relative}: {e}")),
+        if verified.insert(digest) {
+            match super::producer_outputs::digest_file(&to).map(|restored| super::producer_outputs::hex(&restored)) {
+                Ok(restored) if restored == digest => {}
+                Ok(restored) => {
+                    // a damaged blob goes with the entry, so the next build publishes it whole
+                    let why = format!("{relative}: digest {restored}, recorded {digest}");
+                    return match fs::remove_file(&blob) {
+                        Ok(()) => unusable(&entry, why),
+                        Err(e) => unusable(&entry, format!("{why}; the damaged blob could not be removed: {e}")),
+                    };
+                }
+                Err(e) => return unusable(&entry, format!("{relative}: {e}")),
+            }
         }
+        files += 1;
     }
     // the restored CMakeCache.txt names the checkout that published it: a later miss in this OUT_DIR
     // must configure afresh, never run cmake over another tree's cache (`forget_restored`)
@@ -229,16 +243,26 @@ pub fn publish(store: &Path, key: &str, out: &Path, described: &str) -> io::Resu
     fs::create_dir_all(&private)?;
     // Text, by the doctrine's exception: a person auditing a damaged cache reads it, and the build script reads it
     // once per build (one line per archive, about 30). The digests are the walk's, never a second read.
+    let blobs = store.join(BLOBS);
+    fs::create_dir_all(&blobs)?;
     let mut manifest = String::new();
     for (relative, digest) in outputs(out)? {
-        let to = private.join(&relative);
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent)?;
+        let digest = super::producer_outputs::hex(&digest);
+        let blob = blobs.join(&digest);
+        // Content-addressed: an archive already in the store (another path of this build, or an unchanged archive of
+        // an earlier engine commit) is stored once. A copy, by the doctrine's exception: the store must outlive this
+        // OUT_DIR. `fs::copy` clones where the volume can (APFS clonefile, a btrfs/xfs reflink): no bytes move.
+        if !blob.is_file() {
+            let staged = blobs.join(format!(".publishing-{digest}-{}-{ordinal}", std::process::id()));
+            fs::copy(out.join(&relative), &staged)?;
+            match fs::rename(&staged, &blob) {
+                Ok(()) => {}
+                // another publisher stored the same bytes first
+                Err(_) if blob.is_file() => fs::remove_file(&staged)?,
+                Err(e) => return Err(e),
+            }
         }
-        // A copy, by the doctrine's exception: the store must outlive this OUT_DIR. `fs::copy` clones where the
-        // volume can (APFS clonefile, a btrfs/xfs reflink): no bytes move.
-        fs::copy(out.join(&relative), &to)?;
-        manifest.push_str(&format!("{}  {relative}\n", super::producer_outputs::hex(&digest)));
+        manifest.push_str(&format!("{digest}  {relative}\n"));
     }
     fs::write(private.join(INPUTS), described)?;
     let file = fs::File::create(private.join(MANIFEST))?;

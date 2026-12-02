@@ -90,7 +90,11 @@ fn a_restore_is_whole_or_refused_and_a_damaged_entry_goes() {
     native_cache::forget_restored(built.path()).expect("test: forget"); // test: a dir this test owns
     assert!(built.path().join("build/CMakeCache.txt").exists(), "a dir configured here keeps its cache");
 
-    fs::write(store.path().join("k1/lib/libllama.a"), b"tampered").expect("test: damage"); // test fixture
+    // the store is content-addressed: one blob per digest, here both archives' (same bytes)
+    let digest = producer_outputs::hex(&producer_outputs::digest_file(&built.path().join("lib/libllama.a")).expect("test: digest")); // test: the fixture's own file
+    let blobs = fs::read_dir(store.path().join("blobs")).expect("test: blobs").filter_map(Result::ok).filter(|e| !e.file_name().to_string_lossy().starts_with('.')).count(); // test: the store just written
+    assert_eq!(blobs, 2, "the two archives share one blob; the cmake cache is the other");
+    fs::write(store.path().join("blobs").join(&digest), b"tampered").expect("test: damage"); // test fixture
     assert!(matches!(restore(store.path(), "k1", tempfile::tempdir().expect("test").path()), Found::Unusable(_)), "a digest mismatch is refused"); // test fixture
     assert!(!store.path().join("k1").exists(), "and the damaged entry is removed for the next build to republish");
 }
