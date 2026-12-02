@@ -218,6 +218,13 @@ impl WorkingMemory {
         self.record_receipt_inner(result, Vec::new(), None, None, Default::default());
     }
 
+    /// A fixture's receipt made in `room`, so a view scoped to its activity shows it
+    /// (`context_streams::activity`): every live receipt carries its room.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn record_receipt_in(&self, result: &str, room: Uuid) {
+        self.record_receipt_inner(result, Vec::new(), Some(room), None, Default::default());
+    }
+
     /// TYPED sibling of [`record_receipt`](Self::record_receipt): store the same
     /// byte-identical rendered receipt AND the typed [`Observation`]s the batch
     /// produced, so a consumer reads `recent_acts()`/`active_act()` instead of

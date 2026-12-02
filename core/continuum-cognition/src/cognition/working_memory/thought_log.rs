@@ -206,13 +206,13 @@ impl ThoughtLog {
     /// thought a start folded) whose whole is saved: it renders only inside her fold block, and its
     /// saved whole reopens it. A thought whose body is in RAM alone, and her work in hand (`kept`),
     /// stay. Returns the keys that left, for her view to forget. Nothing when the edge is not here.
-    pub fn drain_through(&mut self, key_of: impl Fn(u64) -> String, edge: &str, kept: &std::collections::HashSet<super::ThoughtOccurrence>) -> std::collections::HashSet<String> {
+    pub fn drain_through(&mut self, key_of: impl Fn(u64) -> String, edge: &str, kept: &std::collections::HashSet<super::ThoughtOccurrence>, owns: impl Fn(&ThoughtRecord) -> bool) -> std::collections::HashSet<String> {
         let mut released = std::collections::HashSet::new();
         let Some(edge) = self.records.iter().find(|record| key_of(record.occurrence) == edge).map(|record| record.occurrence) else {
             return released;
         };
         self.records.retain(|record| {
-            let leaves = record.occurrence <= edge && record.saved_handle().is_some() && !kept.contains(&super::ThoughtOccurrence(record.occurrence));
+            let leaves = record.occurrence <= edge && owns(record) && record.saved_handle().is_some() && !kept.contains(&super::ThoughtOccurrence(record.occurrence));
             if leaves {
                 released.insert(key_of(record.occurrence));
             }

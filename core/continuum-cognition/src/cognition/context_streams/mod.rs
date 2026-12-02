@@ -8,6 +8,7 @@
 //! the prompt assembly.
 
 pub(crate) mod actions;
+pub(crate) mod activity;
 pub(crate) mod blocks;
 pub(crate) mod conversation;
 pub(crate) mod facts;
@@ -82,10 +83,10 @@ pub(crate) fn visibility_in(persona: uuid::Uuid, room: Option<uuid::Uuid>) -> co
 }
 
 impl<'a> MemoryStreams<'a> {
-    pub fn of(memory: &'a WorkingMemory, persona: uuid::Uuid) -> Self {
+    pub fn of(memory: &'a WorkingMemory, persona: uuid::Uuid, activity: continuum_persona_engine::protocol::ActivityId) -> Self {
         Self {
-            actions: actions::Actions { memory, persona },
-            thoughts: thoughts::Thoughts { memory, persona },
+            actions: actions::Actions { memory, persona, activity },
+            thoughts: thoughts::Thoughts { memory, persona, activity },
             tasks: tasks::Tasks { memory, persona },
             open_views: open_views::OpenViews { memory, persona },
             notices: notices::Notices { memory, persona },

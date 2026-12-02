@@ -21,6 +21,8 @@ pub(crate) struct Thoughts<'a> {
     pub memory: &'a WorkingMemory,
     /// Whose occurrences these are (`super::element`).
     pub persona: uuid::Uuid,
+    /// The activity whose view these feed: only its thoughts are here (`super::activity`).
+    pub activity: continuum_persona_engine::protocol::ActivityId,
 }
 
 /// The source's name: her view's fold edge for it is what bounds her thought log
@@ -102,12 +104,15 @@ impl Source<ContextMessage> for Thoughts<'_> {
     fn items(&self) -> Vec<Item<ContextMessage>> {
         // Her thought log (`working_memory::thought_log`: every thought, across a turn of many acts
         // and a restart) and the answers she settled, in the one sequence of her memory.
-        let mut entries: Vec<(u64, Entry)> = self.memory.thoughts().into_iter().map(|record| (record.occurrence, Entry::Thought(record))).collect();
+        // Only this activity's: another activity's thoughts are its own view's, never piled here.
+        let mine = |room: Option<uuid::Uuid>| super::activity::holds(self.activity, room);
+        let mut entries: Vec<(u64, Entry)> =
+            self.memory.thoughts().into_iter().filter(|record| mine(record.room)).map(|record| (record.occurrence, Entry::Thought(record))).collect();
         entries.extend(
             self.memory
                 .recent_entries()
                 .into_iter()
-                .filter(|entry| entry.kind == WmKind::Settlement)
+                .filter(|entry| entry.kind == WmKind::Settlement && mine(entry.room))
                 .map(|entry| (entry.occurrence, Entry::Settled(entry.text, entry.room))),
         );
         entries.sort_by_key(|(occurrence, _)| *occurrence);
@@ -181,7 +186,7 @@ mod tests {
     fn her_thoughts_floor_at_one_fold_line_however_many_she_has() {
         let memory = WorkingMemory::new(8);
         let persona = uuid::Uuid::from_u128(7);
-        let source = Thoughts { memory: &memory, persona };
+        let source = Thoughts { memory: &memory, persona, activity: crate::cognition::context_streams::activity::of_room(uuid::Uuid::nil()) };
         let run = |n: u64| (1..=n).map(|occurrence| shed(persona, occurrence)).collect::<Vec<_>>();
         let few = continuum_context::view::floor(&Chars, &source, &run(100));
         let many = continuum_context::view::floor(&Chars, &source, &run(1_000));

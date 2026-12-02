@@ -70,7 +70,7 @@ impl LlmDeliberationFaculty {
     /// much of her context she reads, in the very prices the start keeps within.
     pub(in super::super) fn view_claims(&self, streams: &Streams, cost: AllocationEstimate) -> Vec<continuum_context::allocation::ViewClaim> {
         let memory = self.working_memory.as_deref();
-        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
+        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
         // Her live view knows her re-read rates; before her first view there are none.
         let claims = match self.views.with(streams.activity, |view| view.map(|view| view.claims(&cost, &sources))) {
@@ -113,7 +113,7 @@ impl LlmDeliberationFaculty {
     /// grant collapsed. No view yet collapsed nothing.
     pub(in super::super) fn view_collapsed_growth(&self, streams: &Streams, cost: AllocationEstimate) -> usize {
         let memory = self.working_memory.as_deref();
-        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
+        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
         self.views.with(streams.activity, |view| view.map_or(0, |view| view.collapsed_growth(&cost, &sources))) // map_or: no view yet collapsed nothing
     }
@@ -263,7 +263,7 @@ impl LlmDeliberationFaculty {
     /// caller to size).
     fn advance_view(&self, streams: &Streams) -> (Vec<ChatMessage>, bool) {
         let memory = self.working_memory.as_deref();
-        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
+        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
         let activity = streams.activity;
         self.views.with_mut(activity, |held| {
@@ -300,7 +300,7 @@ impl LlmDeliberationFaculty {
                     if let Some(memory) = memory {
                         memory.reclaim_ended_notices();
                         // What this start folded leaves RAM for her archive.
-                        memory.release_folded(self.persona_id, view);
+                        memory.release_folded(self.persona_id, activity, view);
                     }
                 }
                 Err(mismatch) => continuum_base::probe!(
@@ -323,7 +323,7 @@ impl LlmDeliberationFaculty {
     /// when there is no unsent act to redo.
     fn admit_view(&self, cost: AllocationEstimate, streams: &Streams, budget_tokens: usize) -> Option<Vec<ChatMessage>> {
         let memory = self.working_memory.as_deref();
-        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
+        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
         let activity = streams.activity;
         self.views.with_mut(activity, |held| {
@@ -354,7 +354,7 @@ impl LlmDeliberationFaculty {
                 if paged && Some(item.id()) == result { continuum_context::level::Level::Page } else { continuum_context::level::Level::Full }
             };
             let memory = self.working_memory.as_deref();
-            let actions = memory.map(|memory| crate::cognition::context_streams::actions::Actions { memory, persona: self.persona_id });
+            let actions = memory.map(|memory| crate::cognition::context_streams::actions::Actions { memory, persona: self.persona_id, activity: prompt.streams.activity });
             // Her earlier acts are what a repeat points at; with no memory she has none.
             let none = crate::cognition::context_streams::tail::Tail::default();
             let history: &dyn Source<ContextMessage> = match &actions {
@@ -415,7 +415,7 @@ impl LlmDeliberationFaculty {
     /// it holds.
     fn view_would_restore(&self, cost: AllocationEstimate, streams: &Streams, allocate: impl FnOnce(&[Claim]) -> Vec<usize>) -> Result<bool, continuum_context::view::GrantMismatch> {
         let memory = self.working_memory.as_deref();
-        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
+        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
         self.views.with(streams.activity, |view| view.map_or(Ok(false), |view| view.start_would_restore(&cost, &sources, allocate))) // map_or: no view yet holds nothing to restore
     }
@@ -431,7 +431,7 @@ impl LlmDeliberationFaculty {
         allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
     ) -> Result<Vec<ChatMessage>, continuum_context::view::GrantMismatch> {
         let memory = self.working_memory.as_deref();
-        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
+        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let (withheld, sources): (Vec<_>, Vec<_>) =
             Self::view_sources(streams, memory_streams.as_ref()).into_iter().partition(|source| shed.contains(&source.name()));
         let activity = streams.activity;
@@ -454,7 +454,7 @@ impl LlmDeliberationFaculty {
                     // What this start folded leaves RAM for her archive: her resident log is
                     // bounded by her view's measured fold edge, once per start.
                     if let Some(memory) = memory {
-                        memory.release_folded(self.persona_id, view);
+                        memory.release_folded(self.persona_id, activity, view);
                     }
                 }
                 continuum_base::probe!(
@@ -501,7 +501,7 @@ impl LlmDeliberationFaculty {
     #[cfg(any(test, feature = "test-fixtures"))]
     pub(in super::super) fn whole_view(&self, streams: &Streams) -> Vec<ChatMessage> {
         let memory = self.working_memory.as_deref();
-        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
+        let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
         let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
         match View::start(&AllocationEstimate::uncalibrated(), Vec::new(), &sources, whole) {

@@ -261,9 +261,18 @@ impl ActionLog {
 
     /// Every record up to and including `edge`, oldest first, out of the ring: O(drained). What her
     /// view folded at its start leaves RAM here, never by a count.
-    pub fn drain_through(&mut self, edge: u64) -> Vec<ActionRecord> {
-        let keep = self.records.partition_point(|record| record.seq <= edge);
-        self.records.drain(..keep).collect()
+    /// Her resident acts up to `edge` that `owns` names (the activity whose view folded them), out of
+    /// RAM, oldest first: another activity's acts are never released by this view's fold.
+    pub fn drain_through(&mut self, edge: u64, owns: impl Fn(&ActionRecord) -> bool) -> Vec<ActionRecord> {
+        let mut drained = Vec::new();
+        self.records.retain(|record| {
+            let leaves = record.seq <= edge && owns(record);
+            if leaves {
+                drained.push(record.clone());
+            }
+            !leaves
+        });
+        drained
     }
 
     /// How many of her acts are resident.

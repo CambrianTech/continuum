@@ -276,7 +276,7 @@ fn a_rendered_body_over_a_raw_source_sheds_and_its_file_drains_once_unreferenced
     assert_eq!(result_store::saved_whole(persona, &own).expect("test: loads"), rendered, "and it loads back to what she read");
     // Her view folds act #1: it leaves RAM for her archive. A reopen of it 1 act later sets her
     // horizon; three acts later its segment is past it and compacts, freeing the file.
-    memory.release_through(1);
+    memory.release_through(1, |_| true);
     memory.tick_archive().expect("test: archive tick");
     assert_eq!(memory.saved_handle(1), Ok(source_handle), "an archived act still reopens");
     for name in ["r3", "r4", "r5"] {

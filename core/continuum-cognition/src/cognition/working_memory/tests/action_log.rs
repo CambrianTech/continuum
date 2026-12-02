@@ -243,7 +243,16 @@ fn a_run_survives_her_view_folding_the_earlier_repeats_out_of_ram() {
     log.push(read(1, room, "the same output"));
     log.push(read(2, room, "the same output"));
     assert_eq!(log.repeat_run(2).map(|r| r.times), Some(2));
-    assert_eq!(log.drain_through(2).len(), 2, "her view folded both earlier reads out of RAM");
+    assert_eq!(log.drain_through(2, |_| true).len(), 2, "her view folded both earlier reads out of RAM");
+    // A fold releases only the acts of the activity whose view folded them (THE-WHOLE-MIND §7,
+    // "Focus"): another activity's acts stay until its own view folds them.
+    let other = uuid::Uuid::from_u128(0xB);
+    let mut two = super::super::action_log::ActionLog::default();
+    two.push(read(1, room, "in A"));
+    two.push(read(2, other, "in B"));
+    let a = crate::cognition::context_streams::activity::of_room(room);
+    assert_eq!(two.drain_through(u64::MAX, |record| crate::cognition::context_streams::activity::holds(a, record.room)).len(), 1);
+    assert_eq!(two.resident(), 1, "B's act stays: only B's view may release it");
     log.push(read(3, room, "the same output"));
     assert_eq!(log.repeat_run(3).map(|r| r.times), Some(3), "the run spans the fold");
     let restored = super::super::action_log::ActionLog::from_records(log.records().cloned().collect());

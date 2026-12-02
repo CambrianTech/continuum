@@ -301,7 +301,8 @@ impl WorkingMemory {
             if entry.kind != WmKind::Thought {
                 return true;
             }
-            thoughts.push(super::thought_log::ThoughtRecord::new(entry.occurrence, entry.text.clone(), snap.saved_at_ms, None));
+            // Its room moves with it: a thought that lost its room belongs to no activity's view (`context_streams::activity`).
+            thoughts.push(super::thought_log::ThoughtRecord::new(entry.occurrence, entry.text.clone(), snap.saved_at_ms, entry.room));
             false
         });
         *self.thoughts.lock() = super::thought_log::ThoughtLog::from_records(thoughts);

@@ -416,7 +416,7 @@ impl LlmDeliberationFaculty {
                     attachments.push(part.clone());
                 }
             }
-            let actions = crate::cognition::context_streams::actions::Actions { memory: wm, persona: self.persona_id };
+            let actions = crate::cognition::context_streams::actions::Actions { memory: wm, persona: self.persona_id, activity: ws.activity() };
             Some(crate::cognition::context_streams::tail::Acted {
                 seq,
                 newest: actions.newest(),

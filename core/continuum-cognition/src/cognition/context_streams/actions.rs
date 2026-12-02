@@ -22,6 +22,8 @@ pub(crate) struct Actions<'a> {
     pub memory: &'a WorkingMemory,
     /// Whose spill directory a stored whole is read from (`load`).
     pub persona: uuid::Uuid,
+    /// The activity whose view these feed: only its acts are here (`super::activity`).
+    pub activity: continuum_persona_engine::protocol::ActivityId,
 }
 
 impl Actions<'_> {
@@ -94,6 +96,8 @@ impl Source<ContextMessage> for Actions<'_> {
                 .to_owned(),
         );
         let (acts, in_flight) = self.memory.action_renderings();
+        // Only this activity's acts: another activity's are its own view's, never piled here.
+        let acts: Vec<_> = acts.into_iter().filter(|act| super::activity::holds(self.activity, act.room)).collect();
         // Her acts older than what her view shows unfolded live in her archive: one standing line,
         // the same bytes however many there are, so it never churns her prefix.
         let archived = self.memory.holds_archived_acts().then(|| {

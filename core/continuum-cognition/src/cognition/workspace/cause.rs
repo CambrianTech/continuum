@@ -429,10 +429,9 @@ pub struct Workspace {
 
 impl Workspace {
     /// The activity this step is in: the one her view, her stream and her memory are keyed by
-    /// (THE-WHOLE-MIND.md §7, "Focus"). Anchored to her activity room until an activity names its
-    /// own anchors (a card, a thread); this is the one place that mapping lives.
+    /// (THE-WHOLE-MIND.md §7, "Focus"), by the one mapping (`context_streams::activity`).
     pub fn activity(&self) -> continuum_persona_engine::protocol::ActivityId {
-        continuum_persona_engine::protocol::ActivityId(self.activity_room_id)
+        crate::cognition::context_streams::activity::of_room(self.activity_room_id)
     }
 
     /// TEST-ONLY faculty-isolation shorthand. Production has no roomless

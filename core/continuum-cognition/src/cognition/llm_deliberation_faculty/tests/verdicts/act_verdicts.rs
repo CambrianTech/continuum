@@ -573,9 +573,10 @@ fn her_action_stream_reaches_the_prompt() {
     let before = texts(&faculty.prompt_view(&ws));
     assert!(before.iter().any(|t| t.contains("nothing has executed yet")), "{before:?}");
 
-    wm.record_receipt("I ran code/list({\"path\":\".\"}) Result: 4 files");
+    // Made in her activity's room, as every live act is: her view of this activity shows it.
+    wm.record_receipt_in("I ran code/list({\"path\":\".\"}) Result: 4 files", ws.activity_room_id);
     wm.record_fact("[unfulfilled] I said I would run commands, but no tool ran");
-    wm.record_settlement("listed", None);
+    wm.record_settlement("listed", Some(ws.activity_room_id));
     let after = texts(&faculty.prompt_view(&ws));
     assert!(after.iter().any(|t| t.starts_with("[result #1") && t.contains("I ran code/list")), "{after:?}");
     assert!(!after.iter().any(|t| t.starts_with("[result") && t.contains("[unfulfilled]")), "facts are never acts");
