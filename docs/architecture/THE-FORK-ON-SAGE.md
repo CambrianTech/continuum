@@ -12,6 +12,7 @@ objects there too"; "if the code was written in centralized ways this shit would
 - [What failed, measured](#what-failed-measured)
 - [The rule](#the-rule)
 - [SAGE in the fork: the same pieces, the same names](#sage-in-the-fork-the-same-pieces-the-same-names)
+- [The priority tree](#the-priority-tree)
 - [The objects](#the-objects)
 - [One step, as components](#one-step-as-components)
 - [What already exists and is not used](#what-already-exists-and-is-not-used)
@@ -52,7 +53,13 @@ The fork's C++ follows SAGE's rules, with SAGE's names, so one design serves bot
    blocks with handles on a tier, moved by links (UNIFIED-PAGING.md), never copied by loops or encoded.
 5. **One owner per fact, central where shared.** The Core's memory is one pool owned by the placer; the number of
    streams decoding at once, the batch, and the KV pool size come from it and from the lane, never from a local fit.
-6. **Objects are reusable parents.** A leaf declares only its difference (a decode row, a prefill chunk, a labelled
+6. **Parallel by default.** Anything that can run beside something else does, on the worker set or the device's own
+   queues (compute, copy, encode); work is serialized only where it contends for the same resource, and that
+   contention is measured and named (a lock, a queue, a bandwidth), never assumed. Within a frame the device runs
+   independent ops concurrently (Metal's concurrency, CUDA streams); across frames, building, encoding, sampling,
+   paging and emitting overlap the step.
+7. **Priority decides everything, from one tree.** See [The priority tree](#the-priority-tree).
+8. **Objects are reusable parents.** A leaf declares only its difference (a decode row, a prefill chunk, a labelled
    row; a Metal link, a CUDA link). Our additions live in our own files with one-line hooks into upstream.
 
 ## SAGE in the fork: the same pieces, the same names
@@ -73,6 +80,46 @@ the owner of policy (the lane, the placer, importance); the C++ side owns execut
 
 The seam between them is one pair of binary rings per Core: frames in (the lane's draw list), events out (tokens,
 marks reached, fences landed, refusals naming the command). No JSON, no text, no callback into Rust per token.
+
+## The priority tree
+
+As a game engine keeps one priority over everything it streams and schedules (RAGE: what the camera sees and is
+about to see orders meshes, textures, audio, physics and AI by distance and visibility, every frame), the node keeps
+one tree, and every resource reads it. Nothing has its own idea of what matters.
+
+```
+node
+├── the host's own use (the operator's apps)        priced above everything we run, never paged by us
+├── mind (Aiko, Atlas, Benchy, ...)                  her need, folded from her parts (Need::max)
+│   ├── activity (her focus first, others by temperature)
+│   │   ├── stream: decode rows, prefill chunks       GPU time in frames
+│   │   ├── her pages: KV, recurrent, tokens           memory tiers
+│   │   └── her preparation: encode, prefix, tail      CPU workers
+│   ├── learning: labelled rows, genes' pages          background class, owed when its queue grows
+│   └── perception, tools, memory parts               CPU workers, embed batches
+└── shared assets: base weights, experts, genes, cached prefix blocks
+                                                       priority = the sum of their dependents' (a block many minds need
+                                                       outranks one only a cold mind needs)
+```
+
+- **One value per node of the tree**, computed once per frame from what owns it (a mind's need from her parts, an
+  activity's temperature, a waiter's slack against her wait bound, a block's dependents) and published as state with
+  the frame number. It is ONE-FRAME-ONE-MEMORY.md's importance (`Demand`, not built), owned in Rust by `sage` and
+  read by the fork through the frame ring.
+- **Every resource is ordered by it, by its own owner:**
+
+| Resource | Owner | Reads the tree to |
+|---|---|---|
+| GPU time | the lane (`decide::cases::lane`) composing each `frame` | which streams' rows enter the next frame, how wide the batch, how long a prefill chunk |
+| CPU | `sage::workers` (Rust and the fork's mirror) | which component runs next on a free core: the frame's `composer` and `encoder` first, then the soonest-stepping mind's preparation, then background |
+| Memory | the placer (`sage::place`, the flexbox) | which pages stay on the fastest tier, which go down a tier first (coldest first), what the `pool` grants each stream |
+| Moves and prefetch | the pager (`readiness` leaf) | which block moves first: the soonest-needed by the lane's horizon |
+| Assets | the placer, over their dependents | which models, experts, genes and cached prefix blocks are hot |
+| Device queues | the frame | which copy runs on the copy queue beside compute |
+
+- **Aging, so no one starves:** a waiting node's value rises with its wait until it is served (THE-LANE-ON-SAGE,
+  the wait bound); a background class that is owed takes its turn.
+- **Both ways:** when room or time returns, the highest-valued waiter grows first, by the same tree.
 
 ## The objects
 
@@ -136,15 +183,33 @@ In the same changes that replace them:
 
 ## The plan
 
-Each step lands as its own PR on the stack, on the M5's production model, deployed and measured over a fixed window
-before the next. Each names the failures it removes.
+The steps are lanes worked at the same time, by different owners where they can be; an arrow is a real dependency,
+not an order of convenience. Each lands as its own PR, deployed on the M5's production model and measured over a
+matched window; the 5090 verifies CUDA once a candidate lands (Codex, 12-02).
+
+| Lane | Depends on | Owner |
+|---|---|---|
+| 1 one pool, the batch fires | none | Fable, with Codex's serving fit (agreed 12-02 19:47Z) |
+| 2 `llama-sage`: worker set by priority, state, stream, component | none | Fable |
+| 4 sampling on the device | none (validated alone on recorded seeds) | Fable |
+| T the priority tree (`Demand`) published per frame | none | Fable (tree), Codex (lane reads it) |
+| 3 the frame as components | 2 | Fable |
+| 5 her tokens' one owner, the content cache | none for the owner swap; 1 for shared prefixes across streams | Fable, Codex reviews the seam |
+| 6 restart is page-in | 5 | Fable |
+| 7 pages for everything held | 1, T | Fable, Codex (placer) |
 
 1. **One pool, the batch fires (F2).** Expose `kv_unified` in the binding; the Core's context is one unified pool
-   sized by the placer's grant, `n_seq_max` the lane's batch width from the measured decode knee; serving's fit
-   publishes that width and the other four fits are deleted (Codex owns the serving fit; agreed on airc before code).
+   sized by the placer's grant, `n_seq_max` the lane's batch width from the measured decode knee, constrained by the
+   backend and by sequence-state allocation (a hybrid model's recurrent state per sequence, measured); total pool
+   cells, per-sequence limit and active sequence count stay three distinct numbers. Serving's fit publishes that
+   width through the one placement owner; the other fits' callers migrate (keeping their admission and footprint
+   duties) before the fits are deleted (Codex, 12-02). Live gate: two resident ids in one submitted decode batch,
+   each output and position attributed to its stream, each resuming its raw blocks; completion, latency, peak bytes
+   and worst wait compared over matched 900 s windows.
    Validator: the dyno's contention replay at four minds, per-stream tok/s and p50/p90 wait. Live: `batched > 0`,
    switches per turn under 10.
-2. **`llama-sage` in the fork (F1, F6).** `sage::state`, `sage::stream`, `sage::workers`, `sage::component`,
+2. **`llama-sage` in the fork (F1, F6).** `sage::state`, `sage::stream`, `sage::workers` (a priority queue per worker
+   read from the tree, stealing between workers, never preempting a running handler), `sage::component`,
    `sage::frame_no`, in our own files; unit tests of ordering, coalescing and rest under contention; no upstream
    function edited.
 3. **The frame as components (F1).** `composer`, `encoder`, `landing` over the double-buffered `frame` and
