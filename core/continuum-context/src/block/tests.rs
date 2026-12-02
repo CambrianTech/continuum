@@ -203,3 +203,45 @@ fn a_block_keeps_what_it_is_where_it_came_from_and_what_it_cost() {
     );
     assert!(block.history().iter().filter(|entry| matches!(entry.change, Change::Made(_))).all(|entry| entry.took.is_some()));
 }
+
+/// A tokenizer that takes `slow` per call: an expensive block's encoder.
+struct Slow {
+    slow: std::time::Duration,
+}
+
+impl Encode for Slow {
+    fn revision(&self) -> Revision {
+        Revision(1)
+    }
+    fn encode(&self, bytes: &[u8]) -> Arc<[i32]> {
+        std::thread::sleep(self.slow);
+        bytes.iter().map(|b| i32::from(*b)).collect()
+    }
+    fn decode(&self, tokens: &[i32]) -> Arc<[u8]> {
+        tokens.iter().filter_map(|t| u8::try_from(*t).ok()).collect()
+    }
+}
+
+// what this catches: a priority set from outside the blocks, or one that ignores what they cost. Each block says what
+// keeping its tokens fast is worth from its own history: the block that was expensive to make and is read again soon
+// outranks the cheap one and the one nothing will read; a block never read and never expected is worth nothing.
+#[test]
+fn a_block_says_what_keeping_a_form_is_worth_from_its_own_history() {
+    let (_, embed, cheap) = encoders();
+    let costly = Encoders { encode: Arc::new(Slow { slow: std::time::Duration::from_millis(20) }), embed };
+    let cache: Arc<dyn Watch> = Arc::new(Heard::default());
+    let bytes: Arc<[u8]> = Arc::from(b"a result worth keeping".as_slice());
+    let expensive = MemoryBlock::from_bytes(birth(5, Kind::ToolResult, costly, cache.clone()), Arc::clone(&bytes));
+    let quick = MemoryBlock::from_bytes(birth(6, Kind::ToolResult, cheap.clone(), cache.clone()), Arc::clone(&bytes));
+    let unread = MemoryBlock::from_bytes(birth(7, Kind::ToolResult, cheap, cache), bytes);
+    for block in [&expensive, &quick] {
+        assert!(block.tokens(10).is_ok());
+        block.expect(FormKind::Tokens, 12);
+    }
+    let at = |block: &MemoryBlock| block.worth(FormKind::Tokens, 11);
+    assert!(at(&expensive) > at(&quick), "{:?} vs {:?}", at(&expensive), at(&quick));
+    assert!(at(&quick) > at(&unread));
+    assert_eq!(at(&unread), Worth(0.0));
+    // read sooner is worth more: the same block, nearer its expected read
+    assert!(expensive.worth(FormKind::Tokens, 12) > expensive.worth(FormKind::Tokens, 11));
+}

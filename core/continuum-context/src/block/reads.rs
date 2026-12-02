@@ -13,7 +13,7 @@ pub enum FormKind {
 }
 
 impl FormKind {
-    const fn slot(self) -> usize {
+    pub(crate) const fn slot(self) -> usize {
         match self {
             FormKind::Bytes => 0,
             FormKind::Tokens => 1,

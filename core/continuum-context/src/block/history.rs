@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
+use super::reads::FormKind;
 use super::watch::Change;
 use crate::cause::ElementId;
 
@@ -59,42 +60,68 @@ pub struct Cost {
     pub bytes: usize,
 }
 
+/// The recent states, the lifetime cost, each form's own cost, and the last frame anything happened in.
+struct Kept {
+    entries: VecDeque<Entry>,
+    cost: Cost,
+    forms: [Cost; 3],
+    last: u64,
+}
+
+impl Cost {
+    fn add(&mut self, took: Duration, bytes: usize) {
+        self.makes += 1;
+        self.making += took;
+        self.bytes += bytes;
+    }
+}
+
 pub(crate) struct History {
     keep: NonZeroUsize,
-    recent: Mutex<(VecDeque<Entry>, Cost, u64)>,
+    born: u64,
+    kept: Mutex<Kept>,
 }
 
 impl History {
     pub(crate) fn new(keep: NonZeroUsize, born: u64) -> Self {
-        Self { keep, recent: Mutex::new((VecDeque::with_capacity(keep.get()), Cost::default(), born)) }
+        Self { keep, born, kept: Mutex::new(Kept { entries: VecDeque::with_capacity(keep.get()), cost: Cost::default(), forms: [Cost::default(); 3], last: born }) }
     }
 
     /// Record `entry`: the newest `keep` are held, the lifetime cost sums every one.
     pub(crate) fn record(&self, entry: Entry) {
-        let mut recent = self.recent.lock();
-        let (entries, cost, last) = &mut *recent;
-        if let Some(took) = entry.took {
-            cost.makes += 1;
-            cost.making += took;
-            cost.bytes += entry.bytes;
+        let mut kept = self.kept.lock();
+        if let (Some(took), Change::Made(form)) = (entry.took, entry.change) {
+            let Kept { cost, forms, .. } = &mut *kept;
+            cost.add(took, entry.bytes);
+            forms[form.slot()].add(took, entry.bytes);
         }
-        *last = (*last).max(entry.frame);
-        if entries.len() == self.keep.get() {
-            entries.pop_front();
+        kept.last = kept.last.max(entry.frame);
+        if kept.entries.len() == self.keep.get() {
+            kept.entries.pop_front();
         }
-        entries.push_back(entry);
+        kept.entries.push_back(entry);
     }
 
     /// The last frame anything happened in.
     pub(crate) fn last_frame(&self) -> u64 {
-        self.recent.lock().2
+        self.kept.lock().last
+    }
+
+    /// The frame it was born in.
+    pub(crate) fn born(&self) -> u64 {
+        self.born
+    }
+
+    /// What making `form` has cost it.
+    pub(crate) fn form_cost(&self, form: FormKind) -> Cost {
+        self.kept.lock().forms[form.slot()]
     }
 
     pub(crate) fn entries(&self) -> Vec<Entry> {
-        self.recent.lock().0.iter().copied().collect()
+        self.kept.lock().entries.iter().copied().collect()
     }
 
     pub(crate) fn cost(&self) -> Cost {
-        self.recent.lock().1
+        self.kept.lock().cost
     }
 }

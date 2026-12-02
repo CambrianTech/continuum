@@ -14,12 +14,14 @@ mod form;
 mod history;
 mod reads;
 mod watch;
+mod worth;
 
 pub use encoders::{Embed, EmbedRefused, Encode, Revision};
 pub use form::Made;
 pub use history::{Cost, Entry, Kind, Origin};
 pub use reads::{FormKind, Reads, Usage};
 pub use watch::{Change, Watch};
+pub use worth::{NextRead, Worth};
 
 use crate::cause::{ContentHash, ElementId};
 use form::{Form, Fresh};
@@ -142,6 +144,22 @@ impl MemoryBlock {
     /// What it has cost over its life.
     pub fn cost(&self) -> Cost {
         self.history.cost()
+    }
+
+    /// What keeping `form` fast is worth at frame `now`, from its own history: the time making it again would cost
+    /// (as it measured), discounted by frames until its next read, per byte it holds. The cache orders by this.
+    pub fn worth(&self, form: FormKind, now: u64) -> Worth {
+        let made = self.history.form_cost(form);
+        let usage = self.reads.usage(form);
+        let next = match (usage.expected, usage.last) {
+            (Some(at), _) => NextRead::Expected(at),
+            (None, Some(last)) => NextRead::Cadence { born: self.history.born(), last, reads: usage.reads },
+            (None, None) => NextRead::Unknown,
+        };
+        match made.makes {
+            0 => Worth(0.0), // never made here: nothing to save by keeping it (a born form is its source, not a copy)
+            n => worth::of(made.making.div_f64(n as f64), made.bytes / n as usize, next, now),
+        }
     }
 
     pub fn id(&self) -> ElementId {
