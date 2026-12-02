@@ -426,6 +426,14 @@ and replayed before a resident gets it):
      arrived in an activity while she was elsewhere is appended into its blocks in idle Core, the back-buffer
      pattern (CONTINUUM-ENGINE.md §6). At the switch only the pointer moves; prefill is the genuinely new tail,
      as for any swap. Measured: switch-to-first-token, warm and prepared, against unprepared.
+   - *Activities are simultaneous, like minds* (Joel, 2026-12-02: "In the same way persona are simultaneous,
+     so will their activities with no real swap time. Both should fall to low latency."). The target is that
+     her activities run like minds on the lane: while one waits on a tool, a build or a review, another
+     thinks; the lane steps or batches them as it does minds, and a switch costs a pointer, prepared in
+     advance. Her activities share her one persona entitlement (Codex), so running several never takes more
+     than she would alone. The first cut admits only her foreground activity; simultaneity follows once
+     the lane's measurement shows warm activity streams within her entitlement. Both minds and activities
+     are judged by the same latency: switch to first token, and act time, measured.
    - *Release after completion.* A released activity's stream goes only after its outstanding answer or page
      completes, so a late result cannot resurrect it or land on its replacement.
    - *No inferred migration.* The old single view is bound to an activity only with evidence of the last served
