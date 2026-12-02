@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+mod fits;
 mod sim;
 
 use continuum_capture::decision_frames::{RecordedIssue, RecordedVerdict, RecordedWindow, LANE_OWNER};
@@ -128,6 +129,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if std::env::args().any(|arg| arg == "--chunk") {
         return race(&class);
+    }
+    if std::env::args().any(|arg| arg == "--fits") {
+        let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
+        let opens: Vec<Option<Window>> = recording.sessions.iter().map(|session| session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() })).collect();
+        let windows: Vec<&Window> = recording.sessions.iter().zip(&opens).flat_map(|(session, open)| session.windows.iter().chain(open.iter())).collect();
+        fits::run(&windows);
+        return Ok(());
     }
     let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
     for session in &recording.sessions {
