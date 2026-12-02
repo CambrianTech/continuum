@@ -216,6 +216,26 @@ Each is a parent in the fork with leaves for its differences, each in its own fi
 | `cache` | blocks keyed by content: a token block's prefix KV keyed by the hash chain of the tokens before it (shared across minds and activities, S5), so a span any stream already computed is attached by handle, never prefilled again; one owner for every stream on the node | leaves per kind: attention KV rows, recurrent checkpoints at block boundaries | none: each stream holds only its own KV |
 | `emitter` | detokenizing, stop detection by token id and byte tail (#6279), reasoning boundaries; a component on the worker set fed by the token stream | none | inside the engine thread |
 | `link` | moves of pages: `exchange` (pointer), `dma` (copy queue + event), `mapping` (OS paging) | UNIFIED-PAGING.md | exchange and mapping built in Rust's `continuum-blocks` |
+| `fences` | per device resource (a stream's rows, an adapter, the optimizer state, the routing table, the output ring), the event of the last submitted work that writes it; the one decision whether anything waits | per backend: an event (Metal, CUDA), or the device's own sync where a backend has no events (its capability, declared) | 19 whole-device `synchronize()` calls in our own files plus the Rust tier's `settle()`, each deciding alone; every swap drained the GPU twice |
+
+## Waiting on the device: one owner
+
+Joel, 2026-12-02: "That's why I said centralised logic and encapsulation of state." Whether work must wait for the
+device is a fact about a resource: has the work that writes it landed. It is decided once, by `fences`, from state
+each resource carries; never by a caller draining the whole device.
+
+- Submitting a frame records one event per backend and marks each resource the frame writes (the streams in it; the
+  routing table and the output ring when they are on; the adapter and optimizer state when it learns).
+- A device consumer on the same in-order queue never waits: a pointer move of a mind's storage (`persona_view`) only
+  changes what the next encode reads, and work already encoded or launched captured its pointers.
+- A CPU reader of a resource (a checkpoint's rows, a restore, the routing table, a buffer being replaced) waits on
+  that resource's last event alone, and not at all when it already landed.
+- A copy move (a discrete GPU with no host view of her storage) is queued on the device behind her stream's writes and
+  lands at its own event; nothing waits for it on the CPU unless the CPU reads it.
+- The Rust tier's `settle()` before a move asks the same owner; it never decides on its own.
+
+Gate: two minds alternating by pointer over many steps produce logits byte-identical to the same run with a
+whole-device sync at every move, and the GPU idle time per switch falls (test-persona-blocks, then the M5 window).
 
 ## One step, as components
 
