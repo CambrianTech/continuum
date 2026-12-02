@@ -346,7 +346,7 @@ impl LlmDeliberationFaculty {
     /// Pure: every render judges afresh (a refit, a moved grant, a turnover), and nothing joins her
     /// view until the prompt is served (`view_served`).
     pub(in super::super) fn judge_tail(&self, prompt: &mut PromptMessages, paged: bool) {
-        let judged = {
+        let mut judged = {
             let tail = &prompt.streams.tail;
             let result = tail.result();
             let level = |item: &continuum_context::source::Item<ContextMessage>| {
@@ -366,6 +366,7 @@ impl LlmDeliberationFaculty {
                 None => continuum_context::view::Judged::unheld(tail, level),
             })
         };
+        self.without_generated_call(prompt.streams.activity, &mut judged); // in her view already, as her turn
         prompt.place_tail(judged);
     }
 

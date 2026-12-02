@@ -91,6 +91,7 @@ mod read_receipt;
 pub use read_receipt::ReadReceipt;
 use self::reply_claim::*;
 mod verdict;
+mod generated_turn;
 mod tool_surface;
 use super::tool_surface::{SelectedSurface, ToolSurface};
 
@@ -217,6 +218,8 @@ pub struct LlmDeliberationFaculty {
     /// Her views across acts, one per activity (`prompt/views.rs`, `prompt/epoch.rs`): each an epoch
     /// that only appends, turned over when it outgrows her history's grant.
     views: prompt::Views,
+    /// Her last generated turn per activity, where her view holds it (`generated_turn.rs`): her next act follows it.
+    generated: generated_turn::Turns,
     /// The tool set her current view epoch chose (`prompt/tools_epoch.rs`).
     tools_epoch: parking_lot::Mutex<Option<prompt::ToolsEpoch>>,
     /// Each standing block's last version per room (`prompt/messages.rs`): a block this
@@ -256,6 +259,7 @@ impl LlmDeliberationFaculty {
             decoding: relaxed_decoding(),
             working_set: None,
             views: prompt::Views::default(),
+            generated: generated_turn::Turns::default(),
             tools_epoch: parking_lot::Mutex::new(None),
             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
             reading: Default::default(),

@@ -43,6 +43,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             .context_window(max_ctx)
             .max_output_tokens(output_window)
             .protocols(crate::ai::adapter::NativeProtocols::ModelTemplate)
+            .follows_generation()
             .build()
     }
 

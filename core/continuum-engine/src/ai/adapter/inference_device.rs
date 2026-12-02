@@ -181,6 +181,10 @@ pub struct AdapterCapabilities {
     /// Structured-output protocol the adapter NATIVELY speaks. Independent of
     /// tool calling. Default means schema validation + retry happen in cognition.
     pub structured_output_protocol: StructuredOutputProtocol,
+    /// It holds each mind's stream and appends an act after a generation of hers it holds
+    /// (`DispatchTerms::after`): only its tail is sent. An adapter without it refuses such an act, so a mind
+    /// follows her own turn only through one that holds her stream (the in-process engine).
+    pub follows_generation: bool,
 }
 
 impl AdapterCapabilities {
@@ -281,6 +285,12 @@ impl AdapterCapabilitiesBuilder {
     pub fn protocols(mut self, protocols: NativeProtocols) -> Self {
         self.inner.tool_call_protocol = protocols.tool_call();
         self.inner.structured_output_protocol = protocols.structured_output();
+        self
+    }
+
+    /// It holds each mind's stream: an act may follow a generation of hers ([`AdapterCapabilities::follows_generation`]).
+    pub fn follows_generation(mut self) -> Self {
+        self.inner.follows_generation = true;
         self
     }
 
