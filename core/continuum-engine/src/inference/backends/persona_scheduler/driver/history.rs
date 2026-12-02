@@ -183,9 +183,6 @@ impl History {
             *view = previous.take();
         }
     }
-    pub(super) fn deepest(&self) -> Option<usize> {
-        self.kept.iter().flatten().map(|s| s.end).max()
-    }
     pub(super) fn take_at(&mut self, end: usize) -> Option<Snapshot> {
         let (slot, entry) = self
             .kept
@@ -305,7 +302,7 @@ mod tests {
         };
         view_at(&mut history, 40);
         view_at(&mut history, 80);
-        assert_eq!(history.deepest(), Some(80));
+        assert_eq!(history.deepest_at_or_below(usize::MAX), Some(80));
         assert_eq!(history.deepest_at_or_below(60), Some(40), "a rewrite at 60 rewinds to her previous view end");
         view_at(&mut history, 90);
         let views: Vec<usize> = history.kept[..2].iter().flatten().map(|kept| kept.end).collect();
@@ -315,6 +312,6 @@ mod tests {
         history.withdraw_view(90);
         assert_eq!(history.view_end(), Some(80), "an unanswered turn's view end goes; her last answered one is her view end");
         history.cut(70);
-        assert_eq!(history.deepest(), None, "a cut below both drops both");
+        assert_eq!(history.kept.iter().flatten().count(), 0, "a cut below both drops both");
     }
 }
