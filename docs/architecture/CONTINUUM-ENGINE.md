@@ -233,6 +233,10 @@ snapshot, with a test of an interrupted publication; external drivers' text is t
 resident commands enter directly. Step (3) also measures per-stream useful tokens per grant and resident completions
 (the 5090 2026-12-02: 133 swaps in 23.52 s of Core, zero resident completions in 900 s).
 
+**The engine's half is [THE-FORK-ON-SAGE.md](THE-FORK-ON-SAGE.md):** the fork's C++ on SAGE's rules and names
+(components on one worker set, completions as events, a double-buffered frame of every ready stream, sampling on the
+device, one unified KV pool, her tokens in `llama_persona_tokens`), with the failures it removes and its plan.
+
 **Hard limits (Joel, 2026-12-02), every node:** ONE model on the one Core, never concurrent models; a mind's decode at
 50 tok/s or more, below it is an emergency (the M5 2026-12-02 18:23-18:35Z: 22-40 tok/s); any wait over one second
 (a queue, a gap between her steps, a gap between her inferences) is a failure (the same turns: service gaps of 2.0-6.8 s).
