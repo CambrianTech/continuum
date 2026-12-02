@@ -162,6 +162,68 @@ a `Lifecycle` node whose children are its minds; one owner each for prefill and 
 the driver's leftovers folded into the lane); then the lanes, `kv_page`, served windows and the media bypass
 deleted (serving, grid and governor: Codex; engine planning, persona and spawner: Fable).
 
+### 4.1 The resident path is the protocol: each fact has one owner, nothing is encoded twice
+
+**Proposed (Joel, 2026-12-02: "Why would you encode and then decode the same thing? It's like digging a hole and
+filling it up"; "we need architecture and objects for sage").**
+
+**Why.** The engine side is objects (`PersonaEngine` over `PersonaUnit<Blocks, History, Basis, ..>`, keyed per
+stream), but the mind side still talks to it as an HTTP client: every act renders her whole view to `ChatMessage`
+strings, serializes the request to OpenAI JSON, renders it through the Jinja template to one string, and the engine
+tokenizes that string and has `History::reuse` compare the result against the tokens it already holds to rediscover
+where her new input starts. Everything that comparison misses is KV computed again. Receipts, the M5 2026-12-02:
+- after every restart her first act was `Restart(Diverged)`, 0 tokens reused (18:13:39, 18:33:45, 18:34:53, 18:35:35:
+  11.6k-12.5k tokens each): her preserved stream was fine, but her view rendered to different bytes;
+- `Rewind` to her last checkpoint, then her own generation and the tail prefilled again (18:22:40: 23,403 of 164,413
+  tokens recomputed; on this hybrid model state rewinds only to a checkpoint), because her turn came back as text;
+- three second owners of her tokens were added to patch this (`HeldViews` strand, `generated_turn` turns,
+  `ContinuationLost` and a receipt gate that refused 32 of her acts, 18:43-19:00Z). Each was a patch on the text
+  path; this section replaces all three.
+
+**The objects.**
+
+| Object | Side | Owns | Never |
+|---|---|---|---|
+| `Stream` (today `PersonaUnit` keyed by `Activity`) | engine | one activity of one mind: its blocks, its `History` (every token it holds, her decoded ones included, and its checkpoints), its basis, its marks | a second token copy anywhere; a text prompt |
+| `Streams` | engine, a SAGE component | every stream on the node; applies `protocol::Command`s in order per activity; publishes `Event`s (answer tokens, marks reached, refusals naming the command) and one snapshot | waits on a mind; re-derives a stream's start |
+| `Encoded` | shared, one per content hash and its typed derivation (tokenizer revision, boundary; §6 "An item carries its form") | an item's token block, its span bounds, its embedding | is produced twice for the same bytes |
+| `ActivityContext` | mind, a SAGE component per mind | her view per activity as an ordered list of `Encoded` handles plus her own generated spans, and the mark the engine holds it through | renders text for the engine; sends what the engine already holds |
+| the lane | engine (THE-LANE-ON-SAGE) | which streams step next: a priority tree by activity temperature; ready streams decode in one batch when the cost model says so | a step-by-step round robin of whole turns |
+
+**The flow of one act.**
+1. A source's change (a line in a room, a tool result, a card move) is encoded once where it enters, by a SAGE worker,
+   into `Encoded` (tokens and span bounds), before any act asks for it.
+2. Her `ActivityContext` appends the handles to that activity's view and sends `Extend { activity, spans }`: only
+   what the engine does not hold. The engine prefills it as soon as the lane schedules the stream, during her tool
+   calls and while other minds decode.
+3. Her act is `Think { activity, answer, .. }`. The tokens she decodes are pushed into the stream's `History` as
+   they are sampled; `Emit` streams them to her as tokens, and text is decoded only for a reader that needs it (a room
+   line, a person's screen, a tool's arguments).
+4. Her tool's result is the next `Extend` on that activity, whenever it arrives. Her next `Think` continues from the
+   end: no comparison, no rewind, nothing she generated is ever encoded again.
+5. A rewrite she chooses (a new epoch: a basis change, a turnover, a revocation) is `Rewind { to: mark }` then
+   `Extend`, an explicit command naming its cost, never a divergence discovered by comparing text.
+
+**Restart.** `Streams` pages each stream out through the block layer (UNIFIED-PAGING) as raw blocks with its
+`History` and marks; her `ActivityContext` keeps its handles and the mark the engine held. Restarting pages the
+blocks in, and her context resumes at that mark: zero prefill, by construction rather than by matching bytes.
+
+**What it deletes, each when its replacement passes the gates below:** `HeldViews` (`held_view.rs`); `PromptText`
+`Whole`/`After`; the resident use of `render_chat_turn` and the OpenAI JSON request (they remain only behind the
+driver gateway for external clients, line 16); `History::reuse` as a comparison of whole prompts (a rewind is a
+command); `generated_turn.rs`, `ContinuationLost`, `DispatchTerms::after` and the receipt pairing gate; the faculty's
+whole-prompt `TextGenerationRequest` for residents.
+
+**Order.** (1) `Encoded` and a token-block source for one layer (tool results), proven offline on the replay;
+(2) `Streams` applying `Extend`/`Think`/`Mark`/`Rewind` over today's driver, one resident activity end to end, the
+text path untouched for the rest; (3) every source onto `Encoded`, then the deletions above; (4) restart through
+the block layer; (5) the lane's priority tree and batched decode over streams.
+
+**Gates (measured on the M5 against 2026-12-02's receipts):** tokens prefilled per act equal to the tokens appended
+(today Rewind recomputes 23k); zero prefill on the first act after a restart (today 11.6k-12.5k); tokenizer calls per
+act equal to items arriving; no text rendered for the engine on the resident path; wait between her inferences near
+zero when no other mind is stepping.
+
 ## 5. The step loop
 
 The engine is an object you submit to, and its thread is a step loop. It never serves a whole turn in one call:
@@ -770,7 +832,8 @@ call site was found).
 
 ### Her token history and reuse
 
-The prompt is text; the engine reuses tokens. Only what is new is tokenized and
+Today the prompt is text and the engine reuses tokens by comparing it to what it holds; §4.1 replaces the
+comparison with commands (the engine is told what to append, never asked to rediscover it). Only what is new is tokenized and
 prefilled, and a mind rewinds only to where its state can go.
 
 - **Tokenize once, at the edge.** Her view only appends within an epoch, so her new
@@ -798,7 +861,7 @@ prefilled, and a mind rewinds only to where its state can go.
   from; on a hybrid model she is rewound to her deepest checkpoint at or below it and the
   rest is prefilled under the genes she was served with. Usually that prefills nothing.
 
-**Built:** `HeldViews` (`continuum-engine/src/inference/backends/persona_scheduler/held_view.rs`),
+**Built (being replaced, §4.1):** `HeldViews` (`continuum-engine/src/inference/backends/persona_scheduler/held_view.rs`),
 `reuse::choose`, `Reuse`, `Miss` (`.../persona_scheduler/reuse.rs`), `History`, `Basis`,
 three kept checkpoints (view end, latest learned prefix, earliest valid learned prefix;
 `.../driver/history.rs`, `.../driver/basis.rs`), `reposition_to_served_prefix`
