@@ -14,6 +14,8 @@
 
 use std::collections::HashSet;
 
+use continuum_base;
+
 use crate::epoch::{Block, Epoch, Mark, Observed, SourceId};
 use crate::cost::Estimate;
 use crate::motion::{fingerprint, Motion};
@@ -945,6 +947,13 @@ fn lead_with_what_held<T: Block>(planned: Vec<Planned<T>>, previous: Option<&Epo
         // difference (a card appended at a list's end keeps the whole list before it). A block
         // the order has moved behind others is not pulled back to the front.
         if block.text != event.text {
+            continuum_base::probe!(
+                class = "view.prefix_break",
+                persona_source_id = event.source.0.as_str(),
+                planned_index = index,
+                lead_len = lead.len(),
+                "prefix break: block text differs from previous epoch"
+            );
             if (0..index).all(|earlier| lead.contains(&earlier)) {
                 lead.push(index);
             }

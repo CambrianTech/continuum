@@ -9,6 +9,7 @@ continuum-base = { workspace = true }
 continuum-sage = { workspace = true } # the one flexbox (place::Flexbox): a prompt shares tokens with it as memory shares bytes
 serde = { workspace = true }
 sha2 = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
