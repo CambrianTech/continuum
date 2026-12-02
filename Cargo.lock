@@ -2698,6 +2698,7 @@ dependencies = [
  "continuum-flow",
  "continuum-genome",
  "continuum-hands",
+ "continuum-host",
  "continuum-kernel",
  "continuum-live",
  "continuum-memory",

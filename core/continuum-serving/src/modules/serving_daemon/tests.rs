@@ -330,7 +330,7 @@ pub(crate) async fn exercise_cancelled_exclusive_teacher(
     prior.ready = true;
     prior.served_context_window = original.observed.context_window;
     prior.lanes = original.observed.lanes;
-    prior.host_prompt_cache_mib = original.launched_host_prompt_cache_mib;
+    prior.host_prompt_cache_grant_mib = original.launched_host_prompt_cache_mib;
     daemon.serving_tx.send_replace(prior.clone());
     daemon.acknowledge_verified_target(&prior, daemon.intent.snapshot().revision);
     assert!(daemon.verified_serving_target().is_some());
@@ -539,7 +539,7 @@ pub(super) fn ready_snapshot() -> ServingSnapshot {
         adapters: Vec::new(),
         served_context_window: 11008,
         lanes: 4,
-        host_prompt_cache_mib: 0,
+        host_prompt_cache_grant_mib: None, // test fixture: grant not under test here
         degraded_reason: None,
         vision_ready: false,
         vision_base_url: None,

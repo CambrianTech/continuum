@@ -123,7 +123,7 @@ use crate::resources::{
 /// one footprint authority, not two). The window/lanes come from the
 /// [`ServingSnapshot`] (llama.cpp's own `/props` truth), never a recomputed plan
 /// value. Injectable so the consumer is testable without a populated registry.
-pub type FootprintFn = Arc<dyn Fn(&str, u32, u32, u32) -> u64 + Send + Sync>;
+pub type FootprintFn = Arc<dyn Fn(&str, u32, u32, Option<u32>) -> u64 + Send + Sync>;
 
 /// `model_id → physical bytes the serving process holds right now`, when measured.
 pub type MeasuredFn = Arc<dyn Fn(&str) -> Option<u64> + Send + Sync>;
@@ -349,12 +349,12 @@ impl ServingConsumer {
     /// holds no reclaimable VRAM yet. The window + lane count are the process's
     /// own truth (from the snapshot's `/props` read), so the KV term is charged
     /// against what is actually resident, never a recomputed plan value.
-    fn active_ready(&self) -> Option<(String, u32, u32, u32)> {
+    fn active_ready(&self) -> Option<(String, u32, u32, Option<u32>)> {
         let snap = self.serving.borrow();
         if snap.ready {
             snap.active_model
                 .clone()
-                .map(|id| (id, snap.served_context_window, snap.lanes, snap.host_prompt_cache_mib))
+                .map(|id| (id, snap.served_context_window, snap.lanes, snap.host_prompt_cache_grant_mib))
         } else {
             None
         }
@@ -459,7 +459,7 @@ impl ResourceConsumer for ServingConsumer {
         let planned = planned.or_else(|| {
             let snap = self.serving.borrow();
             snap.loading_model.clone().map(|id| {
-                let bytes = (self.footprint_of)(&id, MIN_SERVE_CTX, 1, 0);
+                let bytes = (self.footprint_of)(&id, MIN_SERVE_CTX, 1, None); // a loading lane has no grant yet
                 (
                     bytes,
                     format!("{id} loading — weights resident, KV not yet allocated"),
@@ -485,7 +485,7 @@ impl ResourceConsumer for ServingConsumer {
             let rec = (self.inherited_lane)()?;
             // The custody record carries the shape, not the grant: a past form's cache
             // is under-attributed by its grant until the record learns it (named gap).
-            inherited_footprint(&rec, |m, w, l| (self.footprint_of)(m, w, l, 0))
+            inherited_footprint(&rec, |m, w, l| (self.footprint_of)(m, w, l, None))
         });
         let planned_bytes = planned.as_ref().map(|(b, _)| *b).unwrap_or(0); // unwrap_or: no plan, no loading lane, no inherited record = nothing planned resident
 

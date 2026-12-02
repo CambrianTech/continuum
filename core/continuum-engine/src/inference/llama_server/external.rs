@@ -10,7 +10,7 @@ use super::*;
 pub fn external_serving_pin() -> Option<String> {
     let raw = continuum_base::config_env::read("LLAMA_SERVER_BASE_URL")?;
     let trimmed = raw.trim().trim_end_matches('/');
-    let root = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+    let root = trimmed.strip_suffix("/v1").unwrap_or(trimmed); // unwrap_or: a URL without the /v1 suffix already is the root
     (!root.is_empty()).then(|| root.to_string())
 }
 
@@ -123,9 +123,16 @@ pub async fn probe_external_serving(timeout: Duration) -> Option<ServingSnapshot
         }
     };
 
-    let active_model = external_active_model(&v1_url, &client)
-        .await
-        .unwrap_or_else(|| "external-serving-lane".to_string());
+    // The model it serves, named by the endpoint. One that will not name it is not adopted:
+    // a made-up id would route personas to a model nobody verified.
+    let Some(active_model) = external_active_model(&v1_url, &client).await else {
+        continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.external_probe",
+            endpoint = root.as_str(),
+            "pinned external endpoint decodes but `/v1/models` named no model — \
+             refusing to adopt an unnamed lane",
+        );
+        return None;
+    };
 
     continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.external_adopt",
         endpoint = root.as_str(),
@@ -149,7 +156,7 @@ pub async fn probe_external_serving(timeout: Duration) -> Option<ServingSnapshot
         // One shared lane. A future refinement can read `/props.total_slots`.
         lanes: 1,
         // An adopted endpoint's cache grant is not ours to know.
-        host_prompt_cache_mib: 0,
+        host_prompt_cache_grant_mib: None,
         degraded_reason: None,
         // NOT `Some(now)`. This path ADOPTS an endpoint the operator pinned; we
         // have confirmed it answers, not that it has ever delivered a token to

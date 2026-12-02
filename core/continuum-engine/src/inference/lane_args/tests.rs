@@ -104,16 +104,12 @@
 
         // The floor is ONE conversation, DERIVED — never a model-specific
         // constant. Below it every switch is a guaranteed full re-prefill.
-        let floor_only = super::host_prompt_cache_mib(&[63_000], kv, 1);
-        assert_eq!(
-            floor_only,
-            super::CACHE_RAM_HARD_FLOOR_MIB,
-            "fully starved we still pass a real number, never a zero"
-        );
-        assert!(
-            super::host_prompt_cache_mib(&[], kv, plenty) >= super::CACHE_RAM_HARD_FLOOR_MIB,
-            "no citizens yet is a cold start, not a zero-size cache"
-        );
+        // No minimum above what is affordable (card ea0cc485): a starved host grants 0, which
+        // `--cache-ram 0` disables, never a floor it cannot pay for.
+        assert_eq!(super::host_prompt_cache_mib(&[63_000], kv, 0), 0, "nothing affordable grants nothing");
+        let one_mib = 1024 * 1024;
+        assert_eq!(super::host_prompt_cache_mib(&[63_000], kv, one_mib), 1, "the grant never exceeds what is affordable");
+        assert_eq!(super::host_prompt_cache_mib(&[], kv, plenty), 0, "no citizens and no conversation: nothing to hold yet");
     }
 
 
@@ -128,7 +124,7 @@
             58057,
             lanes,
             total_ctx,
-            CACHE_RAM_MIB, // the cold-start prior — these tests pin arg shape, not sizing
+            4096, // any grant: these tests pin arg shape, not sizing
             &PathBuf::from("/tmp/kv-pages/test"),
         )
     }

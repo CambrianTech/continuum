@@ -124,7 +124,7 @@ fn serving_measured_by(
     measured: Arc<std::sync::atomic::AtomicU64>,
 ) {
     use crate::modules::serving_consumer::{MeasuredFn, ServingConsumer};
-    let footprint_of: FootprintFn = Arc::new(|_: &str, _: u32, _: u32, _: u32| 0u64);
+    let footprint_of: FootprintFn = Arc::new(|_: &str, _: u32, _: u32, _: Option<u32>| 0u64);
     let measured_of: MeasuredFn = Arc::new(move |_: &str| Some(measured.load(Ordering::SeqCst)));
     authority.add_consumer(Arc::new(
         ServingConsumer::new(

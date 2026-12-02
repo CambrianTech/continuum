@@ -63,7 +63,7 @@ fn stream_facts(residents_active: u32) -> StreamFacts {
         config: ServingConfig {
             lanes: serving.lanes,
             ctx_per_lane: serving.served_context_window,
-            cache_ram_mib: serving.host_prompt_cache_mib,
+            cache_ram_mib: serving.host_prompt_cache_grant_mib,
             kv_type: String::new(),
             backend: String::new(),
             expert_residency: String::new(),

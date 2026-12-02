@@ -170,15 +170,17 @@ pub fn find_candidate(
             skipped.push(format!("{}: no mmproj projector on disk", m.id));
             continue;
         };
-        let weights_bytes = std::fs::metadata(&gguf).map(|md| md.len()).unwrap_or(0);
-        if weights_bytes == 0 {
-            skipped.push(format!(
-                "{}: GGUF unreadable/empty at {}",
-                m.id,
-                gguf.display()
-            ));
-            continue;
-        }
+        let weights_bytes = match std::fs::metadata(&gguf) {
+            Ok(md) if md.len() > 0 => md.len(),
+            Ok(_) => {
+                skipped.push(format!("{}: GGUF empty at {}", m.id, gguf.display()));
+                continue;
+            }
+            Err(e) => {
+                skipped.push(format!("{}: GGUF unreadable at {}: {e}", m.id, gguf.display()));
+                continue;
+            }
+        };
         // Size it HERE, through the one shared calculation, so the candidate carries a
         // number the ledger would agree with. A row that cannot be sized is skipped
         // rather than admitted on a guess — refusing to spawn is recoverable, spawning
@@ -229,7 +231,18 @@ pub async fn ensure_sidecar(
     if let Some(existing) = slot.as_ref() {
         match existing.multimodal_support().await {
             Ok(props) => {
-                let verified = vision_lane_ready(true, true, props).unwrap_or(false);
+                // A lane whose sight cannot be confirmed is respawned; the reason is kept.
+                let verified = match vision_lane_ready(true, true, props) {
+                    Ok(sees) => sees,
+                    Err(why) => {
+                        continuum_base::probe!(target: "continuum_core::inference::vision_sidecar", class = "vision.sidecar_unverified",
+                            model = cand.model.id.as_str(),
+                            why = why.as_str(),
+                            "the incumbent vision sidecar no longer confirms sight; respawning it",
+                        );
+                        false
+                    }
+                };
                 if verified
                     && existing.active_model().await.ok().flatten().as_deref()
                         == Some(cand.model.id.as_str())
@@ -247,9 +260,9 @@ pub async fn ensure_sidecar(
     }
 
     let target = ServingTarget {
-        // Single-purpose lane: no citizen population to derive from — the
-        // declared cold-start prior is the honest value (restore-economy 1.b).
-        host_prompt_cache_mib: crate::inference::lane_args::CACHE_RAM_MIB,
+        // Single-purpose lane: one job at a time in one slot. The host prompt cache holds states a slot
+        // switched away from, which this lane never does, so it is granted none (card ea0cc485).
+        host_prompt_cache_mib: 0,
         model: cand.model.clone(),
         context_window: SIDECAR_CTX,
         lanes: 1,

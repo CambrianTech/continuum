@@ -43,7 +43,7 @@ use super::*;
 pub(super) fn serving_footprint_fn(catalog: &Arc<ModelCatalog>) -> FootprintFn {
     let catalog = Arc::clone(catalog);
     Arc::new(
-        move |id: &str, served_window: u32, lanes: u32, grant_mib: u32| {
+        move |id: &str, served_window: u32, lanes: u32, grant_mib: Option<u32>| {
             catalog
                 .snapshot()
                 .get(id)
@@ -61,12 +61,14 @@ pub(super) fn serving_footprint_fn(catalog: &Arc<ModelCatalog>) -> FootprintFn {
 }
 
 /// PURE: what serving holds — the plan's peak resident bytes plus the host prompt cache
-/// granted to the running lanes. No lanes (or nothing resident) = no cache to charge.
-pub fn attribute_serving(peak_resident_bytes: u64, lanes: u32, granted_cache_mib: u32) -> u64 {
-    if peak_resident_bytes == 0 || lanes == 0 {
-        return peak_resident_bytes;
+/// granted to the running lanes. No lanes (or nothing resident) = no cache to charge. An unknown
+/// grant (an adopted lane whose argv names none) is credited nothing: the board charges only what
+/// it knows the process holds (card ea0cc485).
+pub fn attribute_serving(peak_resident_bytes: u64, lanes: u32, granted_cache_mib: Option<u32>) -> u64 {
+    match granted_cache_mib {
+        Some(mib) if peak_resident_bytes > 0 && lanes > 0 => peak_resident_bytes.saturating_add(u64::from(mib).saturating_mul(1024 * 1024)),
+        Some(_) | None => peak_resident_bytes,
     }
-    peak_resident_bytes.saturating_add((granted_cache_mib as u64).saturating_mul(1024 * 1024))
 }
 
 /// The serving engine's host prompt cache, driven through this daemon's control: the first holder

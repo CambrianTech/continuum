@@ -521,12 +521,12 @@ fn serving_footprint_fn_resolves_live_catalog_weights() {
     // NotDownloaded (no on-disk weights) → nothing resident yet. Window/lanes
     // are the live serving shape; with no weights they resolve to 0 anyway.
     assert_eq!(
-        resolve(id, 8192, 2, 0),
+        resolve(id, 8192, 2, Some(0)),
         0,
         "no weights on disk → nothing to attribute"
     );
     // An id the catalog has never heard of → 0, never a phantom.
-    assert_eq!(resolve("never-registered", 8192, 2, 0), 0);
+    assert_eq!(resolve("never-registered", 8192, 2, Some(0)), 0);
 
     // Land the artifact: real bytes on disk, flips Ready.
     let mut gguf = tempfile::Builder::new()
@@ -556,19 +556,19 @@ fn serving_footprint_fn_resolves_live_catalog_weights() {
     let kv_per_token = fp.kv_per_token; // 20_000 raw, ÷ live quant divisor
     let expect = 4096 + 2 * kv_per_token * 8192 + fp.prefill_compute_reserve(8192, 2);
     assert_eq!(
-        resolve(id, 8192, 2, 0),
+        resolve(id, 8192, 2, Some(0)),
         expect,
         "resolves real weights + per-lane KV + prefill compute reserve (peak), no reboot"
     );
     assert_eq!(
-        resolve(id, 8192, 2, 0),
+        resolve(id, 8192, 2, Some(0)),
         fp.peak_resident_bytes(8192, 2),
         "resolver reports peak_resident_bytes — the plan's chosen_cost, not resident-only"
     );
     // A no-window snapshot (nothing served yet) still charges weights + every lane's
     // compute-buffer FLOOR (the reserve exists even before a window is chosen).
     assert_eq!(
-        resolve(id, 0, 2, 0),
+        resolve(id, 0, 2, Some(0)),
         4096 + fp.prefill_compute_reserve(0, 2),
         "no served window → weights + per-lane compute floor",
     );
@@ -576,15 +576,17 @@ fn serving_footprint_fn_resolves_live_catalog_weights() {
     // lanes) is credited on top of the peak — the 2026-09-20 attribution — and only
     // while lanes are resident (no lanes → nothing to charge a cache to).
     assert_eq!(
-        resolve(id, 8192, 2, 1_024),
+        resolve(id, 8192, 2, Some(1_024)),
         fp.peak_resident_bytes(8192, 2) + 1_024 * 1024 * 1024,
         "the running engine's --cache-ram grant is serving's, not external"
     );
     assert_eq!(
-        resolve(id, 8192, 0, 1_024),
+        resolve(id, 8192, 0, Some(1_024)),
         fp.peak_resident_bytes(8192, 0),
         "no lanes → no cache charged"
     );
+    // An unknown grant (an adopted lane whose argv names none) is credited nothing, never a guessed size (card ea0cc485).
+    assert_eq!(resolve(id, 8192, 2, None), fp.peak_resident_bytes(8192, 2), "an unknown grant is charged nothing");
 }
 
 // what this catches: THE slice-1 production-wiring gap — ServingConsumer was

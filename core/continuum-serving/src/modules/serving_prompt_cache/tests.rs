@@ -71,7 +71,7 @@ pub(crate) fn serving(grant_mib: u32) -> ServingSnapshot {
         adapters: Vec::new(),
         served_context_window: 262_144,
         lanes: 5,
-        host_prompt_cache_mib: grant_mib,
+        host_prompt_cache_grant_mib: Some(grant_mib),
         degraded_reason: None,
         vision_ready: false,
         vision_base_url: None,

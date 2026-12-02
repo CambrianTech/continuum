@@ -16,7 +16,7 @@ fn stream() -> StreamFacts {
         config: ServingConfig {
             lanes: 2,
             ctx_per_lane: 49_152,
-            cache_ram_mib: 4096,
+            cache_ram_mib: Some(4096),
             kv_type: String::new(),
             backend: String::new(),
             expert_residency: String::new(),

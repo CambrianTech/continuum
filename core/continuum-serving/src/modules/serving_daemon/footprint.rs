@@ -142,13 +142,13 @@ impl ServingDaemonModule {
             }
             _ => ("process_anon", crate::inference::lane_footprint::anon_footprint_of(pid), None),
         };
-        let outcome = match beyond_weights {
+        let outcome = match (beyond_weights, live.host_prompt_cache_grant_mib) {
             // An UNKNOWN grant withholds the reading (Cormac's condition, 2026-09-20): with 0
             // subtracted the whole prompt cache would read as per-token bytes and be saved
             // as the record — the corrupt 262k reading this measurement produced on the
             // re-home path, reproduced on the deploy path. An absence stays an absence:
             // no `observe`, no record written, the previous record stands.
-            Some(_) if live.host_prompt_cache_mib == 0 => {
+            (Some(_), None) => {
                 continuum_base::probe!(
                     class = "serving.footprint.unmeasured",
                     leg = "unknown_grant",
@@ -173,7 +173,7 @@ impl ServingDaemonModule {
             // floor; left standing behind a withheld reading it rules forever. Retired, the
             // plan falls back to the estimate, plans a real window, and the next honest
             // reading replaces the estimate — the node climbs out without a hand on a file.
-            Some(_) if !crate::inference::lane_footprint::window_measurable(live.served_context_window) => {
+            (Some(_), Some(_)) if !crate::inference::lane_footprint::window_measurable(live.served_context_window) => {
                 let retired = crate::inference::lane_footprint::retire(&active);
                 continuum_base::probe!(
                     class = "serving.footprint.unmeasured",
@@ -191,7 +191,7 @@ impl ServingDaemonModule {
                 );
                 "unmeasured"
             }
-            Some(anon) => {
+            (Some(anon), Some(grant_mib)) => {
                 // The engine's KV is decomposed over its physical token capacity,
                 // independently of its sequence limits, with no compute floor: the
                 // reading holds no compute. Every other source is the plan's own decomposition.
@@ -220,7 +220,7 @@ impl ServingDaemonModule {
                 // `--cache-ram` lives in HOST RAM: only a process reading contains it. The device
                 // readings (device_delta, engine_context) never saw it, so subtracting it there
                 // would undercount the per-token cost or retire the record (Cormac on #4459).
-                let host_cache_bytes = if source == "process_anon" { (live.host_prompt_cache_mib as u64) * 1024 * 1024 } else { 0 };
+                let host_cache_bytes = if source == "process_anon" { u64::from(grant_mib) * 1024 * 1024 } else { 0 };
                 let measured =
                     crate::inference::lane_footprint::observe(token, &active, lanes, window, allocated_tokens, anon, compute_floor, host_cache_bytes);
                 let Ok(measured) = measured else {
@@ -255,7 +255,7 @@ impl ServingDaemonModule {
                 );
                 "read"
             }
-            None => "could_not_look",
+            (None, _) => "could_not_look",
         };
         if outcome == "could_not_look" {
             continuum_base::probe!(

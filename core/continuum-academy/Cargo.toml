@@ -27,6 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 continuum-base = { workspace = true }
+continuum-host = { workspace = true } # tree_clone: the per-run eval world, cloned copy-on-write
 continuum-flow = { workspace = true }
 continuum-sage = { workspace = true } # the exam help arm is a worker on the one feed
 continuum-context = { workspace = true }

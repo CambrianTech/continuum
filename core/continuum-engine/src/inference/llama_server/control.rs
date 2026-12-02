@@ -126,7 +126,8 @@ pub struct OwnedServingTarget {
     pub invocation: crate::inference::lane_args::LaneInvocation,
     /// The geometry the running engine reported when it came ready.
     pub observed: ObservedGeometry,
-    pub launched_host_prompt_cache_mib: u32,
+    /// The `--cache-ram` this core launched it with; `None` when it was adopted with no known grant.
+    pub launched_host_prompt_cache_mib: Option<u32>,
 }
 
 

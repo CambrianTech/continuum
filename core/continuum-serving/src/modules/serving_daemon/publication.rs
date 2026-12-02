@@ -33,7 +33,7 @@ pub(super) fn verified_capture(
         || snapshot.adapters != launch.target.adapter_paths()
         || (snapshot.served_context_window, snapshot.lanes)
             != sequence_share(launch.observed.pool_tokens, launch.observed.lanes, launch.target.model.context_window)
-        || snapshot.host_prompt_cache_mib != launch.launched_host_prompt_cache_mib
+        || snapshot.host_prompt_cache_grant_mib != launch.launched_host_prompt_cache_mib
         || server.owned_engine()? != launch.identity
     {
         return None;
@@ -77,9 +77,9 @@ pub(super) fn snapshot_from_outcome(
     served_context_window: u32,
     lanes: u32,
     // The `--cache-ram` the running engine was launched with (a fact off the control;
-    // 0 = unknown). Rides the snapshot so the measurement and the board charge the
+    // None = unknown). Rides the snapshot so the measurement and the board charge the
     // engine's grant, never the plan's latest derivation.
-    host_prompt_cache_mib: u32,
+    host_prompt_cache_grant_mib: Option<u32>,
     // The VERIFIED vision endpoint on this node, if any (#106): the main lane
     // itself when its model sees, or the sidecar lane. `Some` ⇒ its `/props`
     // confirmed sight; the snapshot's `vision_ready`/`vision_base_url`/
@@ -124,7 +124,7 @@ pub(super) fn snapshot_from_outcome(
                 // authority's footprint(), a grid allocator) charge total resident
                 // KV as `lanes × kv_at(served_context_window)` (#79).
                 lanes,
-                host_prompt_cache_mib,
+                host_prompt_cache_grant_mib,
                 degraded_reason: None,
                 // The reconcile's verified multimodal verdict (#106): the ONE
                 // `vision` value projects all three fields, so readiness and

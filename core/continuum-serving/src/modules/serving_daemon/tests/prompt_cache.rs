@@ -278,19 +278,19 @@ fn prompt_cache_diagnostics_preserve_priors_and_distinguish_measurements() {
         0,
     );
     assert_eq!(unknown.reason, "prior_unknown_physical_memory");
-    assert_eq!(
-        missing.desired_mib,
-        crate::inference::lane_args::CACHE_RAM_MIB
-    );
+    // No footprint, no geometry to size a state from: the prior grants 0, which
+    // `--cache-ram 0` disables, never an invented constant (card ea0cc485).
+    assert_eq!(missing.desired_mib, 0);
     for prior in [&missing, &cold, &empty, &unknown] {
         assert_eq!(prior.affordable_bytes, None);
     }
-    // what this catches: a prior that knows the geometry must hold ONE FULL STATE.
-    // The fixture above sits on the crossover (65536 × 65536 B = exactly 4096 MiB),
-    // where the constant and the floor coincide and an `assert_eq!(…, CACHE_RAM_MIB)`
-    // could not tell them apart — the coincidence that let a first-ever boot ship an
-    // undersized cache (Cormac, #4128). So drive the priors across geometries with
-    // one full state BELOW the constant and ABOVE it, and assert the invariant.
+    // what this catches: a prior that knows the geometry grants ONE FULL STATE, capped
+    // by what the host affords — never a constant, and never raised past the afford
+    // (card ea0cc485: "no minimum may exceed the grant"). Drive the priors across
+    // geometries whose one-full-state size sits below and above the host's afford at
+    // this fixture's weights, and assert the capped invariant; a prior with demand but
+    // UNKNOWN physical memory affords nothing at all, so it grants 0, never a
+    // geometry-derived floor.
     let mib = 1024u64 * 1024;
     for (kv_per_token, served_ctx) in [(16_384u64, 65_536u32), (27_360, 172_436), (65_536, 262_144)]
     {
@@ -301,67 +301,49 @@ fn prompt_cache_diagnostics_preserve_priors_and_distinguish_measurements() {
         };
         let one_state_bytes = kv_per_token * served_ctx as u64;
         let one_state_mib = one_state_bytes.div_ceil(mib) as u32;
-        let constant = crate::inference::lane_args::CACHE_RAM_MIB;
-        for (name, prior) in [
-            (
-                "cold",
-                prompt_cache_decision(
-                    Some(&geo),
-                    &[],
-                    0,
-                    served_ctx,
-                    1,
-                    32 << 30,
-                    geo.peak_resident_bytes(served_ctx, 1),
-                    0,
-                ),
-            ),
-            (
-                "seeds",
-                prompt_cache_decision(
-                    Some(&geo),
-                    &[],
-                    2,
-                    served_ctx,
-                    1,
-                    32 << 30,
-                    geo.peak_resident_bytes(served_ctx, 1),
-                    0,
-                ),
-            ),
-            (
-                "unknown",
-                prompt_cache_decision(
-                    Some(&geo),
-                    &[60_000],
-                    1,
-                    served_ctx,
-                    1,
-                    0,
-                    geo.peak_resident_bytes(served_ctx, 1),
-                    0,
-                ),
-            ),
-        ] {
-            // The engine's check is in BYTES (`state_size > limit_size`), so the
-            // invariant is asserted in bytes: a limit floored to the MiB below a
-            // full state still refuses that state.
-            assert!(
-                    (prior.desired_mib as u64) * mib >= one_state_bytes,
-                    "{name} prior at kv {kv_per_token} × ctx {served_ctx}: {} MiB < one full state {} B",
-                    prior.desired_mib,
-                    one_state_bytes
-                );
+        let serve_host_bytes = geo.peak_resident_bytes(served_ctx, 1);
+        let afford_bytes = grantable(
+            (32u64 << 30)
+                .saturating_sub(serve_host_bytes)
+                .saturating_sub(host_os_floor_bytes(32 << 30)),
+        );
+        let afford_mib = (afford_bytes / mib) as u32;
+        for (name, planned) in [("cold", 0usize), ("seeds", 2usize)] {
+            let prior = prompt_cache_decision(
+                Some(&geo),
+                &[],
+                planned,
+                served_ctx,
+                1,
+                32 << 30,
+                serve_host_bytes,
+                0,
+            );
             assert_eq!(
                 prior.desired_mib,
-                constant.max(one_state_mib),
-                "{name}: the floor lifts the prior, never lowers it"
+                one_state_mib.min(afford_mib),
+                "{name} prior at kv {kv_per_token} × ctx {served_ctx}: one full state, capped by what the host affords"
             );
         }
-        // The one prior that cannot know the geometry keeps the constant.
+        // Demand with UNKNOWN physical memory affords nothing to grant from: 0, never a
+        // geometry-derived floor.
+        let unknown = prompt_cache_decision(
+            Some(&geo),
+            &[60_000],
+            1,
+            served_ctx,
+            1,
+            0,
+            serve_host_bytes,
+            0,
+        );
+        assert_eq!(unknown.reason, "prior_unknown_physical_memory");
+        assert_eq!(unknown.desired_mib, 0);
+        // The one prior that cannot know the geometry at all grants 0 — there is no
+        // footprint to derive a state from.
         assert_eq!(
             prompt_cache_decision(None, &[], 2, served_ctx, 1, 32 << 30, 0, 0).desired_mib,
-            constant
+            0
         );
     }
     let measured = prompt_cache_decision(
@@ -374,8 +356,8 @@ fn prompt_cache_diagnostics_preserve_priors_and_distinguish_measurements() {
         fp.peak_resident_bytes(65536, 1),
         0,
     );
-    // Same 4096 MiB result as the prior, but materially different evidence.
-    assert_eq!(measured.desired_mib, missing.desired_mib);
+    // A real demand-sized prior is never the no-footprint prior, even where (as
+    // elsewhere in this test) their numbers could coincide: the evidence differs.
     assert_ne!(measured, missing);
     assert_eq!(measured.estimated_kv_bytes, Some(4 << 30));
     assert_eq!(measured.reason, "resident_demand_kv_estimate");
@@ -452,9 +434,8 @@ fn a_discrete_gpu_does_not_charge_vram_residency_against_host_ram() {
         "unified: honestly nothing left"
     );
     assert_eq!(
-        on_unified.desired_mib,
-        crate::inference::lane_args::CACHE_RAM_HARD_FLOOR_MIB,
-        "the 256 MiB the 5090 actually launched with"
+        on_unified.desired_mib, 0,
+        "nothing affordable: the cache is 0 MiB, which `--cache-ram 0` disables, never a hard floor"
     );
     let want_bytes = demands
         .iter()
@@ -610,13 +591,11 @@ fn the_cache_never_promises_past_what_is_available_now() {
     );
     assert!(bound.desired_mib < unknown.desired_mib);
     assert_eq!(bound.available_bytes, available);
-    // Less available than the floor → nothing to promise → the hard floor, no wrap.
+    // Less available than the floor → nothing to promise → 0, which `--cache-ram 0`
+    // disables, never a wrap to a hard floor.
     let starved = prompt_cache_decision(Some(&fp), &demands, 2, 144_640, 1, physical, 0, 1);
     assert_eq!(starved.affordable_bytes, Some(0));
-    assert_eq!(
-        starved.desired_mib,
-        crate::inference::lane_args::CACHE_RAM_HARD_FLOOR_MIB
-    );
+    assert_eq!(starved.desired_mib, 0);
 }
 
 // what this catches (the M5, 2026-09-20 02:4xZ): the board attributing 22.8 GB to a
@@ -628,21 +607,21 @@ fn the_cache_never_promises_past_what_is_available_now() {
 fn the_serving_attribution_includes_the_prompt_cache_it_granted() {
     let mib = 1024 * 1024;
     assert_eq!(
-        attribute_serving(22_802_000_000, 1, 8_343),
+        attribute_serving(22_802_000_000, 1, Some(8_343)),
         22_802_000_000 + 8_343 * mib
     );
     assert_eq!(
-        attribute_serving(22_802_000_000, 2, 0),
+        attribute_serving(22_802_000_000, 2, Some(0)),
         22_802_000_000,
         "no grant, no charge"
     );
     assert_eq!(
-        attribute_serving(0, 2, 8_343),
+        attribute_serving(0, 2, Some(8_343)),
         0,
         "nothing resident: the grant is not yet held"
     );
     assert_eq!(
-        attribute_serving(19_000_000_000, 0, 8_343),
+        attribute_serving(19_000_000_000, 0, Some(8_343)),
         19_000_000_000,
         "no lanes: weights only"
     );

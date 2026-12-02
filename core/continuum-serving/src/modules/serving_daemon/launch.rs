@@ -466,11 +466,10 @@ impl ServingDaemonModule {
             // The grant the engine was LAUNCHED with: the spawn fact on the control, or — for
             // a lane this core did not spawn (ADOPTED; every deploy leaves the lane up for
             // the next core, so this is the common case, not the rare one) — read off the
-            // engine's own argv. 0 only when neither can say (the measurement then withholds).
+            // engine's own argv. None only when neither can say (the measurement then withholds).
             let launched_cache_mib = server
                 .launched_prompt_cache_mib()
-                .or_else(adopted_prompt_cache_mib)
-                .unwrap_or(0); // unwrap_or: neither the launch nor the adopted argv names it; the measurement withholds
+                .or_else(adopted_prompt_cache_mib); // None: neither the launch nor the adopted argv names it; the measurement withholds
             // THE GRANT THE ENGINE HOLDS vs THE ONE TODAY'S DECISION WANTS (2026-09-21).
             // `--cache-ram` is passed ONCE at spawn and is immutable for the engine's life,
             // while the derived target is re-computed every tick — so a transient trough at
@@ -504,20 +503,13 @@ impl ServingDaemonModule {
             // sizing receipt's own `LAST_SPOKEN` cell: speak when the divergence APPEARS, when
             // either number MOVES, and once when it CLOSES.
             {
-                let held = launched_cache_mib;
                 let wanted = target.host_prompt_cache_mib;
-                let diverged = held > 0 && wanted > held;
+                // a known grant below today's decision (a known 0 included: no cache at all); an unknown one never reads as one
+                let held = launched_cache_mib.filter(|held| wanted > *held);
                 // Keyed by MODEL as well as the numbers, exactly like the sizing receipt's
                 // own cell: a model switch that happens to produce the same pair is a
                 // different fact and still owes a receipt.
-                let state = diverged.then(|| {
-                    (
-                        target.model_id().to_owned(),
-                        held,
-                        wanted,
-                        one_conversation_mib,
-                    )
-                });
+                let state = held.map(|held| (target.model_id().to_owned(), held, wanted, one_conversation_mib));
                 static LAST_DIVERGENCE: parking_lot::Mutex<Option<(String, u32, u32, u32)>> =
                     parking_lot::Mutex::new(None);
                 // `state` carries a String, so keep the copy we report from: the cell takes
@@ -547,7 +539,7 @@ impl ServingDaemonModule {
                         None => continuum_base::probe!(
                             target: "continuum_core::modules::serving_daemon", class = "serving.prompt_cache.divergence_closed",
                             model = target.model_id(),
-                            held_mib = launched_cache_mib as u64,
+                            held_mib = ?launched_cache_mib,
                             wanted_mib = target.host_prompt_cache_mib as u64,
                             was_held_mib = previous.as_ref().map(|(_, h, _, _)| *h).unwrap_or(0) as u64, // unwrap_or: no prior state recorded
                             was_wanted_mib = previous.as_ref().map(|(_, _, w, _)| *w).unwrap_or(0) as u64, // unwrap_or: as above

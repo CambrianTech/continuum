@@ -162,27 +162,6 @@ impl LaneInvocation {
     }
 }
 
-/// The flags EVERY generation lane carries, regardless of model or placement.
-///
-/// The GOVERNED size of llama-server's host-RAM prompt cache (`--cache-ram`),
-/// in MiB. llama.cpp defaults this to 8192 — 8 GiB of host RAM the substrate
-/// never passed, never budgeted, and never told the governor about
-/// (KV-CACHE-ECONOMY §4: "own it or turn it off"; the 2026-07-13 rule — no
-/// cache class without an owner). Measured 2026-08-26: a saved 20k-token
-/// conversation restores from this cache in ~0.1s vs ~32.9s re-prefill (~330×),
-/// so the cache is load-bearing for slot eviction — kept at HALF the default:
-/// 4 GiB comfortably holds every slot's conversation once on the current
-/// geometry, and the governor accounts this exact number as a term of the
-/// host-cache lease (`serving_daemon::moe_host_cache_lease_inputs`), so the
-/// expert cache can never be sized as if this RAM were free.
-/// COLD-START PRIOR only (restore-economy 1.b): the value a lane gets when no
-/// citizen demand has ever been measured (fresh install, or a single-purpose
-/// eval/vision lane). Every steady-state serve derives the real number via
-/// [`host_prompt_cache_mib`] from per-citizen measured demand — this constant
-/// is a declared prior with provenance, the same pattern as
-/// `ServingDemand`'s bootstrap ("cold start is a real state, not a missing
-/// measurement"), never the sizing decision itself.
-pub const CACHE_RAM_MIB: u32 = 4096;
 
 // context-budget-exempt: a COUNT of saved recurrent-state checkpoints (each a fixed
 // slice of host memory), not a context or prompt size; the token spacing that does scale
@@ -203,11 +182,6 @@ pub fn checkpoint_min_step(per_slot_ctx: u32) -> u32 {
     per_slot_ctx.div_ceil(CTX_CHECKPOINTS).max(MIN_CHECKPOINT_STEP)
 }
 
-/// The absolute floor in MiB — not a sizing decision, just a refusal to pass
-/// llama-server a zero. The REAL floor is one conversation's worth, derived per
-/// model in [`host_prompt_cache_mib`]; hardcoding a byte count here would be the
-/// same mistake this function exists to delete.
-pub const CACHE_RAM_HARD_FLOOR_MIB: u32 = 256;
 
 /// The ONE-CONVERSATION floor in BYTES — the largest single conversation this cache
 /// must be able to hold without thrashing, from this model's own geometry. Below it
@@ -236,7 +210,7 @@ pub fn one_conversation_bytes(citizen_demand_tokens: &[u32], kv_per_token: u64) 
 ///
 /// ## Why a constant was wrong
 ///
-/// `CACHE_RAM_MIB` was reasoned as "4 GiB comfortably holds every SLOT's
+/// A fixed 4 GiB was reasoned as "4 GiB comfortably holds every SLOT's
 /// conversation once". True, and irrelevant: we serve `--parallel 1`, and the
 /// citizens time-share that one slot. The cache must hold one conversation per
 /// LIVE CITIZEN, not per slot. Measured 2026-08-28 with four citizens on one
@@ -281,9 +255,10 @@ pub fn host_prompt_cache_mib(
         .map(|t| kv_per_token.saturating_mul(*t as u64))
         .fold(0u64, |a, b| a.saturating_add(b));
     let floor = one_conversation_bytes(citizen_demand_tokens, kv_per_token);
-    let granted = want.max(floor).min(affordable_bytes.max(1));
-    let mib = (granted / (1024 * 1024)) as u32;
-    mib.max(CACHE_RAM_HARD_FLOOR_MIB)
+    // No minimum above what is affordable: a cache that cannot be afforded is 0, which `--cache-ram 0`
+    // disables, never a floor the host cannot pay for (card ea0cc485)
+    let granted = want.max(floor).min(affordable_bytes);
+    (granted / (1024 * 1024)) as u32
 }
 
 /// Conditional flags (KV quant, flash-attn, mmproj, MTP draft, resident override,
@@ -364,8 +339,8 @@ pub fn base_invocation(
             CTX_CHECKPOINTS.to_string(),
             arg("--checkpoint-min-step"),
             checkpoint_min_step(total_ctx / lanes.max(1)).to_string(),
-            // The governed host-RAM prompt cache — see [`CACHE_RAM_MIB`]. Explicit
-            // so llama.cpp's 8 GiB default can never run un-owned again (§4).
+            // The governed host-RAM prompt cache: the grant [`host_prompt_cache_mib`] derives (0 disables it).
+            // Explicit so llama.cpp's 8 GiB default can never run un-owned again (§4).
             arg("--cache-ram"),
             cache_ram_mib.to_string(),
             // KV DISK PAGING (restore economy, the OS-context-switch design):

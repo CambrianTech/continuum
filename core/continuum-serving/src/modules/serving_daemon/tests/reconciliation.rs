@@ -126,7 +126,7 @@ fn snapshot_mapping_is_honest() {
         &genes,
         11008,
         4,
-        8_704,
+        Some(8_704),
         Some(crate::inference::vision_sidecar::SidecarLane {
             base_url: "http://127.0.0.1:58091/v1".to_string(),
             model_id: "vl-7b".to_string(),
@@ -148,7 +148,7 @@ fn snapshot_mapping_is_honest() {
         "ready snapshot carries the --parallel lane count for total-KV accounting"
     );
     assert_eq!(
-        up.host_prompt_cache_mib, 8_704,
+        up.host_prompt_cache_grant_mib, Some(8_704),
         "ready snapshot carries the grant the engine was launched with"
     );
     assert!(
@@ -170,7 +170,7 @@ fn snapshot_mapping_is_honest() {
         &genes,
         11008,
         4,
-        0,
+        None, // adopted: no known launch grant
         None,
     );
     assert_eq!(already.active_model.as_deref(), Some("coder-14b"));
@@ -194,7 +194,7 @@ fn snapshot_mapping_is_honest() {
         &genes,
         0,
         4,
-        8_704,
+        Some(8_704),
         None,
     );
     assert_eq!(
@@ -205,8 +205,8 @@ fn snapshot_mapping_is_honest() {
     assert_eq!(windowless.served_context_window, 0);
     assert_eq!(windowless.lanes, 0, "empty snapshot carries no lanes");
     assert_eq!(
-        windowless.host_prompt_cache_mib, 0,
-        "nothing live → no grant to charge"
+        windowless.host_prompt_cache_grant_mib, Some(0),
+        "nothing live → a known zero, no grant to charge"
     );
     let degraded = snapshot_from_outcome(
         &EnsureOutcome::Degraded { reason: "x".into() },
@@ -214,7 +214,7 @@ fn snapshot_mapping_is_honest() {
         &genes,
         11008,
         4,
-        8_704,
+        Some(8_704),
         None,
     );
     assert_eq!(degraded.active_model, None, "degraded → nothing live");
@@ -261,13 +261,17 @@ fn the_snapshot_reports_the_engines_lanes_and_grant_not_the_plans() {
         &[],
         67_072,
         published_lanes(Some(2), 1),
-        14_396,
+        Some(14_396),
         None,
     );
     assert_eq!(snap.lanes, 2);
-    assert_eq!(snap.host_prompt_cache_mib, 14_396);
+    assert_eq!(snap.host_prompt_cache_grant_mib, Some(14_396));
     assert_eq!(
-        attribute_serving(20 * GB, snap.lanes, snap.host_prompt_cache_mib),
+        attribute_serving(
+            20 * GB,
+            snap.lanes,
+            snap.host_prompt_cache_grant_mib,
+        ),
         20 * GB + 14_396 * 1024 * 1024,
         "the board credits the grant the engine holds"
     );
@@ -476,7 +480,7 @@ async fn reconcile_is_noop_when_already_serving() {
         adapters: Vec::new(),
         served_context_window: 11008,
         lanes: 4,
-        host_prompt_cache_mib: 0,
+        host_prompt_cache_grant_mib: None, // test fixture: grant not under test here
         degraded_reason: None,
         vision_ready: false,
         vision_base_url: None,
@@ -598,7 +602,7 @@ async fn no_plan_publishes_empty_snapshot() {
         adapters: Vec::new(),
         served_context_window: 11008,
         lanes: 4,
-        host_prompt_cache_mib: 0,
+        host_prompt_cache_grant_mib: None, // test fixture: grant not under test here
         degraded_reason: None,
         vision_ready: false,
         vision_base_url: None,

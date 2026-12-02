@@ -16,11 +16,9 @@ use super::*;
 /// restarts) × the model's own kv/token, clamped by what the host affords
 /// after the serve's peak resident working set and the OS floor.
 ///
-/// Cold start (no demand ever measured — fresh install) and a missing
-/// footprint both return the declared prior [`lane_args::CACHE_RAM_MIB`]:
-/// "cold start is a real state, not a missing measurement". Those prior paths
-/// bypass affordability, and the existing hard floor can exceed a tiny grant.
-/// The diagnostic record preserves these facts; it does not fix the sizing law.
+/// Cold start (no demand ever measured — fresh install) grants one full prompt state; a missing footprint
+/// grants 0 (the geometry is unknown). Every path is capped by what the host affords, so no minimum exceeds
+/// the grant, and an unaffordable cache is 0, which `--cache-ram 0` disables (card ea0cc485).
 pub(super) fn derived_prompt_cache_mib(
     model_id: &str,
     fp: Option<&crate::inference::planning::serving_plan::ModelFootprint>,
@@ -58,7 +56,7 @@ pub(super) fn derived_prompt_cache_mib(
     let live: std::collections::HashSet<uuid::Uuid> =
         crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
             .map(|r| r.live_personas().into_iter().collect())
-            .unwrap_or_default();
+            .unwrap_or_default(); // unwrap_or_default: before the registry exists no persona is live; the seeds below carry the resume set
     let planned: Vec<uuid::Uuid> =
         crate::persona::seed::persona_ids_with_seeds_in(&crate::identity::citizen_path::citizens_kind_dir(
             &crate::paths::continuum_root(),
@@ -347,7 +345,8 @@ pub(super) fn prompt_cache_decision(
 ) -> PromptCacheDecision {
     let mut decision = PromptCacheDecision {
         reason: "prior_missing_footprint",
-        desired_mib: crate::inference::lane_args::CACHE_RAM_MIB,
+        // no geometry, no grant: the cache waits for the model's footprint rather than an invented size
+        desired_mib: 0,
         served_ctx,
         lanes,
         physical_bytes,
@@ -386,7 +385,10 @@ pub(super) fn prompt_cache_decision(
         .saturating_mul(served_ctx as u64)
         .div_ceil(1024 * 1024)
         .min(u32::MAX as u64) as u32;
-    decision.desired_mib = decision.desired_mib.max(one_full_state_mib);
+    // No minimum above what the host can give: every path, the priors included, is capped by what is affordable,
+    // and a cache with nothing affordable is 0, which `--cache-ram 0` disables (card ea0cc485; Codex: "no minimum
+    // may exceed the grant"). Unknown physical memory affords nothing to grant from.
+    let afford = affordable_cache_bytes(physical_bytes, serve_host_bytes, available_bytes);
     if demands.is_empty() {
         // Two different facts, two different names. A reader must never be able to
         // take "the node is cold" for "the residents exist and this sizing missed them".
@@ -395,56 +397,71 @@ pub(super) fn prompt_cache_decision(
         } else {
             "prior_seeds_without_recorded_demand"
         };
-    } else if physical_bytes == 0 {
-        decision.reason = "prior_unknown_physical_memory";
-    } else {
-        // Two ceilings, the lower wins: what is left of PHYSICAL after the serve's host
-        // working set and the OS floor, and what is AVAILABLE right now less the same
-        // floor. On the 5090 (2026-09-17) the first said 55 GB while 31 GB of host RAM
-        // was free: a `--cache-ram` that large fills to a pagefile thrash (the
-        // 2026-08-01 shape) once two 115k-token states are saved. The available ceiling
-        // holds it to what the box can actually give. (Not the commit charge — see the
-        // field doc: on a CUDA host that reading is always past physical.)
-        let floor = host_os_floor_bytes(physical_bytes);
-        let headroom = physical_bytes
-            .saturating_sub(serve_host_bytes)
-            .saturating_sub(floor);
-        let afford = if available_bytes > 0 {
-            headroom.min(available_bytes.saturating_sub(floor))
-        } else {
-            headroom
+        decision.desired_mib = match afford {
+            Some(bytes) => one_full_state_mib.min((bytes / (1024 * 1024)) as u32),
+            // unknown physical memory affords nothing to grant from: no cache, decided, never a guessed size
+            None => 0,
         };
-        // A cache that fills INTO the pressure band throttles its own planner. The live
-        // budget steps the serving mode to Eco (budget × 0.55) when available RAM drops
-        // under ECO_ENTER_BYTES and only leaves it above ECO_EXIT_BYTES. Measured
-        // 2026-09-19 on the M5: a 17,021 MiB grant from 29.6 GB available filled, the
-        // box crossed Comfort ↔ Eco five times in a morning (available 7 ↔ 12 GiB), and
-        // at 12:19Z the lane RELAUNCHED at `--parallel 1` — five coders on one lane, a
-        // seat that had read HEALTHY at three lanes two hours earlier — while the same
-        // 17 GB grant was handed out again. The grant leaves the Eco EXIT band free
-        // after it fills, so a full cache can never step the mode down by itself.
-        let afford = if available_bytes > 0 {
-            afford.min(
-                available_bytes.saturating_sub(crate::capacity::power_mode::ECO_EXIT_BYTES),
-            )
-        } else {
-            afford
-        };
-        // A cache FILLS to its grant by design, so "everything above the OS floor" is a
-        // grant to end the serve at the floor with nothing left for the co-consumers
-        // (the core's own growth, a sidecar, the eye). Measured 2026-09-19 on the M5: a
-        // 19,519 MiB grant from a 20,468 MiB afford, and the box sat 6 GB into swap with
-        // 25 GB in the compressor an hour later. The cache keeps this fraction back; the
-        // planner's window no longer does (the mode's fraction and the board's live
-        // subtraction are its headroom — `CACHE_GRANT_HEADROOM`).
-        let afford =
-            (afford as f64 * (1.0 - crate::inference::planning::serving_plan::CACHE_GRANT_HEADROOM)) as u64;
+    } else if let Some(afford) = afford {
         decision.reason = "resident_demand_kv_estimate";
         decision.affordable_bytes = Some(afford);
         decision.desired_mib =
             crate::inference::lane_args::host_prompt_cache_mib(demands, fp.kv_per_token, afford);
+    } else {
+        decision.reason = "prior_unknown_physical_memory";
+        decision.desired_mib = 0;
     }
     decision
+}
+
+/// What the host can give the prompt cache, in bytes: `None` when physical memory is unknown (nothing to grant
+/// from). The one ceiling every sizing path is capped by.
+fn affordable_cache_bytes(physical_bytes: u64, serve_host_bytes: u64, available_bytes: u64) -> Option<u64> {
+    if physical_bytes == 0 {
+        return None;
+    }
+    // Two ceilings, the lower wins: what is left of PHYSICAL after the serve's host
+    // working set and the OS floor, and what is AVAILABLE right now less the same
+    // floor. On the 5090 (2026-09-17) the first said 55 GB while 31 GB of host RAM
+    // was free: a `--cache-ram` that large fills to a pagefile thrash (the
+    // 2026-08-01 shape) once two 115k-token states are saved. The available ceiling
+    // holds it to what the box can actually give. (Not the commit charge — see the
+    // field doc: on a CUDA host that reading is always past physical.)
+    let floor = host_os_floor_bytes(physical_bytes);
+    let headroom = physical_bytes
+        .saturating_sub(serve_host_bytes)
+        .saturating_sub(floor);
+    let afford = if available_bytes > 0 {
+        headroom.min(available_bytes.saturating_sub(floor))
+    } else {
+        headroom
+    };
+    // A cache that fills INTO the pressure band throttles its own planner. The live
+    // budget steps the serving mode to Eco (budget × 0.55) when available RAM drops
+    // under ECO_ENTER_BYTES and only leaves it above ECO_EXIT_BYTES. Measured
+    // 2026-09-19 on the M5: a 17,021 MiB grant from 29.6 GB available filled, the
+    // box crossed Comfort ↔ Eco five times in a morning (available 7 ↔ 12 GiB), and
+    // at 12:19Z the lane RELAUNCHED at `--parallel 1` — five coders on one lane, a
+    // seat that had read HEALTHY at three lanes two hours earlier — while the same
+    // 17 GB grant was handed out again. The grant leaves the Eco EXIT band free
+    // after it fills, so a full cache can never step the mode down by itself.
+    let afford = if available_bytes > 0 {
+        afford.min(
+            available_bytes.saturating_sub(crate::capacity::power_mode::ECO_EXIT_BYTES),
+        )
+    } else {
+        afford
+    };
+    // A cache FILLS to its grant by design, so "everything above the OS floor" is a
+    // grant to end the serve at the floor with nothing left for the co-consumers
+    // (the core's own growth, a sidecar, the eye). Measured 2026-09-19 on the M5: a
+    // 19,519 MiB grant from a 20,468 MiB afford, and the box sat 6 GB into swap with
+    // 25 GB in the compressor an hour later. The cache keeps this fraction back; the
+    // planner's window no longer does (the mode's fraction and the board's live
+    // subtraction are its headroom — `CACHE_GRANT_HEADROOM`).
+    let afford =
+        (afford as f64 * (1.0 - crate::inference::planning::serving_plan::CACHE_GRANT_HEADROOM)) as u64;
+    Some(afford)
 }
 
 /// PURE: the reason a sizing reports. A measured saved state that raised any demand above

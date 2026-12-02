@@ -12,7 +12,7 @@ fn config(lanes: u32, ctx: u32) -> ServingConfig {
     ServingConfig {
         lanes,
         ctx_per_lane: ctx,
-        cache_ram_mib: 4365,
+        cache_ram_mib: Some(4365),
         kv_type: "f16".into(),
         backend: "metal".into(),
         expert_residency: String::new(),

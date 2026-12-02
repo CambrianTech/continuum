@@ -35,7 +35,7 @@
             adapters: Vec::new(),
             served_context_window: 11008,
             lanes: 4,
-            host_prompt_cache_mib: 0,
+            host_prompt_cache_grant_mib: None, // test fixture: grant not under test here
             degraded_reason: None,
             vision_ready: false,
             vision_base_url: None,
@@ -45,7 +45,7 @@
         // Flat resident estimate — the shape (window, lanes) is ignored here so the
         // reclaim handshake tests assert against a stable footprint. The test that
         // the window/lanes actually REACH this fn lives separately below.
-        let footprint_of: FootprintFn = Arc::new(move |_id: &str, _window: u32, _lanes: u32, _grant: u32| bytes);
+        let footprint_of: FootprintFn = Arc::new(move |_id: &str, _window: u32, _lanes: u32, _grant: Option<u32>| bytes);
         let consumer = ServingConsumer::new(
             serving_rx,
             intent,
@@ -160,7 +160,7 @@
             adapters: Vec::new(),
             served_context_window: 22_528,
             lanes: 4,
-            host_prompt_cache_mib: 0,
+            host_prompt_cache_grant_mib: None, // test fixture: grant not under test here
             degraded_reason: None,
             vision_ready: false,
             vision_base_url: None,
@@ -168,7 +168,7 @@
         });
         let intent = ServingIntent::new(None);
         let footprint_of: FootprintFn =
-            Arc::new(move |_id: &str, _w: u32, lanes: u32, _grant: u32| bytes_per_lane * lanes as u64);
+            Arc::new(move |_id: &str, _w: u32, lanes: u32, _grant: Option<u32>| bytes_per_lane * lanes as u64);
         let consumer = ServingConsumer::new(
             serving_rx,
             intent,
@@ -319,13 +319,13 @@
             adapters: Vec::new(),
             served_context_window: 11008,
             lanes: 3,
-            host_prompt_cache_mib: 0,
+            host_prompt_cache_grant_mib: None, // test fixture: grant not under test here
             degraded_reason: None,
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
         });
-        let footprint_of: FootprintFn = Arc::new(move |id: &str, window: u32, lanes: u32, _grant: u32| {
+        let footprint_of: FootprintFn = Arc::new(move |id: &str, window: u32, lanes: u32, _grant: Option<u32>| {
             *seen_w.lock() = Some((id.to_string(), window, lanes));
             // weights(1000) + lanes × kv_per_token(10) × window
             1000 + lanes as u64 * 10 * window as u64
@@ -434,7 +434,7 @@
             adapters: Vec::new(),
             served_context_window: 11008,
             lanes: 4,
-            host_prompt_cache_mib: 0,
+            host_prompt_cache_grant_mib: None, // test fixture: grant not under test here
             degraded_reason: None,
             vision_ready: false,
             vision_base_url: None,
@@ -442,7 +442,7 @@
         });
         let intent = ServingIntent::new(None);
         let pin_rx = intent.subscribe();
-        let footprint_of: FootprintFn = Arc::new(move |_id: &str, _w: u32, _l: u32, _grant: u32| current);
+        let footprint_of: FootprintFn = Arc::new(move |_id: &str, _w: u32, _l: u32, _grant: Option<u32>| current);
         let consumer =
             ServingConsumer::new(serving_rx, intent, footprint_of, ResourceKind::Vram, policy)
                 .with_inherited_lane(Arc::new(|| None))

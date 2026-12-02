@@ -144,11 +144,11 @@ impl PromptCacheShedder {
 }
 
 impl Inner {
-    /// The serving engine's launch grant; `None` while no engine is ready or the snapshot names no
-    /// grant (its `0`), the one absence the lever sees.
+    /// The serving engine's launch grant; `None` while no engine is ready, or its grant is unknown or zero:
+    /// the lever has nothing it could lower.
     fn grant(&self) -> Option<NonZeroU64> {
         let snapshot = self.serving.borrow();
-        snapshot.ready.then(|| NonZeroU64::new(u64::from(snapshot.host_prompt_cache_mib))).flatten()
+        snapshot.ready.then(|| snapshot.host_prompt_cache_grant_mib.and_then(|mib| NonZeroU64::new(u64::from(mib)))).flatten()
     }
 
     /// What the cache holds as far as serving knows: what the engine last said, or, before serving

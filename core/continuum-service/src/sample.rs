@@ -13,7 +13,9 @@ pub const SCHEMA: u16 = 1;
 pub struct ServingConfig {
     pub lanes: u32,
     pub ctx_per_lane: u32,
-    pub cache_ram_mib: u32,
+    /// The engine's host prompt-cache grant; `None` when unreported (an adopted engine with no known grant).
+    /// `Some(0)` is a value: no host cache.
+    pub cache_ram_mib: Option<u32>,
     /// The KV cache's element type as the engine reports it (`f16`, `q8_0`, ...).
     pub kv_type: String,
     /// The compute backend (`metal`, `cuda`, `vulkan`, `cpu`).
@@ -29,7 +31,13 @@ impl ServingConfig {
     pub fn fingerprint(&self) -> u64 {
         let text = format!(
             "{}|{}|{}|{}|{}|{}",
-            self.lanes, self.ctx_per_lane, self.cache_ram_mib, self.kv_type, self.backend, self.expert_residency
+            self.lanes,
+            self.ctx_per_lane,
+            // a reported grant renders as it always has, so existing baselines keep their identity
+            self.cache_ram_mib.map_or(String::new(), |mib| mib.to_string()),
+            self.kv_type,
+            self.backend,
+            self.expert_residency
         );
         text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
     }

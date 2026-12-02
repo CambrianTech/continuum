@@ -92,7 +92,7 @@ pub struct LlamaServerProcess {
     /// or not yet spawned by this core). The same kind of fact as `mmproj_on_lane`:
     /// what the running process was given, read by the serving daemon into the
     /// snapshot — never the plan's latest derivation of what it would give.
-    pub(super) launched_prompt_cache_mib: std::sync::atomic::AtomicU32,
+    pub(super) launched_prompt_cache_mib: parking_lot::Mutex<Option<u32>>,
 }
 
 
@@ -126,10 +126,7 @@ impl LlamaServerProcess {
     /// The `--cache-ram` grant THIS handle's spawn passed (MiB); `None` until this
     /// core has spawned the child (an adopted lane's grant is unknown).
     pub fn launched_prompt_cache_mib(&self) -> Option<u32> {
-        match self.launched_prompt_cache_mib.load(std::sync::atomic::Ordering::Relaxed) {
-            0 => None,
-            n => Some(n),
-        }
+        *self.launched_prompt_cache_mib.lock()
     }
 
     pub fn new() -> Self {
@@ -159,7 +156,7 @@ impl LlamaServerProcess {
             offload: crate::inference::placement_watch::OffloadReport::new(),
             smoke_proven_thinking: std::sync::atomic::AtomicBool::new(false),
             mmproj_on_lane: std::sync::atomic::AtomicU8::new(0),
-            launched_prompt_cache_mib: std::sync::atomic::AtomicU32::new(0),
+            launched_prompt_cache_mib: parking_lot::Mutex::new(None),
         }
     }
 
@@ -197,7 +194,7 @@ impl LlamaServerProcess {
             offload: crate::inference::placement_watch::OffloadReport::new(),
             smoke_proven_thinking: std::sync::atomic::AtomicBool::new(false),
             mmproj_on_lane: std::sync::atomic::AtomicU8::new(0),
-            launched_prompt_cache_mib: std::sync::atomic::AtomicU32::new(0),
+            launched_prompt_cache_mib: parking_lot::Mutex::new(None),
         }
     }
 
@@ -431,9 +428,7 @@ impl LlamaServerProcess {
                 engine_program: engine_program.to_string(),
                 invocation: invocation.clone(),
                 observed,
-                launched_host_prompt_cache_mib: self
-                    .launched_prompt_cache_mib
-                    .load(std::sync::atomic::Ordering::Relaxed),
+                launched_host_prompt_cache_mib: *self.launched_prompt_cache_mib.lock(),
             });
         }
     }

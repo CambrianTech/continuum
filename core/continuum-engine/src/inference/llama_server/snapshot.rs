@@ -83,15 +83,15 @@ pub struct ServingSnapshot {
     /// 33k → 262k, the prefill "spike" 2.8 → 16.6 GB, the plan to 1 × 2,048, and
     /// the record on disk kept it for the next boot. For a lane this core did not
     /// spawn (ADOPTED across a deploy — the common case) the daemon recovers it off
-    /// the engine's own argv (`--cache-ram N`). `0` = unknown (no spawn fact, no flag
+    /// the engine's own argv (`--cache-ram N`). `None` = unknown (no spawn fact, no flag
     /// on the line, an older snapshot): the footprint measurement is WITHHELD and the
-    /// board credits nothing. Two zeros, not one: a literal `--cache-ram 0` launch (no
-    /// host cache — a value) also lands here as unknown and stays unmeasured; harmless
-    /// while our launches floor the grant at `CACHE_RAM_HARD_FLOOR_MIB`, named so the
-    /// two are never mistaken for each other. `serde(default)` keeps older persisted
-    /// snapshots readable.
+    /// board credits nothing. `Some(0)` is a value: a launch with no host cache
+    /// (`--cache-ram 0`, an unaffordable or single-purpose lane, card ea0cc485). The
+    /// older `host_prompt_cache_mib` (where 0 meant both) is not read: an older persisted
+    /// snapshot reads as unknown, the safe reading.
     #[serde(default)]
-    pub host_prompt_cache_mib: u32,
+    #[ts(optional)]
+    pub host_prompt_cache_grant_mib: Option<u32>,
     /// WHY nothing is serving, when the last reconcile ended Degraded — the
     /// spawn/probe failure reason, verbatim (e.g. a missing llama-server binary
     /// names its path here). `None` on healthy and never-attempted snapshots.
@@ -189,8 +189,8 @@ impl ServingSnapshot {
             // Nothing served → no lanes. A `ready` snapshot always carries the
             // real `--parallel` count; 0 is the "no lanes" sentinel.
             lanes: 0,
-            // Nothing served → no grant to charge.
-            host_prompt_cache_mib: 0,
+            // Nothing served → no cache: a known zero
+            host_prompt_cache_grant_mib: Some(0),
             degraded_reason: None,
             // Nothing served → nothing can see.
             vision_ready: false,
