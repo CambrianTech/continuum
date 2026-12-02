@@ -453,6 +453,13 @@ and replayed before a resident gets it):
 6. *`focus/go` and her mind room as the place she chooses.*
 7. *One activity object for Positron's tabs and her focus,* so a person's tab and her activity are one record.
 
+Later, not in this build (Joel, 2026-12-02: "She focuses on what she wants and later we will allow more creation
+of activities and work on or train kind switching"): in this build she focuses on what she wants among the
+activities she is in, and nothing chooses for her. Two things follow it. *Creating activities*: beyond rooms and
+cards, her own undertakings and threads she spawns for a part of her work. *Switching as a learned policy*:
+when to switch is learned from her own history, as the lane's policies are (SAGE `decide`), and the same model
+is what Readiness predicts from, so the activity she is likely to move to is prepared before she moves.
+
 **Open, to work out together.**
 - *How an activity begins and ends:* who opens one (her claim of a card, a conversation she joins, her own
   decision) and what closes it (its exit criterion met, her release).
