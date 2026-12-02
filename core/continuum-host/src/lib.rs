@@ -12,6 +12,7 @@ pub mod core_ipc;
 pub mod durable;
 pub mod file_identity;
 pub mod host_memory;
+pub mod link_kind;
 pub mod local_stream;
 pub mod mapped_region;
 pub mod no_window;

@@ -350,10 +350,7 @@ fn walk_citizen_tree(root: &std::path::Path) -> (TreeWalk, Vec<CitizenTargetObse
         for entry in entries.flatten() {
             measured.entries = measured.entries.saturating_add(1);
             let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else { continue };
-            #[cfg(windows)]
-            { use std::os::windows::fs::MetadataExt;
-              if metadata.file_attributes() & 0x400 != 0 { continue; } }
-            if metadata.file_type().is_symlink() { continue; }
+            if continuum_host::link_kind::is_link(&metadata) { continue; }
             if metadata.is_dir() {
                 let child = entry.path();
                 let name = entry.file_name();
@@ -465,7 +462,7 @@ impl Daemon for DiskUsageScanner {
             }
         }
         let dirs = TRACKED_DIRS.get().map(|registry| registry.snapshot())
-            .unwrap_or_else(|| self.dirs.clone());
+            .unwrap_or_else(|| self.dirs.clone()); // no registry installed (a scanner built before boot's): the dirs it was given are the whole set
         for dir in &dirs {
             // A tree whose last walk was expensive is not due yet: its own cost set
             // the wait ([`next_scan_delay`]). The cached size stands meanwhile.
