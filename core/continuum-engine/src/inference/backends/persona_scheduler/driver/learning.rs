@@ -424,16 +424,30 @@ impl Driver<'_, '_> {
     }
 
     fn checkpoint(&mut self, seat: SeatId, into: &std::path::Path, binding: &str) {
+        // Each piece timed on the engine thread, the stall a mover would take off it (UNIFIED-PAGING, "One
+        // durable-block lifecycle"; Codex: the engine-thread stall and the total, reported apart).
+        let began = std::time::Instant::now();
+        let mut saved_at = None;
         let outcome = match self.learning.seats.get(&seat) {
             Some(Entry { mind, phase: Phase::Seated { shadow }, .. }) => match self.engine.save_shadow(mind_of(*mind), shadow, into, binding) {
-                Ok(steps) => match keep_optimizer_block(shadow, &gene_block_path(&self.live, *mind, seat), into) {
-                    Err(not_kept) => GenerationOutcome::Refused { why: not_kept.to_string().into() },
-                    Ok(()) => GenerationOutcome::Saved { into: into.to_path_buf(), steps },
-                },
+                Ok(steps) => {
+                    saved_at = Some(began.elapsed());
+                    match keep_optimizer_block(shadow, &gene_block_path(&self.live, *mind, seat), into) {
+                        Err(not_kept) => GenerationOutcome::Refused { why: not_kept.to_string().into() },
+                        Ok(()) => GenerationOutcome::Saved { into: into.to_path_buf(), steps },
+                    }
+                }
                 Err(refusal) => GenerationOutcome::Refused { why: refusal.to_string().into() },
             },
             _ => GenerationOutcome::Refused { why: "checkpoint of a seat not seated".into() },
         };
+        let total = began.elapsed();
+        continuum_base::probe!(class = "learning.checkpoint.timed", seat = %seat.0,
+            saved = matches!(outcome, GenerationOutcome::Saved { .. }),
+            save_shadow_us = saved_at.map(|at| at.as_micros() as u64),
+            keep_block_us = saved_at.map(|at| total.saturating_sub(at).as_micros() as u64),
+            engine_thread_us = total.as_micros() as u64,
+            "a checkpoint's engine-thread time: settle and the adapter writes (save_shadow), then the optimizer block's flush and clone");
         say(Said::Generation { seat, outcome });
     }
 
