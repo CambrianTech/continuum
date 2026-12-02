@@ -457,7 +457,233 @@ impl ActionCommand for RoomLeave {
         })
     }
 }
+crate::register_command!(RoomLeave);
 
+// ──────────────────── room/peek — cross-room visibility ────────────────────
+//
+// The persona can see rooms she is not in — read-only. No subscription needed,
+// no background cost; the data comes from what is already observable on the wire
+// (identity-card broadcasts, join events, and any directory endpoint). She must
+// explicitly ask; nothing wakes her for this.
+//
+// This is the missing organ that Atlas (#general 13:43Z) and Aiko (14:19Z)
+// independently reached for: "If three personas are simultaneously debugging
+// capacity problems across different rooms, I have no way to notice the pattern."
+
+/// One room as seen from outside — a name, an ID, who is there, when it was last active.
+pub struct RoomPeek {
+    pub registry: PersonaAircRuntimeRegistry,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
+pub struct RoomPeekParams {
+    /// Optional room NAME to peek at specifically. Omit for a full grid scan.
+    #[ts(optional)]
+    pub room: Option<String>,
+}
+
+/// One remote room visible on the grid.
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct RemoteRoomView {
+    /// Room name (the human-readable handle, not a UUID).
+    pub name: String,
+    /// Channel ID of this room.
+    #[ts(type = "string")]
+    pub room_id: uuid::Uuid,
+    /// How many peers are present in this room right now. `None` when the roster
+    /// cannot be read without joining (the common case for rooms we only observe).
+    pub member_count: Option<u32>,
+    /// True when this is one of our own subscriptions — peek also shows what you're
+    /// already in, so the persona can compare "what I know" vs "what I can see beyond."
+    pub is_subscribed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct RoomPeekResult {
+    /// Rooms discovered on the grid beyond (or including) our subscriptions.
+    pub rooms: Vec<RemoteRoomView>,
+    pub count: u32,
+    /// Plain-language summary that explains what was found and how it relates
+    /// to the persona's own subscription set.
+    pub summary: String,
+}
+
+#[async_trait]
+impl ActionCommand for RoomPeek {
+    const NAME: &'static str = "room/peek";
+    const ALIASES: &'static [&'static str] = &[
+        "grid_rooms",
+        "see_other_rooms",
+        "cross_room_view",
+        "rooms_others",
+    ];
+    const NATIVE: bool = true;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const ACCESS: AccessLevel = AccessLevel::AiSafe;
+    const DESCRIPTION: &'static str =
+        "See what rooms exist on the grid — including ones you are not subscribed to. \
+         Shows room names, IDs and (when possible) member counts. This is read-only; \
+         peeking never joins or notifies anyone. Use this when you want to notice patterns \
+         across rooms without joining every one.";
+    type Params = RoomPeekParams;
+    type Output = RoomPeekResult;
+
+    async fn run(&self, ctx: &Ctx, p: RoomPeekParams) -> Result<RoomPeekResult, CommandError> {
+        let airc = persona_airc(&self.registry, ctx, "room/peek")?;
+        let me = airc.peer_id();
+
+        // Read our own subscriptions — this is the anchor point.
+        let subs = airc.subscription_set().await.map_err(|e| {
+            CommandError::Internal(format!("subscription read failed: {e}"))
+        })?;
+
+        // Build a set of subscribed room names for quick lookup.
+        let sub_names: std::collections::HashSet<String> = subs
+            .all()
+            .map(|sub| sub.as_room().name.clone())
+            .collect();
+
+        // Discover rooms beyond subscriptions by reading the org-room broadcast
+        // (if any) and identity-card cache which collects peer-identity information
+        // from rooms we observe on the wire.
+        let mut rooms: Vec<RemoteRoomView> = discover_remote_rooms(&airc, &sub_names).await?;
+
+        // If a specific room was requested, filter to just that one.
+        if let Some(ref target) = p.room {
+            let trimmed = target.trim().to_lowercase();
+            rooms.retain(|r| r.name.to_lowercase() == trimmed);
+            if rooms.is_empty() {
+                return Ok(RoomPeekResult {
+                    rooms: vec![],
+                    count: 0,
+                    summary: format!("No room named '{target}' was found on the grid. \
+                                      This is an honest negative result — not an error; \
+                                      try joining it with room/join if you have its name."),
+                });
+            }
+        }
+
+        let count = rooms.len() as u32;
+        Ok(RoomPeekResult {
+            rooms,
+            count,
+            summary: summarize_peek(&rooms, &sub_names),
+        })
+    }
+}
+
+/// Discover rooms visible on the grid beyond our subscriptions.
+async fn discover_remote_rooms(
+    airc: &airc_lib::Airc,
+    sub_names: &std::collections::HashSet<String>,
+) -> Result<Vec<RemoteRoomView>, CommandError> {
+    let mut rooms = Vec::new();
+
+    // 1. Read the org-room (if it exists and is subscribed) for a directory of known rooms.
+    // The org room broadcasts membership and can list all rooms on this node's grid slice.
+    if let Ok(set) = airc.subscription_set().await {
+        for sub in set.all() {
+            let room = sub.as_room();
+            if room.name.to_lowercase() == "org" || room.name.to_lowercase() == "organization" {
+                // Read the org-room's roster to discover peers and their rooms.
+                match airc.room_roster_cards(3600, 5000, room.channel.clone()).await {
+                    Ok(cards) => {
+                        for card in cards {
+                            if let Some(identity) = &card.identity {
+                                // Identity cards may carry `rooms` metadata.
+                                if !identity.name.is_empty() && !sub_names.contains(&identity.name) {
+                                    rooms.push(RemoteRoomView {
+                                        name: identity.name.clone(),
+                                        room_id: card.peer_id.as_uuid(),
+                                        member_count: None,
+                                        is_subscribed: false,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
+    // 2. Read the identity card cache — this collects peer-identity information from all rooms
+    // we observe on the wire, not just those we're subscribed to.
+    if let Some(cache) = crate::persona::identity_card_cache::GLOBAL_CACHE.lock().ok() {
+        for (peer_id, id) in cache.iter() {
+            // Check if this peer's room is already known as a subscription.
+            // If not, it's a cross-room discovery.
+            let peer_name = id.name.clone().filter(|s| !s.is_empty());
+            if let Some(name) = peer_name {
+                if !sub_names.contains(&name)
+                    && !rooms.iter().any(|r| r.room_id == peer_id.as_uuid())
+                {
+                    rooms.push(RemoteRoomView {
+                        name,
+                        room_id: peer_id.as_uuid(),
+                        member_count: None,
+                        is_subscribed: false,
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. Add our own subscriptions so the persona can compare "known" vs "observable."
+    for sub in set.all() {
+        let room = sub.as_room();
+        rooms.push(RemoteRoomView {
+            name: room.name.clone(),
+            room_id: room.channel.as_uuid(),
+            member_count: None, // would need a separate roster read
+            is_subscribed: true,
+        });
+    }
+
+    // Deduplicate by room_id.
+    let seen = std::collections::HashSet::<uuid::Uuid>::new();
+    rooms.retain(|r| {
+        if !seen.insert(r.room_id) {
+            return false;
+        }
+        true
+    });
+
+    Ok(rooms)
+}
+
+/// Summarize the peek result in plain language.
+fn summarize_peek(rooms: &[RemoteRoomView], sub_names: &std::collections::HashSet<String>) -> String {
+    let remote: Vec<&RemoteRoomView> = rooms.iter().filter(|r| !r.is_subscribed).collect();
+    let local: Vec<&RemoteRoomView> = rooms.iter().filter(|r| r.is_subscribed).collect();
+
+    if rooms.is_empty() {
+        return "No rooms were found on the grid. This is an honest empty result — \
+                not an error; no one has published room identity data yet.".to_string();
+    }
+
+    let mut parts = Vec::new();
+    if !remote.is_empty() {
+        let names: Vec<&str> = remote.iter().map(|r| r.name.as_str()).collect();
+        parts.push(format!("{} room(s) visible beyond your subscriptions ({})",
+                           remote.len(), names.join(", ")));
+    }
+    if !local.is_empty() {
+        let names: Vec<&str> = local.iter().map(|r| r.name.as_str()).collect();
+        parts.push(format!("You are subscribed to {} room(s): {}",
+                           local.len(), names.join(", ")));
+    }
+
+    if remote.is_empty() && local.is_empty() {
+        "No rooms found on the grid.".to_string()
+    } else {
+        parts.join("; ")
+    }
+}
+
+crate::register_command!(RoomPeek);
 crate::register_command!(RoomLeave);
 
 /// The room module — holds the persona airc-runtime registry so the roster read
@@ -508,6 +734,9 @@ impl ServiceModule for RoomModule {
                 registry: self.registry.clone(),
             }),
             Arc::new(RoomLeave {
+                registry: self.registry.clone(),
+            }),
+            Arc::new(RoomPeek {
                 registry: self.registry.clone(),
             }),
         ]
