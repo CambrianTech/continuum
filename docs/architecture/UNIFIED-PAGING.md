@@ -93,6 +93,16 @@ process takes most of the fastest tier, holds it, then lets it go. Passes when: 
 calls per block per revision stay one), no block a holder still holds is lost, the lane's worst wait stays within its
 bound while the budget falls, and the blocks come back up before their predicted reads after it returns.
 
+**Small forms share slabs; slabs move** (2026-12-02). Most forms are small (a result's tokens, an embedding), and a
+region or a mapped file each would cost more than the bytes. As an OS packs small objects into pages, a block's form
+is an extent in a slab: a page-aligned region of one tier, one file mapping where it can be paged to flash. The pager
+moves slabs, never individual small forms, through the links a region already has. Blocks are packed by affinity, so
+what is used together moves together: the blocks born in one activity of one mind share her slab (a switch to that
+activity brings one slab up), blocks shared across minds (identity, tool schemas, template tokens) share a shared
+slab, and a form larger than a slab is its own region, as her KV already is. A slab's worth is the sum of its
+blocks' worth; an extent returns to its slab's free space when its block dies, and a slab whose blocks are all dead
+returns its region.
+
 ## Regions and blocks
 
 ```rust
