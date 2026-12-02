@@ -283,7 +283,7 @@ impl DiskReporter for TrackedDir {
 ///
 /// Adding a fourth tree means adding it here; both consumers then follow, and the test
 /// fails until it does.
-pub const CARGO_TARGET_CLASSES: [&str; 3] = ["cargo-target", "cargo-target-wt", "cargo-target-airc"];
+pub const CARGO_TARGET_CLASSES: [&str; 4] = ["cargo-target", "cargo-target-wt", "cargo-target-airc", "native-build"];
 
 /// Recursive size of `path` in bytes. Symlinks are NOT followed (a
 /// persona workspace symlinking shared models must not double-count

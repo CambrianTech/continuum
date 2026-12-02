@@ -14,11 +14,22 @@ path = "src/bin/bench.rs"
 thiserror.workspace = true
 # Nothing yet — FFI + safe wrapper is self-contained
 
+[[test]]
+# The build script's native cache (native_cache.rs), included by path as the build script includes it.
+name = "native_cache"
+path = "native_cache_tests.rs"
+
+[dev-dependencies]
+sha2 = { workspace = true }
+continuum-base = { workspace = true }
+tempfile = { workspace = true }
+
 [build-dependencies]
 cc = "1"
 cmake = "0.1"
 bindgen = "0.70"
 sha2 = { workspace = true } # streamed producer-output identity shared with cache reclamation
+continuum-base = { workspace = true } # the one continuum home: where the node keeps its native build cache
 
 [features]
 embedding-model-tests = []

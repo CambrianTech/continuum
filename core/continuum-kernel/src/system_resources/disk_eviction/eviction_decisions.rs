@@ -14,6 +14,9 @@ pub(super) const OWNED: &[&str] = &[
         // Same owner, same loop, same reasoning — the airc build tree is derived
         // artifacts like its two siblings, so it is OWNED rather than deferred.
         "cargo-target-airc",
+        // Same owner: the engine's native build cache (card a46a71be) is derived archives a cmake
+        // run re-creates, keyed by their inputs; a swept entry is a miss the next build republishes.
+        "native-build",
         // Owner: CitizenWorkspacePool — dormant, non-resident WORKSPACES only, and
         // only after complete verified preservation. Memory is never evicted.
         "citizens",

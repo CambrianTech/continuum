@@ -89,6 +89,10 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // a doc; it is remembered by the class-coverage test below refusing an unlisted
         // class, which is why this lands with its eviction entry in the same change.
         cached(continuum, "cargo-target-airc"),
+        // The engine's native build, cached by its inputs across worktrees (card a46a71be,
+        // llama/native_cache.rs): derived archives, re-creatable by a cmake run, the same class
+        // and owner as the three cargo trees, so it lands with its row and its eviction entry.
+        cached(continuum, "native-build"),
         // The eye's browser profiles. Playwright defaults them into the OS temp dir,
         // where nothing of ours can see or evict them: 337 leaked profiles from 31
         // orphaned browsers accumulated there over a week (card de9b8876). A directory

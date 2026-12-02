@@ -16,6 +16,7 @@ use std::path::PathBuf;
 mod cargo_cache_custody;
 mod cpu_target;
 mod msvc_cache;
+mod native_cache;
 
 fn main() {
     let producer_out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be set"));
@@ -74,54 +75,58 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=msvc_cache.rs");
     println!("cargo:rerun-if-changed=cpu_target.rs");
+    println!("cargo:rerun-if-changed=native_cache.rs");
     println!("cargo:rerun-if-env-changed={}", cpu_target::PORTABLE_ENV);
 
-    let mut cfg = cmake::Config::new(&submodule);
-    cfg.define("LLAMA_BUILD_EXAMPLES", "OFF")
-        .define("LLAMA_BUILD_TESTS", "OFF")
-        .define("LLAMA_BUILD_SERVER", "OFF")
-        // Upstream 2026-07 added the unified `llama` app (LLAMA_BUILD_APP, default ON
-        // standalone) which links llama-server-impl — a lib that never builds when
-        // LLAMA_BUILD_SERVER=OFF, so the install target dies at link. We consume the
-        // LIBRARIES only; never build the app. (No-op on older trees: unknown -D is ignored.)
-        .define("LLAMA_BUILD_APP", "OFF")
-        // We want libmtmd (multimodal projector + image/audio encoder) so
-        // the in-process LlamaCppAdapter can route ContentPart::Image to
-        // the model natively instead of dropping it. mtmd lives under
-        // tools/mtmd in the upstream tree; tools/CMakeLists.txt adds it
-        // via add_subdirectory(mtmd) only when LLAMA_BUILD_TOOLS=ON, and
-        // tools/ itself is gated on (LLAMA_BUILD_COMMON AND LLAMA_BUILD_TOOLS).
-        // So both flags must flip to ON. Side effect: a handful of tool
-        // executables get built (llama-bench, llama-tokenize, etc.); they
-        // produce static archives that we link selectively below — the
-        // executable binaries themselves don't ship with us.
-        .define("LLAMA_BUILD_COMMON", "ON")
-        .define("LLAMA_BUILD_TOOLS", "ON")
-        .define("BUILD_SHARED_LIBS", "OFF")
-        // Static archives produced here get linked into continuum-core,
-        // which is crate-type = ["cdylib", "rlib"] — lib.rs builds a
-        // shared object. Without -fPIC the cuda variant fails at final
-        // link with:
-        //   /usr/bin/ld: libggml-cuda.a(...): relocation R_X86_64_PC32
-        //   against symbol `stderr@@GLIBC_2.2.5' can not be used when
-        //   making a shared object; recompile with -fPIC
-        // CMake's POSITION_INDEPENDENT_CODE flag adds -fPIC to all C/C++
-        // compilation including nvcc's host-side, so the resulting .a
-        // archives can link into a .so. Cheap and safe everywhere.
-        .define("CMAKE_POSITION_INDEPENDENT_CODE", "ON")
-        // Disable NCCL (NVIDIA Collective Communications Library). It's
-        // for multi-GPU all-reduce; single-GPU deploys (BigMama 5090,
-        // Toby's Windows/WSL2, most users) never use it. The default
-        // ggml/CMakeLists.txt option is ON, and find_package(NCCL)
-        // succeeds inside nvidia/cuda:12.8.0-devel because NCCL headers
-        // are present — but the runtime image doesn't ship libnccl.so,
-        // and even if it did we'd be linking nccl* symbols into a
-        // workload that never calls them. Final link fails with:
-        //   undefined reference to `ncclCommInitAll' / `ncclAllReduce'
-        //   / `ncclGroupStart' / `ncclGetErrorString' (etc.)
-        // When we ship a multi-GPU build (later, separate image), flip
-        // this back ON and add libnccl to the runtime apt list.
-        .define("GGML_CUDA_NCCL", "OFF");
+    // Every cmake option as data: what configures cmake also keys the node's native cache
+    // (native_cache.rs), so an option that changes the archives always changes the key.
+    let mut options: Vec<(String, String)> = Vec::new();
+    let mut define = |name: &str, value: &str| options.push((name.to_owned(), value.to_owned()));
+    define("LLAMA_BUILD_EXAMPLES", "OFF");
+    define("LLAMA_BUILD_TESTS", "OFF");
+    define("LLAMA_BUILD_SERVER", "OFF");
+    // Upstream 2026-07 added the unified `llama` app (LLAMA_BUILD_APP, default ON
+    // standalone) which links llama-server-impl — a lib that never builds when
+    // LLAMA_BUILD_SERVER=OFF, so the install target dies at link. We consume the
+    // LIBRARIES only; never build the app. (No-op on older trees: unknown -D is ignored.)
+    define("LLAMA_BUILD_APP", "OFF");
+    // We want libmtmd (multimodal projector + image/audio encoder) so
+    // the in-process LlamaCppAdapter can route ContentPart::Image to
+    // the model natively instead of dropping it. mtmd lives under
+    // tools/mtmd in the upstream tree; tools/CMakeLists.txt adds it
+    // via add_subdirectory(mtmd) only when LLAMA_BUILD_TOOLS=ON, and
+    // tools/ itself is gated on (LLAMA_BUILD_COMMON AND LLAMA_BUILD_TOOLS).
+    // So both flags must flip to ON. Side effect: a handful of tool
+    // executables get built (llama-bench, llama-tokenize, etc.); they
+    // produce static archives that we link selectively below — the
+    // executable binaries themselves don't ship with us.
+    define("LLAMA_BUILD_COMMON", "ON");
+    define("LLAMA_BUILD_TOOLS", "ON");
+    define("BUILD_SHARED_LIBS", "OFF");
+    // Static archives produced here get linked into continuum-core,
+    // which is crate-type = ["cdylib", "rlib"] — lib.rs builds a
+    // shared object. Without -fPIC the cuda variant fails at final
+    // link with:
+    //   /usr/bin/ld: libggml-cuda.a(...): relocation R_X86_64_PC32
+    //   against symbol `stderr@@GLIBC_2.2.5' can not be used when
+    //   making a shared object; recompile with -fPIC
+    // CMake's POSITION_INDEPENDENT_CODE flag adds -fPIC to all C/C++
+    // compilation including nvcc's host-side, so the resulting .a
+    // archives can link into a .so. Cheap and safe everywhere.
+    define("CMAKE_POSITION_INDEPENDENT_CODE", "ON");
+    // Disable NCCL (NVIDIA Collective Communications Library). It's
+    // for multi-GPU all-reduce; single-GPU deploys (BigMama 5090,
+    // Toby's Windows/WSL2, most users) never use it. The default
+    // ggml/CMakeLists.txt option is ON, and find_package(NCCL)
+    // succeeds inside nvidia/cuda:12.8.0-devel because NCCL headers
+    // are present — but the runtime image doesn't ship libnccl.so,
+    // and even if it did we'd be linking nccl* symbols into a
+    // workload that never calls them. Final link fails with:
+    //   undefined reference to `ncclCommInitAll' / `ncclAllReduce'
+    //   / `ncclGroupStart' / `ncclGetErrorString' (etc.)
+    // When we ship a multi-GPU build (later, separate image), flip
+    // this back ON and add libnccl to the runtime apt list.
+    define("GGML_CUDA_NCCL", "OFF");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
@@ -131,7 +136,7 @@ fn main() {
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let portable_cpu = env::var(cpu_target::PORTABLE_ENV).as_deref() == Ok("1");
     for (name, value) in cpu_target::definitions(&target_arch, portable_cpu) {
-        cfg.define(name, value);
+        define(name, value);
     }
 
     // windows-msvc: llama.cpp's C/C++ runtime MUST match whatever CRT the final
@@ -159,8 +164,8 @@ fn main() {
         };
         // CMP0091 NEW so CMAKE_MSVC_RUNTIME_LIBRARY is honored (not the legacy
         // /MD-baked-into-flags path).
-        cfg.define("CMAKE_POLICY_DEFAULT_CMP0091", "NEW")
-            .define("CMAKE_MSVC_RUNTIME_LIBRARY", runtime);
+        define("CMAKE_POLICY_DEFAULT_CMP0091", "NEW");
+        define("CMAKE_MSVC_RUNTIME_LIBRARY", runtime);
     }
 
     // macOS always links Accelerate.framework — ggml-cpu's ops.cpp uses
@@ -179,12 +184,12 @@ fn main() {
 
     // Metal on macOS — additional frameworks beyond the always-Mac set above.
     if cfg!(feature = "metal") && target_os == "macos" {
-        cfg.define("GGML_METAL", "ON")
-            .define("GGML_METAL_EMBED_LIBRARY", "ON");
+        define("GGML_METAL", "ON");
+        define("GGML_METAL_EMBED_LIBRARY", "ON");
         println!("cargo:rustc-link-lib=framework=Metal");
         println!("cargo:rustc-link-lib=framework=MetalKit");
     } else {
-        cfg.define("GGML_METAL", "OFF");
+        define("GGML_METAL", "OFF");
     }
 
     // linux/aarch64 (Apple Silicon hosts running Docker via Rancher/colima,
@@ -207,8 +212,8 @@ fn main() {
         // reliably enable fp16 even on Apple-Silicon-class CPUs, so vfmaq_f16
         // / vaddq_f16 fail to inline. Forcing OFF makes CMake honor
         // GGML_CPU_ARM_ARCH instead.
-        cfg.define("GGML_NATIVE", "OFF");
-        cfg.define("GGML_CPU_ARM_ARCH", "armv8.2-a+dotprod+fp16");
+        define("GGML_NATIVE", "OFF");
+        define("GGML_CPU_ARM_ARCH", "armv8.2-a+dotprod+fp16");
     }
 
     let cuda = cfg!(feature = "cuda") && (target_os == "linux" || target_env == "msvc");
@@ -219,16 +224,16 @@ fn main() {
             let toolkit = PathBuf::from(
                 env::var_os("CUDA_PATH").expect("CUDA_PATH must name the Windows CUDA toolkit"),
             );
-            cfg.define("CUDAToolkit_ROOT", &toolkit);
+            define("CUDAToolkit_ROOT", &toolkit.to_string_lossy());
             println!(
                 "cargo:rustc-link-search=native={}",
                 toolkit.join("lib/x64").display()
             );
         }
-        cfg.define("GGML_CUDA", "ON");
+        define("GGML_CUDA", "ON");
         println!("cargo:rerun-if-env-changed=CMAKE_CUDA_ARCHITECTURES");
         if let Ok(targets) = env::var("CMAKE_CUDA_ARCHITECTURES") {
-            cfg.define("CMAKE_CUDA_ARCHITECTURES", targets);
+            define("CMAKE_CUDA_ARCHITECTURES", &targets);
         }
         println!("cargo:rustc-link-lib=cuda");
         println!("cargo:rustc-link-lib=cudart");
@@ -238,7 +243,7 @@ fn main() {
         // 2026-11-25 at 9a37d05bed).
         println!("cargo:rustc-link-lib=cublasLt");
     } else {
-        cfg.define("GGML_CUDA", "OFF");
+        define("GGML_CUDA", "OFF");
     }
 
     // Vulkan on Linux — the Carl-on-Mac path. Containers on Apple Silicon
@@ -247,27 +252,59 @@ fn main() {
     // layer (MoltenVK) running on the host, achieving ~80% of native Metal
     // throughput. Runtime needs libvulkan.so.1 + a Vulkan ICD present.
     if cfg!(feature = "vulkan") && target_os == "linux" {
-        cfg.define("GGML_VULKAN", "ON");
+        define("GGML_VULKAN", "ON");
         println!("cargo:rustc-link-lib=vulkan");
     } else {
-        cfg.define("GGML_VULKAN", "OFF");
+        define("GGML_VULKAN", "OFF");
     }
 
     // cmake-rs reads compiler-selection environment without telling Cargo to
     // track it. A CLI built with newer MSVC must not reuse those native objects
     // when the installer selects the older CUDA-compatible toolchain (#4056).
-    let native_identity = if target_env == "msvc" {
-        let identity = msvc_cache::environment_identity();
-        let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be set"));
-        msvc_cache::prepare(&out, &identity).expect("cannot prepare MSVC native cache");
-        Some((out, identity))
-    } else {
-        None
+    let msvc_identity = (target_env == "msvc").then(msvc_cache::environment_identity);
+    // The node's native cache (card a46a71be): a hit restores the archives and cmake does not run.
+    let tools = [cc::Build::new().get_compiler().path().to_path_buf(), cc::Build::new().cpp(true).get_compiler().path().to_path_buf(), PathBuf::from("cmake")];
+    let cached = native_cache::key(&native_cache::Inputs { engine: &submodule, options: &options, tools: tools.to_vec(), identity: msvc_identity.clone() })
+        .and_then(|key| native_cache::store().map(|store| (store, key)));
+    let restored = match &cached {
+        Ok((store, key)) => match native_cache::restore(store, key, &producer_out) {
+            native_cache::Found::Restored { files } => {
+                eprintln!("native build restored from {} ({files} files)", store.join(key).display());
+                true
+            }
+            native_cache::Found::Absent => false,
+            native_cache::Found::Unusable(why) => {
+                println!("cargo:warning=native cache entry {key} was unusable and is rebuilt: {why}");
+                false
+            }
+        },
+        Err(uncacheable) => {
+            println!("cargo:warning=native build not cached: {uncacheable}");
+            false
+        }
     };
-    let dst = cfg.build();
-    if let Some((out, identity)) = native_identity {
-        msvc_cache::record(&out, &identity).expect("cannot record MSVC native cache identity");
-    }
+    let dst = if restored {
+        producer_out.clone()
+    } else {
+        let mut cfg = cmake::Config::new(&submodule);
+        for (name, value) in &options {
+            cfg.define(name, value);
+        }
+        if let Some(identity) = &msvc_identity {
+            msvc_cache::prepare(&producer_out, identity).expect("cannot prepare MSVC native cache");
+        }
+        let dst = cfg.build();
+        if let Some(identity) = &msvc_identity {
+            msvc_cache::record(&producer_out, identity).expect("cannot record MSVC native cache identity");
+        }
+        if let Ok((store, key)) = &cached {
+            let described = options.iter().map(|(name, value)| format!("{name}={value}\n")).collect::<String>();
+            if let Err(e) = native_cache::publish(store, key, &producer_out, &described) {
+                println!("cargo:warning=native build not published to the node's cache: {e}");
+            }
+        }
+        dst
+    };
 
     // Link the static libraries cmake produced. cmake's MULTI-config generators
     // (Visual Studio / windows-msvc) nest libs under a per-config subdir as
