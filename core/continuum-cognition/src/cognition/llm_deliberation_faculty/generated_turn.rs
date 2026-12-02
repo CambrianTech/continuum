@@ -60,11 +60,15 @@ impl LlmDeliberationFaculty {
         let spoke = response.tool_calls.as_ref().is_none_or(|calls| calls.is_empty())
             && !response.text.trim().is_empty()
             && !crate::cognition::prompt_assembly::looks_like_silence_token(&response.text);
+        let kept = |outcome: &'static str| continuum_base::probe!(class = "delib.act.turn_kept", persona = %self.persona_name, outcome,
+            calls = response.tool_calls.as_ref().map_or(0, |calls| calls.len() as u64), "her generated turn, kept in her view or not"); // map_or: no calls is none
         if spoke {
+            kept("spoke");
             self.generated.0.lock().remove(&activity);
             return;
         }
         let Ok(block) = ContextMessage::assistant_turn(response.content.as_deref(), &response.text) else {
+            kept("media");
             self.generated.0.lock().remove(&activity);
             return;
         };
@@ -74,6 +78,7 @@ impl LlmDeliberationFaculty {
         let placed = self.views.with_mut(activity, |held| held.as_mut().map(|view| view.generated(id, element, block, continuum_context::perceived::Visibility::default())));
         let calls = response.tool_calls.iter().flatten().map(|call| call.id.clone()).collect();
         let mut turns = self.generated.0.lock();
+        kept(if placed.is_some() { "kept" } else { "no_view" });
         match placed {
             Some(placed) => turns.insert(activity, Turn { placed, generation: GenerationKey::of(&response.request_id), calls, surface: written_under }),
             None => turns.remove(&activity),
