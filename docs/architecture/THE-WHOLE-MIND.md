@@ -509,9 +509,11 @@ each starting from today's rule as its baseline.
    by every view that shows it. A revision that equals the last one shown is not shown and wakes no one. The baseline
    producer is today's strip line (`awareness.rs:174-190`: unread, level, waiting on you, reason, surprise), recast
    as a badge per field that moved. The strip is her Slack sidebar: one line per activity (name, unread, salience,
-   loudest reason, last moved), updated on every event and never a wake by itself (Joel via Fable, 2026-12-02). It is
-   a concurrent SAGE component on its own worker: it folds events into per-activity state and publishes a snapshot,
-   and her next prompt reads that snapshot; nothing recomputes it inside her act.
+   loudest reason, last moved), its state updated on every event and never a wake by itself (Joel via Fable,
+   2026-12-02). It is a concurrent SAGE component on its own worker: it folds events into per-activity state and
+   publishes a snapshot; her next turn reads that snapshot at the sealed cut into the TAIL of the activity she works,
+   as the changes since her last turn there, never re-rendered into her head (Focus, point 3). Nothing recomputes it
+   inside her act.
 3. **Attend decides what crosses; it is the competition, her amygdala.** A new `decide` case
    (`continuum-sage/src/decide/cases` holds no wake, attend or settle case today), run per arrival by a concurrent SAGE
    component on its own worker: it hears the node feed in parallel with her act and publishes its verdict as keyed,
@@ -520,10 +522,12 @@ each starting from today's rule as its baseline.
    foreground activity, her open threads and intents. Actions: *interrupt now* (append it to her mind activity's tail
    at the next sealed cut), *hold* (its badge only, state for her next turn in the activity it concerns), *ignore*.
    Between interrupts her default is to keep working her current thread: momentum beats lines that do not address her
-   (b61e03261c). Envelope, never traded: a human or a line that names her is attended; no badge ages past the lane's
-   bound unseen. Outcome: her own later behaviour, never a grade: after an interrupt, did she act in that activity;
-   after a hold, did she go there herself soon anyway, or did it go unanswered (a human waited, a review sat). Learned,
-   not hard-coded: today's rules are only the baseline arm, `salience.rs` (named or @mentioned and human are
+   (b61e03261c). The envelope is only that nothing is lost: no badge ages past the lane's bound unseen. Whether a
+   human, a mention or her name interrupts her or is held is the policy's choice, learned like the rest (Joel: not
+   hard-coded, "perhaps some very basic ones like @mentioned" as the baseline). Outcome: her own later behaviour, never
+   a grade: after an interrupt, did she act in that activity; after a hold, did she go there herself within her own
+   measured return time (her return-time distribution per mind, never a constant), or did it go unanswered (a human
+   waited, a review sat). Today's rules are only the baseline arm: `salience.rs` (named or @mentioned and human are
    Addressed, a contradicted expectation is Urgent) with the gate `new_message_attention(..).requires_priority()`
    (`serve_persona_loop_inner.rs:182-194`). Attend decides only what her views show; it is never a scheduler signal
    (Codex, 2026-12-02). Her urgency stays with the resident-need owner: a badge that changes it reaches intake as the
