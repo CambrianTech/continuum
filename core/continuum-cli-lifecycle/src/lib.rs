@@ -48,3 +48,4 @@ pub mod unelevated_service;
 
 pub mod prebuilt_validation;
 pub mod cargo_cache_custody;
+pub mod producer_outputs;

@@ -64,39 +64,21 @@ pub fn declared_static_inputs(out: &Path) -> bool {
     generation(out).is_ok_and(|current| current == saved)
 }
 
+/// The children's generation: a hash over the producer's outputs as `producer_outputs` walks them (each entry's
+/// name, kind, length and content digest), the one reading of those files this build makes.
 fn generation(out: &Path) -> io::Result<String> {
-    fn visit(path: &Path, root: &Path, hash: &mut Sha256) -> io::Result<()> {
-        use std::io::Read;
-        let metadata = fs::symlink_metadata(path)?;
-        #[cfg(windows)]
-        let redirected = { use std::os::windows::fs::MetadataExt; metadata.file_attributes() & 0x400 != 0 };
-        #[cfg(not(windows))]
-        let redirected = metadata.file_type().is_symlink();
-        if redirected || (!metadata.is_file() && !metadata.is_dir()) {
-            return Err(io::Error::other("native cache generation has an unowned entry"));
-        }
-        let relative = path.strip_prefix(root).map_err(io::Error::other)?;
-        let name = relative.as_os_str().as_encoded_bytes();
-        hash.update((name.len() as u64).to_le_bytes());
-        hash.update(name);
-        hash.update([u8::from(metadata.is_dir())]);
-        if metadata.is_dir() {
-            let mut children = fs::read_dir(path)?.map(|entry| entry.map(|entry| entry.path())).collect::<io::Result<Vec<_>>>()?;
-            children.sort();
-            for child in children { visit(&child, root, hash)?; }
-        } else {
-            hash.update(metadata.len().to_le_bytes());
-            let mut file = fs::File::open(path)?;
-            let mut buffer = [0u8; 8192];
-            loop {
-                let n = file.read(&mut buffer)?;
-                if n == 0 { break; }
-                hash.update(&buffer[..n]);
+    let mut hash = Sha256::new();
+    for entry in super::producer_outputs::walk(out, &CHILDREN)? {
+        hash.update((entry.relative.len() as u64).to_le_bytes());
+        hash.update(entry.relative.as_bytes());
+        match entry.kind {
+            super::producer_outputs::Kind::Dir => hash.update([1u8]),
+            super::producer_outputs::Kind::File { len, digest } => {
+                hash.update([0u8]);
+                hash.update(len.to_le_bytes());
+                hash.update(digest);
             }
         }
-        Ok(())
     }
-    let mut hash = Sha256::new();
-    for child in CHILDREN { visit(&out.join(child), out, &mut hash)?; }
     Ok(format!("{:x}", hash.finalize()))
 }

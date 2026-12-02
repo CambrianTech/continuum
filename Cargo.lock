@@ -7227,6 +7227,7 @@ dependencies = [
  "cc",
  "cmake",
  "continuum-base",
+ "continuum-host",
  "sha2",
  "tempfile",
  "thiserror 2.0.18",

@@ -77,6 +77,8 @@ pub fn key(inputs: &Inputs<'_>) -> Result<String, Uncacheable> {
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
+    // Serial, by the doctrine's exception: three git calls and one `--version` per tool, once per build-script run,
+    // which the restore's own log line times; they read separate inputs and none is the build's bottleneck.
     part("schema", SCHEMA.as_bytes());
     part("head", &run("git", inputs.engine, &["rev-parse", "HEAD"])?);
     // staged and unstaged together, as bytes against HEAD
@@ -157,7 +159,7 @@ pub fn restore(store: &Path, key: &str, out: &Path) -> Found {
         if let Err(e) = fs::copy(&from, &to) {
             return unusable(&entry, format!("{}: {e}", from.display()));
         }
-        match digest_of(&to) {
+        match super::producer_outputs::digest_file(&to).map(|restored| super::producer_outputs::hex(&restored)) {
             Ok(restored) if restored == digest => files += 1,
             Ok(restored) => return unusable(&entry, format!("{relative}: digest {restored}, recorded {digest}")),
             Err(e) => return unusable(&entry, format!("{relative}: {e}")),
@@ -197,31 +199,21 @@ fn unusable(entry: &Path, why: String) -> Found {
     Found::Unusable(why)
 }
 
-/// The files an entry holds, relative to OUT_DIR: every static archive cmake produced, and the
-/// resolved cache the build script reads to certify its static inputs.
-pub fn outputs(out: &Path) -> io::Result<Vec<String>> {
-    let mut found = Vec::new();
-    for child in ["lib", "build"] {
-        walk(out, &out.join(child), &mut found)?;
-    }
-    found.push("build/CMakeCache.txt".to_owned());
-    found.sort();
-    found.dedup();
-    Ok(found)
-}
-
-fn walk(out: &Path, dir: &Path, found: &mut Vec<String>) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            walk(out, &path, found)?;
-        } else if matches!(path.extension().and_then(|e| e.to_str()), Some("a" | "lib")) {
-            if let Ok(relative) = path.strip_prefix(out) {
-                found.push(relative.to_string_lossy().replace('\\', "/"));
+/// The files an entry holds, relative to OUT_DIR, with the digests `producer_outputs` read them at: every static
+/// archive cmake produced, and the resolved cache the build script reads to certify its static inputs. The walk is
+/// the custody receipt's own (`cargo_cache_custody`), so each file is read once per build.
+pub fn outputs(out: &Path) -> io::Result<Vec<(String, [u8; 32])>> {
+    Ok(super::producer_outputs::walk(out, &["lib", "build"])?
+        .into_iter()
+        .filter_map(|entry| match entry.kind {
+            super::producer_outputs::Kind::File { digest, .. }
+                if entry.relative.ends_with(".a") || entry.relative.ends_with(".lib") || entry.relative == "build/CMakeCache.txt" =>
+            {
+                Some((entry.relative, digest))
             }
-        }
-    }
-    Ok(())
+            _ => None,
+        })
+        .collect())
 }
 
 /// Publish `out`'s archives as `key`: written to a private directory, then renamed into place. A
@@ -235,14 +227,18 @@ pub fn publish(store: &Path, key: &str, out: &Path, described: &str) -> io::Resu
     let ordinal = PUBLISHERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let private = store.join(format!(".publishing-{key}-{}-{ordinal}", std::process::id()));
     fs::create_dir_all(&private)?;
+    // Text, by the doctrine's exception: a person auditing a damaged cache reads it, and the build script reads it
+    // once per build (one line per archive, about 30). The digests are the walk's, never a second read.
     let mut manifest = String::new();
-    for relative in outputs(out)? {
+    for (relative, digest) in outputs(out)? {
         let to = private.join(&relative);
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent)?;
         }
+        // A copy, by the doctrine's exception: the store must outlive this OUT_DIR. `fs::copy` clones where the
+        // volume can (APFS clonefile, a btrfs/xfs reflink): no bytes move.
         fs::copy(out.join(&relative), &to)?;
-        manifest.push_str(&format!("{}  {relative}\n", digest_of(&to)?));
+        manifest.push_str(&format!("{}  {relative}\n", super::producer_outputs::hex(&digest)));
     }
     fs::write(private.join(INPUTS), described)?;
     let file = fs::File::create(private.join(MANIFEST))?;
@@ -258,11 +254,4 @@ pub fn publish(store: &Path, key: &str, out: &Path, described: &str) -> io::Resu
         Err(_) if store.join(key).join(MANIFEST).is_file() => fs::remove_dir_all(&private),
         Err(e) => Err(e),
     }
-}
-
-fn digest_of(path: &Path) -> io::Result<String> {
-    let mut file = fs::File::open(path)?;
-    let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
 }

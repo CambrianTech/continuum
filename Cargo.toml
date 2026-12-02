@@ -566,6 +566,16 @@ codegen-units = 256
 [profile.dev.package."*"]
 debug = false
 
+# The digest runs optimized everywhere, build scripts included: build scripts compile unoptimized by
+# default, and llama's build script digests the engine's archives to restore them from the node's
+# native cache (card a46a71be). Measured on the IntelMac, 2026-12-02: 845 MB took 51 s to restore at
+# opt-level 0. A named package's override outranks build-override, so this reaches the build script.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3
+
 # Override crates.io candle with our fork (Metal memory, RoPE NEOX and Pascal
 # half-atomic fixes). General CUDA excludes the uncalled fused-MoE archive;
 # active tensor, training and speech users keep their existing CUDA features.

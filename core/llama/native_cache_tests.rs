@@ -1,6 +1,9 @@
 //! The node's native build cache (native_cache.rs, card a46a71be), exercised as the build script
 //! uses it: keyed by content, restored whole or refused, published atomically.
 
+#[path = "../continuum-cli-lifecycle/src/producer_outputs.rs"]
+#[allow(dead_code)] // the custody half of this owner has no caller in these tests
+mod producer_outputs;
 #[path = "native_cache.rs"]
 #[allow(dead_code)] // store() resolves the operator's home; these tests pass their own stores
 mod native_cache;

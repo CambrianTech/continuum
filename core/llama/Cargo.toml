@@ -22,6 +22,7 @@ path = "native_cache_tests.rs"
 [dev-dependencies]
 sha2 = { workspace = true }
 continuum-base = { workspace = true }
+continuum-host = { workspace = true }
 tempfile = { workspace = true }
 
 [build-dependencies]
@@ -30,6 +31,7 @@ cmake = "0.1"
 bindgen = "0.70"
 sha2 = { workspace = true } # streamed producer-output identity shared with cache reclamation
 continuum-base = { workspace = true } # the one continuum home: where the node keeps its native build cache
+continuum-host = { workspace = true } # link_kind: producer_outputs refuses a link under a producer's children
 
 [features]
 embedding-model-tests = []

@@ -14,6 +14,8 @@ use std::path::PathBuf;
 
 #[path = "../continuum-cli-lifecycle/src/cargo_cache_custody.rs"]
 mod cargo_cache_custody;
+#[path = "../continuum-cli-lifecycle/src/producer_outputs.rs"]
+mod producer_outputs;
 mod cpu_target;
 mod msvc_cache;
 mod native_cache;
@@ -263,13 +265,16 @@ fn main() {
     // when the installer selects the older CUDA-compatible toolchain (#4056).
     let msvc_identity = (target_env == "msvc").then(msvc_cache::environment_identity);
     // The node's native cache (card a46a71be): a hit restores the archives and cmake does not run.
+    let keying = std::time::Instant::now();
     let tools = [cc::Build::new().get_compiler().path().to_path_buf(), cc::Build::new().cpp(true).get_compiler().path().to_path_buf(), PathBuf::from("cmake")];
+    let keying_started = std::time::Instant::now();
     let cached = native_cache::key(&native_cache::Inputs { engine: &submodule, options: &options, tools: tools.to_vec(), identity: msvc_identity.clone() })
         .and_then(|key| native_cache::store().map(|store| (store, key)));
+    let keyed_ms = keying_started.elapsed().as_millis();
     let restored = match &cached {
         Ok((store, key)) => match native_cache::restore(store, key, &producer_out) {
             native_cache::Found::Restored { files } => {
-                eprintln!("native build restored from {} ({files} files)", store.join(key).display());
+                eprintln!("native build restored from {} ({files} files: {keyed_ms} ms to key, {} ms to restore)", store.join(key).display(), keying.elapsed().as_millis() - keyed_ms);
                 true
             }
             native_cache::Found::Absent => false,
