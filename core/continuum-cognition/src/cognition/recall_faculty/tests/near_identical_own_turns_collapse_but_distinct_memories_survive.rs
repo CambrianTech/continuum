@@ -12,21 +12,21 @@ use super::*;
         let b = "I ran `code/tree`  to explore the workspace structure, and I found several dirs"; // same 48-char head, different tail + whitespace
         let c = "The deploy pipeline went green after the 4pm fix to the auth handler";
         // Same restated thought → near-duplicate.
-        assert!(recall_near_duplicate(a, b));
+        assert!(recall_near_duplicate(a, b, RecallPolicy::default().near_duplicate_head));
         // Prefix relationship → near-duplicate.
         assert!(recall_near_duplicate(
             "I ran code/tree to explore",
             "I ran code/tree to explore the whole tree"
-        ));
+        , RecallPolicy::default().near_duplicate_head));
         // Genuinely different memory → NOT collapsed.
-        assert!(!recall_near_duplicate(a, c));
+        assert!(!recall_near_duplicate(a, c, RecallPolicy::default().near_duplicate_head));
         // Short shared lead only (< head window, no prefix) → NOT collapsed.
         assert!(!recall_near_duplicate(
             "the cat sat on the mat",
             "the cat ran up the wall today"
-        ));
+        , RecallPolicy::default().near_duplicate_head));
         // Empty never collapses.
-        assert!(!recall_near_duplicate("", a));
+        assert!(!recall_near_duplicate("", a, RecallPolicy::default().near_duplicate_head));
     }
 
     // what this catches: bracket-tagged perception annotations ([pattern], [room …])

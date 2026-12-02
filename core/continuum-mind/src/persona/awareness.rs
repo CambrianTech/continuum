@@ -50,7 +50,8 @@ pub struct AwarenessSnapshot {
 
 /// Her verdict surprise across every activity on the strip, folded by COUNTS (never an
 /// average of ratios: an activity with one judged expectation must not weigh as much as
-/// one with twenty). `None` until the room has judged at least [`MIN_JUDGED`] of her
+/// one with twenty). `None` until the room has judged at least
+/// [`SurpriseReading::min_judged`] of her
 /// stated expectations inside the window: not yet measured, which is not low.
 ///
 /// Persona-wide, for now: §3 of GENE-REUSE-FORK-MINT defines `S(C)` per competence, and
@@ -64,10 +65,20 @@ pub struct VerdictSurprise {
     pub judged: u32,
 }
 
-/// The fewest judged expectations a reading stands on. One confirmation after a reset is
-/// not "surprise 0.0, hold everything" (Cormac on #4796, point 4); below this the
-/// reading is not yet measured, and she trains.
-pub const MIN_JUDGED: u32 = 3;
+/// How her verdict surprise is read: a parameter of that appraisal's policy (Codex on 5d9a063acc).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurpriseReading {
+    /// The fewest judged expectations a reading stands on, never zero. One confirmation after a
+    /// reset is not "surprise 0.0, hold everything" (Cormac on #4796, point 4); below this the
+    /// reading is not yet measured, and she trains.
+    pub min_judged: std::num::NonZeroU32,
+}
+
+impl Default for SurpriseReading {
+    fn default() -> Self {
+        Self { min_judged: std::num::NonZeroU32::MIN.saturating_add(2) }
+    }
+}
 
 impl AwarenessSnapshot {
     /// Read at the snapshot's own clock (`at_ms`): a tally whose window closed contributes
@@ -81,7 +92,7 @@ impl AwarenessSnapshot {
             .iter()
             .filter(|l| l.surprise.since_ms > 0 && self.at_ms.saturating_sub(l.surprise.since_ms) <= SURPRISE_WINDOW_MS)
             .fold((0u32, 0u32), |(c, n), l| (c + l.surprise.contradicted, n + l.surprise.confirmed + l.surprise.contradicted));
-        (judged >= MIN_JUDGED).then(|| VerdictSurprise { s: contradicted as f32 / judged as f32, contradicted, judged })
+        (judged >= SurpriseReading::default().min_judged.get()).then(|| VerdictSurprise { s: contradicted as f32 / judged as f32, contradicted, judged })
     }
 }
 
@@ -245,11 +256,11 @@ mod tests {
         // A tally whose window closed contributes nothing: the room stopped judging her,
         // so she is NOT MEASURED, never held at her last number.
         assert_eq!(read(vec![a.clone(), b.clone()], 5 + SURPRISE_WINDOW_MS + 1), None, "a stale tally is not a reading");
-        // Fewer than MIN_JUDGED expectations is not a reading either: one confirmation
+        // Fewer than min_judged expectations is not a reading either: one confirmation
         // after a reset must not read as surprise 0.0.
         a.surprise = tally(1, 0, 5);
         b.surprise = tally(1, 0, 5);
-        assert_eq!(read(vec![a.clone(), b.clone()], 10), None, "2 judged < MIN_JUDGED");
+        assert_eq!(read(vec![a.clone(), b.clone()], 10), None, "2 judged < min_judged");
         b.surprise = tally(2, 0, 5);
         assert_eq!(read(vec![a, b], 10).map(|v| v.s), Some(0.0), "3 judged, none contradicted: measured 0");
     }

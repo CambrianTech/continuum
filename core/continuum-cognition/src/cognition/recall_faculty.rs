@@ -47,16 +47,8 @@ use super::workspace::{Contribution, Faculty, FacultyId, Workspace};
 use crate::cognition::admission_state::AdmissionState;
 use crate::cognition::engram::Engram;
 
-/// Fallback absolute cosine floor handed to the default [`SignificanceRanker`]
-/// for an UNCALIBRATED embedding space only. An absolute floor can never be the
-/// primary gate: it is calibrated against one embedder's similarity distribution
-/// and silently breaks under another's — glass-boxed live 2026-07-10: under the
-/// neural Qwen3-Embedding (measured unrelated-null μ=0.304), this 0.15 floor sat
-/// 1.8σ BELOW what unrelated texts score, filtered NOTHING, and
-/// saturated-salience room chatter surfaced identically on 11/11 different
-/// coding-exam tasks. The primary gate lives in the [`RecallRanker`] adapter
-/// (significance vs the MEASURED null).
-const RECALL_RELEVANCE_FLOOR: f32 = 0.15;
+mod policy;
+pub use policy::RecallPolicy;
 
 /// Recall count budgeted by the served model's capability, proxied by its context
 /// window (the metric the registry reliably carries today; param-size feeds in via
@@ -73,11 +65,6 @@ fn recall_count_for_window(context_window: u32) -> usize {
         _ => 12,               // cloud-class windows
     }
 }
-
-/// When relevance re-ranking is active, over-fetch this many × the surface limit
-/// as candidates, then narrow by relevance. Over-fetch so a topically-relevant
-/// but lower-salience memory can still enter the running and win the re-rank.
-const RERANK_CANDIDATE_MULTIPLIER: usize = 4;
 
 /// Default blend weight for relevance (cosine vs the burst) against the memory's
 /// salience-decay score: `weight·rel + (1-weight)·salience`. 0.5 = equal voice.
@@ -186,6 +173,8 @@ pub struct RecallFaculty {
     /// Where what it surfaced is published, one frame per room: her view reads the newest as
     /// its recall Collection (`context_streams::recall`).
     frames: Option<parking_lot::Mutex<crate::cognition::context_streams::recall::RecallFrames>>,
+    /// What decides what she is reminded of ([`RecallPolicy`]).
+    policy: RecallPolicy,
 }
 
 impl RecallFaculty {
@@ -203,7 +192,14 @@ impl RecallFaculty {
             working_memory: None,
             focus_policy: Arc::new(crate::cognition::focus_policy::CalibratedConstants),
             frames: None,
+            policy: RecallPolicy::default(),
         }
+    }
+
+    /// Set recall's decision parameters (a recipe, a bench arm, a learned policy).
+    pub fn with_policy(mut self, policy: RecallPolicy) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Publish what it surfaces to her view's recall Collection (`context_streams::recall::frames`).
@@ -276,18 +272,11 @@ fn strip_action_stamp(entry: &str) -> &str {
     }
 }
 
-/// #166 near-duplicate collapse: are two surfaced memories "the same thing restated"?
-/// After collapsing whitespace + lowercasing, they are if one is a prefix of the other
-/// OR they share an identical head of [`NEAR_DUP_HEAD_CHARS`]. This is what keeps three
-/// near-identical own turns ("I ran `code/tree` to explore the workspace…" with
-/// different tails) from taking every recall slot with one restated thought. Deliberately
-/// conservative — genuinely distinct memories almost never share a 48-char identical head
-/// — so a distinct memory is never collapsed. Char-boundary safe (operates on chars,
-/// not bytes).
-// context-budget-exempt: length of a dedup KEY prefix (near-duplicate detection), never text shown to the model
-const NEAR_DUP_HEAD_CHARS: usize = 48;
-
-fn recall_near_duplicate(a: &str, b: &str) -> bool {
+/// #166 near-duplicate collapse: are two surfaced memories "the same thing restated"? After
+/// collapsing whitespace and lowercasing, they are if one is a prefix of the other or they share
+/// an identical head of `head` chars ([`RecallPolicy::near_duplicate_head`]). Compared char by
+/// char in place, so no head is copied out.
+fn recall_near_duplicate(a: &str, b: &str, head: std::num::NonZeroUsize) -> bool {
     fn norm(s: &str) -> String {
         s.split_whitespace()
             .collect::<Vec<_>>()
@@ -301,19 +290,8 @@ fn recall_near_duplicate(a: &str, b: &str) -> bool {
     if na.starts_with(&nb) || nb.starts_with(&na) {
         return true;
     }
-    let head = |s: &str| s.chars().take(NEAR_DUP_HEAD_CHARS).collect::<String>();
-    let (ha, hb) = (head(&na), head(&nb));
-    ha.chars().count() >= NEAR_DUP_HEAD_CHARS
-        && hb.chars().count() >= NEAR_DUP_HEAD_CHARS
-        && ha == hb
+    na.chars().zip(nb.chars()).take_while(|(x, y)| x == y).count() >= head.get()
 }
-
-/// Minimum stripped-body length for a working-memory entry to gate recall dedup. A
-/// trivially-short trace (e.g. an empty or one-token action) is too generic to safely
-/// prefix-match a distinct engram, so it never suppresses recall — only a substantive
-/// act head does.
-// context-budget-exempt: minimum body length for a dedup KEY to be meaningful, never text shown to the model
-const WM_DEDUP_MIN_BODY_CHARS: usize = 24;
 
 
 #[async_trait]
@@ -347,7 +325,7 @@ impl Faculty for RecallFaculty {
         // still win.
         let fetch_n = if self.embedder.is_some() {
             surface_count
-                .saturating_mul(RERANK_CANDIDATE_MULTIPLIER)
+                .saturating_mul(self.policy.rerank_breadth.get())
                 .max(surface_count)
         } else {
             surface_count
@@ -412,7 +390,7 @@ impl Faculty for RecallFaculty {
                         // σ(focus), anchored so NEUTRAL == the conventional 3σ.
                         let mut r = crate::cognition::recall_ranker::SignificanceRanker::new(
                             self.relevance_weight,
-                            RECALL_RELEVANCE_FLOOR,
+                            self.policy.relevance_floor,
                         );
                         // The scalar comes from HER focus kernel, per tick —
                         // peek only (a persona who never touched focus reads
@@ -484,7 +462,7 @@ impl Faculty for RecallFaculty {
             // genuinely different memory, mirroring the `passes_gate` skip above.
             if surfaced
                 .iter()
-                .any(|(_, e, _, _)| recall_near_duplicate(&e.content, &engram.content))
+                .any(|(_, e, _, _)| recall_near_duplicate(&e.content, &engram.content, self.policy.near_duplicate_head))
             {
                 continue;
             }
@@ -508,7 +486,7 @@ impl Faculty for RecallFaculty {
             let wm_bodies: Vec<&str> = recent
                 .iter()
                 .map(|e| strip_action_stamp(e))
-                .filter(|b| b.len() >= WM_DEDUP_MIN_BODY_CHARS)
+                .filter(|b| b.chars().count() >= self.policy.working_memory_body)
                 .collect();
             if !wm_bodies.is_empty() {
                 surfaced.retain(|(_, engram, _, _)| {

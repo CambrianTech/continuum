@@ -20,12 +20,21 @@ use crate::cognition::act_observe::observed::{Observed, Outcome, MIND_OBSERVED};
 /// Her progress by area, said on her bus.
 pub const MIND_CURIOUS: TopicName = TopicName("mind/curious");
 
-/// How many decided outcomes (worked or failed) an area keeps: the older half is "earlier", the newer "lately". A
-/// first policy, to be learned like the rest of her appraisal.
-const WINDOW: usize = 16;
+/// Curiosity's appraisal parameters, with their first values: to be learned like the rest of her appraisal (Codex on
+/// 5d9a063acc: they belong to this part's policy, never a bare constant).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CuriosityPolicy {
+    /// How many decided outcomes (worked or failed) an area keeps: the older half is "earlier", the newer "lately".
+    pub window: NonZeroUsize,
+    /// An area is new to her for this many of her calls after her first call there.
+    pub new_for: u64,
+}
 
-/// An area is new to her for this many of her calls after her first call there.
-const NEW_FOR: u64 = 32;
+impl Default for CuriosityPolicy {
+    fn default() -> Self {
+        Self { window: NonZeroUsize::MIN.saturating_add(15), new_for: 32 }
+    }
+}
 
 /// Of `of` decided calls, how many worked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -42,7 +51,7 @@ pub struct AreaProgress {
     pub lately: Tally,
     /// Calls she made here, decided or not.
     pub calls: u64,
-    /// Whether her first call here was within her last `NEW_FOR` calls.
+    /// Whether her first call here was within her last [`CuriosityPolicy::new_for`] calls.
     pub new: bool,
 }
 
@@ -60,7 +69,7 @@ struct Area {
 }
 
 impl Area {
-    fn progress(&self, name: &str, now: u64) -> AreaProgress {
+    fn progress(&self, name: &str, now: u64, new_for: u64) -> AreaProgress {
         let half = self.decided.len() / 2;
         let tally = |outcomes: &mut dyn Iterator<Item = &bool>| {
             outcomes.fold(Tally::default(), |t, worked| Tally { worked: t.worked + u32::from(*worked), of: t.of + 1 })
@@ -70,7 +79,7 @@ impl Area {
             earlier: tally(&mut self.decided.iter().take(half)),
             lately: tally(&mut self.decided.iter().skip(half)),
             calls: self.calls,
-            new: now.saturating_sub(self.first_at) < NEW_FOR,
+            new: now.saturating_sub(self.first_at) < new_for,
         }
     }
 }
@@ -80,6 +89,7 @@ impl Area {
 pub struct Progress {
     areas: BTreeMap<String, Area>,
     calls: u64,
+    policy: CuriosityPolicy,
 }
 
 impl Progress {
@@ -102,7 +112,7 @@ impl Progress {
             };
             if let Some(worked) = decided {
                 area.decided.push_back(worked);
-                if area.decided.len() > WINDOW {
+                if area.decided.len() > self.policy.window.get() {
                     area.decided.pop_front();
                 }
             }
@@ -110,7 +120,7 @@ impl Progress {
     }
 
     pub fn curious(&self) -> Curious {
-        Curious { areas: self.areas.iter().map(|(name, area)| area.progress(name, self.calls)).collect() }
+        Curious { areas: self.areas.iter().map(|(name, area)| area.progress(name, self.calls, self.policy.new_for)).collect() }
     }
 }
 
@@ -208,7 +218,7 @@ mod tests {
         assert_eq!(code.calls, 9);
         let words = in_her_words(&curious).expect("something to say");
         assert!(words.contains("web is new to me (1 call so far)"), "{words}");
-        for _ in 0..NEW_FOR {
+        for _ in 0..CuriosityPolicy::default().new_for {
             progress.observe(&batch(&[("code/read", Outcome::Succeeded)]));
         }
         let curious = progress.curious();
