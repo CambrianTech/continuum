@@ -951,6 +951,27 @@ engine), and a stale part is never served as current. A hit shared across reside
 visibility: sharing the encoding never shares the reading. Regression cases: identical bytes after a tokenizer or
 adapter change, a span whose tokens differ at an adjacent boundary, and an evicted KV handle after a restart.
 
+**One cache system: identity, lazy forms, priority and prediction** (Joel, 2026-12-02: "the cache SYSTEM sees
+trees and priorities and does all efficiently ideally predictively ahead of time to reduce these massive and stupid
+stalls"; "an id (uuidv7) or hash as identification and lazy access to embedding, but through an optimized pathway").
+- *Two identities.* An occurrence is named by a time-ordered id (UUIDv7, `ElementId`): this arrival, its reader
+  visibility, its activity, its order. Its bytes are named by their content hash. Occurrences point at one content
+  object; the object holds the forms. Sharing a form never shares the right to read the occurrence.
+- *Forms resolved lazily through one owner.* A consumer asks a handle for a form (tokens, span bounds, embedding,
+  KV, or text for a person) and receives a pointer when the form exists; otherwise the owner produces it. Nothing
+  decodes or encodes on a consumer's path, and text is one more form, produced only for a reader.
+- *The cache decides when; the producers decide how.* The tokenizer, the embedder and the engine stay the owners of
+  how each form is made, as `readiness` leaves the cache schedules; each form's key includes its producer's revision
+  (and for KV its prefix chain hash, weights and adapters), so an owner's change invalidates exactly its forms.
+- *Ordered by the priority tree, ahead of need.* Each content object's priority is the sum over its dependents
+  (minds, activities, recall candidates) of their value from the tree, discounted by predicted time to use: the
+  lane's horizon (who steps soon), her likely next activity, recall's likely next query. Forms are produced and
+  promoted up the tiers before they are needed (the pager's `prefetch` use case); the coldest go down a tier, never
+  deleted above the bottom one. A form not ready at use is a counted prefetch miss with its cause, never a silent
+  stall.
+- *One owner, many tiers:* the content objects are pages of the block layer (UNIFIED-PAGING), placed by the placer;
+  no consumer keeps a private cache of tokens, embeddings or KV.
+
 **The limit, stated:** KV depends on everything before it, so a block is reused as-is only where the prefix
 matches: shared heads, her own turns, a resumed activity. Elsewhere the tokens are reused and the KV is computed
 again: the tokenizer is saved, not the prefill. Partial-recompute reuse of non-prefix KV (CacheBlend-style) is a
