@@ -339,8 +339,8 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     }
 
     fn move_out(&mut self, mind: MindId, blocks: &mut Blocks) -> Result<(), TierRefusal> {
-        // her save reads her cells: whatever was submitted for her must have landed first
-        self.settle()?;
+        // whether her save waits for the device is the fork's one owner's decision (llama_device_fences): a pointer move
+        // waits for nothing, a save by bytes for her own sequence's last work
         let slot = self.streams.iter().position(|held| *held == Some(mind)).ok_or_else(|| refused(mind, "not bound"))?;
         let stream = stream_at(slot);
         blocks.native.save(self.ctx, stream.seq()).map_err(|e| native(mind, "the fork refused her save", e))?;
@@ -465,14 +465,14 @@ impl Execute for UnifiedTier<'_, '_> {
 
     fn checkpoint(&mut self, mind: MindId, into: &mut PersonaCheckpoint) -> Result<u32, TierRefusal> {
         let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
-        self.settle()?;
+        // the fork waits for her sequence's last work before copying her rows (llama_device_fences)
         into.take(&mut *self.ctx, stream.seq(), owner_of(mind)).map_err(|refusal| native(mind, "the fork refused her checkpoint", refusal))?;
         into.pos().ok_or_else(|| refused(mind, "her checkpoint holds no position"))
     }
 
     fn rewind(&mut self, mind: MindId, from: &PersonaCheckpoint) -> Result<(), TierRefusal> {
         let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
-        self.settle()?;
+        // the fork waits for her sequence's last work before writing her rows back (llama_device_fences)
         from.rewind(&mut *self.ctx, stream.seq(), owner_of(mind)).map_err(|refusal| native(mind, "the fork refused her rewind", refusal))
     }
 
