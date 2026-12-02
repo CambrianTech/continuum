@@ -46,7 +46,7 @@ pub enum StopEnd {
 
 /// Watch one shutdown's receipt from its beginning and end the stop if nobody does. `receipt_due` is
 /// the stop's own bound (its settle and the runtime's phases): past it the wait is named, never cut.
-pub(super) async fn see_stop_end(
+pub(in crate::runtime::runtime) async fn see_stop_end(
     mut receipt: tokio::sync::watch::Receiver<Option<ShutdownReceipt>>,
     receipt_due: std::time::Duration,
     ending: &dyn Ending,
@@ -82,9 +82,9 @@ pub(super) async fn see_stop_end(
 /// An ending that counts its exits, for the in-process tests: they never end their own process.
 #[cfg(test)]
 #[derive(Default)]
-pub(super) struct ExitsCounted {
-    pub(super) exits: std::sync::atomic::AtomicU32,
-    pub(super) overdue: std::sync::atomic::AtomicU32,
+pub(in crate::runtime::runtime) struct ExitsCounted {
+    pub(in crate::runtime::runtime) exits: std::sync::atomic::AtomicU32,
+    pub(in crate::runtime::runtime) overdue: std::sync::atomic::AtomicU32,
 }
 
 #[cfg(test)]
