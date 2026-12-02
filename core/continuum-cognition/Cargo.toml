@@ -40,6 +40,7 @@ continuum-prompt = { workspace = true }  # a leaf of the cognition tree (COGNITI
 continuum-grounding = { workspace = true }  # a leaf of the cognition tree (COGNITION-CRATE-TREE.md)
 continuum-engram = { workspace = true }  # a leaf of the cognition tree (COGNITION-CRATE-TREE.md)
 continuum-capture = { workspace = true }  # a leaf of the cognition tree (COGNITION-CRATE-TREE.md)
+continuum-persona-engine = { workspace = true }  # the one activity identity (protocol::ActivityId)
 tool-working-set = { workspace = true }  # the learned tool head: pure policy, no core dependency
 schemars = { workspace = true }
 continuum-airc-protocol = { workspace = true }

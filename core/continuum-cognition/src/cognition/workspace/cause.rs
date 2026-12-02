@@ -428,6 +428,13 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// The activity this step is in: the one her view, her stream and her memory are keyed by
+    /// (THE-WHOLE-MIND.md §7, "Focus"). Anchored to her activity room until an activity names its
+    /// own anchors (a card, a thread); this is the one place that mapping lives.
+    pub fn activity(&self) -> continuum_persona_engine::protocol::ActivityId {
+        continuum_persona_engine::protocol::ActivityId(self.activity_room_id)
+    }
+
     /// TEST-ONLY faculty-isolation shorthand. Production has no roomless
     /// workspaces (#425): the burst carries its [`ActivityRoom`](crate::identity::ActivityRoom)
     /// and [`from_burst`](Self::from_burst) is the one live constructor.
