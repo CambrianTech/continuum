@@ -95,6 +95,11 @@ impl MemoryBlock {
         Some(child)
     }
 
+    /// The last frame a child of it was read in.
+    pub(crate) fn last_child_read(&self) -> Option<u64> {
+        self.tree.children.lock().last_active
+    }
+
     /// Its children in order.
     pub fn children(&self) -> Vec<Arc<MemoryBlock>> {
         self.tree.children.lock().list.iter().map(|child| Arc::clone(&child.block)).collect()
@@ -181,7 +186,7 @@ impl MemoryBlock {
         total
     }
 
-    fn walk(&self, seen: &mut HashSet<ElementId>, visit: &mut dyn FnMut(&MemoryBlock)) {
+    pub(crate) fn walk(&self, seen: &mut HashSet<ElementId>, visit: &mut dyn FnMut(&MemoryBlock)) {
         if !seen.insert(self.id()) {
             return;
         }

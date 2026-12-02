@@ -15,6 +15,7 @@ mod form;
 mod home;
 mod history;
 mod library;
+mod paged;
 mod reads;
 mod tree;
 mod watch;

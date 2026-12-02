@@ -378,3 +378,34 @@ fn a_subtree_lives_in_its_parents_region_and_moves_as_one() {
     assert!(to(Placement::Resident(continuum_blocks::TierKind::Ram)).is_ok());
     assert_eq!(spans[1].tokens(3, |ids| ids.to_vec()).ok(), Some(b"fn b() {}".iter().map(|b| i32::from(*b)).collect()));
 }
+
+// what this catches: a pager that decides worth itself, or one that brings a subtree's regions in an order unrelated
+// to what they are worth. An activity holding two files: the file whose spans were expensive to make and are expected
+// soon comes first in what the activity hands the pager, and every region of the subtree is there once.
+#[test]
+fn a_subtree_hands_the_pager_its_regions_most_worth_first() {
+    use continuum_blocks::pager::Subtree;
+
+    let (_, embed, cheap) = encoders();
+    let costly = Encoders { encode: Arc::new(Slow { slow: std::time::Duration::from_millis(20) }), embed };
+    let cache: Arc<dyn Watch> = Arc::new(Heard::default());
+    let at = |id: u128, encoders: Encoders, parent: Option<Arc<MemoryBlock>>, text: &[u8]| {
+        let mut born = birth(id, Kind::FileRevision, encoders, cache.clone());
+        born.under = parent;
+        made(MemoryBlock::from_bytes(born, text))
+    };
+    let activity = at(50, cheap.clone(), None, b"the activity");
+    let quiet = at(51, cheap.clone(), Some(Arc::clone(&activity)), b"quiet.rs");
+    let hot = at(52, costly.clone(), Some(Arc::clone(&activity)), b"hot.rs");
+    let quiet_span = at(53, cheap, Some(Arc::clone(&quiet)), b"fn quiet() {}");
+    let hot_span = at(54, costly, Some(Arc::clone(&hot)), b"fn hot() {}");
+    for span in [&quiet_span, &hot_span] {
+        assert!(span.tokens(1, <[i32]>::len).is_ok());
+    }
+    hot.expect(FormKind::Tokens, 3);
+    quiet.expect(FormKind::Tokens, 3);
+    let order = activity.slabs();
+    assert_eq!(order.len(), 3, "the activity's own, and each file's: every region once");
+    assert!(Arc::ptr_eq(&order[0], &hot.regions()[0]), "the expensive file expected as soon comes first");
+    assert!(order.iter().any(|slab| Arc::ptr_eq(slab, &quiet.regions()[0])));
+}

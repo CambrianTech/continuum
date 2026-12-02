@@ -1,6 +1,6 @@
 use super::*;
 use crate::link::{Completion, LinkRefusal};
-use crate::{Region, TierKind};
+use crate::{Block, Region, TierKind};
 use continuum_sage::component::{start, Bus, Key, Running};
 use continuum_flow::dataflow::{OwnerId, Provenance, Publisher, Reader, RunId, StageId, StageIncarnation};
 use continuum_sage::decide::Measured;
@@ -94,12 +94,24 @@ fn horizon(minds: &[(char, u64)]) -> Horizon<char> {
     Horizon { minds: minds.iter().map(|&(mind, slack_ms)| Upcoming { mind, slack: Duration::from_millis(slack_ms) }).collect() }
 }
 
-fn parked(key: char, byte: u8) -> Block<char> {
+/// A mind's subtree of one region: her KV, parked.
+struct One(Arc<Slab<char>>);
+
+impl Subtree<char> for One {
+    fn key(&self) -> char {
+        self.0.moving(|block| *block.key())
+    }
+    fn slabs(&self) -> Vec<Arc<Slab<char>>> {
+        vec![Arc::clone(&self.0)]
+    }
+}
+
+fn parked(key: char, byte: u8) -> Arc<dyn Subtree<char>> {
     let Ok(mut region) = Region::host(TierKind::Pinned, 4096, 64) else { panic!("test: a parked block") };
     region.as_mut_slice().fill(byte);
-    let mut block = Block::new(key, region);
-    block.set_placement(PINNED);
-    block
+    let slab = Slab::new(key, region);
+    slab.moving(|block| block.set_placement(PINNED));
+    Arc::new(One(slab))
 }
 
 fn ready(table: &Paged, mind: char) -> bool {
