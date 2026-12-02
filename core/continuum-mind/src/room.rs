@@ -765,3 +765,8 @@ mod tests {
         assert!(s.contains("peer id only"), "{s}");
     }
 }
+impl crate::sdk_codegen::ProjectsOutcome for RoomPeek {
+    fn outcome(_output: &RoomPeekResult) -> crate::sdk_codegen::ToolVerdict {
+        crate::sdk_codegen::ToolVerdict::Succeeded
+    }
+}
