@@ -27,12 +27,12 @@ async fn each_region_is_a_lease_on_the_fastest_tier_the_board_has_room_on_now() 
     let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, dir.path().to_path_buf());
     let Ok(first) = topology.region(48 * 1024) else { panic!("test: memory has room") };
     assert_eq!(first.tier(), TierKind::Ram);
-    assert_eq!(granted(&daemon, ResourceKind::Ram), 48 * 1024);
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (48 * 1024, 48 * 1024), "in memory: leased as memory and as its file's backing");
     let Ok(second) = topology.region(32 * 1024) else { panic!("test: flash has room") };
     assert_eq!(second.tier(), TierKind::Flash, "memory is full now: the next region starts on flash");
-    assert_eq!(granted(&daemon, ResourceKind::Disk), 32 * 1024);
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (48 * 1024, 80 * 1024), "on flash: its backing only");
     drop(first);
-    assert_eq!(granted(&daemon, ResourceKind::Ram), 0, "the lease went with its region");
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (0, 32 * 1024), "both leases went with their region");
     let Ok(third) = topology.region(32 * 1024) else { panic!("test: memory has room again") };
     assert_eq!(third.tier(), TierKind::Ram, "memory given back is chosen again at once");
     assert!(std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()), "scratch files have no names");

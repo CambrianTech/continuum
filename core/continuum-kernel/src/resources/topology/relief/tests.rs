@@ -70,9 +70,9 @@ fn granted(daemon: &ResourceDaemon, kind: ResourceKind) -> u64 {
     daemon.board().kinds.iter().find(|k| k.kind == kind).map_or(0, |k| k.granted_bytes)
 }
 
-// what this catches: a demoted region still counted as memory on the board (relief would demote forever), or a
-// promoted one not counted. The lease follows the region: to disk when it goes to flash, back to memory when it
-// returns.
+// what this catches: a demoted region still counted as memory on the board (relief would demote forever), a promoted
+// one not counted, or a file-backed region whose drive bytes are never counted (Codex's review of 33c0c6503f). Both
+// ledgers move on each move: the backing is held for the region's life, memory only while it is resident.
 #[tokio::test]
 async fn a_regions_lease_follows_it_between_memory_and_flash() {
     let daemon = ResourceDaemon::start(
@@ -84,11 +84,12 @@ async fn a_regions_lease_follows_it_between_memory_and_flash() {
     let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, dir.path().to_path_buf());
     let Ok(region) = topology.region(PAGE) else { panic!("test: memory has room") };
     let slab = Slab::new(7u32, region);
-    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (PAGE as u64, 0));
+    let page = PAGE as u64;
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (page, page), "in memory, and its file's backing");
     assert_eq!(move_region(&slab, Placement::Paged), Ok(()));
-    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (0, PAGE as u64), "on flash: leased as disk");
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (0, page), "on flash: the memory lease went, the backing stays");
     assert_eq!(move_region(&slab, Placement::Resident(TierKind::Ram)), Ok(()));
-    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (PAGE as u64, 0), "back: leased as memory");
+    assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (page, page), "back: memory leased again");
     drop(slab);
     assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (0, 0));
 }

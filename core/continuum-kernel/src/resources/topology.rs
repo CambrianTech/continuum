@@ -16,35 +16,42 @@ use super::lease::{LeaseRequest, ReclaimPolicy, ResourceKind};
 /// The consumer every blocks' region is leased to on the board.
 pub const BLOCKS_CONSUMER_ID: &str = "blocks";
 
-/// A region's lease, held by the region and released when it drops (after its memory is returned). When a link moves
-/// the region between memory and flash the lease moves with it, so the board counts its bytes where they are.
+/// A region's leases, held by the region and released when it drops (after its memory is returned). A region is a
+/// file mapping, so its backing can hold every byte on the drive wherever it is: that lease is held for its life
+/// (Codex's review of 33c0c6503f). While it is resident it also holds memory; when a link moves it to flash the
+/// memory lease goes, and when it comes back it is taken again, so the board counts it where it is.
 struct Leased {
     daemon: Arc<ResourceDaemon>,
-    lease: LeaseGuard,
-    kind: ResourceKind,
+    /// Held only to be released when the region drops: the file's drive bytes, wherever the region is.
+    _backing: LeaseGuard,
+    memory: Option<LeaseGuard>,
     bytes: u64,
 }
 
 impl Claim for Leased {
     fn moved(&mut self, to: Placement) {
-        let kind = match to {
-            Placement::Paged | Placement::Resident(TierKind::Flash) => ResourceKind::Disk,
-            Placement::Resident(TierKind::Unified | TierKind::Ram | TierKind::Pinned) => ResourceKind::Ram,
-            Placement::Resident(TierKind::Vram) => ResourceKind::Vram,
-        };
-        if kind == self.kind {
-            return;
-        }
-        match self.daemon.acquire_guarded(&lease(kind, self.bytes)) {
-            Ok(moved) => {
-                self.lease = moved; // the old lease is released as it is replaced
-                self.kind = kind;
-            }
-            Err(refused) => {
-                // its bytes are counted twice over (still where they were) until the next move: over, never under
-                continuum_base::probe!(class = "blocks.region.lease_unmoved", from = ?self.kind, to = ?kind, bytes = self.bytes, refused = ?refused, "a region moved but its lease could not follow");
+        match to {
+            Placement::Paged | Placement::Resident(TierKind::Flash) => self.memory = None, // released as it goes
+            Placement::Resident(tier @ (TierKind::Unified | TierKind::Ram | TierKind::Pinned | TierKind::Vram)) => {
+                if self.memory.is_some() {
+                    return;
+                }
+                let kind = memory_kind(tier);
+                match self.daemon.acquire_guarded(&lease(kind, self.bytes)) {
+                    Ok(memory) => self.memory = Some(memory),
+                    // resident but not leased: counted by the scan as physical use, so never under-counted
+                    Err(refused) => continuum_base::probe!(class = "blocks.region.memory_unleased", kind = ?kind, bytes = self.bytes, refused = ?refused, "a region came back to memory but its memory lease was refused"),
+                }
             }
         }
+    }
+}
+
+/// The ledger kind a resident tier's bytes are counted as.
+fn memory_kind(tier: TierKind) -> ResourceKind {
+    match tier {
+        TierKind::Vram => ResourceKind::Vram,
+        TierKind::Unified | TierKind::Ram | TierKind::Pinned | TierKind::Flash => ResourceKind::Ram,
     }
 }
 
@@ -68,22 +75,29 @@ impl Topology {
         Self { daemon, memory, flash }
     }
 
-    /// The fastest tier with room for `bytes` on the board now, and the ledger kind it is leased as.
-    fn tier_for(&self, bytes: u64) -> Option<(TierKind, ResourceKind)> {
-        [(self.memory, ResourceKind::Ram), (TierKind::Flash, ResourceKind::Disk)]
-            .into_iter()
-            .find(|(_, kind)| self.daemon.available_for(BLOCKS_CONSUMER_ID, *kind) >= bytes)
+    /// Whether the board has room for `bytes` of `kind` now.
+    fn room(&self, kind: ResourceKind, bytes: u64) -> bool {
+        self.daemon.available_for(BLOCKS_CONSUMER_ID, kind) >= bytes
     }
 }
 
 impl Regions for Topology {
     fn region(&self, bytes: usize) -> Result<Region, RegionRefusal> {
         let wanted = bytes as u64;
-        let (tier, kind) = self.tier_for(wanted).ok_or(RegionRefusal::OutOfMemory { bytes })?;
+        let refused = |_why| RegionRefusal::OutOfMemory { bytes };
         // the board can change between reading it and leasing: a refusal here is the same refusal, read again later
-        let guard = self.daemon.acquire_guarded(&lease(kind, wanted)).map_err(|_refused| RegionRefusal::OutOfMemory { bytes })?;
-        continuum_base::probe!(class = "blocks.region.leased", tier = ?tier, kind = ?kind, bytes = wanted, "a home's region leased on the board");
-        Ok(Region::scratch(tier, &self.flash, bytes)?.claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), lease: guard, kind, bytes: wanted })))
+        if !self.room(ResourceKind::Disk, wanted) {
+            return Err(RegionRefusal::OutOfMemory { bytes });
+        }
+        let backing = self.daemon.acquire_guarded(&lease(ResourceKind::Disk, wanted)).map_err(refused)?;
+        let memory_kind = memory_kind(self.memory);
+        let memory = match self.room(memory_kind, wanted) {
+            true => Some(self.daemon.acquire_guarded(&lease(memory_kind, wanted)).map_err(refused)?),
+            false => None,
+        };
+        let tier = if memory.is_some() { self.memory } else { TierKind::Flash };
+        continuum_base::probe!(class = "blocks.region.leased", tier = ?tier, bytes = wanted, "a home's region leased on the board: its backing, and memory if it has room");
+        Ok(Region::scratch(tier, &self.flash, bytes)?.claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: backing, memory, bytes: wanted })))
     }
 }
 
