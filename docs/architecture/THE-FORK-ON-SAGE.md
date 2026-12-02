@@ -182,6 +182,17 @@ policy and the fork's objects run the same file.
 live node; record it as a scenario; replay it through the real code offline and iterate until its numbers pass; deploy
 once and confirm the same numbers live. The scenario stays in the fixtures as a regression.
 
+**A recording is the objects, carrying their state** (Joel, 2026-12-02: "You can't just drop it into functions. You
+move the objects around so this info is carried with"; "It's state so it goes with"). Never a chain of functions
+deriving averages from logs afterwards: that throws away exactly what found the slowness. What a scenario holds is
+the content objects of the window (CONTINUUM-ENGINE §6, "One cache system") and each occurrence that pointed at one:
+its span bounds (the start and stop codons recorded when it was encoded), and for each form (tokens, embedding, KV,
+text) the state the object already carries: produced when, under which producer revision, read when and by whom.
+Replay moves those same objects through the same cache owner; a needless prefill shows on the object as one form key
+produced twice, a decode-then-encode as a text form produced on the engine's path, a stall as a form not ready at its
+read. That same state is what the cache learns from: which forms each kind of object's readers need and how far
+ahead, so it produces them before the read, or never.
+
 **What a scenario fails on** (each a number, never a log line):
 - *thrash*: a block paged out and paged back in within the same scenario window while memory was available for both;
 - *needless prefill*: tokens re-processed at an act boundary that were already in her KV (the FIFO health: re-processed
