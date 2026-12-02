@@ -936,3 +936,27 @@ fn a_fold_that_covers_a_private_act_is_private() -> Result<(), GrantMismatch> {
     assert!(blocks.iter().filter(|(text, _)| !text.starts_with("[actions #")).all(|(_, visibility)| *visibility == Visibility::Shared), "the whole newest acts are shared");
     Ok(())
 }
+
+// what this catches (the M5, 2026-12-02, 303ef29327: 95% of each act's fresh prefill was her previous generation
+// re-encoded): her turn re-rendered after what arrived since, or shown again by the source that makes a thought of
+// it. Her generated turn joins her view where she wrote it, the next act appends after it, the thought her sources
+// make of it never arrives, and it stands until a start (a new epoch) re-renders everything.
+#[test]
+fn her_generated_turn_joins_where_she_wrote_it_and_covers_what_her_sources_make_of_it() -> Result<(), GrantMismatch> {
+    let mut thoughts = Fake::new("thoughts", 5);
+    let mut board = Fake::new("board", 3);
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&thoughts, &board], all_full)?;
+    let turn = SourceId("generated/act-1".into());
+    let placed = view.generated(turn.clone(), ElementId::of(&[b"act-1"]), "<think>so</think> I'll read it".into(), crate::perceived::Visibility::default());
+    let before = rendered(&view);
+    assert_eq!(view.message_at(&placed), 1 + view.epoch.events().len() - 1, "after the head, the newest block");
+    view.cover(SourceId("thoughts/1".into()));
+    thoughts.push("1", "so");
+    board.push("card", "card 1b232595 moved");
+    view.advance(&[&thoughts, &board]);
+    let after = rendered(&view);
+    assert!(after.starts_with(&before), "the next act appends after her turn");
+    assert!(after.contains("card 1b232595 moved") && !after[before.len()..].contains("so"), "what arrived appends; her thought, covered by her turn, does not");
+    assert!(view.stands(&placed), "her turn stands while her view only appends");
+    Ok(())
+}

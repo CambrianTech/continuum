@@ -20,10 +20,12 @@ use crate::motion::{fingerprint, Motion};
 use crate::source::{Item, Source};
 
 mod allot;
+mod generated;
 mod held;
 mod log;
 mod repeat;
 mod tail;
+pub use generated::Placed;
 pub use tail::Judged;
 
 use allot::{allot, rank};

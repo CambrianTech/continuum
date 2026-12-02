@@ -84,6 +84,11 @@ impl<T: Block> Epoch<T> {
         self.id
     }
 
+    /// How many messages its stable head renders, ahead of every event.
+    pub(crate) fn head_len(&self) -> usize {
+        self.head.len()
+    }
+
     /// Record a source's current rendering. Appends only when it differs from that source's
     /// latest version; never edits an earlier block.
     pub fn observe(&mut self, source: SourceId, element: Option<crate::cause::ElementId>, level: crate::level::Level, text: T, visibility: crate::perceived::Visibility) -> Observed {
