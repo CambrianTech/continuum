@@ -28,6 +28,9 @@ pub fn caller_window() -> std::time::Duration {
 /// How the process ends a durable stop nobody ended: the core's `_exit`, or a test's recorder.
 pub trait Ending: Send + Sync {
     fn exit(&self);
+    /// A begun stop has published no receipt within its own bounds, still waiting on `step`. The kernel
+    /// probes it; the core does nothing more, and a test observes it.
+    fn receipt_overdue(&self, _step: &'static str) {}
 }
 
 /// How a stop's end was seen.
@@ -54,6 +57,7 @@ pub(super) async fn see_stop_end(
         let step = crate::runtime::extensions::settling().unwrap_or("the module phases"); // None: no settle participant is running, so the stop waits in its module phases
         continuum_base::probe!(class = "shutdown.receipt_overdue", step, due_s = receipt_due.as_secs(),
             "a begun shutdown has published no receipt within its own bounds; it is still waiting, and will not exit without one");
+        ending.receipt_overdue(step);
     }
     let durable = match receipt.wait_for(Option::is_some).await {
         Ok(published) => published.as_ref().map(ShutdownReceipt::state_is_durable),
@@ -78,12 +82,18 @@ pub(super) async fn see_stop_end(
 /// An ending that counts its exits, for the in-process tests: they never end their own process.
 #[cfg(test)]
 #[derive(Default)]
-pub(super) struct ExitsCounted(pub(super) std::sync::atomic::AtomicU32);
+pub(super) struct ExitsCounted {
+    pub(super) exits: std::sync::atomic::AtomicU32,
+    pub(super) overdue: std::sync::atomic::AtomicU32,
+}
 
 #[cfg(test)]
 impl Ending for ExitsCounted {
     fn exit(&self) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.exits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn receipt_overdue(&self, _step: &'static str) {
+        self.overdue.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -94,7 +104,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     fn exits(ending: &ExitsCounted) -> u32 {
-        ending.0.load(Ordering::SeqCst)
+        ending.exits.load(Ordering::SeqCst)
     }
 
     /// Move the paused clock by `by` and let every task it woke run: the tests read the clock's
@@ -142,20 +152,38 @@ mod tests {
         assert_eq!(exits(&ending), 0, "held for the operator, never exited");
     }
 
-    // what this catches (Codex on db28fd39): a watch armed only once a receipt exists never sees a
-    // stop stalled before it (a settle participant that ends only on its own events). The watch is
-    // named overdue and keeps waiting; with no receipt it never exits, however long it waits.
+    // what this catches (Codex on 695d88691): a watch armed only once a receipt exists never sees a
+    // stop stalled before it (a settle participant that ends only on its own events). The stall is
+    // named overdue at its due, never exits while it waits, and a durable receipt published late still
+    // ends the stop exactly once, a full caller window after it.
     #[tokio::test(start_paused = true)]
-    async fn a_stop_that_never_publishes_never_exits() {
+    async fn a_stalled_stop_is_named_overdue_and_ends_only_a_window_after_its_late_receipt() {
         let ending = Arc::new(ExitsCounted::default());
-        let (_owner, watched) = tokio::sync::watch::channel(None);
+        let (owner, watched) = tokio::sync::watch::channel(None);
         let due = std::time::Duration::from_secs(6);
         let watching = Arc::clone(&ending);
         let seen = tokio::spawn(async move { see_stop_end(watched, due, watching.as_ref()).await });
-        pass(due + caller_window() * 4).await;
-        assert!(!seen.is_finished(), "still waiting on the receipt, past its due and every caller window");
-        assert_eq!(exits(&ending), 0);
-        seen.abort();
+        // the watcher's first poll arms its due before the clock moves
+        pass(std::time::Duration::ZERO).await;
+        pass(due - std::time::Duration::from_secs(1)).await;
+        assert_eq!(ending.overdue.load(Ordering::SeqCst), 0, "not overdue inside its due");
+        pass(std::time::Duration::from_secs(2)).await;
+        assert_eq!(ending.overdue.load(Ordering::SeqCst), 1, "named overdue once its due passes");
+        pass(caller_window() * 4).await;
+        assert!(!seen.is_finished(), "still waiting on the receipt");
+        assert_eq!(exits(&ending), 0, "no receipt, no exit");
+
+        let durable = ShutdownReceipt { modules: Vec::new(), total_ms: 0, custody: Vec::new() };
+        assert!(durable.state_is_durable());
+        owner.send_replace(Some(durable));
+        // the watcher wakes on the receipt and arms the caller's window before the clock moves
+        pass(std::time::Duration::ZERO).await;
+        pass(caller_window() - std::time::Duration::from_secs(1)).await;
+        assert_eq!(exits(&ending), 0, "the late receipt's caller still has its window");
+        pass(std::time::Duration::from_secs(2)).await;
+        assert_eq!(exits(&ending), 1, "past it, exactly one exit");
+        assert!(seen.is_finished());
+        assert_eq!(ending.overdue.load(Ordering::SeqCst), 1, "named once");
     }
 
     // what this catches: an operation dropped before it published read as a durable stop to end.
