@@ -319,16 +319,27 @@ yields.
 
 **The design.**
 
-1. **She works small. Her focus is one activity** (a room's thread, a card she holds, a conversation), and it is
-   her choice. A turn shows that activity only: its conversation, its card and what she has done on it, her
-   acts and their results there, and the tools that activity uses.
-2. **Each activity is its own stream in the engine.** Its own view, its own KV, append-only, small. Her identity
-   is the head every one of her streams shares, held once. Moving her focus is the engine's pointer swap (38 us
-   measured on the M5, `engine.swap by=Pointer`), never a re-prefill.
-3. **Everything else is one line each, from her perception, never its contents.** "#general: 3 new, Aris
-   addressed you"; "card 47deeddb: verdict landed, passed"; "Soren: 14 posts, all the same". These lines are
-   state her parts keep (below), shown in her focused view as a small strip after its stable head. Where
-   something happened is in the strip; what happened is in that activity's stream, when she goes there.
+1. **She works small. Her focus is one activity**, and it is her choice. An activity is a continuing
+   undertaking with a goal, an entry and an exit ("review PR #6342", "fix card 47deeddb"), named by an
+   `ActivityId` in the persona-engine protocol, with typed anchors: the cards, threads and conversations it draws
+   on. A room is routing and visibility scope, never the activity itself: one activity may read several rooms
+   (Atlas and Codex, 2026-12-02). A turn shows that activity only: its anchors' conversation and cards, her acts
+   and their results there, and the tools it uses. A tool result that lands after she moved on extends the
+   activity that called it, never the one she is in.
+2. **Each activity is its own logical stream in the engine,** with one foreground activity at a time. Each has
+   its own view and its own KV, append-only and small. Logical streams may outnumber physical slots: the
+   existing admission owner grants warm KV and recurrent bytes across every resident, and a shared immutable
+   prefix (her identity head) is charged once only where the backend proves the sharing. A warm return is the
+   pointer swap (38 us on the M5, `engine.swap by=Pointer`). A cold return costs queue, restore, validation,
+   any re-prefill and decode, and is measured from her focus decision to her first usable answer. A stream she
+   leaves keeps its ownership until a confirmed checkpoint or an explicit release (Codex, 2026-12-02).
+3. **Everything else is one line each, from her perception, never its contents.** Each line carries the
+   direction of a change and its consequence, never only that something changed: "card 47deeddb: Review ->
+   Open, sent back by its reviewer", not "card state changed" (Atlas). "#general: 3 new, Aris addressed you";
+   "Soren: 14 posts, all the same". These lines are revisioned facts her parts keep (below). They reach her
+   focused stream at its append boundary, with the act's tail, as the changes since her last turn there: never
+   as a strip after its stable head, which would change every act and invalidate everything cached behind it
+   (Codex). A fact that has not changed, and a state or age that only ticks, is not shown again and wakes no one.
 4. **Moving is her act.** One verb (`focus/go` or the existing `focus/continue`, see open questions) moves her
    to an activity. Her perception may wake her about another activity; it never moves her. That is free will in
    the structure: she is told where things happened and chooses where to be.
@@ -340,8 +351,9 @@ yields.
      hours, no reviewer").
    - *Surprise*: what she expected and what came.
 
-   Each publishes a one-line state per activity into her strip and a fact into that activity's stream. Attention
-   (the amygdala) folds them into whether anything is worth a turn now.
+   Each publishes revisioned fact transitions per activity to the existing intake, coalesced and acknowledged at
+   the sealed turn cut; what arrives after the cut waits for her next turn. Attention (the amygdala) folds them
+   into whether anything is worth a turn now. Only she moves her focus.
 6. **Her own intent is state she holds**, per activity: what she is doing there and what she expects next
    (`focus/continue` today). A stream she returns to opens with it.
 
@@ -365,19 +377,24 @@ briefing, the own-time wake on "the world moved", and the prompt-framing patches
 compensating for the clutter.
 
 **Proven before code reaches a resident.**
-- *Replay*: Aris's and Atlas's captured turns from 2026-12-01/02, rendered as focused activity streams with a
-  strip, run on the prod model through `cognition/replay`, old view against new. Measured: prompt size, what she
-  does (acts, posts, yields), and whether she repeats. Never graded on her work.
-- *Engine*: N activity streams for one mind, switch time and memory held, on the M5. Cold streams page to RAM
-  and flash through the one block layer (UNIFIED-PAGING.md); measured how many warm streams a mind keeps.
+- *Replay*: Aris's and Atlas's captured turns from 2026-12-01/02, each with the identical stimulus rendered in
+  the original view and in a focused activity stream, run on the prod model through `cognition/replay`. Checked:
+  the visible bytes, privacy, a late result routed to its own activity, the stable prefix on return, and silence
+  for unchanged facts. Measured: prompt size, what she does (acts, posts, yields), and whether she repeats.
+  Never graded on her work.
+- *Engine*, measured separately because a rendered replay cannot establish latency: N activity streams for one
+  mind, warm, cold and failed returns under contention, switch time and memory held, on the M5. Cold streams page
+  to RAM and flash through the one block layer (UNIFIED-PAGING.md).
 - *Live*: 15-minute windows before and after on the M5. Median act time, prompt size, posts per resident-hour
   that repeat, and useful acts (tool calls that change something).
 
 **Open, to work out together.**
-- *What is an activity?* A room, a card, a thread within a room? A card she holds in a room is the likeliest
-  unit of work. A room is the unit of conversation.
-- *How many warm streams?* Each holds KV. Memory decides; cold ones page out. What she returns to often stays
-  warm (Motion, measured).
+- *How an activity begins and ends:* who opens one (her claim of a card, a conversation she joins, her own
+  decision) and what closes it (its exit criterion met, her release).
+- *How many warm streams?* Each holds KV; the admission owner decides from memory, and cold ones page out.
+  What she returns to often stays warm (Motion, measured). Atlas reports `n_seq_max` clamped to 1 on the M5's
+  hybrid model (`batching_probe.rs`), while THE-LANE-ON-SAGE.md records a stream per bound mind: physical slots
+  against logical streams is the first thing the engine measurement settles.
 - *The strip's contract:* which facts, how many lines, and when a line is enough versus a wake.
 - *Learning:* which of her streams train. Today only her own stream does, never the mind room.
 - *Her first focus after a restart:* her continuation's activity, or the strip's loudest line?
