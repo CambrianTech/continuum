@@ -57,11 +57,11 @@ fn a_slab_paged_to_flash_reads_back_unchanged() {
     };
     let slab = Slab::new(3u32, region);
     let Ok(extent) = slab.put(b"her result, kept", 1) else { panic!("test: it fits") };
-    let moved = slab.moving(|block| <Mapping as Link<u32>>::start(&Mapping, block, Placement::Paged).map(|_| ()));
+    let moved = slab.start(&Mapping as &dyn Link<u32>, Placement::Paged).map(|_| ());
     assert!(moved.is_ok());
     assert_eq!(slab.placement(), Placement::Paged);
     assert_eq!(extent.read(|bytes| bytes.to_vec()), b"her result, kept");
-    let up = slab.moving(|block| <Mapping as Link<u32>>::start(&Mapping, block, Placement::Resident(TierKind::Ram)).map(|_| ()));
+    let up = slab.start(&Mapping as &dyn Link<u32>, Placement::Resident(TierKind::Ram)).map(|_| ());
     assert!(up.is_ok());
     assert_eq!(extent.read(|bytes| bytes.to_vec()), b"her result, kept");
     assert!(Arc::ptr_eq(extent.slab(), &slab));

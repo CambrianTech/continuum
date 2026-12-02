@@ -10,7 +10,7 @@ use std::sync::{Arc, Weak};
 
 use continuum_blocks::link::{Link, Mapping};
 use continuum_blocks::pager::{PageRefusal, Ranked, Subtree};
-use continuum_blocks::slab::Slab;
+use continuum_blocks::slab::{Slab, Started};
 use continuum_blocks::{Placement, TierKind};
 use continuum_flow::dataflow::{Publisher, Snapshot, TopicName};
 use continuum_flow::Qos;
@@ -108,8 +108,16 @@ pub fn relieve<K>(steps: Vec<(Ranked<K>, Placement)>) -> Vec<Moved> {
         .collect()
 }
 
+/// Move one region through the OS's paging, on relief's own worker: readers read on meanwhile. A move still in flight
+/// is waited for here, where nothing else waits on relief, then landed.
 fn move_region<K>(slab: &Slab<K>, to: Placement) -> Result<(), PageRefusal> {
-    slab.moving(|block| <Mapping as Link<K>>::start(&Mapping, block, to).map(|_landed_in_place| ()).map_err(PageRefusal::from))
+    match slab.start(&Mapping as &dyn Link<K>, to).map_err(PageRefusal::from)? {
+        Started::Landed(_) => Ok(()),
+        Started::Flying(transfer) => {
+            transfer.settle();
+            slab.land(transfer, std::time::Instant::now()).map(|_moved| ()).map_err(|_unlanded| PageRefusal::Unlanded)
+        }
+    }
 }
 
 /// What wakes relief: a board, or a pass it handed off coming back.

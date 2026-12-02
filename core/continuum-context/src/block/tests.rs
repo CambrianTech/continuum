@@ -371,7 +371,7 @@ fn a_subtree_lives_in_its_parents_region_and_moves_as_one() {
     assert_eq!(homes.len(), 1, "every span's born bytes and made tokens in the file's one region");
     assert!(spans.iter().all(|span| span.regions().is_empty()), "a span owns no region of its own");
 
-    let to = |placement: Placement| homes[0].moving(|block| <Mapping as Link<ElementId>>::start(&Mapping, block, placement).map(|_| ()));
+    let to = |placement: Placement| homes[0].start(&Mapping as &dyn Link<ElementId>, placement).map(|_| ());
     assert!(to(Placement::Paged).is_ok());
     let read_back: Vec<Vec<u8>> = spans.iter().filter_map(|span| span.bytes(2, <[u8]>::to_vec).ok()).collect();
     assert_eq!(read_back, vec![b"use a;".to_vec(), b"fn b() {}".to_vec(), b"// end".to_vec()]);

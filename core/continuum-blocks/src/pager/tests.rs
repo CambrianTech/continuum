@@ -37,7 +37,7 @@ impl Link<char> for Dma {
     fn name(&self) -> &'static str {
         "dma"
     }
-    fn start(&self, block: &mut Block<char>, to: Placement) -> Result<Transfer, LinkRefusal> {
+    fn start(&self, block: &Block<char>, to: Placement) -> Result<Transfer, LinkRefusal> {
         let Ok(into) = Region::host(TierKind::Vram, block.region().len(), 64) else { panic!("test: the destination") };
         let fence = Arc::new(AtomicBool::new(false));
         let Ok(mut fences) = self.fences.lock() else { panic!("test: the record") };
@@ -99,7 +99,7 @@ struct One(Arc<Slab<char>>);
 
 impl Subtree<char> for One {
     fn key(&self) -> char {
-        self.0.moving(|block| *block.key())
+        self.0.key()
     }
     fn ranked(&self) -> Vec<Ranked<char>> {
         vec![Ranked { slab: Arc::clone(&self.0), worth: 1.0 }]
@@ -110,7 +110,7 @@ fn parked(key: char, byte: u8) -> Arc<dyn Subtree<char>> {
     let Ok(mut region) = Region::host(TierKind::Pinned, 4096, 64) else { panic!("test: a parked block") };
     region.as_mut_slice().fill(byte);
     let slab = Slab::new(key, region);
-    slab.moving(|block| block.set_placement(PINNED));
+    slab.block_mut(|block| block.set_placement(PINNED));
     Arc::new(One(slab))
 }
 
@@ -202,7 +202,7 @@ fn the_pager_ranks_a_mind_once_per_placement_change_never_per_ask() {
     let Ok(mut region) = Region::host(TierKind::Pinned, 4096, 64) else { panic!("test: a parked block") };
     region.as_mut_slice().fill(1);
     let slab = Slab::new('a', region);
-    slab.moving(|block| block.set_placement(PINNED));
+    slab.block_mut(|block| block.set_placement(PINNED));
     let counted = Arc::new(Counted(One(Arc::clone(&slab)), std::sync::atomic::AtomicU64::new(0)));
     let _ = pager.act(PagerAct::Hold(counted.clone()));
     let before = crate::block::placements();
@@ -212,7 +212,7 @@ fn the_pager_ranks_a_mind_once_per_placement_change_never_per_ask() {
     let moved = crate::block::placements() - before;
     let ranks = counted.1.load(Ordering::Acquire);
     assert!(ranks <= 1 + moved, "{ranks} ranks over {moved} placement changes");
-    slab.moving(|block| block.set_placement(Placement::Paged));
+    slab.block_mut(|block| block.set_placement(Placement::Paged));
     let at = counted.1.load(Ordering::Acquire);
     let _ = pager.needs('a');
     assert_eq!(counted.1.load(Ordering::Acquire), at + 1, "a placement change ranks her again at the next ask");

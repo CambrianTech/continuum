@@ -55,7 +55,7 @@ pub struct Region {
     tier: TierKind,
     backing: Backing,
     /// Declared after `backing`, so it drops after the memory is returned (`Drop` frees a host region first).
-    claim: Option<Box<dyn Claim>>,
+    claim: Option<parking_lot::Mutex<Box<dyn Claim>>>,
 }
 
 /// The node's source of regions for blocks' forms (UNIFIED-PAGING.md): which tier new forms go on now, from the
@@ -100,30 +100,30 @@ impl Region {
     }
 
     /// Reserve `to` on its claim before its bytes move there (a region with no claim has nothing to reserve).
-    pub(crate) fn claim_reserve(&mut self, to: crate::Placement) -> Result<(), ClaimRefused> {
-        match self.claim.as_mut() {
-            Some(claim) => claim.reserve(to),
+    pub(crate) fn claim_reserve(&self, to: crate::Placement) -> Result<(), ClaimRefused> {
+        match self.claim.as_ref() {
+            Some(claim) => claim.lock().reserve(to),
             None => Ok(()),
         }
     }
 
     /// Tell its claim its bytes are now at `to`.
-    pub(crate) fn claim_moved(&mut self, to: crate::Placement) {
-        if let Some(claim) = self.claim.as_mut() {
-            claim.moved(to);
+    pub(crate) fn claim_moved(&self, to: crate::Placement) {
+        if let Some(claim) = self.claim.as_ref() {
+            claim.lock().moved(to);
         }
     }
 
     /// Tell its claim the move to `to` did not happen.
-    pub(crate) fn claim_unreserved(&mut self, to: crate::Placement) {
-        if let Some(claim) = self.claim.as_mut() {
-            claim.unreserved(to);
+    pub(crate) fn claim_unreserved(&self, to: crate::Placement) {
+        if let Some(claim) = self.claim.as_ref() {
+            claim.lock().unreserved(to);
         }
     }
 
     /// This region, holding `claim` until it drops.
     pub fn claimed(mut self, claim: Box<dyn Claim>) -> Self {
-        self.claim = Some(claim);
+        self.claim = Some(parking_lot::Mutex::new(claim));
         self
     }
 
@@ -164,6 +164,25 @@ impl Region {
             Backing::Host { base, layout } => unsafe { std::slice::from_raw_parts(base.as_ptr(), layout.size()) },
             Backing::Mapped(map) => map.as_slice(),
         }
+    }
+
+    /// Its bytes `at..at + len`, borrowed alone: readers of disjoint runs never alias a run being written.
+    pub(crate) fn run(&self, at: usize, len: usize) -> &[u8] {
+        assert!(at + len <= self.len(), "a run inside its region");
+        // SAFETY: in bounds (asserted); the run is initialized; only this run is borrowed, and a run is written only
+        // by `write_run` before any extent over it exists.
+        unsafe { std::slice::from_raw_parts(self.as_ptr().as_ptr().add(at), len) }
+    }
+
+    /// Write `bytes` at `at`, through a shared borrow of the region.
+    ///
+    /// # Safety
+    /// The caller owns the run `at..at + bytes.len()` exclusively: it was just taken from the slab's free space and no
+    /// extent, reader or other writer touches it until this returns.
+    pub(crate) unsafe fn write_run(&self, at: usize, bytes: &[u8]) {
+        assert!(at + bytes.len() <= self.len(), "a run inside its region");
+        // SAFETY: in bounds (asserted); exclusive by the caller's contract; source and run never overlap.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.as_ptr().as_ptr().add(at), bytes.len()) }
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [u8] {

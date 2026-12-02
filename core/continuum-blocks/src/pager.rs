@@ -21,7 +21,7 @@ use continuum_sage::readiness::{Advanced, Needs, Readies};
 use continuum_flow::Qos;
 
 use crate::link::{Link, LinkRefusal, Transfer};
-use crate::slab::Slab;
+use crate::slab::{Slab, Started};
 use crate::Placement;
 
 /// Where the pager's readiness table is published, state keyed `Key::ONE`.
@@ -73,6 +73,8 @@ pub enum PageRefusal {
     Io(std::io::ErrorKind),
     /// The grant owner had no room at the destination; it stays where it was.
     Unclaimed(Placement),
+    /// Its device said it finished, then its transfer said it had not landed: it stays where it was.
+    Unlanded,
 }
 
 impl From<LinkRefusal> for PageRefusal {
@@ -175,7 +177,7 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, 
             return None;
         }
         let before = crate::block::placements();
-        match slab.moving(|block| transfer.land(block, now)) {
+        match slab.land(transfer, now) {
             Ok(_) => {
                 self.landed(key, &slab, before);
                 let next = match self.left_for(key) {
@@ -218,20 +220,19 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
         let from = slab.placement();
         let Some(link) = self.links.between(from, use_at) else { return Advanced::Refused(PageRefusal::NoLink { from, to: use_at }) };
         let before = crate::block::placements();
-        match slab.moving(|block| link.start(block, use_at)) {
-            Ok(transfer) => {
-                // a link that moves as it starts changed the table itself: the plan stays its own
-                if let Some(plan) = self.plans.get_mut(&mind) {
-                    if plan.at == before && crate::block::placements() == before + 1 {
-                        plan.at = before + 1;
-                    }
+        match slab.start(link, use_at) {
+            Ok(Started::Landed(moved)) => {
+                continuum_base::probe!(class = "blocks.page.landed", key = ?mind, link = link.name(), bytes = moved.bytes, left = work.bytes, "a mind's region moved to her consumer's tier as it started");
+                self.landed(mind, &slab, before);
+                match self.left_for(mind) {
+                    Needs::Nothing => Advanced::Done,
+                    Needs::Work(left) => Advanced::More(left),
                 }
+            }
+            Ok(Started::Flying(transfer)) => {
                 continuum_base::probe!(class = "blocks.page.started", key = ?mind, link = link.name(), bytes = transfer.bytes, left = work.bytes, "a mind's region began its move to her consumer's tier");
                 self.moving = Some(InFlight { transfer, key: mind, slab });
-                match self.land(mind, Instant::now()) {
-                    Some((_, landed)) => landed,
-                    None => Advanced::Started,
-                }
+                Advanced::Started
             }
             Err(refusal) => Advanced::Refused(refusal.into()),
         }
