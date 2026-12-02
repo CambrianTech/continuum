@@ -3009,6 +3009,7 @@ dependencies = [
  "continuum-models",
  "continuum-orm-derive",
  "continuum-perception",
+ "continuum-persona-engine",
  "continuum-positron",
  "continuum-process",
  "continuum-sage",

@@ -20,8 +20,8 @@ pub(super) fn spawn_token_forwarder(
     // browser so a persona visibly types); None on an idle self-tick (nothing to show
     // — an idle mind isn't addressing anyone). Correlate the client typing bubble by
     // (room_id, sender_id) — the per-turn `stream_id` is NOT the final message id.
-    room_id: Option<String>,
-    sender_id: Option<String>,
+    room_id: Option<Uuid>,
+    sender_id: Option<Uuid>,
 ) -> tokio::task::JoinHandle<()> {
     // 250ms: a typing indicator does NOT need per-token frames (the durable `say`
     // is the authoritative text) — batching to ~4 frames/sec keeps the render smooth
@@ -31,15 +31,12 @@ pub(super) fn spawn_token_forwarder(
     // A turn in her mind room types to no one (PRIVACY-OF-THOUGHT.md §4, sink 7): the
     // forwarder still drains her tokens, but publishes nothing to the room and tees
     // nothing to the browser rail.
-    let private = match (
-        sender_id.as_deref().and_then(|s| Uuid::parse_str(s).ok()),
-        room_id.as_deref().and_then(|r| Uuid::parse_str(r).ok()),
-    ) {
+    let private = match (sender_id, room_id) {
         (Some(sender), Some(room)) => crate::cognition::mind_room::is_private_room(sender, room),
         _ => false,
     };
     let (citizen, room_id, sender_id) = if private {
-        if let Some(sender) = sender_id.as_deref().and_then(|s| Uuid::parse_str(s).ok()) {
+        if let Some(sender) = sender_id {
             crate::cognition::mind_room::note_withheld(sender, "token_stream");
         }
         (None, None, None)
@@ -60,8 +57,9 @@ pub(super) fn spawn_token_forwarder(
         let tee = |seq: u64, token: String, done: bool| {
             if let (Some(room), Some(sender)) = (&room_id, &sender_id) {
                 crate::persona::stream_rail::publish(crate::persona::stream_rail::StreamDelta {
-                    room_id: room.clone(),
-                    sender_id: sender.clone(),
+                    // The browser rail's wire is text: the typed ids render only here, at its edge.
+                    room_id: room.to_string(),
+                    sender_id: sender.to_string(),
                     stream_id: stream_id.clone(),
                     seq,
                     token,

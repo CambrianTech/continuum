@@ -36,11 +36,12 @@
             .expect("buffered output arrives without further input or channel closure")
         }
 
-        let room = Uuid::new_v4().to_string();
+        let room_uuid = Uuid::new_v4();
+        let room = room_uuid.to_string();
         let mut output = stream_rail::subscribe();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let owner = spawn_token_forwarder(
-            rx, None, "stream-test".into(), Some(room.clone()), Some("sender".into()),
+            rx, None, "stream-test".into(), Some(room_uuid), Some(Uuid::new_v4()),
         );
         let start = next_for_room(&mut output, &room).await;
         assert!(start.token.is_empty() && !start.done);
@@ -80,10 +81,11 @@
         use crate::ai::adapter::GenerationChunk;
         use crate::persona::stream_rail;
         let her = Uuid::new_v4();
-        let mind = crate::cognition::mind_room::mind_room_id(her).to_string();
+        let mind_uuid = crate::cognition::mind_room::mind_room_id(her);
+        let mind = mind_uuid.to_string();
         let mut output = stream_rail::subscribe();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let owner = spawn_token_forwarder(rx, None, "Kimi".into(), Some(mind.clone()), Some(her.to_string()));
+        let owner = spawn_token_forwarder(rx, None, "Kimi".into(), Some(mind_uuid), Some(her));
         tx.send(GenerationChunk::Token("a private thought".into())).expect("owner alive");
         drop(tx);
         owner.await.expect("forwarder drains and closes");

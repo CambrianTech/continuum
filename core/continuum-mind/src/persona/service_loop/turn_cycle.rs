@@ -171,8 +171,8 @@ pub(super) async fn run_turn_cycle(
                 conversation.stream_citizen(),
                 ctx.identity.agent_name.clone(),
                 // #170: a room turn — tee tokens to the browser rail so she types live.
-                Some(turn_room.to_string()),
-                Some(ctx.identity.peer_id.to_string()),
+                Some(turn_room),
+                Some(ctx.identity.peer_id.as_uuid()),
             );
             let turn_act_count;
             let (step, turn_metrics, settled_receipts, turn_credit, card_sync) = {

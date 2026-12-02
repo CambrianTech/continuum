@@ -475,6 +475,7 @@ required-features = ["avatar-3d"]
 unexpected_cfgs = "allow"
 
 [dev-dependencies]
+continuum-persona-engine = { workspace = true } # the one activity identity, for fixtures that build a prompt view
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }
 continuum-engine = { workspace = true, features = ["test-fixtures"] }
 continuum-serving = { workspace = true, features = ["test-fixtures"] }
