@@ -12,20 +12,25 @@ use std::sync::{Arc, Weak};
 mod encoders;
 mod form;
 mod history;
+mod library;
 mod reads;
+mod tree;
 mod watch;
 mod worth;
 
 pub use encoders::{Embed, EmbedRefused, Encode, Revision};
 pub use form::Made;
 pub use history::{Cost, Entry, Kind, Origin};
+pub use library::{Found, Library};
 pub use reads::{FormKind, Reads, Usage};
 pub use watch::{Change, Watch};
+pub use tree::Predicted;
 pub use worth::{NextRead, Worth};
 
 use crate::cause::{ContentHash, ElementId};
 use form::{Form, Fresh};
 use history::History;
+use tree::Tree;
 
 /// The form a block was born in: its source of truth, held for the block's life.
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +87,7 @@ pub struct MemoryBlock {
     embedding: Form<Arc<[f32]>>,
     reads: Reads,
     encoders: Encoders,
+    tree: Tree,
 }
 
 impl MemoryBlock {
@@ -111,6 +117,7 @@ impl MemoryBlock {
             embedding: Form::empty(),
             reads: Reads::new(),
             encoders,
+            tree: Tree::default(),
         });
         block.tell(Entry { frame, change: Change::Born, took: None, bytes: 0 });
         block
@@ -125,10 +132,12 @@ impl MemoryBlock {
     /// A read of `form` in `frame`, and the making it took if it made the form: both recorded and told.
     fn read(&self, form: FormKind, frame: u64, fresh: Fresh, bytes: usize) {
         self.reads.read(form, frame);
+        self.spend_prediction(form, frame);
         if let Fresh::Made(took) = fresh {
             self.tell(Entry { frame, change: Change::Made(form), took: Some(took), bytes });
         }
         self.tell(Entry { frame, change: Change::Read(form), took: None, bytes: 0 });
+        self.tell_parents(frame);
     }
 
     /// What it is and where it came from.
@@ -151,14 +160,15 @@ impl MemoryBlock {
     pub fn worth(&self, form: FormKind, now: u64) -> Worth {
         let made = self.history.form_cost(form);
         let usage = self.reads.usage(form);
-        let next = match (usage.expected, usage.last) {
-            (Some(at), _) => NextRead::Expected(at),
-            (None, Some(last)) => NextRead::Cadence { born: self.history.born(), last, reads: usage.reads },
-            (None, None) => NextRead::Unknown,
+        let (next, likely) = match (usage.expected, self.prediction(form), usage.last) {
+            (Some(at), _, _) => (NextRead::Expected(at), 1.0),
+            (None, Some(predicted), _) => (NextRead::Expected(predicted.frame), predicted.likely),
+            (None, None, Some(last)) => (NextRead::Cadence { born: self.history.born(), last, reads: usage.reads }, 1.0),
+            (None, None, None) => (NextRead::Unknown, 1.0),
         };
         match made.makes {
             0 => Worth(0.0), // never made here: nothing to save by keeping it (a born form is its source, not a copy)
-            n => worth::of(made.making.div_f64(n as f64), made.bytes / n as usize, next, now),
+            n => worth::of(made.making.div_f64(n as f64).mul_f64(likely), made.bytes / n as usize, next, now),
         }
     }
 
@@ -226,6 +236,7 @@ impl MemoryBlock {
     pub fn expect(&self, form: FormKind, frame: u64) {
         self.reads.expect(form, frame);
         self.tell(Entry { frame, change: Change::Expected(form), took: None, bytes: 0 });
+        self.predict_children(form, frame, 1.0);
     }
 
     pub fn usage(&self, form: FormKind) -> Usage {

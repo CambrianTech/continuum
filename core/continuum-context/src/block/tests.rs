@@ -245,3 +245,63 @@ fn a_block_says_what_keeping_a_form_is_worth_from_its_own_history() {
     // read sooner is worth more: the same block, nearer its expected read
     assert!(expensive.worth(FormKind::Tokens, 12) > expensive.worth(FormKind::Tokens, 11));
 }
+
+// what this catches: a tree that cannot predict by where a block lives, or that counts a shared block twice. A file's
+// spans under the file: the spans read together whenever the file is read are predicted when the file is expected,
+// one never read with it is predicted weakly (its siblings' mean as one frame of evidence, shrinking as frames pass), a new span starts at its siblings' mean, and a read meets the prediction.
+#[test]
+fn a_parent_predicts_its_children_by_how_they_are_read_with_it() {
+    let (_, _, encoders) = encoders();
+    let cache: Arc<dyn Watch> = Arc::new(Heard::default());
+    let file = MemoryBlock::from_bytes(birth(10, Kind::FileRevision, encoders.clone(), cache.clone()), Arc::from(b"file".as_slice()));
+    let span = |id: u128, text: &'static [u8]| MemoryBlock::from_bytes(birth(id, Kind::FileRevision, encoders.clone(), cache.clone()), Arc::from(text));
+    let (head, body, tail) = (span(11, b"use a;"), span(12, b"fn b() {}"), span(13, b"// end"));
+    for child in [&head, &body, &tail] {
+        file.adopt(Arc::clone(child));
+    }
+    for frame in 1..=4 {
+        assert!(head.tokens(frame).is_ok() && body.tokens(frame).is_ok());
+    }
+    file.expect(FormKind::Tokens, 9);
+    let likely = |block: &MemoryBlock| block.prediction(FormKind::Tokens).map(|predicted| predicted.likely);
+    assert!(likely(&head) > Some(0.75) && likely(&body) > Some(0.75), "{:?} {:?}", likely(&head), likely(&body));
+    assert!(likely(&tail) < Some(0.2), "never read with the file: only its siblings' mean over the frames seen: {:?}", likely(&tail));
+    assert!(head.worth(FormKind::Tokens, 8) > tail.worth(FormKind::Tokens, 8));
+
+    let fresh = span(14, b"fn c() {}");
+    file.adopt(Arc::clone(&fresh));
+    file.expect(FormKind::Tokens, 10);
+    assert!(likely(&fresh).is_some_and(|p| p > 0.3), "a new span starts at its siblings' mean: {:?}", likely(&fresh));
+
+    assert!(head.tokens(9).is_ok());
+    assert_eq!(head.prediction(FormKind::Tokens), None, "the read met it");
+    assert_eq!(file.subtree_cost().makes, 2, "head and body each tokenized once");
+}
+
+// what this catches: the same content made once per mind, or an edit that re-reads a whole file. Two minds' trees
+// reach one block per content; a new revision of a file shares its unchanged span, made once.
+#[test]
+fn the_library_shares_one_block_per_content_across_minds_and_revisions() {
+    let (encode_calls, _, encoders) = encoders();
+    let cache: Arc<dyn Watch> = Arc::new(Heard::default());
+    let library = Library::default();
+    let get = |id: u128, text: &'static [u8]| library.bytes(birth(id, Kind::FileRevision, encoders.clone(), cache.clone()), Arc::from(text));
+    let (unchanged, first) = get(20, b"fn same() {}");
+    let (edited, _) = get(21, b"fn old() {}");
+    assert_eq!(first, Found::New);
+    let rev1 = MemoryBlock::from_bytes(birth(22, Kind::FileRevision, encoders.clone(), cache.clone()), Arc::from(b"rev1".as_slice()));
+    rev1.adopt(Arc::clone(&unchanged));
+    rev1.adopt(edited);
+    assert!(rev1.children().iter().all(|span| span.tokens(1).is_ok()));
+
+    let (again, shared) = get(30, b"fn same() {}");
+    assert_eq!(shared, Found::Shared);
+    assert!(Arc::ptr_eq(&again, &unchanged), "another mind, or the next revision, holds the same block");
+    let (changed, _) = get(31, b"fn new() {}");
+    let rev2 = MemoryBlock::from_bytes(birth(32, Kind::FileRevision, encoders, cache), Arc::from(b"rev2".as_slice()));
+    rev2.adopt(again);
+    rev2.adopt(changed);
+    let before = encode_calls.encodes.load(Ordering::Relaxed);
+    assert!(rev2.children().iter().all(|span| span.tokens(2).is_ok()));
+    assert_eq!(encode_calls.encodes.load(Ordering::Relaxed) - before, 1, "only the changed span is encoded");
+}
