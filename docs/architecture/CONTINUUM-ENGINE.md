@@ -846,6 +846,17 @@ tokenized once per content hash across activities and minds; shared heads (ident
 doctrine) as one KV block copied by pointer into each stream that opens with it (S5); memories tokenized at
 formation, so recall costs prefill only.
 
+**One encoded object per content hash** (Joel: "That should really reduce a lot of the embedding iteration...
+Prediction is easier maybe too. Objects really assist here."). What an item is encoded into is one object, keyed by
+its content hash: its token ids, its span bounds, its embedding, and its KV block handle where it sits on a shared
+prefix. Each is computed once, when the content is first encoded, and read by every consumer: the view (tokens),
+recall, the genome composer and Association (the embedding: today recall embeds its candidates on every tick,
+`recall_faculty.rs`, saved from repeating only by the embedder's cache), the engine (the KV handle). MIND-PARTS
+already has Senses publish each perception with its one embedding; the object makes that hold for memories and
+results too. Prediction works over the same objects, by similarity and by cause, never by re-reading text:
+Readiness predicting her next activity, prefetching what she is likely to read, and her parts' expectations
+(Surprise).
+
 **The limit, stated:** KV depends on everything before it, so a block is reused as-is only where the prefix
 matches: shared heads, her own turns, a resumed activity. Elsewhere the tokens are reused and the KV is computed
 again: the tokenizer is saved, not the prefill. Partial-recompute reuse of non-prefix KV (CacheBlend-style) is a
