@@ -443,7 +443,6 @@ pub(super) fn handle_client<S: IpcStream>(
                         return;
                     }
                 }
-                let rss_before = current_rss_mb();
                 // Thread the caller so the typed object path sees the REMOTE identity
                 // (composition then propagates remote-not-owner — no escalation).
                 // A PEER- OR ROOM-ADDRESSED COMMAND GOES TO THE EXECUTOR, which owns the
@@ -465,8 +464,6 @@ pub(super) fn handle_client<S: IpcStream>(
                             .await
                     }
                 };
-                let rss_after = current_rss_mb();
-                log_command_rss_delta(cmd, rss_before, rss_after);
 
                 match result {
                     Some(Ok(CommandResult::Json(value))) => {
