@@ -34,52 +34,14 @@
 
 use std::time::Duration;
 
-/// A held deploy: an operator (or a subsystem, e.g. a benchmark round asking for quiet)
-/// paused tracking, with a reason and an optional time-to-live. A hold with no TTL is
-/// honored but flagged stale after [`STALE_HOLD_WARN`] so it can never silently pause the
-/// fleet for days.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Hold {
-    pub reason: String,
-    /// Unix ms the hold was written.
-    pub created_ms: u64,
-    /// Optional lifetime; `None` = until cleared by hand (and flagged stale meanwhile).
-    #[serde(default)]
-    pub ttl_ms: Option<u64>,
-    /// Who wrote it: only its owner renews or releases it (`deploy_hold_file`).
-    pub owner: HoldOwner,
-}
-
-/// Who holds the tracker.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum HoldOwner {
-    /// An operator, by hand (or an older hold, once migrated): never touched by the tracker.
-    Operator,
-    /// A measurer's lease on the node for one run: renewed or released only with the token `acquire`
-    /// returned for this acquisition, so a delayed cleanup never releases a newer run (Codex on #6288).
-    Measurer { who: String, build: String, token: uuid::Uuid },
-}
+// Re-export Hold, HoldOwner from the shared crate so both crates share one type.
+// The decision logic (decide, DeployVerdict, TickInputs) lives here; the types come
+// from continuum-deploy-hold.
+pub use continuum_deploy_hold::{Hold, HoldOwner};
 
 /// A hold not cleared or expired within this long is surfaced as a warning: the fleet
 /// has stopped tracking and a human should confirm the hold is still real.
 pub const STALE_HOLD_WARN: Duration = Duration::from_secs(6 * 3600);
-
-impl Hold {
-    /// Whether the hold still pauses deploys at `now_ms`. A TTL'd hold expires on its
-    /// own (the cause was time-bounded); a TTL-less hold stays active until cleared.
-    pub fn is_active(&self, now_ms: u64) -> bool {
-        match self.ttl_ms {
-            Some(ttl) => now_ms.saturating_sub(self.created_ms) < ttl,
-            None => true,
-        }
-    }
-
-    /// Whether the hold is old enough to warn about (a TTL-less hold left standing too
-    /// long, or a TTL'd one that somehow outlived its window without being cleared).
-    pub fn is_stale(&self, now_ms: u64) -> bool {
-        now_ms.saturating_sub(self.created_ms) >= STALE_HOLD_WARN.as_millis() as u64
-    }
-}
 
 /// The check-state of the tip, from the deploy source. `Unknown` is distinct from `Red`:
 /// gh unreachable or no runs yet must WAIT, never deploy and never be read as failure.

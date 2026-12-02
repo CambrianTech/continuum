@@ -11,7 +11,7 @@
 
 use std::process::ExitCode;
 
-use continuum_cli_lifecycle::deploy_hold_file::{acquire, describe, release, renew, Acquired, ByToken, LeaseAsk};
+use continuum_deploy_hold::{acquire, describe, release, renew, Acquired, ByToken, LeaseAsk};
 
 fn main() -> ExitCode {
     // The home is resolved here, where a failure is reported as the process exits; no error type

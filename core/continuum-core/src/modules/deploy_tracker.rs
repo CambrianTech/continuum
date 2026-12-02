@@ -32,7 +32,8 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::modules::deploy_actuator::{ActuateOutcome, DeployActuator};
-use continuum_cli_lifecycle::deploy_tracker::{decide, Checks, DeployRequest, DeploySource, DeployVerdict, Hold, RequestOutcome, TickInputs};
+use continuum_cli_lifecycle::deploy_tracker::{decide, Checks, DeployRequest, DeploySource, DeployVerdict, RequestOutcome, TickInputs};
+use continuum_deploy_hold::Hold;
 use crate::runtime::{CommandResult, ModuleConfig, ModulePriority, ServiceModule};
 
 /// The deploy tracker checks the tip on this cadence.
@@ -316,7 +317,7 @@ impl DeploySource for GitGhDeploySource {
 /// reason is the file's text (so an old hold is still honored AND flagged stale by the
 /// pure core, the ee76c0df fix). `None` = no hold.
 fn read_hold(state_dir: &std::path::Path) -> Option<Hold> {
-    continuum_cli_lifecycle::deploy_hold_file::read(state_dir).honored()
+    continuum_deploy_hold::read(state_dir).honored()
 }
 
 /// Atomically record the deploy request the supervisor consumes.
@@ -502,7 +503,7 @@ impl ServiceModule for DeployTrackerModule {
         // A pre-1970 clock reads 0 here: the decision degrades safely.
         self.actuator.report_boot_outcome(running_sha(), EpochMs::now().millis());
         // an older hold file becomes the typed form once, explicitly, said on its probe
-        use continuum_cli_lifecycle::deploy_hold_file::{migrate, Migrated};
+        use continuum_deploy_hold::{migrate, Migrated};
         match migrate(&self.state_dir) {
             Ok(Migrated::Nothing) => {}
             Ok(Migrated::Rewritten(hold)) => continuum_base::probe!(class = "deploy.hold.migrated", reason = %hold.reason, created_ms = hold.created_ms,

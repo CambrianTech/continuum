@@ -54,7 +54,7 @@ fn write_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 // ── Hold types (from deploy_tracker) ──
 
 /// How long a hold is considered stale before warning.
-pub const STALE_HOLD_WARN_MS: u64 = 24 * 3600 * 1000; // 24 hours
+pub const STALE_HOLD_WARN_MS: u64 = 6 * 3600 * 1000; // 6 hours
 
 /// What holds the tracker / updater: reason, creation time, optional TTL, and owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

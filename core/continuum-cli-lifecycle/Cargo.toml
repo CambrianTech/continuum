@@ -17,6 +17,7 @@ edition = "2021"
 [dependencies]
 continuum-host = { workspace = true } # durable placement of the recovery journal
 continuum-base = { workspace = true } # continuum_home and EpochMs for the deploy-hold lease binary
+continuum-deploy-hold = { workspace = true } # shared deploy hold types + file I/O (acquire, renew, release)
 async-trait = "0.1" # shared deploy-source contract; no server implementation dependency
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -24,7 +25,7 @@ tokio = { version = "1", features = ["time", "process", "rt", "macros"] }  # lau
 sha2 = { workspace = true }
 sysinfo = { workspace = true } # process::is_alive, the one pid-liveness check (deploy_claim, lane reaping)
 base64 = { workspace = true }
-uuid = { version = "1", features = ["v4", "serde"] }  # a deploy-hold lease token (deploy_hold_file); test temp dirs
+uuid = { version = "1", features = ["v4"] }  # deploy_tracker HoldOwner::Measurer token type
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }     # launchd.rs: geteuid() for the root check
