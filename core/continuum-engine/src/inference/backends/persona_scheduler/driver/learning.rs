@@ -426,10 +426,9 @@ impl Driver<'_, '_> {
     fn checkpoint(&mut self, seat: SeatId, into: &std::path::Path, binding: &str) {
         let outcome = match self.learning.seats.get(&seat) {
             Some(Entry { mind, phase: Phase::Seated { shadow }, .. }) => match self.engine.save_shadow(mind_of(*mind), shadow, into, binding) {
-                Ok(steps) => match self.store.as_ref().map(|home| keep_optimizer_block(shadow, &gene_block_path(home.dir(), *mind, seat), into)) {
-                    Some(Err(not_kept)) => GenerationOutcome::Refused { why: not_kept.to_string().into() },
-                    // no home: native code holds her optimizer state, and the generation keeps what save_shadow wrote
-                    Some(Ok(())) | None => GenerationOutcome::Saved { into: into.to_path_buf(), steps },
+                Ok(steps) => match keep_optimizer_block(shadow, &gene_block_path(&self.live, *mind, seat), into) {
+                    Err(not_kept) => GenerationOutcome::Refused { why: not_kept.to_string().into() },
+                    Ok(()) => GenerationOutcome::Saved { into: into.to_path_buf(), steps },
                 },
                 Err(refusal) => GenerationOutcome::Refused { why: refusal.to_string().into() },
             },

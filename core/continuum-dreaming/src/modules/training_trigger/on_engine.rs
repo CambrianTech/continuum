@@ -23,7 +23,7 @@ use super::seat_run::{Heard, NotTold, SeatRun};
 use super::{BucketKey, TrainingTriggerState};
 use crate::genome::learner::example::learn_messages;
 use crate::genome::learner::seat::{lease_memory_within, Authority, LeasedMemory, SeatRefusal};
-use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, ShadowSource, Sizing};
+use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, SeatKind, ShadowSource, Sizing};
 use crate::inference::training_admission::TrainingWait;
 use crate::resources::{Ask, AskTicket, Free, LeaseGuard, ResourceKind};
 use crate::inference::learning::FreshShadow;
@@ -65,6 +65,8 @@ impl From<NotTold> for OnEngineError {
 /// One bucket's seat on the node engine.
 struct EngineSeat {
     key: BucketKey,
+    /// Her continuous self gene, held while she is resident, or a trait's credit seat, let go once nothing waits.
+    kind: SeatKind,
     run: SeatRun<LeasedMemory>,
     signature: Option<crate::genome::signature::GeneSignature>,
     persona_name: String,
@@ -504,10 +506,15 @@ impl TrainingTriggerState {
                 seed: id.as_u128() as u32, // a seed per shadow; the truncation keeps 32 of its random bits
             }),
         };
+        let kind = match sizing {
+            Sizing::Continuous => SeatKind::Continuous,
+            Sizing::Trait { .. } => SeatKind::Trait,
+        };
         let measure = Measure { seat: SeatId(id), mind: PersonaId(key.persona_id), shadow, optimizer: Optimizer::adamw(policy.learning_rate), sizing };
         let run = SeatRun::measure(port.as_ref(), measure)?;
         let seat = EngineSeat {
             key: key.clone(),
+            kind,
             run,
             signature,
             persona_name,
@@ -648,6 +655,11 @@ impl TrainingTriggerState {
         if !held.run.ready() {
             return Ok(());
         }
+        // her self gene learns from her prefill as she serves and is told no lesson: it stays seated while she is
+        // resident (let go with her), and what it learned is saved at each checkpoint pass and at stop
+        if held.kind == SeatKind::Continuous {
+            return Ok(());
+        }
         if !held.finishing {
             if let Some((position, lesson)) = next_lesson(&rows, &held.checkpointed, held.run.progress()) {
                 let workspace = held.run.workspace().ok_or(OnEngineError::Unanswered("a ready seat holds no workspace lease"))?;
@@ -666,12 +678,19 @@ impl TrainingTriggerState {
     /// A seat with a lesson in flight is left to it: its progress is learned again from the journal
     /// if the core stops before the next checkpoint. The count told.
     pub(crate) fn checkpoint_seats(&self) -> Result<u32, OnEngineError> {
-        let Some(port) = port() else { return Ok(0) };
+        match port() {
+            Some(port) => self.checkpoint_seats_on(port.as_ref()),
+            None => Ok(0), // no learning engine serves here: no seat to save
+        }
+    }
+
+    /// [`Self::checkpoint_seats`] on `port`.
+    pub(crate) fn checkpoint_seats_on(&self, port: &dyn LearnPort) -> Result<u32, OnEngineError> {
         let mut told = 0u32;
         for held in self.on_engine.seats.lock().values_mut() {
             // a credit's positions, or her continuous seat's steps committed as she served
             if held.run.ready() && (!held.run.progress().is_empty() || held.run.unsaved_steps()) {
-                checkpoint(port.as_ref(), held)?;
+                checkpoint(port, held)?;
                 told = told.saturating_add(1);
             }
         }
