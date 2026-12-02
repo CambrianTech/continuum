@@ -195,7 +195,7 @@ impl Driver<'_, '_> {
     /// Her shadow's optimizer block (MIND-PARTS §8c point 3): a file in this engine's home, mapped by the block layer
     /// for the optimizer's life. A generation that saved one starts from its copy (a clone on APFS: no bytes move).
     /// `None` on a node with no home: native code allocates her optimizer state, and it lives only as long as the engine.
-    fn gene_block(&self, mind: PersonaId, seat: SeatId, source: &ShadowSource) -> Result<Option<llama::OptimizerStore>, String> {
+    fn gene_block(&self, mind: PersonaId, seat: SeatId, source: &ShadowSource) -> Result<Option<llama::OptimizerStore>, GeneBlockUnplaced> {
         let Some(home) = &self.store else { return Ok(None) };
         let path = gene_block_path(home.dir(), mind, seat);
         let gene = match source {
@@ -206,7 +206,7 @@ impl Driver<'_, '_> {
                     Ok(_) => continuum_persona_llama::GeneBlock::restore(&path),
                     // a generation saved before blocks carries its weights only: its optimizer starts fresh
                     Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => continuum_persona_llama::GeneBlock::fresh(&path),
-                    Err(failed) => return Err(format!("her saved optimizer block {} could not be copied: {failed}", saved.display())),
+                    Err(failed) => return Err(GeneBlockUnplaced { saved, failed }),
                 }
             }
         };
@@ -326,7 +326,7 @@ impl Driver<'_, '_> {
             Ok(adapter) => {
                 let storage = match self.gene_block(entry.mind, seat, &source) {
                     Ok(storage) => storage,
-                    Err(why) => return say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } }),
+                    Err(unplaced) => return say(Said::Seat { seat, state: SeatState::Refused { why: unplaced.to_string().into() } }),
                 };
                 Arc::new(Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: true, walk: Walk::default(), storage })
             }
@@ -749,6 +749,15 @@ mod tests {
 }
 
 /// Her live optimizer block for one seat, in the engine's home.
+/// Her saved optimizer block could not be copied into place for this seat: where it was, and why.
+#[derive(Debug, thiserror::Error)]
+#[error("her saved optimizer block {} could not be copied: {failed}", saved.display())]
+struct GeneBlockUnplaced {
+    saved: std::path::PathBuf,
+    #[source]
+    failed: std::io::Error,
+}
+
 fn gene_block_path(home: &std::path::Path, mind: PersonaId, seat: SeatId) -> std::path::PathBuf {
     home.join(format!("{}.{}.opt", mind.0, seat.0))
 }

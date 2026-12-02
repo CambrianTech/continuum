@@ -89,7 +89,7 @@ pub enum GhRunError {
     Throttled { args: String, reason: String, retry_after_secs: i64 },
     /// The governor's budget could not be read or written, so the call was not admitted.
     #[error("`gh {args}` was not run: the GitHub budget is unreadable: {why}")]
-    Budget { args: String, why: String },
+    Budget { args: String, why: std::io::ErrorKind },
 }
 
 impl From<GhRunError> for CommandError {
@@ -137,7 +137,7 @@ fn admit(budget: &airc_lib::gh::governor::GhBudget, args: &[String], joined: &st
         Ok(Reservation::Denied { retry_after_secs, reason }) => {
             Err(GhRunError::Throttled { args: joined.to_string(), reason, retry_after_secs })
         }
-        Err(unreadable) => Err(GhRunError::Budget { args: joined.to_string(), why: unreadable.to_string() }),
+        Err(unreadable) => Err(GhRunError::Budget { args: joined.to_string(), why: unreadable.kind() }),
     }
 }
 
