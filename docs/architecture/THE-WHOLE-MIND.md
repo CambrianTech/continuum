@@ -484,6 +484,70 @@ privately (sealed, never trained on, PRIVACY-OF-THOUGHT), and so the natural pla
 from. Should it stop being a room of its own, it is an activity whose visibility is private, and nothing else
 depends on it being special.
 
+#### The workspace, built from what exists
+
+**Proposed (Cormac, 2026-12-02; review: Fable, Codex). Design only; nothing is built before the replay below.**
+
+What a mind is modelled on here is a global workspace: many processes run in parallel below awareness, they compete,
+and what wins is broadcast to all of them and is what she can act on. We have every piece except the competition and
+the broadcast, and today those two are a prompt: every activity's strip, a wake briefing and an own-time header in
+every view, so the model does the competing. Four objects make the workspace structural, each a type with one owner,
+each starting from today's rule as its baseline.
+
+1. **The kind is a recipe that declares visibility.** `ExperienceRecipe` (`continuum-experience/.../recipe.rs:87`)
+   says what a room offers (affordances) and who may join (citizens), never who may read. It gains
+   `visibility: Shared | Private`, read by every capture, training and export sink from the activity's kind, in
+   place of each sink testing the mind-room namespace (`continuum_base::mind_room::is_private_room`; checked per sink
+   today, e.g. `self_cycle.rs:35`, `prompt_capture.rs:271`). The mind kind is one more embedded recipe, `mind.json`:
+   `Private`; its affordances are the choosing verbs only (`focus/go`, `focus/continue` for her intent, `activity/start`,
+   `activity/join`, `activity/spawn`, and the thread verbs of MIND-BRAINSTORM §J); it has no speech verb, so nothing
+   she does there reaches another reader. To speak she goes where she would speak.
+2. **A badge is a revisioned fact, encoded once.** `Badge { activity: ActivityId, revision, from, to, consequence,
+   cause: ElementId }`: the direction of a change and what it means, never "something changed" (§7 Focus, point 3).
+   Detector parts publish them per activity (MIND-PARTS §7: Addressed, Repetition, Waiting, Surprise); each is an
+   item of form Tokens (CONTINUUM-ENGINE §6, "An item carries its form"), tokenized once per content hash and shared
+   by every view that shows it. A revision that equals the last one shown is not shown and wakes no one. The baseline
+   producer is today's strip line (`awareness.rs:174-190`: unread, level, waiting on you, reason, surprise), recast
+   as a badge per field that moved.
+3. **Attend decides what crosses; it is the competition.** A new `decide` case (`continuum-sage/src/decide/cases`
+   holds no wake, attend or settle case today). Situation: one badge, her salience for it (Amygdala), her foreground
+   activity, her open threads and intents. Actions: *broadcast* (append it to her mind activity's tail at the next
+   sealed cut), *hold* (state for her next turn in the activity it concerns, its badge there), *drop*. Envelope, never
+   traded: a human or a line that names her is broadcast; no badge ages past the lane's bound unseen. Outcome: whether
+   what it caused produced something downstream, as a sentinel attributes it (MIND-PARTS §8a), never a grade. Baseline
+   arm: today's gate, `new_message_attention(..).requires_priority()` (`serve_persona_loop_inner.rs:182-194`):
+   priority broadcasts, the rest holds.
+4. **Her turn in the workspace is the lane's, her choice is a verb.** The mind activity is one more stream (Focus step
+   2), small (her identity head, the broadcast badges, her threads, her intents per activity), so it stays warm and a
+   return to it is the pointer swap. Whether she takes a turn there now is the Wake case (MIND-PARTS §8a), its baseline
+   the four `Wake` kinds of `conversation/mod.rs:176`. What she does there is choose: stay (no act: her foreground
+   continues), move (`focus/go`), start, join or spawn an activity, start or steer a thread. Nothing moves her; the
+   lane only prepares (Readiness) the activity her choice is likely to pick, from the same history.
+
+**What it deletes, each when its replacement passes replay:**
+- the wake briefing (`conversation/workspace_turns.rs:480`) and the `[Your own time]` framing
+  (`llm_deliberation_faculty/prompt/view.rs:781`, `deliberation_prompt.rs:234,274`, `settle_step.rs:20`): a turn
+  in the workspace is her own time by kind, never by a header;
+- the strip as a grounding source in every view (`awareness_source.rs`), and its "[working] private work pending"
+  line (`awareness.rs:166-172`): badges reach a public activity only as that activity's own;
+- the ambient-line gate as a rule (it becomes Attend's baseline arm);
+- the second mind cycle (`root_acting_workspace.rs:170`, `cycle_for_room`) once her one cycle carries per-entry
+  visibility (CONTINUUM-ENGINE §5.1 step 3), and `is_private_room` once the sinks read the kind.
+
+**Order, after Focus steps 1 and 2** (one `ActivityId`; `Wake::Perceive.activity` is a bare `Uuid` today, and a view
+per activity): (a) `visibility` on the recipe and `mind.json`, sinks reading it, proven by the existing privacy tests;
+(b) `Badge` and the Detectors that publish it, the strip as their baseline; (c) Attend and Wake as decide cases with
+their baseline arms, captured and replayed before any learned arm serves; (d) her mind activity's view from badges,
+threads and intents, and the deletions above.
+
+**Proven before a resident gets it.** *Simulator*, every seed: a `Private` kind's content never reaches a shared
+view, a capture or a training row; a badge appears at most once per revision; an unchanged fact never re-renders;
+the workspace view only appends between starts. *Replay*: Aris's, Atlas's and Aiko's captured turns of 2026-12-01/02
+rebuilt as a workspace turn plus a focused activity turn, run on the prod model (`cognition/replay`). Measured, never
+graded: tokens in front of her per turn (Aris 512,079 chars today), how often a turn ends in a choice (a verb) rather
+than a yield post, repeats of her own yields. *Live*: 15-minute windows before and after on the M5. This measures
+whether the structure helps her act; it is never a claim that she is conscious.
+
 **Open, to work out together.**
 - *How an activity begins and ends:* who opens one (her claim of a card, a conversation she joins, her own
   decision) and what closes it (its exit criterion met, her release).
