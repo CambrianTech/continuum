@@ -113,10 +113,25 @@ crate::action_command! {
     output: SystemQuery,
     run(_this, _ctx, p) => {
         validate_commit(&p, shutdown_target(), crate::runtime::shutdown_receipt().as_ref())?;
-        continuum_sentinel::shutdown_all_sentinels();
-        // Match the signal path: save/join is already complete, and native static
-        // destructors are deliberately skipped. No await between validation and exit.
-        unsafe { libc::_exit(0) }
+        // No await between validation and exit.
+        exit_this_core()
+    }
+}
+
+/// How this core ends a drained stop: its commit, or a durable stop no caller ended (card db28fd39).
+/// Matches the signal path: save/join is already complete, and native static destructors are
+/// deliberately skipped.
+fn exit_this_core() -> ! {
+    continuum_sentinel::shutdown_all_sentinels();
+    unsafe { libc::_exit(0) }
+}
+
+/// The core's [`crate::runtime::Ending`], installed with its runtime.
+pub struct CoreExit;
+
+impl crate::runtime::Ending for CoreExit {
+    fn exit(&self) {
+        exit_this_core()
     }
 }
 
@@ -162,7 +177,8 @@ crate::action_command! {
         // The settle comes first (card 32fa22ba): admitted turns finish, bounded by their
         // measured remaining time and capped by TURN_SETTLE_CAP, before any module saves.
         let settle = crate::cognition::turn_ingress::TURN_SETTLE_CAP;
-        let rx = crate::runtime::begin_shutdown(&runtime, settle);
+        let rx = crate::runtime::begin_shutdown(&runtime, settle)
+            .map_err(|reason| crate::sdk_codegen::CommandError::Internal(reason.to_string()))?;
 
         // Bounded so a wedged module cannot hold the connection open forever. A timeout
         // here does NOT cancel the shutdown — it is still running, un-cancelled, in the
@@ -186,7 +202,8 @@ crate::action_command! {
         // whether this response had reached the wire: a handler that kills its own
         // process cannot also answer, and a timer guessing when its answer flushed is a
         // guess. Handing the teardown back to the caller removes the question instead of
-        // estimating it.
+        // estimating it. A durable stop the caller never ends (it died, or timed out) ends
+        // itself after the caller's whole window (`crate::runtime::caller_window`, card db28fd39).
         Ok(ShutdownResult {
             state_is_durable: receipt.state_is_durable(),
             summary: receipt.summary(),
@@ -239,7 +256,8 @@ mod tests {
     async fn acknowledged_commit_exits_only_after_receipt() {
         const CHILD: &str = "CONTINUUM_TEST_SHUTDOWN_COMMIT_CHILD";
         if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new("1")) {
-            crate::runtime::install_signal_shutdown(std::sync::Arc::new(crate::runtime::Runtime::new()));
+            crate::runtime::install_signal_shutdown(std::sync::Arc::new(crate::runtime::Runtime::new()), std::sync::Arc::new(CoreExit))
+                .expect("test: the isolated child installs its shutdown owner once"); // test: a fresh child process, nothing installed before
             let ctx = Ctx::default();
             let target = SystemShutdownTarget.run(&ctx, SystemQuery {}).await.unwrap();
             let stale = ShutdownTarget { pid: target.pid, instance: "old instance".into() };

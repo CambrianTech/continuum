@@ -121,3 +121,13 @@ async fn only_outliving_the_deadline_is_evidence_that_a_kill_did_not_take() {
         "an already-dead pid must not wait out the deadline"
     );
 }
+
+// what this catches (card db28fd39): the CLI's wait for a stopping core and the window after which
+// the core ends a durable stop itself drifting apart. The core's window is its commit wait plus its
+// exit wait, each this deadline; if the CLI waited longer, the core could exit under a live caller.
+// The CLI's copy goes, and this pin with it, when its file moves onto the kernel's (card 2ec1d1a6).
+#[test]
+fn the_cli_waits_exactly_the_deadline_the_core_ends_on() {
+    assert_eq!(super::TEARDOWN_EXIT_DEADLINE, continuum_core::runtime::TEARDOWN_EXIT_DEADLINE);
+    assert_eq!(continuum_core::runtime::caller_window(), super::TEARDOWN_EXIT_DEADLINE * 2);
+}

@@ -48,7 +48,8 @@ pub(super) fn verify_and_begin_initialize(
     // The signal handlers' graceful stop is safe before init settles: the stop skips any module
     // whose initialize has not returned (`ModuleStopOutcome::NeverInitialized`), so a stop during
     // boot saves the modules that are ready and never overwrites state with an unloaded module's.
-    crate::runtime::install_signal_shutdown(runtime.clone());
+    crate::runtime::install_signal_shutdown(std::sync::Arc::clone(&runtime), std::sync::Arc::new(crate::commands::system::shutdown::CoreExit))
+        .map_err(std::io::Error::other)?;
 
     // The init deadline derives from the slowest healthy init this node recorded on its last boot
     // (`state/module-init.json`, rewritten by this boot); with no record it is the typed backstop.

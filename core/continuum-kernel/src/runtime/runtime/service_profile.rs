@@ -39,9 +39,17 @@ pub fn all_known_modules() -> Vec<&'static str> {
 /// module ever saved on a real stop ("no lifecycle at all, random bullshit").
 pub(super) static SIGNAL_RUNTIME: std::sync::OnceLock<Arc<Runtime>> = std::sync::OnceLock::new();
 
-pub fn install_signal_shutdown(rt: Arc<Runtime>) {
-    let _ = SIGNAL_RUNTIME.set(rt);
+/// Install the runtime every shutdown path stops and the process's [`Ending`] for a durable stop
+/// nobody ended (card db28fd39). Once per process: a second install is refused and the first kept.
+pub fn install_signal_shutdown(rt: Arc<Runtime>, ending: Arc<dyn Ending>) -> Result<(), ShutdownInstalledTwice> {
+    SIGNAL_RUNTIME.set(rt).map_err(|_| ShutdownInstalledTwice)?;
+    SHUTDOWN.set(ShutdownOperation::new(ending)).map_err(|_| ShutdownInstalledTwice)
 }
+
+/// The process's shutdown owner was already installed; the first install stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the process's shutdown owner is already installed; the first install stands")]
+pub struct ShutdownInstalledTwice;
 
 /// Run the save-and-join broadcast from a signal handler, bounded overall —
 /// a stop must complete in seconds even if the runtime misbehaves.
@@ -325,13 +333,16 @@ impl ShutdownReceipt {
 pub(super) struct ShutdownOperation {
     pub(super) result: tokio::sync::watch::Sender<Option<ShutdownReceipt>>,
     pub(super) started: std::sync::atomic::AtomicBool,
+    /// How a durable stop nobody ended exits (card db28fd39): the core's `_exit`, a test's recorder.
+    pub(super) ending: Arc<dyn Ending>,
 }
 
 impl ShutdownOperation {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(ending: Arc<dyn Ending>) -> Self {
         Self {
             result: tokio::sync::watch::channel(None).0,
             started: std::sync::atomic::AtomicBool::new(false),
+            ending,
         }
     }
 
@@ -352,57 +363,63 @@ impl ShutdownOperation {
         if !self.started.swap(true, std::sync::atomic::Ordering::AcqRel) {
             let rt = Arc::clone(rt);
             let tx = self.result.clone();
+            let watched = self.result.subscribe();
+            let ending = Arc::clone(&self.ending);
+            // the stop's own bound: its settle, then each module's drain, save and join phase
+            let receipt_due = settle + SHUTDOWN_PHASE * 3;
             // Detached ON PURPOSE: this is the task whose whole point is that no
             // connection owns it. A socket handler is cancelled when its client
             // goes away, and a shutdown cancelled after ingress closed leaves the
             // node refusing work with nothing saved.
             tokio::spawn(async move {
-                // In THIS task, never a connection's: the settle closes the turn
-                // door, and a door closed by a handler whose client went away
-                // would leave every citizen refusing work with no stop behind it.
-                // Every participant runs on every path, the signal's too: a zero cap gives the
-                // turns no time, but never skips a participant that ends on events (the page
-                // checkpoint), so a SIGTERM saves every resident as a stop does (Codex on #6042).
-                let custody = crate::runtime::extensions::settle_before_stop(settle).await;
-                let mut receipt = rt.shutdown().await;
-                receipt.custody = custody;
-                // send_replace, NEVER send: `send` returns Err and DROPS the value
-                // when the last receiver has gone — and the receiver that goes
-                // away is the disconnecting CLI, so `send` loses the terminal
-                // receipt in precisely the case this design exists for. A later
-                // subscriber would then wait forever on a `None` that never
-                // changes.
-                let _ = tx.send_replace(Some(receipt));
+                let stop = async move {
+                    // In THIS task, never a connection's: the settle closes the turn
+                    // door, and a door closed by a handler whose client went away
+                    // would leave every citizen refusing work with no stop behind it.
+                    // Every participant runs on every path, the signal's too: a zero cap gives the
+                    // turns no time, but never skips a participant that ends on events (the page
+                    // checkpoint), so a SIGTERM saves every resident as a stop does (Codex on #6042).
+                    let custody = crate::runtime::extensions::settle_before_stop(settle).await;
+                    let mut receipt = rt.shutdown().await;
+                    receipt.custody = custody;
+                    // send_replace, NEVER send: `send` returns Err and DROPS the value
+                    // when the last receiver has gone — and the receiver that goes
+                    // away is the disconnecting CLI, so `send` loses the terminal
+                    // receipt in precisely the case this design exists for. A later
+                    // subscriber would then wait forever on a `None` that never
+                    // changes.
+                    let _ = tx.send_replace(Some(receipt));
+                };
+                // watched from the beginning, in the same task, so a stop that never publishes is
+                // named too (card db28fd39)
+                let (_, _ended) = tokio::join!(stop, see_stop_end(watched, receipt_due, ending.as_ref()));
             });
         }
         self.result.subscribe()
     }
 }
 
-impl Default for ShutdownOperation {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Initialize the process owner on first use; observers receive an owned watch handle.
+/// The process owner, installed with the runtime and the process's ending
+/// ([`install_signal_shutdown`]); observers receive an owned watch handle.
 pub(super) static SHUTDOWN: std::sync::OnceLock<ShutdownOperation> = std::sync::OnceLock::new();
 
-pub(super) fn process_shutdown() -> &'static ShutdownOperation {
-    SHUTDOWN.get_or_init(ShutdownOperation::new)
+pub(super) fn process_shutdown() -> Result<&'static ShutdownOperation, ShutdownUnavailable> {
+    SHUTDOWN.get().ok_or(ShutdownUnavailable)
 }
 
 /// START the node's shutdown if it has not started, and hand back a view of its result.
 ///
 /// Delegates to the process's single [`ShutdownOperation`]. See that type for why the
 /// operation is owned rather than free-standing.
-pub fn begin_shutdown(rt: &Arc<Runtime>, settle: std::time::Duration) -> tokio::sync::watch::Receiver<Option<ShutdownReceipt>> {
-    process_shutdown().begin(rt, settle)
+pub fn begin_shutdown(rt: &Arc<Runtime>, settle: std::time::Duration) -> Result<tokio::sync::watch::Receiver<Option<ShutdownReceipt>>, ShutdownUnavailable> {
+    Ok(process_shutdown()?.begin(rt, settle))
 }
 
-/// Observe the retained terminal receipt without starting a shutdown.
+/// Observe the retained terminal receipt without starting a shutdown. `None` before any shutdown
+/// began, or before the process installed its owner.
 pub fn shutdown_receipt() -> Option<ShutdownReceipt> {
-    process_shutdown().result.borrow().clone()
+    let op = SHUTDOWN.get()?;
+    op.result.borrow().clone()
 }
 
 /// Wait for the shutdown to finish, up to `budget`.
@@ -466,7 +483,13 @@ pub async fn run_signal_shutdown() {
             return;
         }
     };
-    let rx = begin_shutdown(&rt, std::time::Duration::ZERO);
+    let rx = match begin_shutdown(&rt, std::time::Duration::ZERO) {
+        Ok(rx) => rx,
+        Err(reason) => {
+            eprintln!("[continuum-core] shutdown unavailable: {reason}");
+            return;
+        }
+    };
     match await_shutdown(rx, std::time::Duration::from_secs(8)).await {
         Some(receipt) => {
             // A signal handler cannot return an exit code to anyone, so the receipt's only

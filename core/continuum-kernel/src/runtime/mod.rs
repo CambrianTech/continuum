@@ -117,8 +117,8 @@ pub use registry::ModuleRegistry;
 pub use wiring_defect::{WiringDefect, WiringDefects};
 pub use admission_gate::{AdmissionGate, Permit};
 pub use runtime::{
-    await_shutdown, begin_shutdown, install_signal_shutdown, run_signal_shutdown,
-    signal_runtime, shutdown_receipt, ShutdownUnavailable, DrainOutcome, InitPlan, InitSettled, ModuleStop,
+    await_shutdown, begin_shutdown, caller_window, install_signal_shutdown, run_signal_shutdown, Ending, StopEnd, TEARDOWN_EXIT_DEADLINE,
+    signal_runtime, shutdown_receipt, ShutdownInstalledTwice, ShutdownUnavailable, DrainOutcome, InitPlan, InitSettled, ModuleStop,
     MeshPresence, ModuleStopOutcome, Runtime, ShutdownReceipt, SettledCustody, SettledProcess, HeldCustody, CustodyState,
 };
 pub use module_init_record::{InitRecordStore, SlowestHealthyInit};

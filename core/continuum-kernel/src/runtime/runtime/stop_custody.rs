@@ -30,7 +30,7 @@ impl crate::runtime::extensions::SettleBeforeStop for SavesOneProcess {
 #[tokio::test]
 async fn a_zero_settle_still_runs_every_stop_participant() {
     crate::runtime::extensions::install_settle_before_stop(Arc::new(SavesOneProcess));
-    let op = ShutdownOperation::new();
+    let op = ShutdownOperation::new(Arc::new(ExitsCounted::default()));
     let runtime = Arc::new(Runtime::new());
     let mut rx = op.begin(&runtime, std::time::Duration::ZERO);
     let receipt = rx.wait_for(Option::is_some).await.expect("the owner publishes").clone().expect("published");

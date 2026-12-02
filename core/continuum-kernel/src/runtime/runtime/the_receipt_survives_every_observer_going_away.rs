@@ -39,7 +39,7 @@ pub(super) mod conditional_modules_tests {
             // A plain local: `begin` needs only `&self` — it clones the owned sender
             // before the spawn and the returned Receiver borrows nothing. My first version
             // leaked a `'static` instance to satisfy a lifetime the code never required.
-            let op = ShutdownOperation::new();
+            let op = ShutdownOperation::new(Arc::new(ExitsCounted::default()));
 
             let runtime = Arc::new(Runtime::new());
             let (module, _received) = RecordingModule::new("stop-recorder", Vec::new());
@@ -82,7 +82,7 @@ pub(super) mod conditional_modules_tests {
         // twice over the same state is the corruption the idempotence exists to prevent.
         #[tokio::test]
         async fn a_second_begin_joins_the_first_instead_of_restarting_it() {
-            let op = ShutdownOperation::new();
+            let op = ShutdownOperation::new(Arc::new(ExitsCounted::default()));
             let runtime = Arc::new(Runtime::new());
             let (module, _r) = RecordingModule::new("join-recorder", Vec::new());
             let saves = module.saves.clone();
