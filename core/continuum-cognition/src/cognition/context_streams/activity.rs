@@ -5,21 +5,13 @@
 
 use continuum_persona_engine::protocol::ActivityId;
 
-/// The room a step of hers belongs to: her mind room when she thinks there (her private activity,
-/// whose thoughts stay hers alone), otherwise the activity her hands resolved for the step
-/// (`Workspace::activity_room_id`), where her acts and settlements land too. Her thoughts, her acts
-/// and her view of the step are all keyed by this one room.
-pub(crate) fn room_of_step(persona: uuid::Uuid, ws: &crate::cognition::workspace::Workspace) -> uuid::Uuid {
-    if continuum_base::mind_room::is_private_room(persona, ws.room_id) {
-        ws.room_id
-    } else {
-        ws.activity_room_id
-    }
-}
-
-/// The activity a step of hers is in ([`room_of_step`]'s).
-pub(crate) fn of_step(persona: uuid::Uuid, ws: &crate::cognition::workspace::Workspace) -> ActivityId {
-    of_room(room_of_step(persona, ws))
+/// The activity a step of hers is in: the room her step's owner resolved for it
+/// (`persona_workspace::activity_room_for`, the one owner: her mind room for a private turn, whatever
+/// her hands hold; otherwise the room of the card her hands work, else the wake room). Her thoughts,
+/// her acts, her settlements and her view of the step are all keyed by it, so no record of a private
+/// turn lands in a shared activity (Codex on 303ef29327: a second rule here disagreed with it).
+pub(crate) fn of_step(ws: &crate::cognition::workspace::Workspace) -> ActivityId {
+    of_room(ws.activity_room_id)
 }
 
 /// The activity a room's records belong to: anchored to the room until an activity carries its own

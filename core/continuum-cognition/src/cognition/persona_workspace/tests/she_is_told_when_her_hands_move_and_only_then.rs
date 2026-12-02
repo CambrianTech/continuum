@@ -732,3 +732,17 @@ use super::*;
             .last_action
             .is_some());
     }
+
+    // what this catches (Codex on 303ef29327): a private turn whose hands hold a card in another room
+    // resolved to that card's room, so its acts and settlement landed in a shared activity while its
+    // thoughts stayed private. The step's activity has one owner: a turn in her mind room is her
+    // private activity whatever her hands hold, so everything the step records is hers alone.
+    #[tokio::test]
+    pub(super) async fn a_private_turn_is_her_mind_room_whatever_her_hands_hold() {
+        let her = Uuid::new_v4();
+        let card = Uuid::new_v4();
+        let context = crate::identity::hands_context::HandsContext::for_claim(her, card, Uuid::new_v4());
+        crate::cognition::persona_workspace::acting_hands::note_acting_card_in(her, Some(context), card);
+        let mind = crate::cognition::mind_room::mind_room_id(her);
+        assert_eq!(crate::cognition::persona_workspace::activity_room_for(her, Some(context), mind).await, mind);
+    }

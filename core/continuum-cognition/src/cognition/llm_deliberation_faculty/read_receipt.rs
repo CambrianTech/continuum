@@ -26,7 +26,7 @@ impl LlmDeliberationFaculty {
     /// conversation turn her view shows (room updates are conversation turns, keyed by event).
     pub(super) fn rendered_through(&self, ws: &Workspace) -> Vec<TurnSource> {
         let stimulus = ws.turns.iter().rposition(|t| !t.is_self && t.voice == crate::cognition::workspace::TurnVoice::Speech);
-        let renders = |source: &TurnSource| self.views.with(crate::cognition::context_streams::activity::of_step(self.persona_id, ws), |view| view.is_some_and(|v| v.renders("conversation", &source.event.to_string())));
+        let renders = |source: &TurnSource| self.views.with(crate::cognition::context_streams::activity::of_step(ws), |view| view.is_some_and(|v| v.renders("conversation", &source.event.to_string())));
         let shown = |index: usize, source: &TurnSource| Some(index) == stimulus || renders(source);
         let turns = ws.turns.iter().enumerate().filter_map(|(i, t)| t.source.filter(|s| shown(i, s)));
         let updates = ws

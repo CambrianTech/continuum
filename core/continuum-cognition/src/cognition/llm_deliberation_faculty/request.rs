@@ -174,7 +174,7 @@ impl LlmDeliberationFaculty {
                     thread: None,
                 },
                 // What a capture may keep: her private blocks projected away (CONTINUUM-ENGINE 5.1).
-                &self.projected_for_capture(crate::cognition::context_streams::activity::of_step(self.persona_id, ws), &request),
+                &self.projected_for_capture(crate::cognition::context_streams::activity::of_step(ws), &request),
             )
         });
         // #169 STREAMING: when THIS turn carries a token sink (a live Speak the caller

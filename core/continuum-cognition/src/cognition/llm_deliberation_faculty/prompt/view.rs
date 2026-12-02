@@ -764,7 +764,7 @@ impl LlmDeliberationFaculty {
         // refit keeps frozen; grounding sources themselves are her view's blocks. It is the first
         // item of her act's tail, named by what it says: a block she already holds is not sent again.
         if let Some(block) = deliberation_prompt::working_context_message(&context) {
-            let judged = self.judge_context(crate::cognition::context_streams::activity::of_step(self.persona_id, ws), block);
+            let judged = self.judge_context(crate::cognition::context_streams::activity::of_step(ws), block);
             for item in &judged {
                 messages.insert(grounding_at + refit.grounding_len, item.text.to_chat());
                 refit.grounding_len += 1;
@@ -827,7 +827,7 @@ impl LlmDeliberationFaculty {
         let segments = segment_map(&system, &messages);
         DeliberationPromptView {
             refit,
-            activity: crate::cognition::context_streams::activity::of_step(self.persona_id, ws),
+            activity: crate::cognition::context_streams::activity::of_step(ws),
             system,
             input_identity,
             estimated_prompt_tokens,
