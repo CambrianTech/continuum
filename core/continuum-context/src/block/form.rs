@@ -1,12 +1,14 @@
 //! One form a block holds: made once under a revision, placed in its home's region, served as long as that revision is
-//! current, gone only with its block. The slot's lock is held while the form is made, so two readers asking at once
-//! share one making instead of making it twice.
+//! current, gone only with its block. A read is one wait-free load of the published form. No lock is held while a form
+//! is made: a brief lock claims the making, the maker makes outside it and publishes, and a reader that arrives
+//! meanwhile waits on that one making's completion (a page fault on in-flight I/O), never on a lock.
 
 use std::convert::Infallible;
 use std::marker::PhantomData;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwapOption;
 use parking_lot::Mutex;
 
 use super::encoders::Revision;
@@ -65,38 +67,82 @@ impl Unmade<Infallible> {
     }
 }
 
+/// A making in flight: its revision and the cell its maker publishes into (`None`: it was refused).
+type Making<E> = (Revision, Arc<OnceLock<Option<Made<E>>>>);
+
 pub(crate) struct Form<E> {
-    slot: Mutex<Option<Made<E>>>,
+    held: ArcSwapOption<Made<E>>,
+    /// Held only to claim or clear a making, never across it.
+    making: Mutex<Option<Making<E>>>,
 }
 
 impl<E: bytemuck::Pod> Form<E> {
     pub(crate) fn empty() -> Self {
-        Self { slot: Mutex::new(None) }
+        Self { held: ArcSwapOption::empty(), making: Mutex::new(None) }
     }
 
-    /// The form under `revision`: the one held, or made now by `make`, placed by `place` and kept. A refusal keeps
-    /// nothing.
+    fn current(&self, revision: Revision) -> Option<Made<E>> {
+        self.held.load().as_ref().filter(|held| held.revision == revision).map(|held| Made::clone(held))
+    }
+
+    /// The form under `revision`: the one held, or made now by `make`, placed by `place` and published. A refusal
+    /// publishes nothing; a reader that waited on it makes its own attempt.
     pub(crate) fn get_or_make<X>(
         &self,
         revision: Revision,
         make: impl FnOnce() -> Result<Arc<[E]>, X>,
         place: impl FnOnce(&[E]) -> Result<Stored<E>, PlaceRefused>,
     ) -> Result<(Made<E>, Fresh), Unmade<X>> {
-        let mut slot = self.slot.lock();
-        match slot.as_ref() {
-            Some(held) if held.revision == revision => Ok((held.clone(), Fresh::Held)),
-            Some(_) | None => {
-                let started = Instant::now();
-                let items = make().map_err(Unmade::Maker)?;
-                let made = Made::new(revision, place(&items).map_err(Unmade::Place)?);
-                *slot = Some(made.clone());
-                Ok((made, Fresh::Made(started.elapsed())))
+        loop {
+            if let Some(held) = self.current(revision) {
+                return Ok((held, Fresh::Held));
+            }
+            let cell = Arc::new(OnceLock::new());
+            let theirs = {
+                let mut making = self.making.lock();
+                match making.as_ref() {
+                    Some((at, theirs)) if *at == revision => Some(Arc::clone(theirs)),
+                    Some(_) | None => {
+                        *making = Some((revision, Arc::clone(&cell)));
+                        None
+                    }
+                }
+            };
+            match theirs {
+                Some(theirs) => match theirs.wait() {
+                    Some(made) => return Ok((made.clone(), Fresh::Held)),
+                    None => continue, // their making was refused: try ours
+                },
+                None => return self.make(revision, &cell, make, place),
             }
         }
     }
 
+    /// Make it outside any lock, publish it, and tell anyone waiting on this making.
+    fn make<X>(
+        &self,
+        revision: Revision,
+        cell: &Arc<OnceLock<Option<Made<E>>>>,
+        make: impl FnOnce() -> Result<Arc<[E]>, X>,
+        place: impl FnOnce(&[E]) -> Result<Stored<E>, PlaceRefused>,
+    ) -> Result<(Made<E>, Fresh), Unmade<X>> {
+        let started = Instant::now();
+        let made = make().map_err(Unmade::Maker).and_then(|items| Ok(Made::new(revision, place(&items).map_err(Unmade::Place)?)));
+        if let Ok(made) = &made {
+            self.held.store(Some(Arc::new(made.clone())));
+        }
+        let _told = cell.set(made.as_ref().ok().cloned()); // the only setter of its own cell
+        {
+            let mut making = self.making.lock();
+            if making.as_ref().is_some_and(|(_, ours)| Arc::ptr_eq(ours, cell)) {
+                *making = None;
+            }
+        }
+        made.map(|made| (made, Fresh::Made(started.elapsed())))
+    }
+
     /// Whether the form is held under `revision` now, without making it.
     pub(crate) fn holds(&self, revision: Revision) -> bool {
-        self.slot.lock().as_ref().is_some_and(|held| held.revision == revision)
+        self.current(revision).is_some()
     }
 }

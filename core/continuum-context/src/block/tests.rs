@@ -409,3 +409,27 @@ fn a_subtree_hands_the_pager_its_regions_most_worth_first() {
     assert!(Arc::ptr_eq(&order[0], &hot.regions()[0]), "the expensive file expected as soon comes first");
     assert!(order.iter().any(|slab| Arc::ptr_eq(slab, &quiet.regions()[0])));
 }
+
+// what this catches: a form made under a held lock (every reader of the block waits out the encoder), or made twice
+// when readers arrive together. Four readers ask at once for a slow form: one makes it outside any lock, the others
+// wait on that making's completion, and it is made once.
+#[test]
+fn readers_arriving_together_share_one_making_held_under_no_lock() {
+    let (_, embed, _) = encoders();
+    let slow = Encoders { encode: Arc::new(Slow { slow: std::time::Duration::from_millis(50) }), embed };
+    let cache: Arc<dyn Watch> = Arc::new(Heard::default());
+    let block = made(MemoryBlock::from_bytes(birth(60, Kind::ToolResult, slow, cache), b"slow to tokenize"));
+    let readers: Vec<_> = (0..4)
+        .map(|_| {
+            let block = Arc::clone(&block);
+            std::thread::spawn(move || block.tokens(1, <[i32]>::len))
+        })
+        .collect();
+    for reader in readers {
+        assert!(matches!(reader.join(), Ok(Ok(16))));
+    }
+    assert_eq!(block.cost().makes, 1, "made once for all four");
+    let started = std::time::Instant::now();
+    assert!(matches!(block.tokens(2, <[i32]>::len), Ok(16)));
+    assert!(started.elapsed() < std::time::Duration::from_millis(5), "held: a load, not a making");
+}
