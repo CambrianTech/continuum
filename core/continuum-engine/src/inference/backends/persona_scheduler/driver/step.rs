@@ -130,6 +130,38 @@ impl Driver<'_, '_> {
         Ok(())
     }
 
+    /// Whether a resident's long prefill is due a rung on her ladder at `end`, `since` of prefill past this turn's last
+    /// checkpoint (`history::rungs`). Only a recurrent state needs one: attention rows are cut back anywhere, and a
+    /// one-off is never resumed.
+    fn rung_due(&mut self, turn: &Turn, end: usize, since: std::time::Duration) -> bool {
+        self.model.has_recurrent_state()
+            && !turn.one_off
+            && self.engine.active_mut().is_some_and(|her| her.parts().tokens.rung_due(end, since))
+    }
+
+    /// A rung on the active mind's ladder at `end` (`end` tokens held). A refused take keeps none.
+    fn keep_rung(&mut self, turn: &mut Turn, end: usize) -> Result<(), TurnError> {
+        let taking = Instant::now();
+        let Some(mut blocks) = llama::PersonaCheckpoint::new() else {
+            continuum_base::probe!(class = "persona.engine.checkpoint_allocation_failed", persona = %turn.id.0,
+                expected_end = end as u64, "native checkpoint buffer allocation failed");
+            turn.spent.checkpoint_ms += record::whole_ms(taking.elapsed());
+            return Ok(());
+        };
+        match self.engine.checkpoint_active(&mut blocks) {
+            Ok(pos) if pos as usize + 1 == end => {
+                let took = taking.elapsed();
+                self.record(|her| her.tokens.save_rung(blocks, end, &turn.basis, took))?;
+            }
+            Ok(pos) => continuum_base::probe!(class = "persona.engine.checkpoint_misaligned", persona = %turn.id.0,
+                expected_end = end as u64, native_position = i64::from(pos), "discarded misaligned native checkpoint"),
+            Err(error) => continuum_base::probe!(class = "persona.engine.checkpoint_failed", persona = %turn.id.0,
+                expected_end = end as u64, error = %error, "native checkpoint capture failed"),
+        }
+        turn.spent.checkpoint_ms += record::whole_ms(taking.elapsed());
+        Ok(())
+    }
+
     /// One chunk of her prompt from `pos`. The last chunk asks for logits and samples her first
     /// token; only it is sampled, since the sampler accepts what it samples (Codex on #6140).
     pub(super) fn prefill_chunk(&mut self, turn: &mut Turn, pos: usize) -> Result<(), TurnError> {
@@ -157,8 +189,13 @@ impl Driver<'_, '_> {
                 None => self.learning.pace().served(len, took),
             }
             self.record(|her| her.tokens.append(chunk))?;
+            let prefilled = turn.spent.prefill + took;
             if let Some(kind) = turn.boundaries.at(end) {
                 self.keep_checkpoint(turn, kind, end)?;
+                turn.spent.kept_at = prefilled;
+            } else if self.rung_due(turn, end, prefilled.saturating_sub(turn.spent.kept_at)) {
+                self.keep_rung(turn, end)?;
+                turn.spent.kept_at = prefilled;
             }
             turn.phase = Phase::Prefilling { pos: end };
             return Ok(());

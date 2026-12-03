@@ -48,6 +48,8 @@ pub(super) struct Spent {
     /// How her prefill started; `None` until her bind decides it.
     pub(super) start: Option<crate::inference::engine_turn::Start>,
     pub(super) checkpoint_ms: u64,
+    /// Her prefill time when this turn last kept a checkpoint: what a rung on her ladder is spaced by.
+    pub(super) kept_at: std::time::Duration,
     pub(super) first_step: Option<std::time::Duration>,
     pub(super) longest_gap: std::time::Duration,
     pub(super) switch: std::time::Duration,
