@@ -102,8 +102,9 @@ _core_features_subset() {
   return 0
 }
 
-# Mac Intel can't use Metal (task #131 — ggml_metal_device_init hangs on
-# Intel + AMD discrete). Force mac-cpu-only on Intel Mac.
+# Intel Macs now build both Metal and Vulkan backends (vulkan,metal features),
+# choosing at runtime via measured performance. The llama crate's compile_error
+# only requires `metal` to be present on macOS — the vulkan feature is optional.
 #
 # CONTINUUM_CLI_FEATURES is the GPU-FREE set for the `continuum` CLI, which is a
 # socket client and must never link a GPU runtime (see the CLI build in start-server.sh for why
@@ -116,9 +117,8 @@ _core_features_subset() {
 # so the plain flag has NEVER produced a CLI on a Mac — every `npm start` since it
 # landed has hit the loud "⚠ GPU-free continuum build failed — retrying with the
 # full feature set … Please report this" fallback, and shipped a GPU-linked CLI
-# while reporting an anomaly nobody reported. `llama/mac-cpu-only` is that guard's
-# OWN declared opt-in for a deliberately CPU-only build, which is exactly what a
-# socket client wants.
+# while reporting an anomaly nobody reported. The CLI always gets metal on macOS
+# (see line 179 case below) so it never hits the compile_error guard.
 select_core_features() {
   local platform="${1:-$(uname -sm)}"
   local node published gpu hardware_gpu
@@ -130,10 +130,10 @@ select_core_features() {
   # core (cargo-features.sh, CARGO_GPU_HARDWARE_FEATURES).
   case "$platform" in
     "Darwin x86_64")
-      # Not `avatar-3d` in the published set (the Bevy 3D renderer): a CPU-only Intel Mac
+      # Not `avatar-3d` in the published set (the Bevy 3D renderer): a headless Intel Mac
       # doesn't render 3D avatars, and bevy was ~16% of the core binary (card 0bff1a0a).
       # Requests for a 3D face fail loudly naming the feature.
-      gpu="llama/mac-cpu-only"
+      gpu="vulkan,metal"
       hardware_gpu="$gpu"
       ;;
     "Darwin arm64")
@@ -179,6 +179,12 @@ select_core_features() {
     *,cuda,*|*,rocm,*|*,vulkan,*) CONTINUUM_CLI_FEATURES="" ;;
     *)                            CONTINUUM_CLI_FEATURES="$CONTINUUM_FEATURES" ;;
   esac
+  # macOS always needs at least metal on the CLI (compile_error guard in llama/lib.rs).
+  # The vulkan pattern match above would clear features for Intel Macs (vulkan,metal),
+  # but MoltenVK is statically linked — no external loader needed — so restore core features.
+  if [ "$(uname -s)" = Darwin ]; then
+    CONTINUUM_CLI_FEATURES="$CONTINUUM_FEATURES"
+  fi
   if [ -n "$node" ]; then
     echo "node profile: $node (CONTINUUM_NODE_FEATURES) — this build hosts it" >&2
   else
