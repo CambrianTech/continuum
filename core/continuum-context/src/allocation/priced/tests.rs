@@ -316,3 +316,35 @@ fn a_choice_at_the_top_of_what_was_measured_tries_above_it() {
     let wide = allocate(755_456, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
     assert!(matches!(wide.priced, Priced::Held { .. }), "a peak inside a wide measured range is held as before: {:?}", wide.priced);
 }
+
+// what this catches (the M5, 2026-12-03 on 3944a710d6: Aiko measured over 10,872..17,416 tokens, her
+// view 7,345 granted 4,862, turned over and re-prefilled 17,012 tokens with no restart; Aris 16,734):
+// her own growth one act past the top of what a forgetting fit measured released her view. Within one
+// step of the top (what her acts add there, at least her reply's want) her view is held and her next
+// act measures the larger context; only past a step is it released (the test above).
+#[test]
+fn her_own_growth_past_the_measured_top_is_held_not_turned_over() {
+    let measured = (12_264, 18_030);
+    let price = ContextPrice::Measured(m5_over(measured));
+    let small_reply = |mut claims: ActClaims| {
+        claims.reply = FlexClaim { source_id: id::REPLY.to_owned(), priority: 10, floor_tokens: 600, min_tokens: 600, max_tokens: 700, required: true };
+        claims
+    };
+    let ContextPrice::Measured(time) = price else { unreachable!("test: measured above") };
+    let step = measured.1 + (time.fresh.at(f64::from(measured.1)).max(0.0) as u32).max(700);
+    let hi = measured.1 + 700;
+    let base = least(&choosable(&small_reply(act(Newest::Pageable { whole: 6_000, least: 600 }, price))));
+    let sent = (hi + step) / 2 - base; // her held context between the top plus her reply and one step past it
+    let mut claims = small_reply(act(Newest::Pageable { whole: 6_000, least: 600 }, price));
+    let view = &mut claims.view[1].claim;
+    view.min_tokens = view.floor_tokens + sent;
+    view.max_tokens = view.max_tokens.max(view.min_tokens);
+    let floor = least(&choosable(&claims));
+    let view_held = claims.view[1].claim.min_tokens;
+    assert!(floor > hi && floor <= step, "fixture: {hi} < {floor} <= {step}");
+    let plan = allocate(66_209, claims);
+    assert!(matches!(plan.priced, Priced::OutsideMeasured { measured: m } if m == measured), "held one step out, never released: {:?}", plan.priced);
+    assert!(held(&plan) >= floor, "her window holds what she must: {} < {floor}", held(&plan));
+    let granted = plan.granted(&format!("{}conversation", id::VIEW));
+    assert!(granted >= view_held, "her view is granted what it sent, so it appends instead of turning over: {granted} < {view_held}");
+}

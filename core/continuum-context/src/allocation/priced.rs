@@ -209,10 +209,18 @@ pub(super) fn hold(window: u32, claims: ActClaims) -> ActPlan {
     let step = measured.1.saturating_add(grows.max(claims.reply.max_tokens));
     let outside = ActPlan { priced: Priced::OutsideMeasured { measured }, ..plan_at(window.min(step.max(floor)), claims.clone()) };
     if lo > hi {
-        // What her view already sent lies past every context measured: holding it cannot be
-        // priced, and serving the whole window let it grow to the ceiling (the M5, 2026-11-11). Her
-        // view's held basis is flex, never a floor: release it, and the act is priced inside the
-        // measured contexts; her view turns over into it, oldest first.
+        // What she must hold lies past every context measured. Within one step of the top it is her
+        // own growth, the step an upward trial takes: held, her next act measures it. Releasing it
+        // turned her view over and re-prefilled her whole prompt every act or two, since a fit that
+        // forgets measures only her recent contexts, which her growing view leaves behind on most
+        // acts (the M5, 2026-12-03 on 3944a710d6: Aiko measured 10,872..17,416, her view 7,345 granted
+        // 4,862; Aiko and Aris re-prefilled 17,012 and 16,734 tokens, no restart).
+        if floor <= step {
+            return outside;
+        }
+        // Past a step: holding it cannot be priced, and serving the whole window let it grow to the
+        // ceiling (the M5, 2026-11-11). Her view's held basis is flex, never a floor: release it, and
+        // the act is priced inside the measured contexts; her view turns over into it, oldest first.
         let released = released(&claims);
         if least(&choosable(&released)) < floor {
             return hold(window, released);
