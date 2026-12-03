@@ -26,7 +26,8 @@
 //! - show what she acts through below its summary ([`Consumer::Actionable`]: her tools, her held
 //!   card whole); a pointer stays reachable only through the hard-limit path, a window too small;
 //! - price out what she must hold ([`least`]): every hard limit, her held head levels (a head
-//!   changed mid-epoch re-prefills her whole prompt), her newest result WHOLE (goal 7), her
+//!   changed mid-epoch re-prefills her whole prompt), her newest result WHOLE when the window holds it (goal 7; one
+//!   that cannot be held whole pages, and past its least page how much one act reads is priced), her
 //!   reply's measured need, and what her live view already sent (resident: it costs no prefill). A window no larger than that is the window as before
 //!   ([`Priced::WindowBinds`]); an unmeasured act time prices nothing ([`Priced::Unmeasured`]).
 //!
@@ -40,7 +41,7 @@
 //! to the model's trained context (inside the measured contexts): a peak found there is her need,
 //! censored by her grant. A window no larger than what she must hold is censored at that least.
 
-use super::{hard_limits, id, plan_at, ActClaims, ActNeed, ActPlan, Consumer, Head, TrainedContext};
+use super::{hard_limits, id, plan_at, ActClaims, ActNeed, ActPlan, Consumer, Head, NewestShown, TrainedContext};
 use crate::price::{ActTime, ContextPrice};
 
 /// What the time price of context decided for one act.
@@ -94,21 +95,30 @@ fn choosable(claims: &ActClaims) -> ActClaims {
 }
 
 /// The least window the price may hold: every hard limit (of the choosable claims) with her held
-/// head levels in place of her head's hard limits, her newest result whole, and her reply's
-/// measured need.
-fn least(claims: &ActClaims) -> u32 {
+/// head levels in place of her head's hard limits, her newest result as `shown` (whole when the
+/// served plan holds it whole, else its least page), and her reply's measured need.
+fn least(claims: &ActClaims, shown: NewestShown) -> u32 {
     let held_above = |head: &Head| head.holding().map_or(0, |held| held.cost.saturating_sub(head.leveled.hard_limit())); // map_or: a head no epoch holds adds nothing above its hard limit
     // Her live view's sent content (each source's flex basis above its floor): computed once and
     // resident, so it adds no prefill to her act; a price that held less turned her epoch over and
     // re-prefilled all of it (the M5, 2026-11-10: views granted 7.5k-13.5k of 41k-49k windows, an
     // epoch every second act, her act time measured on those re-prefills priced the window down).
     let view_held = view_sent(claims);
-    hard_limits(claims)
+    let rest = hard_limits(claims)
         .saturating_add(held_above(&claims.framing))
         .saturating_add(held_above(&claims.tools))
-        .saturating_add(claims.newest.whole())
         .saturating_add(claims.reply.floor_tokens)
-        .saturating_add(view_held)
+        .saturating_add(view_held);
+    // Her newest result is held whole whenever the served plan holds it whole (goal 7; that plan is the one owner of
+    // whole-or-page). One it pages is her result read on, not her result: past its least page, how much of it one act
+    // shows is context like any other, priced. Counted whole here, a too-large result put the floor past the window, so
+    // the price said nothing and its page filled the whole served window (the M5, 2026-12-03 13:53Z, Aiko: a
+    // 382,313-token result shown as a 246,913-token "first page", a 789,089-char prompt and 230 s of prefill).
+    let newest = match shown {
+        NewestShown::Page { .. } => claims.newest.least(),
+        NewestShown::Whole | NewestShown::Absent => claims.newest.whole(),
+    };
+    rest.saturating_add(newest)
 }
 
 /// `claims` with her view's held basis released to its floors: what a turnover would start from.
@@ -184,14 +194,14 @@ pub(super) fn hold(window: u32, claims: ActClaims) -> ActPlan {
     };
     let trained = claims.trained;
     let priced_claims = choosable(&claims);
-    let floor = least(&priced_claims);
+    let served = plan_at(window, claims.clone());
+    let floor = least(&priced_claims, served.newest_shown());
     if floor >= window {
         // What she must hold fills her grant: her need is at least it.
         let need = ActNeed::at(floor, true, trained).grown(view_sent(&claims), trained);
-        return ActPlan { priced: Priced::WindowBinds, need, ..plan_at(window, claims) };
+        return ActPlan { priced: Priced::WindowBinds, need, ..served };
     }
     let measured = time.measured();
-    let served = plan_at(window, claims.clone());
     // The windows whose held context can lie inside the measured contexts: at least the smallest
     // measured context, at most the largest plus her reply's whole want.
     let lo = floor.max(measured.0);
@@ -222,7 +232,7 @@ pub(super) fn hold(window: u32, claims: ActClaims) -> ActPlan {
         // ceiling (the M5, 2026-11-11). Her view's held basis is flex, never a floor: release it, and
         // the act is priced inside the measured contexts; her view turns over into it, oldest first.
         let released = released(&claims);
-        if least(&choosable(&released)) < floor {
+        if least(&choosable(&released), served.newest_shown()) < floor {
             return hold(window, released);
         }
         return outside;

@@ -133,7 +133,7 @@ fn what_she_acts_through_is_never_priced_below_its_summary() {
 // what she must hold plans exactly as before; so does a window the price would fill anyway.
 #[test]
 fn a_small_window_plans_as_before() {
-    let at_least = least(&choosable(&act(Newest::Pageable { whole: 6_000, least: 600 }, m5())));
+    let at_least = least(&choosable(&act(Newest::Pageable { whole: 6_000, least: 600 }, m5())), NewestShown::Whole);
     for window in [at_least / 2, at_least - 1, at_least] {
         let before = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Unmeasured));
         let priced = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
@@ -155,6 +155,27 @@ fn her_newest_result_is_never_priced_out() {
         assert!(plan.granted(id::REPLY) >= 2_000, "{window}: her reply's need");
         assert!(plan.irreducible_shortfall().is_none(), "{window}");
     }
+}
+
+// what this catches (the M5, 2026-12-03 13:53Z, Aiko): a result too large for her window counted whole in the price's
+// floor, so the floor passed the window, the price said nothing, and its "first page" filled the whole served window
+// (382,313 tokens shown as a 246,913-token page: a 789,089-char prompt and 230 s of prefill, every act it was newest).
+// A result the window cannot hold whole pages at the size the price holds, inside the contexts her act time measured;
+// one the window holds whole is still whole.
+#[test]
+fn a_result_too_large_for_her_window_pages_at_the_priced_size_not_the_whole_window() {
+    let window = 262_144;
+    let huge = Newest::Pageable { whole: 382_313, least: 254 };
+    let plan = allocate(window, act(huge, m5()));
+    let NewestShown::Page { tokens } = plan.newest_shown() else {
+        panic!("a result past her window pages: {:?}", plan.newest_shown()) // JUSTIFIED: test assertion
+    };
+    assert!(!matches!(plan.priced, Priced::WindowBinds), "priced, not bound by the window: {:?}", plan.priced);
+    assert!(held(&plan) <= MEASURED.1 + 8_000, "held {} inside the measured contexts plus her reply", held(&plan));
+    assert!(tokens < window / 2, "its page is a page, not the served window: {tokens}");
+    assert!(tokens >= 254, "and never below its least");
+    let unpriced = allocate(window, act(huge, ContextPrice::Unmeasured));
+    assert!(matches!(unpriced.newest_shown(), NewestShown::Page { tokens } if tokens > window / 2), "unpriced fills as before");
 }
 
 // what this catches (both ways, never a ratchet down): a price that only ever shrinks her window.
@@ -218,7 +239,7 @@ fn a_grant_below_the_priced_point_records_that_point_censored() {
     let free = allocate(262_144, overflowing(900_000, m5()));
     let point = need_tokens(free.need).expect("the free act has a priced need"); // JUSTIFIED: test fixture
     // Between what she must hold and the priced point: the price wants more than her grant.
-    let window = (least(&choosable(&overflowing(900_000, m5()))) + point) / 2;
+    let window = (least(&choosable(&overflowing(900_000, m5())), NewestShown::Whole) + point) / 2;
     let censored = allocate(window, overflowing(900_000, m5()));
     let ActNeed::Censored(need) = censored.need else { panic!("a grant below the priced point censors her need: {:?}", censored.need) };
     assert!(need.tokens() > window && need.tokens() <= 262_144, "past her grant of {window}, inside the trained context: {}", need.tokens());
@@ -333,13 +354,13 @@ fn her_own_growth_past_the_measured_top_is_held_not_turned_over() {
     let ContextPrice::Measured(time) = price else { unreachable!("test: measured above") };
     let step = measured.1 + (time.fresh.at(f64::from(measured.1)).max(0.0) as u32).max(700);
     let hi = measured.1 + 700;
-    let base = least(&choosable(&small_reply(act(Newest::Pageable { whole: 6_000, least: 600 }, price))));
+    let base = least(&choosable(&small_reply(act(Newest::Pageable { whole: 6_000, least: 600 }, price))), NewestShown::Whole);
     let sent = (hi + step) / 2 - base; // her held context between the top plus her reply and one step past it
     let mut claims = small_reply(act(Newest::Pageable { whole: 6_000, least: 600 }, price));
     let view = &mut claims.view[1].claim;
     view.min_tokens = view.floor_tokens + sent;
     view.max_tokens = view.max_tokens.max(view.min_tokens);
-    let floor = least(&choosable(&claims));
+    let floor = least(&choosable(&claims), NewestShown::Whole);
     let view_held = claims.view[1].claim.min_tokens;
     assert!(floor > hi && floor <= step, "fixture: {hi} < {floor} <= {step}");
     let plan = allocate(66_209, claims);
