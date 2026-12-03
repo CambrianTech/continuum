@@ -125,6 +125,7 @@ fn record(windows: &[&Window]) -> Recorded {
     let mut switch_in: HashMap<PersonaId, Vec<Duration>> = HashMap::new();
     let mut origin: Option<f64> = None;
     let mut latencies: Vec<f64> = Vec::new();
+    let mut last_issue = 0.0f64;
     let mut swaps: u64 = 0;
     for window in windows {
         let mut issued: HashMap<continuum_sage::decide::capture::Key, (f64, &continuum_capture::decision_frames::RecordedIssue<lane::Situation<PersonaId>, Action>)> = HashMap::new();
@@ -133,6 +134,7 @@ fn record(windows: &[&Window]) -> Recorded {
             origin.get_or_insert(t);
             match event.boundary() {
                 Side::Issued(issue) => {
+                    last_issue = t;
                     issued.insert(event.key(), (t, issue));
                     let situation = &issue.situation;
                     let present: Vec<&Mind<PersonaId>> = situation.running.iter().chain(situation.ready.iter()).collect();
@@ -209,16 +211,22 @@ fn record(windows: &[&Window]) -> Recorded {
             }
         }
     }
+    // turns still open when the record ends: censored at their age then, never dropped (the longest turns are the ones
+    // most likely open, so dropping them biases the tail low)
+    // her last turn ended when she was last seen, unless she was still in the record's last decision: then it is open
+    let mut censored = 0usize;
     for (mind, entry) in open {
-        if let Some((done, _)) = entry.turn {
+        if let Some((done, began)) = entry.turn {
             turns.entry(mind).or_default().push(done);
+            latencies.push(entry.last_seen - began);
+            censored += usize::from(entry.last_seen >= last_issue);
         }
     }
     latencies.sort_by(f64::total_cmp);
     let q = |p: f64| latencies.get(((latencies.len() as f64 - 1.0) * p) as usize).copied().unwrap_or(f64::NAN); // unwrap_or: no turn ended, NaN
     let prefill: u64 = turns.values().flatten().map(|t| t.prompt).sum();
     let decoded: u64 = turns.values().flatten().map(|t| t.decode).sum();
-    println!("  recorded: {} turns ended, p50 {:.1} s, p90 {:.1} s; {} switches; {} prefill tokens, {} decoded", latencies.len(), q(0.5), q(0.9), swaps, prefill, decoded);
+    println!("  recorded: {} turns ({} open at the cutoff, counted at their age), p50 {:.1} s, p90 {:.1} s; {} switches; {} prefill tokens, {} decoded", latencies.len(), censored, q(0.5), q(0.9), swaps, prefill, decoded);
     let seconds = |s: f64| Duration::from_secs_f64(s);
     let decode: HashMap<PersonaId, Duration> = decode.into_iter().filter_map(|(mind, v)| median(v).map(|m| (mind, seconds(m)))).collect();
     let drift = drift(windows, &chunk, &decode);
@@ -243,6 +251,8 @@ struct Result {
     decode_busy: Duration,
     transfer: Duration,
     worst_wait: Duration,
+    /// Turns still open at the cutoff (counted in `turns` at their age).
+    open: usize,
 }
 
 /// The node-wide costs the whole-situation regression measured: a step's fixed part, and a switch beyond it.
@@ -421,6 +431,13 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
         now += took_total;
         out.busy += took_total;
     }
+    // the same cutoff as the record: turns still open count at their age then
+    for s in state.values() {
+        if let State::Ready { began, .. } = s {
+            out.turns.push(now.saturating_sub(*began));
+            out.open += 1;
+        }
+    }
     Some(out)
 }
 
@@ -442,8 +459,8 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
         result.turns.sort();
         let q = |p: f64| result.turns.get(((result.turns.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no turn finished
         println!(
-            "  {algorithm:>11}{}: {} turns, p50 {:.1} s, p90 {:.1} s; {} swaps; prefill {:.0} tokens a step, {:.0} tok/s of busy; worst bounded wait {:.1} s; busy {:.0} s, decoding {:.0} s ({:.0}%), switch transfers {:.1} s",
-            if whole { " whole chunks" } else { "" }, result.turns.len(), q(0.5), q(0.9), result.swaps,
+            "  {algorithm:>11}{}: {} turns ({} open at the cutoff), p50 {:.1} s, p90 {:.1} s; {} swaps; prefill {:.0} tokens a step, {:.0} tok/s of busy; worst bounded wait {:.1} s; busy {:.0} s, decoding {:.0} s ({:.0}%), switch transfers {:.1} s",
+            if whole { " whole chunks" } else { "" }, result.turns.len(), result.open, q(0.5), q(0.9), result.swaps,
             result.prefill_tokens as f64 / result.prefill_steps.max(1) as f64,
             result.prefill_tokens as f64 / result.busy.as_secs_f64().max(f64::MIN_POSITIVE),
             result.worst_wait.as_secs_f64(), result.busy.as_secs_f64(), result.decode_busy.as_secs_f64(), 100.0 * result.decode_busy.as_secs_f64() / result.busy.as_secs_f64().max(f64::MIN_POSITIVE), result.transfer.as_secs_f64()
