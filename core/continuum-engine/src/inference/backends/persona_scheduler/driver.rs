@@ -306,7 +306,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         }
     };
     let mut lane = lane;
-    lane.resume(store.dir(), &config.model);
+    lane.resume(store.dir(), &config.model, config.streams);
     lane.batch_up_to(config.streams);
     let live = instance.dir().to_path_buf();
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance });

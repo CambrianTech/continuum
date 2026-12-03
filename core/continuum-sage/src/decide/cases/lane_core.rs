@@ -85,6 +85,28 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         }
     }
 
+    /// Everything the lane learned on this Core, one state: its algorithm's, the chunk race's and its history's, each a
+    /// length-prefixed part, so a part refused at load starts fresh while the others resume.
+    pub fn save(&self, into: &mut Vec<u8>) {
+        part(into, |into| self.decider.save(into));
+        part(into, |into| self.sizing.save(into));
+        part(into, |into| self.history.save(into));
+    }
+
+    /// What `save` wrote: each part loaded, or refused and left as it was.
+    pub fn load(&mut self, from: &[u8]) -> Loaded {
+        let (decider, rest) = take_part(from);
+        let (sizing, rest) = take_part(rest);
+        let (history, rest) = take_part(rest);
+        let truncated = |algorithm| Err(crate::decide::Refused::State { algorithm, bytes: from.len() });
+        Loaded {
+            decider: decider.map_or_else(|| truncated("lane"), |bytes| self.decider.load(bytes)),
+            sizing: sizing.map_or_else(|| truncated(chunk::RACE), |bytes| self.sizing.load(bytes)),
+            history: history.map_or_else(|| truncated("lane-history"), |bytes| self.history.load(bytes)),
+            trailing: rest.len(),
+        }
+    }
+
     pub fn decider(&self) -> &Decider<Lane<K>> {
         &self.decider
     }
@@ -222,6 +244,33 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         }
         self.open = Some(Open { id, at: now, left: stepped.map_or(Measured::Unmeasured, |mind| mind.remaining), background: stepped.is_some_and(|mind| mind.deadline.is_none()), cost: stepped.and_then(lane::chunk_cost), sized }); // map_or: a batch or idle steps no one mind
         Closed::Decided(Step { action, tokens, batch_offered })
+    }
+}
+
+/// What a lane's saved state resumed: each part, loaded or refused (that part starts fresh), and bytes past the last part.
+#[derive(Debug)]
+pub struct Loaded {
+    pub decider: Result<(), crate::decide::Refused>,
+    pub sizing: Result<(), crate::decide::Refused>,
+    pub history: Result<(), crate::decide::Refused>,
+    pub trailing: usize,
+}
+
+/// One part: its length (u64, little-endian), then what `write` wrote.
+fn part(into: &mut Vec<u8>, write: impl FnOnce(&mut Vec<u8>)) {
+    let at = into.len();
+    into.extend_from_slice(&[0; 8]);
+    write(into);
+    let len = (into.len() - at - 8) as u64; // usize to u64: lossless on every target we build
+    into[at..at + 8].copy_from_slice(&len.to_le_bytes());
+}
+
+/// The next part and what follows it; `None` when the bytes end before it does.
+fn take_part(from: &[u8]) -> (Option<&[u8]>, &[u8]) {
+    let Some((len, rest)) = from.split_first_chunk::<8>() else { return (None, &[]) };
+    match usize::try_from(u64::from_le_bytes(*len)).ok().and_then(|len| rest.split_at_checked(len)) {
+        Some((part, rest)) => (Some(part), rest),
+        None => (None, &[]),
     }
 }
 

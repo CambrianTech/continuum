@@ -26,25 +26,51 @@ use super::{Driver, Phase, Turn};
 /// itself from its first measurements) and learns again.
 pub(super) struct LearnedLane;
 
-/// The facts a learned state holds under: the algorithm that learned it, on which model.
+/// The facts a learned state holds under: the algorithm that learned it, on which model, at how many streams the Core
+/// binds at once (the stream count decides how a mind moves, by pointer or by copy, and how wide a batch is, so a
+/// switch cost and a policy learned at one count do not hold at another).
 #[derive(serde::Serialize)]
 pub(super) struct LaneContract {
     algorithm: &'static str,
     model: String,
+    streams: u32,
 }
 
 impl SavedState for LearnedLane {
     const KIND: &'static str = "lane-learned";
-    const FORMAT: u32 = 1;
+    /// 2: the lane's whole learned state (its algorithm's, the chunk race's, this Core's measured fits: `LaneCore::save`)
+    /// under a contract that names the stream count. 1 held the algorithm's bytes only.
+    const FORMAT: u32 = 2;
     const RETENTION: Retention = Retention::PerKey { bound: "one per model this node has served" };
     /// The served model's class: a v5 uuid of its name, so each model keeps what was learned on it.
     type Key = uuid::Uuid;
     type Contract = LaneContract;
     type Value = Vec<u8>;
     type Medium = OwnedFile;
+
+    fn upgrade(found: u32, old: serde_json::Value) -> Option<Vec<u8>> {
+        match found {
+            1 => serde_json::from_value::<Vec<u8>>(old).ok().map(Self::from_algorithm), // disk boundary: a format-1 value, the algorithm's bytes
+            _ => None,
+        }
+    }
 }
 
 impl Rebuildable for LearnedLane {}
+
+impl LearnedLane {
+    /// A format-1 state (the algorithm's bytes alone) as the format-2 parts: the algorithm's part, the chunk race's and
+    /// the history's empty (each starts fresh). A node's learned policy (the 5090's linear-ucb gen 34, 2026-12-03)
+    /// survives the change; its stream count was not recorded, so it is adopted at the count the node runs now.
+    fn from_algorithm(algorithm: Vec<u8>) -> Vec<u8> {
+        let mut parts = Vec::with_capacity(algorithm.len() + 24); // cold: once, at an upgrade
+        for part in [algorithm.as_slice(), &[], &[]] {
+            parts.extend_from_slice(&(part.len() as u64).to_le_bytes()); // usize to u64: lossless on every target we build
+            parts.extend_from_slice(part);
+        }
+        parts
+    }
+}
 
 /// The lane's state, owned by the driver: the lane's decision path (`LaneCore`, the one owner the replays drive too),
 /// and the map from what it decided to this driver's turns.
@@ -91,13 +117,20 @@ impl Lanes {
     /// Resume what the algorithm learned on this node for `model`, kept in `home`. Nothing saved, or
     /// another algorithm's or model's state, starts unlearned (the store has probed what it
     /// found); bytes the algorithm refuses are probed and it starts there too.
-    pub(super) fn resume(&mut self, home: &Path, model: &str) {
+    pub(super) fn resume(&mut self, home: &Path, model: &str, streams: std::num::NonZeroU32) {
         let store = Store::<LearnedLane>::at(home.join(LearnedLane::KIND)); // cold: once, at start
         let class = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, model.as_bytes());
-        let contract = LaneContract { algorithm: self.algorithm, model: model.to_owned() }; // cold: once, at start
+        let contract = LaneContract { algorithm: self.algorithm, model: model.to_owned(), streams: streams.get() }; // cold: once, at start
         let saved = store.load_rebuildable(&class, &contract);
-        if let Err(refused) = self.core.decider_mut().load(&saved) {
-            continuum_base::probe!(class = "persona.lane.learned_refused", algorithm = self.algorithm, refused = ?refused, "the lane's saved state was refused; it learns again from its start");
+        if !saved.is_empty() {
+            let loaded = self.core.load(&saved);
+            let parts = [("algorithm", &loaded.decider), ("chunk sizing", &loaded.sizing), ("history", &loaded.history)];
+            for (part, refused) in parts.iter().filter_map(|(part, result)| result.as_ref().err().map(|refused| (part, refused))) {
+                continuum_base::probe!(class = "persona.lane.learned_refused", algorithm = self.algorithm, part = *part, refused = ?refused, "a part of the lane's saved state was refused; that part learns again from its start");
+            }
+            if loaded.trailing > 0 {
+                continuum_base::probe!(class = "persona.lane.learned_trailing", algorithm = self.algorithm, trailing = loaded.trailing as u64, "the lane's saved state ran past its last part");
+            }
         }
         self.learned = Some((store, class, contract));
     }
@@ -107,7 +140,7 @@ impl Lanes {
     pub(super) fn save(&self) {
         let Some((store, class, contract)) = &self.learned else { return };
         let mut state = Vec::new(); // cold: once, at the stop
-        self.core.decider().save(&mut state);
+        self.core.save(&mut state);
         store.save_rebuildable(class, contract, &state);
     }
 
@@ -228,8 +261,22 @@ mod tests {
     #[test]
     fn the_learned_lane_keeps_every_saved_state_outcome() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
-        let live = LaneContract { algorithm: "cost-model", model: "qwen3.6-35b-a3b".to_owned() };
-        let other = LaneContract { algorithm: "cost-model", model: "qwen2.5-0.5b".to_owned() };
+        let live = LaneContract { algorithm: "cost-model", model: "qwen3.6-35b-a3b".to_owned(), streams: 1 };
+        // another stream count: a switch cost and a policy learned by pointer moves do not hold for copies
+        let other = LaneContract { algorithm: "cost-model", model: "qwen3.6-35b-a3b".to_owned(), streams: 2 };
         continuum_saved_state::round_trip::every_outcome::<LearnedLane>(dir.path(), uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, live.model.as_bytes()), live, Some(other), vec![1, 2, 3]);
+    }
+
+    // what this catches: the format change discarding a node's learned policy (the 5090's linear-ucb gen 34). A
+    // format-1 value (the algorithm's bytes) becomes the algorithm's part, the other parts empty.
+    #[test]
+    fn a_format_one_state_keeps_the_algorithm() {
+        let upgraded = LearnedLane::upgrade(1, serde_json::json!([7, 8, 9])).expect("test: format 1 upgrades"); // expect: the test's own assertion
+        let mut want = 3u64.to_le_bytes().to_vec();
+        want.extend_from_slice(&[7, 8, 9]);
+        want.extend_from_slice(&0u64.to_le_bytes());
+        want.extend_from_slice(&0u64.to_le_bytes());
+        assert_eq!(upgraded, want);
+        assert_eq!(LearnedLane::upgrade(0, serde_json::json!([7])), None, "a file from before the envelope is not guessed at");
     }
 }

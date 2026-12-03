@@ -322,6 +322,15 @@ fn a_switch_is_priced_at_the_bytes_it_would_copy() {
     let want = Duration::from_micros(10) + line(1024 * MIB + leaving);
     assert!(big > small, "a mind holding more is priced higher: {big:?} vs {small:?}");
     assert!(big.abs_diff(want) < Duration::from_millis(1), "within its jitter of the Core's line: {big:?} vs {want:?}");
+    // what this catches: a node that relearns its switch cost at every restart (Joel, 2026-12-03: "it has to work and
+    // learn dynamically on every machine"). Saved and loaded, a fresh history prices her switch exactly as before.
+    let mut saved = Vec::new();
+    history.save(&mut saved);
+    let mut resumed = LaneHistory::new(Views::default());
+    resumed.load(&saved).expect("test: its own saved state loads"); // expect: the test's own assertion
+    resumed.observe(Observation::SwitchedIn { mind: 1, took: Duration::from_micros(10) });
+    assert_eq!(priced(&mut resumed, 1, 1024 * MIB), big, "a resumed Core prices a switch as the one that saved it");
+    assert!(resumed.load(&saved[..saved.len() - 1]).is_err(), "a truncated state is refused whole");
 }
 
 #[test]

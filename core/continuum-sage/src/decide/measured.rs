@@ -79,6 +79,28 @@ impl Ewma {
     pub fn mean(&self) -> Measured<f64> {
         self.mean
     }
+
+    /// Its mean as learned state: a flag byte, then the value (9 bytes).
+    pub fn save(&self, into: &mut Vec<u8>) {
+        let (flag, mean) = match self.mean {
+            Measured::Value(mean) => (1, mean),
+            Measured::Unmeasured => (0, f64::NAN),
+        };
+        into.push(flag);
+        into.extend_from_slice(&mean.to_le_bytes());
+    }
+
+    /// What `save` wrote, from the front of `from`; returns the rest. `None` (it unchanged) for bytes it did not write.
+    pub fn load<'a>(&mut self, from: &'a [u8]) -> Option<&'a [u8]> {
+        let (head, rest) = from.split_at_checked(9)?;
+        let mean = f64::from_le_bytes(head[1..].try_into().ok()?);
+        self.mean = match head[0] {
+            0 => Measured::Unmeasured,
+            1 if mean.is_finite() => Measured::Value(mean),
+            _ => return None,
+        };
+        Some(rest)
+    }
 }
 
 /// The last `capacity` samples of a series, for a policy that needs the distribution (a quantile, a
@@ -186,6 +208,28 @@ impl ChunkCost {
 impl ChunkFit {
     pub fn new(smoothing: Fraction) -> Self {
         Self { smoothing, weight: 0.0, u: 0.0, v: 0.0, y: 0.0, uu: 0.0, uv: 0.0, vv: 0.0, uy: 0.0, vy: 0.0 }
+    }
+
+    /// Its sums as learned state (72 bytes).
+    pub fn save(&self, into: &mut Vec<u8>) {
+        for value in [self.weight, self.u, self.v, self.y, self.uu, self.uv, self.vv, self.uy, self.vy] {
+            into.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+
+    /// What `save` wrote, from the front of `from`; returns the rest. `None` (it unchanged) for bytes it did not write.
+    pub fn load<'a>(&mut self, from: &'a [u8]) -> Option<&'a [u8]> {
+        let (head, rest) = from.split_at_checked(72)?;
+        let mut values = [0.0; 9];
+        for (value, bytes) in values.iter_mut().zip(head.chunks_exact(8)) {
+            *value = f64::from_le_bytes(bytes.try_into().ok()?);
+        }
+        if !values.iter().all(|value| value.is_finite()) || values[0] < 0.0 {
+            return None;
+        }
+        let [weight, u, v, y, uu, uv, vv, uy, vy] = values;
+        (self.weight, self.u, self.v, self.y, self.uu, self.uv, self.vv, self.uy, self.vy) = (weight, u, v, y, uu, uv, vv, uy, vy);
+        Some(rest)
     }
 
     /// One chunk as it ran.

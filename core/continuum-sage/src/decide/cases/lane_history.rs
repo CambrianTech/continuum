@@ -7,7 +7,8 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use super::super::measured::{Chunk, ChunkFit, Ewma, Fraction, Measured, Window};
-use super::super::ridge::Ridge;
+use super::super::policy::Refused;
+use super::super::ridge::{Forgetting, Ridge};
 use super::lane::{Mind, Phase};
 
 /// What the executor saw happen to one mind.
@@ -139,7 +140,51 @@ pub struct LaneHistory<K> {
     leaving: Ewma,
 }
 
+/// The name the history's saved state is refused under.
+const SAVED: &str = "lane-history";
+
 impl<K: Copy + PartialEq> LaneHistory<K> {
+    /// What this Core measured, as learned state: its rate a token by phase, its prefill chunk line, the bytes a move
+    /// out copies and its switch-cost fit (with its forgetting span). The minds' own tracks are not kept: each is
+    /// measured again by her first step, and a mind may not return.
+    pub fn save(&self, into: &mut Vec<u8>) {
+        for rate in &self.core {
+            rate.save(into);
+        }
+        self.chunks.save(into);
+        self.leaving.save(into);
+        let span = match self.switch_fit.forgetting() {
+            Forgetting::Measured { span, .. } => span,
+            Forgetting::Fixed => self.switch_fit.memory(),
+        };
+        into.extend_from_slice(&span.to_le_bytes());
+        self.switch_fit.save(into);
+    }
+
+    /// What `save` wrote, whole or refused (the history unchanged); empty bytes leave it as it is.
+    pub fn load(&mut self, from: &[u8]) -> Result<(), Refused> {
+        if from.is_empty() {
+            return Ok(());
+        }
+        let refused = Refused::State { algorithm: SAVED, bytes: from.len() };
+        let mut loaded = self.clone(); // cold: once, at start
+        let mut rest = from;
+        for rate in &mut loaded.core {
+            rest = rate.load(rest).ok_or(refused)?;
+        }
+        rest = loaded.chunks.load(rest).ok_or(refused)?;
+        rest = loaded.leaving.load(rest).ok_or(refused)?;
+        let (span, fit) = rest.split_at_checked(8).ok_or(refused)?;
+        let span = span.try_into().map(f64::from_le_bytes).map_err(|_| refused)?;
+        if !(span.is_finite() && (2.0..=loaded.switch_fit.memory()).contains(&span)) {
+            return Err(refused); // a span outside its floor (the fit's two features) and ceiling is a corrupted state
+        }
+        loaded.switch_fit.load(fit, SAVED)?;
+        loaded.switch_fit.restore_span(span);
+        *self = loaded;
+        Ok(())
+    }
+
     pub fn new(views: Views) -> Self {
         let rate = || Ewma::new(views.rates);
         Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing) } // cold: built once, with the lane
