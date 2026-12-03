@@ -8,6 +8,7 @@ pub(super) async fn run_persona_host(
     executor_ready_rx: tokio::sync::oneshot::Receiver<Arc<crate::runtime::CommandExecutor>>,
     continuum_root_for_boot: std::path::PathBuf,
     persona_floor: usize,
+    serving_daemon: Arc<crate::modules::serving_daemon::ServingDaemonModule>,
     supervisor: crate::persona::host::PersonaSpawnSupervisor,
     mut serving_plan_rx: tokio::sync::watch::Receiver<
         Option<crate::inference::planning::serving_plan::ServingPlan>,
@@ -71,6 +72,7 @@ pub(super) async fn run_persona_host(
     });
     let mut supervisor = supervisor;
     let population = provider.identities_available();
+    serving_daemon.set_lane_demand(u32::try_from(population).unwrap_or(u32::MAX)); // unwrap_or: population above the lane counter saturates at its maximum.
     if population > persona_floor {
         tracing::info!(
             resumed_plus_floor = population,

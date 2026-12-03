@@ -238,6 +238,7 @@ pub(super) fn start_persona_host(
         executor_ready_rx,
         continuum_root_for_boot,
         persona_floor,
+        Arc::clone(serving_daemon),
         supervisor,
         serving_plan_rx,
     ));

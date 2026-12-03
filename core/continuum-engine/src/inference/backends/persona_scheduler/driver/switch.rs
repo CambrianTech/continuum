@@ -81,16 +81,21 @@ impl Driver<'_, '_> {
 
     pub(super) fn finish_one_off(&mut self, turn: &Turn) {
         if turn.one_off {
-            // a one-off bound beside gives her stream back: she leaves through the one copy-out, then is forgotten
-            if self.engine.beside().any(|beside| beside == turn.id) {
-                let left = self.engine.unbind_beside(turn.id).map_err(TurnError::from).and_then(|()| self.engine.finish_retirement().map_err(TurnError::from));
-                if let Err(refused) = left {
-                    continuum_base::probe!(class = "persona.engine.beside_kept", persona = %turn.id.0, refused = %refused,
-                        "a finished one-off bound beside could not leave yet: she keeps her stream until a switch frees it");
-                }
+            // A completed request owns no stream. In particular, the first warmup can finish while active:
+            // leaving it there lets the next switch move that finished request beside the two real residents.
+            let leaving = if self.engine.active() == Some(turn.id) {
+                self.engine.retire_active().map(|_| ()).map_err(TurnError::from)
+            } else if self.engine.beside().any(|beside| beside == turn.id) {
+                self.engine.unbind_beside(turn.id).map_err(TurnError::from)
+            } else {
+                Ok(())
+            };
+            self.live_one_offs.remove(&turn.id);
+            if let Err(refused) = leaving.and_then(|()| self.retire_previous()) {
+                continuum_base::probe!(class = "persona.engine.one_off_retirement_refused", persona = %turn.id.0, refused = %refused,
+                    "a finished one-off could not return its stream");
             }
             self.parked.remove(&turn.id);
-            self.live_one_offs.remove(&turn.id);
             self.lane.observe(Observation::Left { mind: turn.id });
         }
     }

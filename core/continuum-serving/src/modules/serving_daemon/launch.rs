@@ -68,14 +68,21 @@ impl ServingDaemonModule {
         // The Core holds one whole stream (`WholeWindows::one_stream`: a mind swaps by pointer only on one);
         // a roster's other layouts hold a sequence per mind.
         let whole = match layout {
-            StreamLayout::PersonaScheduler => host_fit::WholeWindows::one_stream(footprint.as_ref(), model.context_window),
+            StreamLayout::PersonaScheduler => {
+                let whole = host_fit::WholeWindows::one_stream(footprint.as_ref(), model.context_window);
+                if self.system.gpu_memory_mode() == Some(crate::gpu::monitor::MemoryMode::Discrete) && lanes > 1 {
+                    whole.for_device_rows(&self.seated_claims(model), lanes, footprint.as_ref(), rooms, host_cache_bytes)
+                } else {
+                    whole
+                }
+            }
             StreamLayout::Roster => host_fit::WholeWindows { streams: layout.sequences(roster), window: model.context_window },
         };
         let sequences = whole.streams;
         // The size is the seated minds' need with the grants' growth margin; the plan's pool only
         // when no mind is remembered (`host_fit::need_with_growth`). The Core's one stream is a whole window.
         let demand = match (layout, sequences) {
-            (StreamLayout::PersonaScheduler, _) => u64::from(whole.window),
+            (StreamLayout::PersonaScheduler, _) => u64::from(whole.window) * u64::from(sequences),
             _ => match host_fit::need_with_growth(&self.seated_claims(model), roster, model.context_window) {
                 Some(need) => need,
                 None => launch_pool(footprint.as_ref(), usable, served_ctx, lanes, sequences, model.context_window, seated),

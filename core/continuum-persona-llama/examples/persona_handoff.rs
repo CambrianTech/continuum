@@ -84,7 +84,11 @@ fn main() -> Result<(), String> {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
-    let model_path = args.get(1).ok_or("usage: persona_handoff <model.gguf> <prompt_tokens> <decode_tokens>")?;
+    let model_path = args.get(1).ok_or("usage: persona_handoff <model.gguf> <prompt_tokens> <decode_tokens> [restore_streams]")?;
+    let restore_streams = match args.get(4) {
+        Some(value) => value.parse::<std::num::NonZeroU32>().map_err(|e| format!("restore_streams: {e}"))?.get(),
+        None => 1,
+    };
     let (prompt_tokens, decode_tokens) = (arg(&args, 2, "prompt_tokens")?, arg(&args, 3, "decode_tokens")?);
     llama::backend_init();
     let model = Model::load(model_path, ModelParams::default())?;
@@ -134,7 +138,10 @@ fn run() -> Result<(), String> {
     }
 
     // the new core: joins the same root, so the old core's directory is reclaimed
-    let mut ctx = model.new_context(params())?;
+    let mut restored = params();
+    restored.n_seq_max = restore_streams;
+    restored.n_ctx = window.checked_mul(restore_streams).ok_or("restored context exceeds addressable size")?;
+    let mut ctx = model.new_context(restored)?;
     let (home, reclaimed) = continuum_blocks::Instance::join(&live, "new").map_err(|e| e.to_string())?;
     if reclaimed.instances != 1 || reclaimed.bytes != 0 {
         return Err(format!("the old core's directory should be reclaimed empty, her file handed out of it: {reclaimed:?}"));
