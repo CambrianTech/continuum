@@ -29,8 +29,6 @@ pub enum Sensed {
     /// Where room events go on to her conversation's admission (replaced on every membership
     /// change, with the pump that reads it).
     Admit(mpsc::UnboundedSender<Arc<TranscriptEvent>>),
-    /// Her standing board when she joins: her cards and the open reviews in her rooms.
-    Standing(crate::persona::work_board::board_index::Standing),
     /// Read her standing board through `citizen` beside her join, off this worker (`Ctx::run`):
     /// a board read must not hold her stream back (Joel 2026-12-01: "routing is to be done quickly").
     ReadStanding(Arc<dyn crate::persona::airc_citizen::AircCitizen>),
@@ -128,7 +126,6 @@ impl Component for Senses {
                 persona = %self.identity.id,
                 "her board read panicked at join: her senses learn her cards from what she hears from now"
             ),
-            Sensed::Standing(standing) => self.take_standing(standing, now),
             Sensed::Perceived { room, cursor } => self.region.perceived(room, &cursor),
             Sensed::Continuation { continuation, dir, saved } => {
                 self.region.set_continuation(continuation);
