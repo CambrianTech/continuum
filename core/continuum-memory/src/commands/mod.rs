@@ -78,7 +78,7 @@ pub fn command_objects(state: Arc<MemoryState>) -> Vec<Arc<dyn DynCommand>> {
         Arc::new(MemoryAppendMemory {
             state: state.clone(),
         }),
-        Arc::new(MemoryAppendEvent { state }),
+        Arc::new(MemoryAppendEvent { state: state.clone() }),
         Arc::new(JournalWrite {
             state: state.clone(),
         }),

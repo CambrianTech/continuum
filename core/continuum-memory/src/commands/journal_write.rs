@@ -95,7 +95,7 @@ crate::action_command! {
         });
 
         if let Some(title) = &p.title {
-            row["title"] = title.clone();
+            row["title"] = title.clone().into();
         }
         if !p.tags.is_empty() {
             row["tags"] = serde_json::json!(p.tags);

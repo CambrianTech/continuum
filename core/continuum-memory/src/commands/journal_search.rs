@@ -94,7 +94,7 @@ crate::action_command! {
         let mut filter = serde_json::json!({ "persona_id": p.persona_id.to_string() });
 
         if let Some(ref entry_type) = p.entry_type {
-            filter["entry_type"] = entry_type.clone();
+            filter["entry_type"] = entry_type.clone().into();
         }
         // data/list supports a simple equality filter; for tag/keyword we fetch
         // all matching persona entries and do client-side filtering.
@@ -125,9 +125,9 @@ crate::action_command! {
 
             // Tag filter: ALL requested tags must be present.
             if !p.tags.is_empty() {
-                let entry_tags: Vec<&String> = obj.get("tags")
+                let entry_tags: Vec<String> = obj.get("tags")
                     .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                    .map(|a| a.iter().filter_map(|v| v.as_str()).map(String::from).collect())
                     .unwrap_or_default();
                 if !p.tags.iter().all(|t| entry_tags.contains(&t)) {
                     continue;
