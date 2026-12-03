@@ -16,9 +16,8 @@
 //! ([[media-is-compute-once-zero-copy-hardware-grade]],
 //! [[embeddings-are-per-content-computed-once-shared]]).
 //!
-//! A per-persona projection then only SELECTS the right cached derivative for a
-//! persona's model + adapter (threaded by reference), never recomputes and never
-//! clamps ([[perception-feedback-must-not-blow-rag]]).
+//! Each viewer's view then takes the cached description at the level its room allows
+//! (whole or its summary), never recomputing it ([[perception-feedback-must-not-blow-rag]]).
 //!
 //! This module starts with [`image_ops`] — the canvas-style scale/crop primitive
 //! every scaled cell / mip level is built from — and [`frame`], the content-hash
@@ -30,11 +29,9 @@ pub mod image_ops;
 pub mod perception_buffer;
 pub mod perception_ingest;
 pub mod perception_registry;
-pub mod projection;
 
-pub use frame::{FrameDescriber, MediaFrame};
+pub use frame::{DescribeAt, FrameDescriber, MediaFrame};
 pub use perception_buffer::{
     LookFidelity, LookImage, LookScope, ParticipantId, Percept, PerceptionBuffer,
 };
 pub use perception_registry::{registry as perception_registry, AMBIENT_PERCEPTION_SIZE};
-pub use projection::{project_image, MediaResolution, ProjectedMedia};

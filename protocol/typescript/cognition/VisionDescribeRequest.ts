@@ -14,4 +14,9 @@ base64Data: string,
 /**
  * MIME type (e.g. `image/png`, `image/jpeg`).
  */
-mimeType: string, options: VisionDescribeOptions, };
+mimeType: string, 
+/**
+ * How to describe it, including the answer it may give: required, so a request that names
+ * no answer budget is refused by the decoder naming the field.
+ */
+options: VisionDescribeOptions, };

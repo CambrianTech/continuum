@@ -44,7 +44,7 @@ fn mime_for(path: &std::path::Path) -> Option<&'static str> {
 /// a screenshot is hundreds of KB; tens of MB is a mistake, not a picture.
 const MAX_IMAGE_BYTES: u64 = crate::media::artifact::MAX_ENCODED_BYTES;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/vision/VisionLookParams.ts")]
 pub struct VisionLookParams {
     /// Path to the image file to look at (png/jpg/gif/webp/bmp), as you would
@@ -61,6 +61,10 @@ pub struct VisionLookParams {
     #[serde(default)]
     #[ts(optional)]
     pub focus: Option<String>,
+    /// Required: the longest description you want back, in tokens, the way you set any
+    /// generation's length (a glance ~150, a careful read of a chart or screen ~800).
+    #[ts(type = "number")]
+    pub answer_tokens: std::num::NonZeroU32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -79,7 +83,8 @@ crate::action_command! {
     /// LOOK at an image file with your eyes and get a description of what it
     /// shows. Use for any image in your workspace — screenshots, charts,
     /// diagrams, photos. Pass `focus` to direct your attention (e.g. "count the
-    /// red shapes"). This runs the image through your own vision system.
+    /// red shapes") and `answer_tokens`, the longest description you want back (required).
+    /// This runs the image through your own vision system.
     pub struct VisionLook {
         code: Arc<crate::modules::code::CodeState>,
     }
@@ -138,7 +143,12 @@ crate::action_command! {
                          they appear."
                     )
                 }),
-                ..Default::default()
+                answer_tokens: p.answer_tokens,
+                preferred_model: None,
+                preferred_provider: None,
+                detect_objects: false,
+                detect_colors: false,
+                detect_text: false,
             },
         };
         let described = describe_image(req)
@@ -167,6 +177,16 @@ mod tests {
 
     // what this catches: non-image paths refused typed BEFORE a vision generate
     // is spent, and the mime map covering the formats the describers accept.
+    // what this catches (card 62a42b00): her look with no stated answer length run at a default
+    // one instead of refused naming the field she must state.
+    #[test]
+    fn a_look_without_answer_tokens_is_refused_by_name() {
+        let refused = serde_json::from_value::<VisionLookParams>(serde_json::json!({ "file_path": "shot.png" }));
+        assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("answer_tokens")), "{refused:?}");
+        let stated = serde_json::from_value::<VisionLookParams>(serde_json::json!({ "file_path": "shot.png", "answer_tokens": 400 }));
+        assert_eq!(stated.map(|p| p.answer_tokens.get()).ok(), Some(400));
+    }
+
     #[test]
     fn non_images_are_refused_and_mimes_map() {
         assert!(mime_for(std::path::Path::new("a/chart.png")).is_some());

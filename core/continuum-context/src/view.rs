@@ -656,6 +656,13 @@ impl<T: Block> View<T> {
         Some(self.append(sources, Some(Admission { limit, oversized, cost })))
     }
 
+    /// The largest whole a new arrival would be admitted at now, under the rule
+    /// [`View::readmit`] applies with the same `limit` and `oversized`, priced by `cost`: what a
+    /// producer may size a not-yet-made item to so it arrives whole in this view.
+    pub fn largest_admitted_whole(&self, cost: &dyn Estimate<T>, limit: usize, oversized: usize) -> usize {
+        Admission { limit, oversized, cost }.largest_whole(self.cost(cost))
+    }
+
     /// What the whole view costs, head included, priced by `cost`.
     fn cost(&self, cost: &dyn Estimate<T>) -> usize {
         self.epoch.render().map(|block| cost.block(block)).sum()
@@ -713,20 +720,20 @@ impl<T: Block> View<T> {
                 // new turn), so it always arrives whole: admission never drops what she has
                 // not seen.
                 // Admission prices in the caller's cost; with no limit every arrival is whole.
-                let (oversized, whole_fits, summary_fits) = match &limit {
-                    None => (false, true, false),
+                let (keeps_whole, summary_fits) = match &limit {
+                    None => (true, false),
                     Some(admit) => {
                         let held = self.cost(admit.cost);
                         let whole = crate::cost::whole(&item, admit.cost);
-                        let fits = |price: usize| held + price <= admit.limit;
-                        (whole > admit.oversized, fits(whole), item.summary.as_ref().is_some_and(|summary| fits(admit.cost.block(summary))))
+                        let summary_fits = item.summary.as_ref().is_some_and(|summary| admit.fits(held, admit.cost.block(summary)));
+                        (admit.keeps_whole(held, whole), summary_fits)
                     }
                 };
                 let level = if self.collapsed.contains(&id) {
                     Level::Pointer
                 } else if self.summarized.contains(&id) {
                     Level::Summary
-                } else if self.epoch.holds(&id) || item.pointer.is_none() || !oversized || whole_fits {
+                } else if self.epoch.holds(&id) || item.pointer.is_none() || keeps_whole {
                     Level::Full
                 } else if summary_fits {
                     self.summarized.insert(id.clone());
@@ -899,6 +906,24 @@ struct Admission<'a, T> {
     limit: usize,
     oversized: usize,
     cost: &'a dyn Estimate<T>,
+}
+
+impl<T> Admission<'_, T> {
+    /// Whether `price` more fits beside the `held` view within the limit.
+    fn fits(&self, held: usize, price: usize) -> bool {
+        held + price <= self.limit
+    }
+
+    /// THE admission rule: an arrival of `whole` stays whole when a start would not reduce it
+    /// (not `oversized`) or when it fits beside the `held` view.
+    fn keeps_whole(&self, held: usize, whole: usize) -> bool {
+        whole <= self.oversized || self.fits(held, whole)
+    }
+
+    /// The largest whole [`Self::keeps_whole`] admits beside `held`: the rule solved for `whole`.
+    fn largest_whole(&self, held: usize) -> usize {
+        self.oversized.max(self.limit.saturating_sub(held))
+    }
 }
 
 /// What a start carries over from the view it replaces: its epoch id, her measured motion, the

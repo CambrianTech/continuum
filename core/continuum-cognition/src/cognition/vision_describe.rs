@@ -44,13 +44,14 @@ pub struct VisionDescribeRequest {
     pub base64_data: String,
     /// MIME type (e.g. `image/png`, `image/jpeg`).
     pub mime_type: String,
-    #[serde(default)]
+    /// How to describe it, including the answer it may give: required, so a request that names
+    /// no answer budget is refused by the decoder naming the field.
     pub options: VisionDescribeOptions,
 }
 
-/// Per-call describe knobs. All optional — defaults give a concise prose
-/// description with no structured-extraction prompts.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
+/// Per-call describe knobs: the answer it may give (required, the caller's own declared need),
+/// and optional model, prompt and extraction choices.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(
     export,
     export_to = "../../../protocol/typescript/cognition/VisionDescribeOptions.ts"
@@ -63,11 +64,10 @@ pub struct VisionDescribeOptions {
     /// If set, force this provider id.
     #[ts(optional)]
     pub preferred_provider: Option<String>,
-    /// If set, cap the description length in characters (cascades to
-    /// `max_tokens = ceil(max_length / 4)` for the underlying generate
-    /// call, mirroring the prior TS heuristic).
-    #[ts(optional)]
-    pub max_length: Option<u32>,
+    /// The longest description it may give, in tokens: the caller's declared need (what she
+    /// asked for, or the room her view admits it at). Required: there is no default length.
+    #[ts(type = "number")]
+    pub answer_tokens: std::num::NonZeroU32,
     /// Override the auto-built prompt with a caller-supplied one.
     #[ts(optional)]
     pub prompt: Option<String>,
@@ -289,12 +289,6 @@ pub fn build_prompt(opts: &VisionDescribeOptions) -> String {
     if opts.detect_text {
         parts.push("Read any text visible in the image.".to_string());
     }
-    if let Some(max_length) = opts.max_length {
-        parts.push(format!(
-            "Keep the description under {} characters.",
-            max_length
-        ));
-    }
     parts.join(" ")
 }
 
@@ -388,14 +382,6 @@ pub async fn describe_image(ask: DescribeAsk) -> Result<Option<VisionDescription
     }))
 }
 
-/// The answer a describe asks for. PENDING card 62a42b00: a typed owner replaces this guess.
-fn answer_tokens(options: &VisionDescribeOptions) -> u32 {
-    options
-        .max_length
-        .map(|len| u32::max(50, len.div_ceil(4)))
-        .unwrap_or(500)
-}
-
 // Shared by the live dispatch and its regression: preserve the multimodal payload
 // and declare the description's purpose so the gateway reserves answer room.
 fn build_generate_request(
@@ -404,7 +390,7 @@ fn build_generate_request(
     provider_id: &str,
 ) -> crate::ai::types::TextGenerationRequest {
     use crate::ai::types::{ChatMessage, ContentPart, MessageContent, TextGenerationRequest};
-    let max_tokens = answer_tokens(&ask.options);
+    let max_tokens = ask.options.answer_tokens.get();
     let prompt = match ask.options.prompt {
         Some(prompt) => prompt,
         None => build_prompt(&ask.options),
@@ -455,15 +441,21 @@ fn generation_text<'a>(response_text: &'a str, finish_reason: crate::ai::types::
 /// wrapping this describer ONCE and pointing every persona's frame at it means the same
 /// image is described a single time and shared — N personas in a call cost one describe
 /// per distinct frame, not N ([[media-is-compute-once-zero-copy-hardware-grade]]).
-#[derive(Default)]
-pub struct VisionDescribeFramer {
-    options: VisionDescribeOptions,
-}
+pub struct VisionDescribeFramer;
 
 #[async_trait::async_trait]
 impl crate::media::FrameDescriber for VisionDescribeFramer {
-    async fn describe(&self, source: &[u8], mime: &str) -> Result<String, String> {
-        let ask = DescribeAsk { image: crate::ai::types::ImageInput::inline(source, mime), options: self.options.clone() };
+    async fn describe(&self, source: &[u8], mime: &str, answer_tokens: std::num::NonZeroU32) -> Result<String, String> {
+        let options = VisionDescribeOptions {
+            answer_tokens,
+            preferred_model: None,
+            preferred_provider: None,
+            prompt: None,
+            detect_objects: false,
+            detect_colors: false,
+            detect_text: false,
+        };
+        let ask = DescribeAsk { image: crate::ai::types::ImageInput::inline(source, mime), options };
         match describe_image(ask).await? {
             Some(desc) => Ok(desc.description),
             // No vision-capable model resolved (or the model errored / returned empty).
@@ -484,9 +476,36 @@ impl crate::media::FrameDescriber for VisionDescribeFramer {
 mod tests {
     use super::*;
 
+    /// Options with nothing chosen but the answer a describe may give.
+    fn options() -> VisionDescribeOptions {
+        VisionDescribeOptions {
+            answer_tokens: std::num::NonZeroU32::MIN,
+            preferred_model: None,
+            preferred_provider: None,
+            prompt: None,
+            detect_objects: false,
+            detect_colors: false,
+            detect_text: false,
+        }
+    }
+
+    // what this catches (card 62a42b00): an IPC describe with no declared answer budget given a
+    // default length instead of refused, and a refusal that does not name what is missing.
+    #[test]
+    fn a_request_naming_no_answer_budget_is_refused_by_name() {
+        let refused = serde_json::from_value::<VisionDescribeRequest>(serde_json::json!({
+            "base64Data": "aGVsbG8=", "mimeType": "image/png", "options": { "detectObjects": true },
+        }));
+        assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("answerTokens")), "{refused:?}");
+        let named = serde_json::from_value::<VisionDescribeRequest>(serde_json::json!({
+            "base64Data": "aGVsbG8=", "mimeType": "image/png", "options": { "answerTokens": 300 },
+        }));
+        assert_eq!(named.map(|r| r.options.answer_tokens.get()).ok(), Some(300));
+    }
+
     #[test]
     fn build_prompt_default_is_concise() {
-        let prompt = build_prompt(&VisionDescribeOptions::default());
+        let prompt = build_prompt(&options());
         assert_eq!(prompt, "Describe this image concisely.");
     }
 
@@ -498,11 +517,11 @@ mod tests {
     fn a_frame_reaches_the_generate_request_whole() {
         // Regression: Kimi's 2026-09-30 capture succeeded but vision/look spent the entire
         // completion allowance without description text: a description never thinks (its
-        // terms carry a zero think), so its whole allowance is the description.
-        for (max_length, allowance) in [(None, 500u32), (Some(120), 50), (Some(4000), 1000)] {
+        // terms carry a zero think), so its whole allowance is the caller's declared answer.
+        for allowance in [50u32, 500, 1_000] {
             let ask = DescribeAsk {
                 image: crate::ai::types::ImageInput::inline(b"hello", "image/png"),
-                options: VisionDescribeOptions { detect_objects: true, max_length, ..Default::default() },
+                options: VisionDescribeOptions { detect_objects: true, answer_tokens: std::num::NonZeroU32::new(allowance).expect("test allowance is nonzero"), ..options() },
             };
             let request = build_generate_request(ask, "vision-model", "provider");
             let crate::ai::types::MessageContent::Parts(parts) = &request.messages[0].content else {
@@ -523,7 +542,7 @@ mod tests {
     fn build_prompt_appends_object_directive() {
         let opts = VisionDescribeOptions {
             detect_objects: true,
-            ..Default::default()
+            ..options()
         };
         let prompt = build_prompt(&opts);
         assert!(prompt.contains("List the main objects"));
@@ -535,15 +554,13 @@ mod tests {
             detect_objects: true,
             detect_colors: true,
             detect_text: true,
-            max_length: Some(120),
-            ..Default::default()
+            ..options()
         };
         let prompt = build_prompt(&opts);
         assert!(prompt.contains("Describe this image concisely."));
         assert!(prompt.contains("List the main objects"));
         assert!(prompt.contains("dominant colors"));
         assert!(prompt.contains("Read any text"));
-        assert!(prompt.contains("under 120 characters"));
     }
 
     #[test]
@@ -589,7 +606,7 @@ mod tests {
 
     #[test]
     fn pick_vision_candidate_returns_none_when_empty() {
-        assert!(pick_vision_candidate(&[], &VisionDescribeOptions::default()).is_none());
+        assert!(pick_vision_candidate(&[], &options()).is_none());
     }
 
     #[test]
@@ -602,7 +619,7 @@ mod tests {
         ];
         let opts = VisionDescribeOptions {
             preferred_model: Some("claude-vision".to_string()),
-            ..Default::default()
+            ..options()
         };
         let picked = pick_vision_candidate(&candidates, &opts).unwrap();
         assert_eq!(picked.model_id, "claude-vision");
@@ -620,7 +637,7 @@ mod tests {
         ];
         let opts = VisionDescribeOptions {
             preferred_provider: Some("openai".to_string()),
-            ..Default::default()
+            ..options()
         };
         let picked = pick_vision_candidate(&candidates, &opts).unwrap();
         assert_eq!(picked.provider_id, "openai");
@@ -636,7 +653,7 @@ mod tests {
             cand("gpt-4o", "openai", false),
             cand("local-llava", "llamacpp-local", true),
         ];
-        let picked = pick_vision_candidate(&candidates, &VisionDescribeOptions::default()).unwrap();
+        let picked = pick_vision_candidate(&candidates, &options()).unwrap();
         assert!(picked.is_local);
         assert_eq!(picked.model_id, "local-llava");
     }
@@ -648,7 +665,7 @@ mod tests {
             cand("claude-vision", "anthropic", false),
             cand("gpt-4o", "openai", false),
         ];
-        let picked = pick_vision_candidate(&candidates, &VisionDescribeOptions::default()).unwrap();
+        let picked = pick_vision_candidate(&candidates, &options()).unwrap();
         assert_eq!(picked.model_id, "claude-vision");
     }
 
@@ -663,7 +680,7 @@ mod tests {
         ];
         let opts = VisionDescribeOptions {
             preferred_model: Some("nonexistent-vision-model".to_string()),
-            ..Default::default()
+            ..options()
         };
         let picked = pick_vision_candidate(&candidates, &opts).unwrap();
         assert!(picked.is_local);
@@ -729,7 +746,7 @@ mod tests {
         ];
         let opts = VisionDescribeOptions {
             preferred_provider: Some("groq".to_string()),
-            ..Default::default()
+            ..options()
         };
         let picked = pick_vision_candidate(&candidates, &opts).unwrap();
         assert_eq!(picked.model_id, "claude-vision");

@@ -329,6 +329,36 @@ fn only_an_oversized_arrival_is_reduced_and_a_small_one_stays_whole() -> Result<
     Ok(())
 }
 
+// what this catches (card ea0cc485): a producer sized by an answer that disagrees with the rule
+// admission applies, so an item made to the answered size still arrives reduced (or the answer
+// is smaller than what would arrive whole). An arrival exactly the answer stays whole through
+// `readmit`; one character more, with a pointer, is reduced.
+#[test]
+fn the_largest_admitted_whole_is_what_readmit_keeps_whole() -> Result<(), GrantMismatch> {
+    let held = || {
+        let mut results = Fake::new("results", 4);
+        results.push("r1", &"a".repeat(400));
+        results
+    };
+    let start = |results: &Fake| View::start(&crate::cost::Chars, Vec::new(), &[results as &dyn Source<String>], |c| c.iter().map(|c| c.full).collect());
+    let (limit, oversized) = (1_000, 250);
+    let (view, _) = start(&held())?;
+    let largest = view.largest_admitted_whole(&crate::cost::Chars, limit, oversized);
+    assert_eq!(largest, limit - view.chars(), "beside the view, the room it leaves (above half: the fit decides)");
+    for (size, whole) in [(largest, true), (largest + 1, false)] {
+        let mut results = held();
+        let (mut view, _) = start(&results)?;
+        results.push("frame", &"f".repeat(size));
+        view.advance(&[&results]);
+        assert!(view.readmit(&crate::cost::Chars, &[&results], limit, oversized).is_some());
+        let last = view.render().last().cloned().unwrap_or_default();
+        assert_eq!(last.len() == size, whole, "an arrival of {size} chars against an answer of {largest}");
+    }
+    // A full view still admits whole anything a start would not reduce.
+    assert_eq!(view.largest_admitted_whole(&crate::cost::Chars, 0, oversized), oversized);
+    Ok(())
+}
+
 // what this catches: a rewind past tokens the engine already holds. Once the act's prompt is
 // sent, there is no unsent act to redo.
 #[test]

@@ -491,6 +491,9 @@ impl LlmDeliberationFaculty {
                 }
                 Err(mismatch) => (false, Some(format!("her view could not be sized: {mismatch}")), None),
             };
+        // What her view, as this act leaves it, would admit a new arrival whole at: the room a
+        // producer making one item for several minds sizes it by (`arrival_room`).
+        self.publish_arrival_room(calibration, all_messages.streams.activity, (view_granted as usize).saturating_add(view_room as usize));
         // Her tail judged against her view as fitted: a turnover re-renders from her sources, so
         // what her tail showed before it arrives whole again, and a repeat needs its whole held now.
         self.judge_tail(&mut all_messages, false);

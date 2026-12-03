@@ -8,6 +8,7 @@ repository = "https://github.com/CambrianTech/continuum"
 [dependencies]
 continuum-kernel = { workspace = true }
 continuum-engine = { workspace = true }
+continuum-context = { workspace = true } # a frame is described at the room its viewers' views answered (arrival_room)
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

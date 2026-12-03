@@ -19,7 +19,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::frame::{FrameDescriber, MediaFrame};
+use super::frame::{DescribeAt, MediaFrame};
 use super::image_ops::DestSize;
 use crate::runtime::SharedCompute;
 
@@ -306,12 +306,14 @@ impl PerceptionBuffer {
     /// return IMMEDIATELY. Non-blocking — the ingest path never awaits the cells. `now_ms` is
     /// the caller's monotonic clock (substrate passes time in; no `Instant::now` in the media
     /// core). Must be called within a tokio runtime (the live LiveKit ingest path always is).
+    /// `describe` is how the frame is described; `None` keeps it pending (no describe) until a
+    /// viewer's view has answered the room a description may take.
     pub fn observe(
         &self,
         participant: ParticipantId,
         frame: MediaFrame,
         compute: Arc<SharedCompute>,
-        describer: Arc<dyn FrameDescriber>,
+        describe: Option<DescribeAt>,
         mime: &str,
         now_ms: u64,
     ) {
@@ -346,8 +348,11 @@ impl PerceptionBuffer {
             // gates future describes; then the thumbnail; then the expensive describe.
             let _ = frame.signature(&compute).await;
             let _ = frame.scaled(&compute, None, ambient).await; // warm ~480w thumbnail
-            let _ = frame.description(&compute, describer.as_ref(), &mime).await; // warm describe
-                                                                                  // Release the gate so the next due tick can warm the then-latest frame.
+            // Described only at a room its viewers' views answered; with none the frame is pending.
+            if let Some(DescribeAt { describer, answer_tokens }) = describe {
+                let _ = frame.description(&compute, describer.as_ref(), &mime, answer_tokens).await; // warm describe
+            }
+            // Release the gate so the next due tick can warm the then-latest frame.
             in_flight.store(false, Ordering::Release);
         });
     }

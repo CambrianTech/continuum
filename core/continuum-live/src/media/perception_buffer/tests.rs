@@ -1,6 +1,8 @@
 #![cfg(test)]
     use super::*;
+    use crate::media::frame::FrameDescriber;
     use async_trait::async_trait;
+    use std::num::NonZeroU32;
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     use std::io::Cursor;
 
@@ -22,7 +24,7 @@
     struct StubDescriber;
     #[async_trait]
     impl FrameDescriber for StubDescriber {
-        async fn describe(&self, source: &[u8], mime: &str) -> Result<String, String> {
+        async fn describe(&self, source: &[u8], mime: &str, _answer: NonZeroU32) -> Result<String, String> {
             Ok(format!("{mime} image, {} bytes", source.len()))
         }
     }
@@ -39,7 +41,7 @@
     async fn observe_coalesces_to_the_latest_frame_per_participant() {
         let buffer = PerceptionBuffer::new(AMBIENT);
         let compute = Arc::new(SharedCompute::new());
-        let describer: Arc<dyn FrameDescriber> = Arc::new(StubDescriber);
+        let describer = Some(DescribeAt { describer: Arc::new(StubDescriber), answer_tokens: NonZeroU32::MIN });
 
         let old = MediaFrame::from_bytes(png(40, 40));
         let new = MediaFrame::from_bytes(png(60, 40)); // different bytes → different hash
@@ -112,7 +114,7 @@
         // does this async). Now the non-blocking read surfaces them.
         frame.scaled(&compute, None, AMBIENT).await;
         frame
-            .description(&compute, &StubDescriber, "image/png")
+            .description(&compute, &StubDescriber, "image/png", NonZeroU32::MIN)
             .await;
         let after = &buffer.current_percepts(&compute)[0];
         assert!(after.thumbnail.is_some(), "thumbnail now ready");
@@ -220,7 +222,7 @@
     async fn look_serves_source_or_group_at_requested_fidelity_asap_and_shared() {
         let buffer = PerceptionBuffer::new(AMBIENT);
         let compute = Arc::new(SharedCompute::new());
-        let describer: Arc<dyn FrameDescriber> = Arc::new(StubDescriber);
+        let describer = Some(DescribeAt { describer: Arc::new(StubDescriber), answer_tokens: NonZeroU32::MIN });
 
         // Two sources present (via the ingest path — the head is what a look reads).
         buffer.observe(
@@ -393,7 +395,7 @@
     async fn remove_drops_a_participant() {
         let buffer = PerceptionBuffer::new(AMBIENT);
         let compute = Arc::new(SharedCompute::new());
-        let describer: Arc<dyn FrameDescriber> = Arc::new(StubDescriber);
+        let describer = Some(DescribeAt { describer: Arc::new(StubDescriber), answer_tokens: NonZeroU32::MIN });
         buffer.observe(
             "alice".into(),
             MediaFrame::from_bytes(png(10, 10)),

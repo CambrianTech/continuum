@@ -327,16 +327,24 @@ impl LlmDeliberationFaculty {
         let activity = streams.activity;
         self.views.with_mut(activity, |held| {
         let view = held.as_mut()?;
-        // What a start would grant one arrival at most: `start_grants` gives her growing
-        // sources at most half of what the view may hold, so an item larger than half of it is
-        // reduced by a turnover too. Only such an arrival is reduced here; any other stays
-        // whole and the caller turns over, shrinking the oldest (goal 7).
-        view.readmit(&cost, &sources, budget_tokens, budget_tokens / 2)?;
+        let (limit, oversized) = admission_bounds(budget_tokens);
+        view.readmit(&cost, &sources, limit, oversized)?;
         if let Some(memory) = memory {
             memory.keep_view(activity, held.clone());
         }
         Some(Self::render(held.as_ref()))
         })
+    }
+
+    /// Publish how large a whole her view would admit a new arrival at now, within `budget_tokens`
+    /// (what the act granted her view and the room it left), under the rule `admit_view` applies:
+    /// what a producer making one item for several minds sizes it by (`arrival_room`).
+    pub(in super::super) fn publish_arrival_room(&self, calibration: super::types::PromptCalibration, activity: continuum_persona_engine::protocol::ActivityId, budget_tokens: usize) {
+        let cost = AllocationEstimate(calibration);
+        let (limit, oversized) = admission_bounds(budget_tokens);
+        if let Some(room) = self.views.with(activity, |view| view.map(|view| view.largest_admitted_whole(&cost, limit, oversized))) {
+            continuum_context::arrival_room::publish(continuum_context::arrival_room::Mind::of(self.persona_id), room);
+        }
     }
 
     /// Her act's tail as her view judges it now (`View::judge_tail`), placed in `prompt`'s slots
@@ -559,6 +567,14 @@ impl LlmDeliberationFaculty {
     fn clamp_u32(chars: usize) -> u32 {
         u32::try_from(chars).unwrap_or(u32::MAX) // unwrap_or: a source past 4G chars is granted the most a claim can say
     }
+}
+
+/// What admission holds an arrival to within `budget_tokens`: the limit, and the size past which a
+/// start would reduce it too (`start_grants` gives her growing sources at most half of what the
+/// view may hold). Only an arrival past that is reduced by admission; any other stays whole and
+/// the caller turns over, shrinking the oldest (goal 7).
+fn admission_bounds(budget_tokens: usize) -> (usize, usize) {
+    (budget_tokens, budget_tokens / 2)
 }
 
 /// Why her view could not be sized this act: the turn is refused either way, typed.

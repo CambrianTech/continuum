@@ -16,4 +16,9 @@ artifact?: ImageArtifact,
  * Optional: what to focus on ("count the shapes", "read the chart title").
  * Omit for a general description.
  */
-focus?: string, };
+focus?: string, 
+/**
+ * Required: the longest description you want back, in tokens, the way you set any
+ * generation's length (a glance ~150, a careful read of a chart or screen ~800).
+ */
+answer_tokens: number, };

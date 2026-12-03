@@ -116,7 +116,7 @@ pub(super) async fn perception_ingest_drain(
 ) {
     use crate::media::perception_ingest::FrameIngest;
 
-    let frame_ingest = FrameIngest::new(Arc::new(crate::cognition::vision_describe::VisionDescribeFramer::default()));
+    let frame_ingest = FrameIngest::new(Arc::new(crate::cognition::vision_describe::VisionDescribeFramer));
     let mut fanned: u64 = 0;
 
     while let Some(frame) = rx.recv().await {

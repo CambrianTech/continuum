@@ -12,6 +12,7 @@
 //! audio transcription) attach the same way — `get_or_compute` on the content-hash
 //! scope, async so they never stall the conversation ([[two-tier-resolution-mesh]]).
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -43,7 +44,16 @@ pub trait FrameDescriber: Send + Sync {
     /// (e.g. `image/png`). Fails loud — a describe error is cached as `Err` (the
     /// bytes are fixed, so the failure is deterministic) and surfaced, never
     /// silently swapped for a placeholder ([[fallbacks-are-illegal-fail-loud]]).
-    async fn describe(&self, source: &[u8], mime: &str) -> Result<String, String>;
+    /// `answer_tokens` is the longest description it may give: the room its viewers' views
+    /// would admit it whole at (`continuum_context::arrival_room`).
+    async fn describe(&self, source: &[u8], mime: &str, answer_tokens: NonZeroU32) -> Result<String, String>;
+}
+
+/// How a frame is described, when it is: the describer and the longest answer it may give.
+#[derive(Clone)]
+pub struct DescribeAt {
+    pub describer: Arc<dyn FrameDescriber>,
+    pub answer_tokens: NonZeroU32,
 }
 
 /// A media artifact addressed by the sha256 of its bytes. Cheap to clone (the
@@ -100,11 +110,13 @@ impl MediaFrame {
     /// ([[media-is-compute-once-zero-copy-hardware-grade]] two-tier resolution).
     /// `describer` is passed by reference; the compute future borrows it and is
     /// awaited inline (SharedCompute does not spawn), so no `'static` clone is needed.
+    /// `answer_tokens` bounds the description the first request makes; later requests share it.
     pub async fn description(
         &self,
         compute: &SharedCompute,
         describer: &dyn FrameDescriber,
         mime: &str,
+        answer_tokens: NonZeroU32,
     ) -> Arc<Result<String, String>> {
         // Describe from the ~ambient THUMBNAIL, not the full source (2026-08-23
         // pixel audit): a VL model's vision tower downsamples to a fixed grid
@@ -121,7 +133,7 @@ impl MediaFrame {
         };
         compute
             .get_or_compute(&self.content_hash, DESCRIBE_KEY, async move {
-                describer.describe(&source, &mime).await
+                describer.describe(&source, &mime, answer_tokens).await
             })
             .await
             .unwrap_or_else(|| type_clash(DESCRIBE_KEY)) // unwrap_or: a cell cached as another type is reported as a typed Err
@@ -251,6 +263,9 @@ fn derivative_key(crop: Option<CropRect>, dest: DestSize) -> String {
 mod tests {
     use super::*;
     use image::{DynamicImage, GenericImageView, ImageFormat, Rgba, RgbaImage};
+
+    /// The answer a test describe may give: any room, the tests do not read it.
+    const ANSWER: NonZeroU32 = NonZeroU32::MIN;
     use std::io::Cursor;
 
     fn png(w: u32, h: u32) -> Vec<u8> {
@@ -369,7 +384,7 @@ mod tests {
     }
     #[async_trait]
     impl FrameDescriber for CountingDescriber {
-        async fn describe(&self, source: &[u8], mime: &str) -> Result<String, String> {
+        async fn describe(&self, source: &[u8], mime: &str, _answer: NonZeroU32) -> Result<String, String> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(image::guess_format(source).unwrap().to_mime_type(), mime,
                 "description request MIME must identify the bytes actually sent");
@@ -396,8 +411,8 @@ mod tests {
             .write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
         let frame = MediaFrame::from_bytes(jpeg.into_inner());
 
-        let first = frame.description(&compute, &describer, "image/jpeg").await;
-        let second = frame.description(&compute, &describer, "image/jpeg").await;
+        let first = frame.description(&compute, &describer, "image/jpeg", ANSWER).await;
+        let second = frame.description(&compute, &describer, "image/jpeg", ANSWER).await;
 
         assert!(first.as_ref().is_ok(), "describe should succeed");
         assert!(
@@ -419,14 +434,14 @@ mod tests {
         struct FailingDescriber;
         #[async_trait]
         impl FrameDescriber for FailingDescriber {
-            async fn describe(&self, _: &[u8], _: &str) -> Result<String, String> {
+            async fn describe(&self, _: &[u8], _: &str, _: NonZeroU32) -> Result<String, String> {
                 Err("vision model unavailable".into())
             }
         }
         let compute = SharedCompute::new();
         let frame = MediaFrame::from_bytes(png(8, 8));
         let d = frame
-            .description(&compute, &FailingDescriber, "image/png")
+            .description(&compute, &FailingDescriber, "image/png", ANSWER)
             .await;
         assert_eq!(d.as_ref().as_ref().unwrap_err(), "vision model unavailable");
     }
@@ -459,7 +474,7 @@ mod tests {
 
         // Warm the cells (the async fire; in the PerceptionBuffer this is a spawned task).
         let warmed_scaled = frame.scaled(&compute, None, dest).await;
-        let warmed_desc = frame.description(&compute, &describer, "image/png").await;
+        let warmed_desc = frame.description(&compute, &describer, "image/png", ANSWER).await;
 
         // Non-blocking reads now return the SAME cached Arc — ready, zero-copy.
         let read_scaled = frame

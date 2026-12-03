@@ -37,7 +37,7 @@ use std::sync::{Arc, OnceLock};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use uuid::Uuid;
 
-use super::frame::{FrameDescriber, MediaFrame};
+use super::frame::{DescribeAt, FrameDescriber, MediaFrame};
 
 /// The stateless fan-out. Holds ONLY the shared describer (one per call — the
 /// sensory-bridge inference that N viewers share), never any call/roster state.
@@ -51,6 +51,19 @@ pub struct FrameIngest {
 impl FrameIngest {
     pub fn new(describer: Arc<dyn FrameDescriber>) -> Self {
         Self { describer }
+    }
+
+    /// How this frame is described for `viewers` (the speaker excepted): ONCE, at the largest
+    /// room any of their views would admit a new arrival whole at (`arrival_room`), so it arrives
+    /// whole where there is that room and at its summary where there is less. With no viewer's
+    /// view answered yet the frame is pending: no describe, never a guessed length.
+    fn describe_for(&self, speaker: &str, viewers: &[Uuid]) -> Option<DescribeAt> {
+        let minds = viewers
+            .iter()
+            .filter(|viewer| viewer.to_string() != speaker)
+            .map(|viewer| continuum_context::arrival_room::Mind::of(*viewer));
+        let answer_tokens = continuum_context::arrival_room::largest(minds)?;
+        Some(DescribeAt { describer: Arc::clone(&self.describer), answer_tokens })
     }
 
     /// Ingest one decoded frame from `speaker` into every `viewer` persona's
@@ -69,6 +82,7 @@ impl FrameIngest {
         }
         let frame = MediaFrame::from_bytes(jpeg);
         let compute = crate::runtime::shared_compute::global();
+        let describe = self.describe_for(speaker, viewers);
         for &viewer in viewers {
             // A persona never observes its OWN outbound avatar frame. The persona's
             // LiveKit identity is its uuid string, so equality on that is the self-skip.
@@ -80,7 +94,7 @@ impl FrameIngest {
                 speaker.to_string(),
                 frame.clone(),
                 compute.clone(),
-                self.describer.clone(),
+                describe.clone(),
                 mime,
                 now_ms,
             );
@@ -165,7 +179,7 @@ mod tests {
     struct StubDescriber;
     #[async_trait]
     impl FrameDescriber for StubDescriber {
-        async fn describe(&self, source: &[u8], mime: &str) -> Result<String, String> {
+        async fn describe(&self, source: &[u8], mime: &str, _answer: std::num::NonZeroU32) -> Result<String, String> {
             Ok(format!("{mime} frame, {} bytes", source.len()))
         }
     }
@@ -243,6 +257,21 @@ mod tests {
             "keyed by the speaker persona id"
         );
         perception_registry().remove(&other);
+    }
+
+    // what this catches (card ea0cc485): a frame described at a guessed length before any viewer's
+    // view answered (it stays pending), described for the speaker's own room, or sized to a smaller
+    // viewer than the largest one watching it.
+    #[test]
+    fn a_frame_is_described_at_its_largest_viewers_room_or_stays_pending() {
+        let (speaker, small, large, silent) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mind = continuum_context::arrival_room::Mind::of;
+        assert!(ingest().describe_for("human", &[silent]).is_none(), "no viewer answered: pending");
+        continuum_context::arrival_room::publish(mind(small), 400);
+        continuum_context::arrival_room::publish(mind(large), 1_800);
+        continuum_context::arrival_room::publish(mind(speaker), 9_000);
+        let at = ingest().describe_for(&speaker.to_string(), &[speaker, small, large, silent]).map(|d| d.answer_tokens.get());
+        assert_eq!(at, Some(1_800), "the largest room among the frame's viewers, never the speaker's own");
     }
 
     // what this catches: an empty viewer roster is a no-op (no buffers created, no
