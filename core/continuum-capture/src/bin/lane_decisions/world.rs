@@ -2,8 +2,8 @@
 //! algorithms around and try it out till it matches desired outcome"). The lane deciding is the live code
 //! (`LaneCore`: the algorithm by name, its history, the chunk race and its calibration); the world it decides against
 //! is the record:
-//! - the work: each mind's turns as recorded (her prompt's tokens and depth, her decoded tokens), each next turn
-//!   arriving her recorded think time after her last one ended, so a faster lane brings work sooner as it would live;
+//! - the work: each mind's turns as recorded (her prompt's tokens and depth, her decoded tokens), each arriving when it
+//!   did in the record, or when her previous turn ends if that is later (chained think times drifted 30 min);
 //! - the costs, measured on this node: each mind's prefill chunk over her whole history (`ChunkFit` over the lane's
 //!   decision window), each step's fixed part and a switch's cost beyond the step it forces over the whole situation
 //!   (`fits::switch_cost`), her decode step as recorded, and a batch step at its width as recorded.
@@ -34,8 +34,8 @@ struct Turn {
     at: u64,
     decode: u64,
     urgency: Urgency,
-    /// Ready this long after her previous turn ended (her first: after the record began).
-    think: Duration,
+    /// When she was ready in the record, since its origin.
+    ready_at: Duration,
 }
 
 /// Each mind's recorded turns and costs.
@@ -43,6 +43,11 @@ struct Recorded {
     turns: HashMap<PersonaId, Vec<Turn>>,
     chunk: HashMap<PersonaId, ChunkFit>,
     decode: HashMap<PersonaId, Duration>,
+    /// Each mind's decode steps as recorded, in order: replayed in turn, so their tail (a median prices 36.6 ms where
+    /// the record's mean is 47.2 ms on the M5) and the node's state at each time come with them.
+    decode_steps: HashMap<PersonaId, Vec<Duration>>,
+    /// Core time the record shows between steps that was no step's (idle, or a learning job), at when it began.
+    gaps: Vec<(Duration, Duration)>,
     /// A batch step's engine time by width, the node's median.
     batch: HashMap<u32, Duration>,
     /// Each mind's switch transfers as recorded, in order: whatever tier she came back from (a pointer on unified
@@ -102,6 +107,9 @@ impl Recorded {
     }
 }
 
+/// A decode step past this many times her own median carries time that was not her step.
+const OUTSIDE: f64 = 16.0;
+
 fn median(mut values: Vec<f64>) -> Option<f64> {
     values.sort_by(f64::total_cmp);
     values.get(values.len() / 2).copied()
@@ -115,7 +123,6 @@ fn record(windows: &[&Window]) -> Recorded {
         turn: Option<(Turn, f64)>,
         last_remaining: u64,
         last_seen: f64,
-        ended: Option<f64>,
     }
     let mut open: HashMap<PersonaId, Open> = HashMap::new();
     let mut turns: HashMap<PersonaId, Vec<Turn>> = HashMap::new();
@@ -126,6 +133,12 @@ fn record(windows: &[&Window]) -> Recorded {
     let mut origin: Option<f64> = None;
     let mut latencies: Vec<f64> = Vec::new();
     let mut last_issue = 0.0f64;
+    let mut decode_at: Vec<(Duration, PersonaId, f64)> = Vec::new();
+    let mut empty_switches = 0u64;
+    let (mut present_sum, mut issues) = (0u64, 0u64);
+    let mut hourly: Vec<(u64, u64)> = Vec::new();
+    let (mut engine_all, mut engine_decode, mut engine_prefill) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut prefill_steps, mut prefill_moved, mut decode_steps, mut forced, mut chosen, mut forced_switch) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let mut swaps: u64 = 0;
     for window in windows {
         let mut issued: HashMap<continuum_sage::decide::capture::Key, (f64, &continuum_capture::decision_frames::RecordedIssue<lane::Situation<PersonaId>, Action>)> = HashMap::new();
@@ -135,6 +148,12 @@ fn record(windows: &[&Window]) -> Recorded {
             match event.boundary() {
                 Side::Issued(issue) => {
                     last_issue = t;
+                    present_sum += (issue.situation.ready.len() + usize::from(issue.situation.running.is_some())) as u64;
+                    let hour = ((t - origin.unwrap_or(t)) / 3600.0) as usize; // unwrap_or: origin is set above
+                    if hourly.len() <= hour { hourly.resize(hour + 1, (0, 0)); }
+                    hourly[hour].0 += (issue.situation.ready.len() + usize::from(issue.situation.running.is_some())) as u64;
+                    hourly[hour].1 += 1;
+                    issues += 1;
                     issued.insert(event.key(), (t, issue));
                     let situation = &issue.situation;
                     let present: Vec<&Mind<PersonaId>> = situation.running.iter().chain(situation.ready.iter()).collect();
@@ -149,15 +168,13 @@ fn record(windows: &[&Window]) -> Recorded {
                         if new_turn {
                             if let Some((done, began)) = entry.turn.take() {
                                 turns.entry(mind.mind).or_default().push(done);
-                                entry.ended = Some(entry.last_seen);
+
                                 latencies.push(entry.last_seen - began);
                             }
                             let ready_at = t - mind.waited.as_secs_f64();
-                            let since = entry.ended.or(origin).unwrap_or(ready_at); // unwrap_or: origin is set above
-                            let think = Duration::from_secs_f64((ready_at - since).max(0.0));
                             // her work is what her steps move (her prompt past what she reused, known only once she resumes)
                             let _ = (remaining, depth);
-                            entry.turn = Some((Turn { prompt: 0, at: 0, decode: 0, urgency: mind.urgency, think }, ready_at));
+                            entry.turn = Some((Turn { prompt: 0, at: 0, decode: 0, urgency: mind.urgency, ready_at: Duration::from_secs_f64((ready_at - origin.unwrap_or(ready_at)).max(0.0)) }, ready_at)); // unwrap_or: origin is set above
                         }
                         entry.last_remaining = remaining;
                         entry.last_seen = t;
@@ -166,6 +183,21 @@ fn record(windows: &[&Window]) -> Recorded {
                 Side::Terminal(outcome) => {
                     let Some((_, issue)) = issued.get(&event.key()) else { continue };
                     let took = outcome.engine.saturating_sub(outcome.switching);
+                    engine_all += outcome.engine.as_secs_f64();
+                    if let Some(mind) = super::stepped(issue) {
+                        match mind.phase {
+                            Phase::Decode => engine_decode += outcome.engine.as_secs_f64(),
+                            Phase::Prefill { .. } => engine_prefill += outcome.engine.as_secs_f64(),
+                        }
+                    }
+                    match &issue.verdict {
+                        RecordedVerdict::Forced(action) => {
+                            forced += 1;
+                            forced_switch += u64::from(matches!(action, Action::Switch(_)));
+                        }
+                        RecordedVerdict::Chosen { .. } => chosen += 1,
+                        _ => {}
+                    }
                     let action = match &issue.verdict {
                         RecordedVerdict::Chosen { action, .. } | RecordedVerdict::Forced(action) | RecordedVerdict::Refused { action, .. } => *action,
                         RecordedVerdict::Deferred(_) | RecordedVerdict::Vacant => continue,
@@ -181,6 +213,9 @@ fn record(windows: &[&Window]) -> Recorded {
                         }
                         Action::Continue | Action::Switch(_) => {
                             swaps += u64::from(matches!(action, Action::Switch(_)));
+                            if matches!(action, Action::Switch(_)) && !matches!(outcome.tokens, Measured::Value(t) if t > 0) {
+                                empty_switches += 1;
+                            }
                             let Some(mind) = super::stepped(issue) else { continue };
                             if matches!(action, Action::Switch(_)) && outcome.switching > Duration::ZERO {
                                 switch_in.entry(mind.mind).or_default().push(outcome.switching);
@@ -188,6 +223,8 @@ fn record(windows: &[&Window]) -> Recorded {
                             let Measured::Value(tokens) = outcome.tokens else { continue };
                             match mind.phase {
                                 Phase::Prefill { at, .. } if tokens > 0 => {
+                                    prefill_steps += 1;
+                                    prefill_moved += tokens;
                                     chunk.entry(mind.mind).or_insert_with(|| ChunkFit::new(Fraction::reciprocal(lane::DECISIONS))).observe(Chunk { tokens, at, took });
                                     if let Some((turn, _)) = open.get_mut(&mind.mind).and_then(|entry| entry.turn.as_mut()) {
                                         if turn.prompt == 0 {
@@ -197,6 +234,8 @@ fn record(windows: &[&Window]) -> Recorded {
                                     }
                                 }
                                 Phase::Decode => {
+                                    decode_steps += 1;
+                                    decode_at.push((Duration::from_secs_f64((t - origin.unwrap_or(t)).max(0.0)), mind.mind, took.as_secs_f64())); // unwrap_or: origin is set above
                                     decode.entry(mind.mind).or_default().push(took.as_secs_f64());
                                     if let Some((turn, _)) = open.get_mut(&mind.mind).and_then(|entry| entry.turn.as_mut()) {
                                         turn.decode += tokens;
@@ -227,7 +266,38 @@ fn record(windows: &[&Window]) -> Recorded {
     let prefill: u64 = turns.values().flatten().map(|t| t.prompt).sum();
     let decoded: u64 = turns.values().flatten().map(|t| t.decode).sum();
     println!("  recorded: {} turns ({} open at the cutoff, counted at their age), p50 {:.1} s, p90 {:.1} s; {} switches; {} prefill tokens, {} decoded", latencies.len(), censored, q(0.5), q(0.9), swaps, prefill, decoded);
+    let empty_turns = turns.values().flatten().filter(|t| t.prompt == 0 && t.decode == 0).count();
+    println!("  recorded turns that moved nothing: {empty_turns}; switches that moved nothing: {empty_switches}");
+    println!("  recorded engine time {:.0} s: decode {:.0} s, prefill {:.0} s", engine_all, engine_decode, engine_prefill);
+    println!("  recorded offered per decision: {:.2}; by hour {:?}", present_sum as f64 / issues.max(1) as f64, hourly.iter().map(|&(a, n)| format!("{:.1}/{}k", a as f64 / n.max(1) as f64, n / 1000)).collect::<Vec<_>>());
+    println!("  recorded steps: prefill {} ({:.0} tokens a step), decode {}; decisions forced {} ({} of them switches), chosen {}", prefill_steps, prefill_moved as f64 / prefill_steps.max(1) as f64, decode_steps, forced, forced_switch, chosen);
     let seconds = |s: f64| Duration::from_secs_f64(s);
+    {
+        let mut all: Vec<f64> = decode.values().flatten().copied().collect();
+        all.sort_by(f64::total_cmp);
+        let q = |p: f64| all.get(((all.len() as f64 - 1.0) * p) as usize).copied().unwrap_or(f64::NAN); // unwrap_or: none
+        let over = |cut: f64| (all.iter().filter(|&&s| s > cut).count(), all.iter().filter(|&&s| s > cut).sum::<f64>());
+        println!("  recorded decode steps: p50 {:.1} ms, p90 {:.1}, p99 {:.1}, p99.9 {:.0}, max {:.0} ms; over 0.5 s {:?}, over 5 s {:?} (count, seconds)", q(0.5) * 1e3, q(0.9) * 1e3, q(0.99) * 1e3, q(0.999) * 1e3, q(1.0) * 1e3, over(0.5), over(5.0));
+    }
+    // A recorded step's time runs to the next decision, so the step before an idle stretch or a learning job carries
+    // it. A step past OUTSIDE times her own median is that, not decode (the M5: 91 steps over 5 s, 4,563 s, against
+    // a 35 ms median and a 182 ms p99.9): her step is priced at her median, the rest is a gap at its recorded time.
+    let mut gaps: Vec<(Duration, Duration)> = Vec::new();
+    let decode_steps: HashMap<PersonaId, Vec<Duration>> = decode
+        .iter()
+        .map(|(mind, v)| {
+            let her = median(v.clone()).unwrap_or(0.0); // unwrap_or: she has steps, so a median
+            (*mind, v.iter().map(|&s| seconds(if s > her * OUTSIDE { her } else { s })).collect())
+        })
+        .collect();
+    for (at, mind, s) in &decode_at {
+        let her = decode.get(mind).and_then(|v| median(v.clone())).unwrap_or(0.0); // unwrap_or: she has steps
+        if *s > her * OUTSIDE {
+            gaps.push((*at, seconds(s - her)));
+        }
+    }
+    gaps.sort();
+    println!("  gaps carried by decode steps (over {OUTSIDE}x her median): {}, {:.0} s", gaps.len(), gaps.iter().map(|(_, g)| g.as_secs_f64()).sum::<f64>());
     let decode: HashMap<PersonaId, Duration> = decode.into_iter().filter_map(|(mind, v)| median(v).map(|m| (mind, seconds(m)))).collect();
     let drift = drift(windows, &chunk, &decode);
     Recorded {
@@ -235,6 +305,8 @@ fn record(windows: &[&Window]) -> Recorded {
         chunk,
         drift,
         decode,
+        decode_steps,
+        gaps,
         batch: batch.into_iter().filter_map(|(width, v)| median(v).map(|m| (width, seconds(m)))).collect(),
         switch_in,
     }
@@ -249,6 +321,12 @@ struct Result {
     prefill_steps: u64,
     busy: Duration,
     decode_busy: Duration,
+    decode_steps: u64,
+    offered: u64,
+    decisions: u64,
+    hourly: Vec<(u64, u64)>,
+    /// Each turn's arrival in the world minus its arrival in the record.
+    lag: Vec<f64>,
     transfer: Duration,
     worst_wait: Duration,
     /// Turns still open at the cutoff (counted in `turns` at their age).
@@ -263,7 +341,7 @@ pub struct NodeCosts {
 }
 
 /// Run the world for `span` of simulated time with the lane algorithm `algorithm`.
-fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Duration, most: NonZeroU64, whole_chunks: bool) -> Option<Result> {
+fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Duration, most: NonZeroU64, whole_chunks: bool, gaps_busy: bool) -> Option<Result> {
     #[derive(Clone, Copy)]
     enum State {
         Thinking { until: Duration },
@@ -277,10 +355,11 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
     core.batch_up_to(std::num::NonZeroU32::new(recorded.batch.keys().copied().max().unwrap_or(1))?); // unwrap_or: no batch recorded is a one-stream Core
     let minds: Vec<PersonaId> = recorded.turns.keys().copied().collect();
     let mut next_turn: HashMap<PersonaId, usize> = minds.iter().map(|m| (*m, 0)).collect();
-    let mut state: HashMap<PersonaId, State> = minds.iter().map(|m| (*m, State::Thinking { until: recorded.turns[m][0].think })).collect();
+    let mut state: HashMap<PersonaId, State> = minds.iter().map(|m| (*m, State::Thinking { until: recorded.turns[m][0].ready_at })).collect();
     let mut active: Option<PersonaId> = None;
     let mut out = Result::default();
     let mut transfers: HashMap<PersonaId, usize> = HashMap::new();
+    let mut decoded: HashMap<PersonaId, usize> = HashMap::new();
     // a mind never recorded switching in: the node's median transfer
     let node_transfer = median(recorded.switch_in.values().flatten().map(Duration::as_secs_f64).collect()).map_or(Duration::ZERO, Duration::from_secs_f64); // map_or: a node that recorded no switch prices none
     let decode_of = |mind: &PersonaId| recorded.decode.get(mind).copied().or_else(|| recorded.decode.values().copied().min()).unwrap_or(Duration::from_millis(30)); // unwrap_or: a node with no decode recorded; ESTIMATED
@@ -292,7 +371,19 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
         costs.step + Duration::from_secs_f64(per.max(0.0))
     };
     let mut now = Duration::ZERO;
+    let mut next_gap = 0usize;
     while now < span {
+        // a gap that held the Core in the record (a learning job) holds it here too, once its time comes
+        if gaps_busy {
+            while let Some(&(at, gap)) = recorded.gaps.get(next_gap) {
+                if at > now {
+                    break;
+                }
+                now += gap;
+                out.busy += gap;
+                next_gap += 1;
+            }
+        }
         // arrivals
         for mind in &minds {
             if let Some(State::Thinking { until }) = state.get(mind).copied() {
@@ -302,9 +393,10 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                     if turn.prompt == 0 && turn.decode == 0 {
                         // a turn that moved nothing in the record: she is ready again her next think later
                         next_turn.insert(*mind, index + 1);
-                        state.insert(*mind, match recorded.turns[mind].get(index + 1) { Some(next) => State::Thinking { until: now + next.think }, None => State::Done });
+                        state.insert(*mind, match recorded.turns[mind].get(index + 1) { Some(next) => State::Thinking { until: next.ready_at.max(now) }, None => State::Done });
                         continue;
                     }
+                    out.lag.push(now.as_secs_f64() - turn.ready_at.as_secs_f64());
                     state.insert(*mind, State::Ready { turn, prompt_left: turn.prompt, at: turn.at, decode_left: turn.decode, ready_since: now, began: now, started: false });
                 }
             }
@@ -348,6 +440,12 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 None => break,
             }
         }
+        out.offered += (offered.len() + usize::from(running_offered.is_some())) as u64;
+        let hour = (now.as_secs() / 3600) as usize;
+        if out.hourly.len() <= hour { out.hourly.resize(hour + 1, (0, 0)); }
+        out.hourly[hour].0 += (offered.len() + usize::from(running_offered.is_some())) as u64;
+        out.hourly[hour].1 += 1;
+        out.decisions += 1;
         let step = match core.decide(now, most, 0) {
             Closed::Decided(step) => step,
             Closed::Undecided => return None,
@@ -397,10 +495,21 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 out.prefill_steps += 1;
                 (tokens, (true, from), took)
             } else {
-                let took = (if width > 1 { recorded.batch.get(&width).copied().unwrap_or(decode_of(mind) * width) } else { decode_of(mind) }).mul_f64(drift) // unwrap_or: a width never recorded is priced as that many single steps; ESTIMATED
+                let single = match recorded.decode_steps.get(mind).filter(|v| !v.is_empty()) {
+                    // her own steps as recorded carry the node's state at their time: no drift on top
+                    Some(steps) => {
+                        let next = decoded.entry(*mind).or_default();
+                        let took = steps[*next % steps.len()];
+                        *next += 1;
+                        took
+                    }
+                    None => decode_of(mind).mul_f64(drift),
+                };
+                let took = (if width > 1 { recorded.batch.get(&width).copied().unwrap_or(single * width) } else { single }) // unwrap_or: a width never recorded is priced as that many single steps; ESTIMATED
                     + if switched { costs.switch } else { Duration::ZERO };
                 decode_left = decode_left.saturating_sub(1);
                 out.decode_busy += took / width;
+                out.decode_steps += 1;
                 (1, (false, at), took)
             };
             let took = took + transfer;
@@ -412,7 +521,9 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 let index = next_turn[mind] + 1;
                 next_turn.insert(*mind, index);
                 let next = recorded.turns[mind].get(index).copied();
-                state.insert(*mind, match next { Some(next) => State::Thinking { until: now + took_total + next.think }, None => State::Done });
+                // her next turn arrives when it did in the record, or when this one ends if that is later (she cannot start it
+                // sooner): observed arrivals preserved (chaining think times onto the world's own ends drifted 30 min)
+                state.insert(*mind, match next { Some(next) => State::Thinking { until: next.ready_at.max(now + took_total) }, None => State::Done });
                 if active == Some(*mind) {
                     active = None;
                 }
@@ -451,16 +562,21 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
     println!("  switch transfers recorded: {} over {} minds, median {:.3} ms", transfers.len(), recorded.switch_in.len(), median(transfers.clone()).unwrap_or(0.0) * 1e3); // unwrap_or: none recorded
     println!("  node costs: a step's fixed part {} ms, a switch beyond the step it forces {} ms; span {} s", costs.step.as_millis(), costs.switch.as_millis(), span.as_secs());
     let Some(most) = NonZeroU64::new(2048) else { return };
-    for (algorithm, whole) in [("linear-ucb", false), ("need-first", false), ("cost-model", false), ("linear-ucb", true), ("need-first", true)] {
-        let Some(mut result) = run(&recorded, costs, algorithm, span, most, whole) else {
+    for (algorithm, whole, gaps_busy) in [("linear-ucb", false, false), ("need-first", false, false), ("cost-model", false, false), ("linear-ucb", true, false), ("need-first", true, false), ("linear-ucb", false, true)] {
+        let Some(mut result) = run(&recorded, costs, algorithm, span, most, whole, gaps_busy) else {
             println!("  {algorithm}: could not run");
             continue;
         };
+        let mut lag = result.lag.clone();
+        lag.sort_by(f64::total_cmp);
+        let lq = |p: f64| lag.get(((lag.len() as f64 - 1.0) * p) as usize).copied().unwrap_or(f64::NAN); // unwrap_or: no arrival
+        println!("  {algorithm} arrival lag vs record: p10 {:.0} s, p50 {:.0} s, p90 {:.0} s, max {:.0} s", lq(0.1), lq(0.5), lq(0.9), lq(1.0));
+        println!("  {algorithm}{} by hour {:?}", if whole { " whole" } else { "" }, result.hourly.iter().map(|&(a, n)| format!("{:.1}/{}k", a as f64 / n.max(1) as f64, n / 1000)).collect::<Vec<_>>());
         result.turns.sort();
         let q = |p: f64| result.turns.get(((result.turns.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no turn finished
         println!(
-            "  {algorithm:>11}{}: {} turns ({} open at the cutoff), p50 {:.1} s, p90 {:.1} s; {} swaps; prefill {:.0} tokens a step, {:.0} tok/s of busy; worst bounded wait {:.1} s; busy {:.0} s, decoding {:.0} s ({:.0}%), switch transfers {:.1} s",
-            if whole { " whole chunks" } else { "" }, result.turns.len(), result.open, q(0.5), q(0.9), result.swaps,
+            "  {algorithm:>11}{}{}: {:.2} offered a decision, {} prefill steps, {} decode steps; {} turns ({} open at the cutoff), p50 {:.1} s, p90 {:.1} s; {} swaps; prefill {:.0} tokens a step, {:.0} tok/s of busy; worst bounded wait {:.1} s; busy {:.0} s, decoding {:.0} s ({:.0}%), switch transfers {:.1} s",
+            if whole { " whole chunks" } else { "" }, if gaps_busy { " gaps-busy" } else { " gaps-idle" }, result.offered as f64 / result.decisions.max(1) as f64, result.prefill_steps, result.decode_steps, result.turns.len(), result.open, q(0.5), q(0.9), result.swaps,
             result.prefill_tokens as f64 / result.prefill_steps.max(1) as f64,
             result.prefill_tokens as f64 / result.busy.as_secs_f64().max(f64::MIN_POSITIVE),
             result.worst_wait.as_secs_f64(), result.busy.as_secs_f64(), result.decode_busy.as_secs_f64(), 100.0 * result.decode_busy.as_secs_f64() / result.busy.as_secs_f64().max(f64::MIN_POSITIVE), result.transfer.as_secs_f64()
