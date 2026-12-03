@@ -63,6 +63,15 @@ pub(super) enum MindClaim {
     Own { target: u64 },
 }
 
+impl MindClaim {
+    fn window(&self, trained: u32) -> u64 {
+        match *self {
+            Self::Held { need } => (need as f64 * SENT_HEADROOM) as u64,
+            Self::Own { target } => target,
+        }.min(u64::from(trained))
+    }
+}
+
 /// What the seated minds need of the pool: each claim (capped at the trained window), plus the
 /// planner's least window for every sequence no mind claims (the scratch traffic, minds leased in).
 /// `None` when no mind claims anything (a boot that remembers nobody): the plan's pool stands.
@@ -75,14 +84,9 @@ pub(super) fn need_with_growth(claims: &[MindClaim], sequences: u32, trained_win
     if claims.is_empty() {
         return None;
     }
-    let trained = u64::from(trained_window);
     let claimed: u64 = claims
         .iter()
-        .map(|claim| match *claim {
-            MindClaim::Held { need } => (need as f64 * SENT_HEADROOM) as u64,
-            MindClaim::Own { target } => target,
-        })
-        .map(|tokens| tokens.min(trained))
+        .map(|claim| claim.window(trained_window))
         .sum();
     let unclaimed = u64::from(sequences).saturating_sub(claims.len() as u64);
     Some(claimed + unclaimed * u64::from(MIN_SERVE_CTX))
@@ -168,12 +172,7 @@ pub(super) fn pool_fit(demand: u64, footprint: Option<&ModelFootprint>, rooms: R
     }
 }
 
-/// The Core holds one stream, and it is the whole window: one mind on the Core at a time, swapped by pointer. A mind's
-/// KV moves by pointer only where the context has one stream (the fork's `persona_by_pointer`: `n_stream == 1`); with
-/// several, every swap copied rows and every restart refused her KV file (the M5, 0df7811aa, 2026-11-29 21:57Z: four
-/// streams, all four residents' restores refused "this node's device cannot view her KV file"; the 5090's replay the
-/// same hour spent 52.8% of its wall in switches). The window it serves is the footprint's verified one, at most the
-/// trained one (Codex on 8aab69b666: a window above the verified one is never served).
+/// Each resident stream holds a whole window. Mapped KV requires the single-stream pointer layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct WholeWindows {
     pub(super) streams: u32,
@@ -181,6 +180,27 @@ pub(super) struct WholeWindows {
 }
 
 impl WholeWindows {
+    /// Native streams have equal capacity. Admit them only when the largest
+    /// resident's whole window fits in each, including per-sequence state.
+    pub(super) fn for_device_rows(self, claims: &[MindClaim], lanes: u32, footprint: Option<&ModelFootprint>, rooms: Rooms, cache: u64) -> Self {
+        let count = lanes.min(u32::try_from(claims.len()).unwrap_or(u32::MAX));
+        if count < 2 || rooms.device.is_none() {
+            return self;
+        }
+        let needed = claims.iter().map(|claim| claim.window(self.window)).max().unwrap_or(0);
+        let window = needed.next_multiple_of(256);
+        if window == 0 || window > u64::from(self.window) {
+            return self;
+        }
+        for streams in (2..=count).rev() {
+            let demand = window * u64::from(streams);
+            if matches!(pool_fit(demand, footprint, rooms, cache, streams, self.window), PoolFit::Fits { .. }) {
+                return Self { streams, window: window as u32 };
+            }
+        }
+        self
+    }
+
     pub(super) fn one_stream(footprint: Option<&ModelFootprint>, trained: u32) -> Self {
         let window = footprint.map_or(trained, |footprint| trained.min(footprint.context_window)); // map_or: no footprint read yet serves the trained window
         Self { streams: 1, window }
@@ -207,6 +227,17 @@ mod tests {
         assert_eq!(need_with_growth(&[], 5, 262_144), None, "nobody remembered: the plan's pool stands");
     }
 
+    #[test]
+    fn discrete_streams_fit_the_largest_claim_in_every_admitted_slot() {
+        let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("m", 20 * GB, 262_144, true, None).expect("test footprint");
+        let whole = WholeWindows::one_stream(Some(&fp), fp.context_window);
+        let claims = [MindClaim::Own { target: 40_001 }, MindClaim::Own { target: 60_001 }];
+        let fit = |lanes, device| whole.for_device_rows(&claims, lanes, Some(&fp), Rooms { host: None, device }, 0);
+        assert_eq!(fit(4, Some(80 * GB)), WholeWindows { streams: 2, window: 60_160 });
+        assert_eq!(fit(1, Some(80 * GB)), whole);
+        assert_eq!(fit(4, None), whole);
+        assert_eq!(fit(2, Some(fp.weights_bytes)), whole);
+    }
     // what this catches: the room's terms read with the wrong sign. Displaced pages are owed, a
     // replaced engine's bytes come back, and a host displacing more than it has free has no room.
     #[test]
