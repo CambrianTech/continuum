@@ -79,7 +79,6 @@ const EMBEDDED_RECIPES: &[(&str, &str)] = &[
     ("project.json", include_str!("recipes/project.json")),
     ("board-triage.json", include_str!("recipes/board-triage.json")),
     ("home.json", include_str!("recipes/home.json")),
-    ("home.json", include_str!("recipes/home.json")),
 ];
 
 /// What can go wrong loading authored recipes off disk. Every variant names the
