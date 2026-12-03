@@ -27,6 +27,20 @@ pub trait Fence {
     fn complete(&self) -> bool;
     /// How it moved her blocks.
     fn by(&self) -> By;
+    /// What it copied: none for a move by pointer.
+    fn traffic(&self) -> Traffic;
+}
+
+/// What one transfer copied, as the tier counted it when it queued the copies (bytes, never estimated): her attention
+/// rows, her recurrent state, the attention rows a save did not copy because the stream still held them as she was
+/// loaded, and the device queues it waited on because her previous move's copies had not landed (0: they cost the
+/// CPU nothing).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Traffic {
+    pub kv_bytes: u64,
+    pub rs_bytes: u64,
+    pub kept_rows: u64,
+    pub waited: u64,
 }
 
 /// How a transfer moved her blocks: by pointer (her storage is the stream's view, so no byte moves) or by copying

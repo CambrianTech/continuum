@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use crate::persona::MindId;
-use crate::residency::{By, Direction, Fence, FenceTag, Tier, TierRefusal};
+use crate::residency::{By, Direction, Fence, FenceTag, Tier, TierRefusal, Traffic};
 
 /// One transfer of a mind's blocks, as it landed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +15,8 @@ pub struct Swapped {
     pub by: By,
     /// From asking the tier to its fence: the whole move where the tier's moves are synchronous (the unified tier).
     pub took: Duration,
+    /// What it copied.
+    pub traffic: Traffic,
 }
 
 /// The engine's moves since its owner last took them.
@@ -28,7 +30,7 @@ impl Moves {
     pub(super) fn begin<T: Tier>(&mut self, tier: &mut T, mind: MindId, blocks: &mut T::Blocks, direction: Direction) -> Result<T::Fence, TierRefusal> {
         let asked = Instant::now();
         let fence = tier.begin(mind, blocks, direction)?;
-        self.landed.push(Swapped { tag: fence.tag(), by: fence.by(), took: asked.elapsed() });
+        self.landed.push(Swapped { tag: fence.tag(), by: fence.by(), took: asked.elapsed(), traffic: fence.traffic() });
         Ok(fence)
     }
 

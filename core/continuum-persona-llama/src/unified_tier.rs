@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
-use continuum_persona_engine::residency::{By, Completion, Direction, Execute, Fence, FenceTag, Native, Tier, TierRefusal};
+use continuum_persona_engine::residency::{By, Completion, Direction, Execute, Fence, FenceTag, Native, Tier, TierRefusal, Traffic};
 use llama::{Batch, BindRefusal, ChatRefusal, Context, LoraAdapter, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal, Pos, TurnSampler};
 
 mod kv_home;
@@ -52,6 +52,7 @@ impl Stream {
 pub struct Landed {
     tag: FenceTag,
     by: By,
+    traffic: Traffic,
 }
 
 impl Fence for Landed {
@@ -65,6 +66,10 @@ impl Fence for Landed {
 
     fn by(&self) -> By {
         self.by
+    }
+
+    fn traffic(&self) -> Traffic {
+        self.traffic
     }
 }
 
@@ -373,7 +378,9 @@ impl Tier for UnifiedTier<'_, '_> {
         }
         // her mapped file is the stream's view, so no byte moves; with no storage of her own her rows are copied
         let by = if blocks.memory.held() { By::Pointer } else { By::Copy };
-        Ok(Landed { tag: FenceTag { mind, direction }, by })
+        let moved = blocks.native.last_move();
+        let traffic = Traffic { kv_bytes: moved.kv_bytes, rs_bytes: moved.rs_bytes, kept_rows: moved.kept_rows, waited: moved.waited };
+        Ok(Landed { tag: FenceTag { mind, direction }, by, traffic })
     }
 }
 

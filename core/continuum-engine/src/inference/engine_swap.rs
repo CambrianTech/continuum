@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use continuum_flow::dataflow::{Emitter, TopicName};
 use continuum_persona_engine::engine::Swapped;
-use continuum_persona_engine::residency::{By, Direction};
+use continuum_persona_engine::residency::{By, Direction, Traffic};
 use continuum_sage::component::{node, Taken};
 use parking_lot::Mutex;
 use uuid::Uuid;
@@ -24,11 +24,13 @@ pub struct EngineSwap {
     pub direction: Direction,
     pub by: By,
     pub took: Duration,
+    /// What the move copied (enqueued; `waited` says whether her previous move's copies were still in flight).
+    pub traffic: Traffic,
 }
 
 impl From<Swapped> for EngineSwap {
     fn from(swapped: Swapped) -> Self {
-        Self { persona: swapped.tag.mind.persona.0, direction: swapped.tag.direction, by: swapped.by, took: swapped.took }
+        Self { persona: swapped.tag.mind.persona.0, direction: swapped.tag.direction, by: swapped.by, took: swapped.took, traffic: swapped.traffic }
     }
 }
 
@@ -47,6 +49,10 @@ pub fn say(swap: EngineSwap) {
         direction = ?swap.direction,
         by = ?swap.by,
         took_us = swap.took.as_micros() as u64,
+        kv_bytes = swap.traffic.kv_bytes,
+        rs_bytes = swap.traffic.rs_bytes,
+        kept_rows = swap.traffic.kept_rows,
+        waited = swap.traffic.waited,
         "a mind's blocks moved"
     );
     match emitter() {

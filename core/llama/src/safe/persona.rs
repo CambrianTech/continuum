@@ -61,6 +61,17 @@ fn path_c(path: &std::path::Path) -> Result<std::ffi::CString, PersonaRefusal> {
         .map_err(|_| PersonaRefusal { status: -1, name: format!("path {} holds a NUL byte", path.display()) })
 }
 
+/// What her last save or load copied, as the fork counted it when it queued the copies (`llama_persona_last_move`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MoveReceipt {
+    pub kv_bytes: u64,
+    pub rs_bytes: u64,
+    /// Attention rows a save did not copy: the stream still held them as she was loaded.
+    pub kept_rows: u64,
+    /// Device queues the move waited on because her previous move's copies had not landed.
+    pub waited: u64,
+}
+
 /// One persona's blocks and token history, owned once (freed with her).
 pub struct PersonaBlocks {
     ptr: NonNull<sys::llama_persona>,
@@ -95,6 +106,13 @@ impl PersonaBlocks {
     pub fn save(&mut self, ctx: &mut Context<'_>, seq: i32) -> Result<(), PersonaRefusal> {
         // SAFETY: both pointers are live; the fork validates before writing and refuses whole.
         status(unsafe { sys::llama_persona_save(ctx.as_ptr(), seq, self.ptr.as_ptr()) })
+    }
+
+    /// What her last save or load copied.
+    pub fn last_move(&self) -> MoveReceipt {
+        // SAFETY: `self.ptr` is live for this handle; the fork only reads her blocks' receipt.
+        let r = unsafe { sys::llama_persona_last_move(self.ptr.as_ptr()) };
+        MoveReceipt { kv_bytes: r.kv_bytes, rs_bytes: r.rs_bytes, kept_rows: r.kept_rows, waited: r.waited }
     }
 
     /// Bind these blocks into `ctx` as sequence `seq`, in an empty stream the memory chooses (the

@@ -35,6 +35,10 @@ impl Fence for Pending {
     fn by(&self) -> crate::residency::By {
         crate::residency::By::Copy // a fixture's transfer holds no storage to point at
     }
+
+    fn traffic(&self) -> crate::residency::Traffic {
+        crate::residency::Traffic::default() // a fixture copies no rows
+    }
 }
 impl Completion for Pending {
     fn complete(&self) -> bool {
