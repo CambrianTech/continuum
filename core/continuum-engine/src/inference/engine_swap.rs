@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use continuum_flow::dataflow::{Emitter, TopicName};
 use continuum_persona_engine::engine::Swapped;
-use continuum_persona_engine::residency::{By, Direction};
-pub use continuum_persona_engine::residency::Traffic;
+use continuum_persona_engine::residency::By;
+pub use continuum_persona_engine::residency::{DeviceTime, Direction, Landed, Traffic};
 use continuum_sage::component::{node, Taken};
 use parking_lot::Mutex;
 use uuid::Uuid;
@@ -27,11 +27,13 @@ pub struct EngineSwap {
     pub took: Duration,
     /// What the move copied (enqueued; `waited` says whether her previous move's copies were still in flight).
     pub traffic: Traffic,
+    /// Her earlier moves that landed by the time this one began, timed on the device.
+    pub landed: Landed,
 }
 
 impl From<Swapped> for EngineSwap {
     fn from(swapped: Swapped) -> Self {
-        Self { persona: swapped.tag.mind.persona.0, direction: swapped.tag.direction, by: swapped.by, took: swapped.took, traffic: swapped.traffic }
+        Self { persona: swapped.tag.mind.persona.0, direction: swapped.tag.direction, by: swapped.by, took: swapped.took, traffic: swapped.traffic, landed: swapped.landed }
     }
 }
 
@@ -54,8 +56,21 @@ pub fn say(swap: EngineSwap) {
         rs_bytes = swap.traffic.rs_bytes,
         kept_rows = swap.traffic.kept_rows,
         waited = swap.traffic.waited,
+        move_id = swap.traffic.move_id,
         "a mind's blocks moved"
     );
+    for time in swap.landed.iter().flatten() {
+        continuum_base::probe!(
+            class = "engine.swap.device",
+            persona = %swap.persona,
+            move_id = time.move_id,
+            direction = ?time.direction,
+            device_us = time.device.as_micros() as u64,
+            legs = time.legs,
+            timed = time.timed,
+            "an earlier move's copies landed: their device time"
+        );
+    }
     match emitter() {
         Ok(emitter) => {
             emitter.lock().emit(continuum_base::time::Stamped::now(swap));

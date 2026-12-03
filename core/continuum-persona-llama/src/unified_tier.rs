@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
-use continuum_persona_engine::residency::{By, Completion, Direction, Execute, Fence, FenceTag, Native, Tier, TierRefusal, Traffic};
+use continuum_persona_engine::residency::{By, Completion, Direction, Execute, Fence, FenceTag, Native, Tier, TierRefusal, Traffic, DeviceTime, Landed, LANDED_PER_MOVE};
 use llama::{Batch, BindRefusal, ChatRefusal, Context, LoraAdapter, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal, Pos, TurnSampler};
 
 mod kv_home;
@@ -47,15 +47,17 @@ impl Stream {
     }
 }
 
-/// A move this tier performed: the fork's copies are synchronous, so it has landed when it exists.
+/// A move this tier performed: what it copied, and the earlier moves of hers that landed by then. Ready when it exists:
+/// the fork orders a queued copy behind her work on the device's own queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Landed {
+pub struct Moved {
     tag: FenceTag,
     by: By,
     traffic: Traffic,
+    landed: Landed,
 }
 
-impl Fence for Landed {
+impl Fence for Moved {
     fn tag(&self) -> FenceTag {
         self.tag
     }
@@ -70,6 +72,10 @@ impl Fence for Landed {
 
     fn traffic(&self) -> Traffic {
         self.traffic
+    }
+
+    fn landed(&self) -> Landed {
+        self.landed
     }
 }
 
@@ -357,7 +363,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
 }
 
 impl Tier for UnifiedTier<'_, '_> {
-    type Fence = Landed;
+    type Fence = Moved;
     type Blocks = Blocks;
 
     fn name(&self) -> &'static str {
@@ -371,7 +377,7 @@ impl Tier for UnifiedTier<'_, '_> {
         Ok(Blocks { native, saved: Saved::Never, memory, _resident: self.graphs.resident() })
     }
 
-    fn begin(&mut self, mind: MindId, blocks: &mut Blocks, direction: Direction) -> Result<Landed, TierRefusal> {
+    fn begin(&mut self, mind: MindId, blocks: &mut Blocks, direction: Direction) -> Result<Moved, TierRefusal> {
         match direction {
             Direction::In => self.move_in(mind, blocks)?,
             Direction::Out => self.move_out(mind, blocks)?,
@@ -379,8 +385,15 @@ impl Tier for UnifiedTier<'_, '_> {
         // her mapped file is the stream's view, so no byte moves; with no storage of her own her rows are copied
         let by = if blocks.memory.held() { By::Pointer } else { By::Copy };
         let moved = blocks.native.last_move();
-        let traffic = Traffic { kv_bytes: moved.kv_bytes, rs_bytes: moved.rs_bytes, kept_rows: moved.kept_rows, waited: moved.waited };
-        Ok(Landed { tag: FenceTag { mind, direction }, by, traffic })
+        let traffic = Traffic { kv_bytes: moved.kv_bytes, rs_bytes: moved.rs_bytes, kept_rows: moved.kept_rows, waited: moved.waited, move_id: moved.move_id };
+        let mut times = [llama::MoveTime::default(); LANDED_PER_MOVE];
+        let n = blocks.native.take_landed(&mut times);
+        let mut landed: Landed = [None; LANDED_PER_MOVE];
+        for (slot, t) in landed.iter_mut().zip(&times[..n]) {
+            let direction = if t.out { Direction::Out } else { Direction::In };
+            *slot = Some(DeviceTime { move_id: t.move_id, direction, device: std::time::Duration::from_micros(t.device_us), legs: t.legs, timed: t.timed });
+        }
+        Ok(Moved { tag: FenceTag { mind, direction }, by, traffic, landed })
     }
 }
 

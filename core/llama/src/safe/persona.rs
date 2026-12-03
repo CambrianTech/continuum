@@ -70,6 +70,20 @@ pub struct MoveReceipt {
     pub kept_rows: u64,
     /// Device queues the move waited on because her previous move's copies had not landed.
     pub waited: u64,
+    /// Which of her moves this is (counted from 1): what a later [`MoveTime`] names.
+    pub move_id: u64,
+}
+
+/// One of her earlier moves whose queued copies have landed, timed on the device (`llama_persona_take_move_times`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MoveTime {
+    pub move_id: u64,
+    pub out: bool,
+    /// The longest of its backends' copy time (backends overlap, never summed).
+    pub device_us: u64,
+    pub legs: u32,
+    /// False where a backend queued her copies but could not time them.
+    pub timed: bool,
 }
 
 /// One persona's blocks and token history, owned once (freed with her).
@@ -112,7 +126,20 @@ impl PersonaBlocks {
     pub fn last_move(&self) -> MoveReceipt {
         // SAFETY: `self.ptr` is live for this handle; the fork only reads her blocks' receipt.
         let r = unsafe { sys::llama_persona_last_move(self.ptr.as_ptr()) };
-        MoveReceipt { kv_bytes: r.kv_bytes, rs_bytes: r.rs_bytes, kept_rows: r.kept_rows, waited: r.waited }
+        MoveReceipt { kv_bytes: r.kv_bytes, rs_bytes: r.rs_bytes, kept_rows: r.kept_rows, waited: r.waited, move_id: r.move_ }
+    }
+
+    /// Her earlier moves whose copies have landed, oldest first, into `out`, read without waiting; returns how many.
+    /// The rest stay for the next call.
+    pub fn take_landed(&self, out: &mut [MoveTime]) -> usize {
+        let mut raw = [sys::llama_persona_move_time_receipt { move_: 0, out: false, device_us: 0, legs: 0, timed: false }; 8];
+        let cap = out.len().min(raw.len());
+        // SAFETY: `self.ptr` is live; the fork writes at most `cap` receipts into `raw`.
+        let n = unsafe { sys::llama_persona_take_move_times(self.ptr.as_ptr(), raw.as_mut_ptr(), cap) };
+        for (slot, r) in out.iter_mut().zip(&raw[..n]) {
+            *slot = MoveTime { move_id: r.move_, out: r.out, device_us: r.device_us, legs: r.legs, timed: r.timed };
+        }
+        n
     }
 
     /// Bind these blocks into `ctx` as sequence `seq`, in an empty stream the memory chooses (the

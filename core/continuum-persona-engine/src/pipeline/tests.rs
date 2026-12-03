@@ -50,6 +50,10 @@ impl Fence for Transfer {
     fn traffic(&self) -> crate::residency::Traffic {
         crate::residency::Traffic::default() // a fixture copies no rows
     }
+
+    fn landed(&self) -> crate::residency::Landed {
+        [None; crate::residency::LANDED_PER_MOVE] // nor times any
+    }
 }
 
 type Unit = PersonaUnit<Blocks, Vec<u32>, u64, (), ()>;

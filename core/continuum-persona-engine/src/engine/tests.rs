@@ -39,6 +39,10 @@ impl Fence for Pending {
     fn traffic(&self) -> crate::residency::Traffic {
         crate::residency::Traffic::default() // a fixture copies no rows
     }
+
+    fn landed(&self) -> crate::residency::Landed {
+        [None; crate::residency::LANDED_PER_MOVE] // nor times any
+    }
 }
 impl Completion for Pending {
     fn complete(&self) -> bool {

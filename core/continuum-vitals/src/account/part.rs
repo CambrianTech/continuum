@@ -409,6 +409,9 @@ impl Component for Account {
             Heard::Swap(event) => {
                 let swap = event.value.fact;
                 store.said(Record::Swapped { at: event.value.said_ms, persona: swap.persona, took: swap.took, copied: Some(swap.traffic) });
+                for time in swap.landed.iter().flatten() {
+                    store.said(Record::MoveTimed { at: event.value.said_ms, persona: swap.persona, time: *time });
+                }
             }
             Heard::Memory(event) => {
                 let frame = event.value.fact;
