@@ -563,6 +563,8 @@ pub struct PromptRefit {
     /// How many leading messages are her view: a refit never drops them (it shrinks only her
     /// fresh tail); her view shrinks only by its own allocation, at a re-render.
     pub(in super::super) view_len: usize,
+    /// How many leading messages are her view's settled front (at most `view_len`): what her next start renders again.
+    pub(in super::super) settled_len: usize,
     pub(in super::super) history_len: usize,
     pub(in super::super) grounding_at: usize,
     pub(in super::super) grounding_len: usize,
@@ -696,6 +698,11 @@ impl DeliberationPromptView {
     /// state there and her saved page keeps it (`view_messages`). Her tail joins her view once
     /// served, so the next act resumes past every message her view will hold exactly as sent: her
     /// whole prompt, or up to her newest result when attachments rode it.
+    /// Where her next epoch start is expected to stop matching this prompt: her view's settled front, in messages.
+    pub fn settled_at(&self) -> Option<u32> {
+        u32::try_from(self.refit.settled_len.min(self.refit.view_len)).ok().filter(|len| *len > 0)
+    }
+
     pub fn resumes_at(&self) -> Option<u32> {
         let start = self.refit.grounding_at.min(self.messages.len());
         let held = self.sent_tail().iter().take_while(|(_, exact)| *exact).count();

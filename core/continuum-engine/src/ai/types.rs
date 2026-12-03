@@ -281,6 +281,13 @@ pub struct TextGenerationRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub view_messages: Option<u32>,
+    /// How many leading `messages` are her settled front: the ones her next epoch start is expected to render again
+    /// (`continuum_context::view::View::settled_front`), so where a checkpoint of her recurrent state is worth most
+    /// when her next act resumes after a turnover rather than within her epoch (Sahar on the 5090, #2507: 7,420
+    /// tokens shared with her next start, none reused). At most `view_messages`; `None` when the prompt has no view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub settled_messages: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tool_choice: Option<ToolChoice>,

@@ -406,6 +406,7 @@ impl SemanticDistiller {
             tools: None,
             tail_tools: None,
             view_messages: None,
+            settled_messages: None,
             tool_choice: None,
             response_format: Some(format.to_owned()),
             active_adapters: None,

@@ -224,6 +224,7 @@ impl LlmDeliberationFaculty {
         let grounding_at = prompt.grounding_at.saturating_sub(start);
         let refit = PromptRefit {
             view_len: 0,
+            settled_len: 0,
             history_len: prompt.history.len(),
             grounding_at,
             grounding_len: 0,

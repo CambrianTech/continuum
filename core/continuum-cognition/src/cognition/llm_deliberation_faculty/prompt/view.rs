@@ -502,6 +502,7 @@ impl LlmDeliberationFaculty {
         let framing_tokens = Self::framing_cost(&system);
         // Her view as the allocation sized it: the fit below never cuts it.
         let view_len = all_messages.grounding_at;
+        let settled_len = self.view_settled(all_messages.streams.activity).min(view_len);
 
         // WHAT THIS TURN WOULD HAVE COST WITH NO BUDGET — recorded before either
         // fitting step throws the evidence away, and deliberately free to exceed
@@ -615,6 +616,7 @@ impl LlmDeliberationFaculty {
                 fitted.refit.grounding_at += view_len;
                 fitted.refit.history_len += view_len;
                 fitted.refit.view_len = view_len;
+                fitted.refit.settled_len = settled_len;
                 for (index, _) in &mut fitted.refit.result_pointers {
                     *index += view_len;
                 }

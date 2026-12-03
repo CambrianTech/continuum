@@ -329,6 +329,8 @@ impl LlmDeliberationFaculty {
             // Where her next act stops matching THIS prompt: the engine checkpoints there and her
             // page keeps it, so the next act resumes past everything she already read.
             request.view_messages = view.resumes_at();
+            // Where her next start stops matching: her checkpoint for an act that resumes after a turnover.
+            request.settled_messages = view.settled_at();
             // The allowance belongs to THIS view, refreshed on every refit: the template
             // is built once, and a template's `max_tokens` from an earlier plan would
             // bound the reply to a window the prompt no longer leaves.

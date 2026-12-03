@@ -61,6 +61,15 @@ impl LlmDeliberationFaculty {
         ViewPlacement { len, started }
     }
 
+    /// How many leading messages of her view in `activity` are its settled front: what her next start renders
+    /// again (`View::settled_front`); none before her view starts.
+    pub(in super::super) fn view_settled(&self, activity: continuum_persona_engine::protocol::ActivityId) -> usize {
+        self.views.with(activity, |held| match held {
+            Some(view) => view.settled_front(),
+            None => 0,
+        })
+    }
+
     /// Her view's sources as claims in the window's one allocation, each `view/<source>`, priced by
     /// the view's own claims ([`continuum_context::view::claims`]) at `cost`, the allocation estimate her view
     /// starts by ([`AllocationEstimate`]): floor = the source folded or collapsed, want = the source whole
