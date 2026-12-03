@@ -162,6 +162,13 @@ fn a_fit_follows_the_engine_when_what_an_act_costs_changes() {
     let slow = truth(100_000, &slow_decode, &slow_prefill);
     assert!((after.seconds(100_000.0) - slow).abs() < 0.25 * slow, "a dozen acts after the change it prices the new speed: {} vs {slow}", after.seconds(100_000.0));
 
+    // what this catches: her saved fit in the format before its lines forgot (min_x/max_x, no effective/span/recent,
+    // no forgets) refused her whole working memory (the M5, 2026-12-03 03:37-05:05Z: no resident thought).
+    let line = r#"{"acts":12,"weight":12.0,"mean_x":50000.0,"mean_y":1.0,"sxx":1.0,"sxy":1.0,"syy":1.0,"min_x":1.0,"max_x":2.0}"#;
+    let before = format!(r#"{{"decode":{line},"prefill":{line},"fresh":{line},"observed":{line},"acts":12,"output":300.0}}"#);
+    let loaded: ActTimeFit = serde_json::from_str(&before).expect("test: a fit saved before its lines forgot loads"); // expect: the assertion itself
+    assert_eq!(loaded.price(), ContextPrice::Unmeasured, "and prices nothing until it refits");
+
     // A fit saved before its lines forgot (no `forgets`): no price until it refits.
     let mut saved = serde_json::to_value(fit).expect("test: a fit serializes"); // expect: the test's own precondition
     saved.as_object_mut().expect("test: a fit is an object").remove("forgets"); // expect: the test's own precondition

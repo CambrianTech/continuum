@@ -53,7 +53,11 @@ const CEILING: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN.saturating_a
 
 /// A weighted least-squares line kept as running co-moments (West's update: stable where the
 /// context's mean dwarfs its spread), each act's weight decayed by what its surprise keeps.
+// `default`: a mind's saved fit from before its lines forgot lacks the new fields; it must still load (her working
+// memory is refused whole otherwise: the M5, 2026-12-03, no resident acted for 1.5 h on "missing field `effective`"),
+// and `ActTimeFit::forgets` then discards it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Moments {
     acts: u32,
     /// The acts it remembers: each earlier act's share decays with what each later act keeps.
