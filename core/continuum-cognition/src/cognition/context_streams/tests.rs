@@ -87,14 +87,15 @@ fn her_view_survives_a_restart_in_her_checkpoint() {
     let encoded = serde_json::to_string(&memory.snapshot()).expect("encode");
     let after = WorkingMemory::new(8);
     after.restore(serde_json::from_str(&encoded).expect("decode"));
-    assert_eq!(after.take_tools(), Some(held), "her head resumes as she held it");
-    assert_eq!(after.take_tools(), None, "taken once, by the act that resumes it");
+    assert_eq!(after.held_tools(), Some(held.clone()), "her head resumes as she held it");
+    // read, never removed: a checkpoint before her first act's keep still carries it
+    assert_eq!(after.snapshot().held_tools, Some(held), "kept until replaced");
     // a checkpoint written before the head was kept still loads, her head chosen afresh
     let older = encoded.replace(&encoded[encoded.find(",\"held_tools\":").expect("kept")..encoded.find("\"menu\":[\"code\"]}").expect("its end") + "\"menu\":[\"code\"]}".len()], "");
     assert!(!older.contains("held_tools"), "the fixture is the older shape");
     let before_head = WorkingMemory::new(8);
     before_head.restore(serde_json::from_str(&older).expect("an older checkpoint never refuses her"));
-    assert_eq!(before_head.take_tools(), None);
+    assert_eq!(before_head.held_tools(), None);
 }
 
 // what this catches: the 2026-10-31 M5 outage. #5639 added `level` to the view's events, so every

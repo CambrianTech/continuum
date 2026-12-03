@@ -266,10 +266,11 @@ impl WorkingMemory {
         *self.held_tools.lock() = held;
     }
 
-    /// Her head's held tool set as a checkpoint restored it, taken once by the act that resumes it.
-    pub(crate) fn take_tools(&self) -> Option<super::held_tools::HeldTools> {
-        self.touch();
-        self.held_tools.lock().take()
+    /// Her head's held tool set as last kept (or restored), read by the act that resumes it. It stays here until
+    /// `keep_tools` replaces it, so a checkpoint written before her first act keeps it, and an act refused before
+    /// it chose a head loses nothing (Codex's review of 14dc1da320).
+    pub(crate) fn held_tools(&self) -> Option<super::held_tools::HeldTools> {
+        self.held_tools.lock().clone()
     }
 
     /// Her view of `activity` as a checkpoint restored it, taken once by the act that resumes it.

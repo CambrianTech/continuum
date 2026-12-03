@@ -124,9 +124,10 @@ impl LlmDeliberationFaculty {
     pub(in super::super) fn tools_offer(&self, ws: &Workspace, charge: &dyn Fn(usize) -> u32) -> ToolsOffer {
         let held = {
             let mut held = self.tools_epoch.lock();
-            // a restart resumes the head her checkpoint kept, as `advance_view` resumes her view
-            if held.is_none() {
-                *held = self.working_memory.as_deref().and_then(|memory| memory.take_tools());
+            // a restart resumes the head her checkpoint kept, as `advance_view` resumes her view: once, at this
+            // faculty's first offer, so a surface rebuilt later is chosen afresh and never re-adopts it
+            if !self.tools_resumed.swap(true, std::sync::atomic::Ordering::Relaxed) && held.is_none() {
+                *held = self.working_memory.as_deref().and_then(|memory| memory.held_tools());
             }
             held.clone()
         };
