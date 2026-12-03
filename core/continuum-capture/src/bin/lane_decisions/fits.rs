@@ -14,7 +14,7 @@ use std::time::Duration;
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::capture::{at_cutoff, Standing};
 use continuum_sage::decide::cases::lane::{self, Phase};
-use continuum_sage::decide::{Chunk, ChunkFit, Fraction, Measured, Ridge};
+use continuum_sage::decide::{Chunk, ChunkCurve, ChunkFit, Fraction, Measured, Ridge};
 
 use super::Window;
 
@@ -78,6 +78,7 @@ struct Fits {
     continuing: ChunkFit,
     brought_in: ChunkFit,
     ridge: Ridge<3, 1>,
+    curve: ChunkCurve,
 }
 
 pub fn run(windows: &[&Window]) {
@@ -98,6 +99,8 @@ pub fn run(windows: &[&Window]) {
     // decision asks of the fit (the cost of a chunk unlike the last), not the next chunk like the last
     let (mut live_x, mut quarter_x, mut long_x, mut ridge_x) = (Errors::default(), Errors::default(), Errors::default(), Errors::default());
     let (mut leveled, mut leveled_x) = (Errors::default(), Errors::default());
+    let (mut curved, mut curved_x) = (Errors::default(), Errors::default());
+    let curve = |fit: &Fits, step: &Step| fit.curve.seconds(step.tokens, step.at).value();
     // the quarter fit's error and took / predicted, after a switch against after continuing
     let (mut after_switch, mut after_continue) = (Errors::default(), Errors::default());
     let (mut ratio_switch, mut ratio_continue) = (Vec::new(), Vec::new());
@@ -110,6 +113,7 @@ pub fn run(windows: &[&Window]) {
             continuing: ChunkFit::new(Fraction::reciprocal(memory)),
             brought_in: ChunkFit::new(Fraction::reciprocal(memory)),
             ridge: Ridge::adapting(memory, [step.took]),
+            curve: ChunkCurve::new(Fraction::reciprocal(memory)),
         });
         let cost = |fit: &ChunkFit| match fit.fit() {
             Measured::Value(cost) => Some(cost.fixed + step.tokens as f64 * (cost.per_token + cost.depth * (step.at as f64 + step.tokens as f64 / 2.0))),
@@ -117,6 +121,7 @@ pub fn run(windows: &[&Window]) {
         };
         let shaped = cost(&fit.long).and_then(|long| fit.level.mean().value().map(|level| long * level));
         leveled.add(shaped, step.took);
+        curved.add(curve(fit, step), step.took);
         live.add(step.live, step.took);
         quarter.add(cost(&fit.quarter), step.took);
         if let Some(predicted) = cost(&fit.quarter).filter(|p| *p > 0.0) {
@@ -127,6 +132,7 @@ pub fn run(windows: &[&Window]) {
         let previous = last.insert(step.mind, step.tokens);
         if previous.is_some_and(|before| before.max(step.tokens) >= 4 * before.min(step.tokens)) {
             leveled_x.add(shaped, step.took);
+            curved_x.add(curve(fit, step), step.took);
             live_x.add(step.live, step.took);
             quarter_x.add(cost(&fit.quarter), step.took);
             long_x.add(cost(&fit.long), step.took);
@@ -137,6 +143,7 @@ pub fn run(windows: &[&Window]) {
             fit.level.observe(step.took / long);
         }
         fit.quarter.observe(chunk);
+        fit.curve.observe(chunk);
         fit.long.observe(chunk);
         if step.switched { fit.brought_in.observe(chunk) } else { fit.continuing.observe(chunk) }
         if let Err(refused) = fit.ridge.observe(&features(step), &[step.took]) {
@@ -149,6 +156,7 @@ pub fn run(windows: &[&Window]) {
     long.report("chunkfit 1/N", steps.len());
     ridge.report("ridge adapting", steps.len());
     leveled.report("long shape x 1/4 level", steps.len());
+    curved.report("curve by size range 1/N", steps.len());
     after_switch.report("1/4 after a switch", steps.len());
     after_continue.report("1/4 continuing", steps.len());
     for (name, ratios) in [("after a switch", &mut ratio_switch), ("continuing", &mut ratio_continue)] {
@@ -177,11 +185,39 @@ pub fn run(windows: &[&Window]) {
     long_x.report("chunkfit 1/N", steps.len());
     ridge_x.report("ridge adapting", steps.len());
     leveled_x.report("long shape x 1/4 level", steps.len());
+    curved_x.report("curve by size range 1/N", steps.len());
 }
 
 /// The swap's cost outside the engine: for each decision, the wall time until the next decision was issued less the
 /// engine time its step took, the Core's dead time around a step, split by whether the next step brought a mind in
 /// (a swap's binding, paging and the tier's work happen there, where the lane's `engine` and `switching` never see it).
+/// Every recorded prefill step by its depth and its size, each cell's steps and its median milliseconds a token
+/// (`--shape`): whether a step's time is one line in its tokens, or a kernel's regimes (Metal's flash attention reads
+/// the whole cache once per query below 20 queries; stock llama-bench at 131k: 8 tokens 201 ms, 64 tokens 259 ms).
+pub fn shape(windows: &[&Window]) {
+    const DEPTHS: [u64; 5] = [0, 25_000, 50_000, 100_000, 150_000];
+    const SIZES: [u64; 7] = [1, 8, 20, 64, 256, 1_024, 4_096];
+    let mut cells: Vec<Vec<Vec<f64>>> = vec![vec![Vec::new(); SIZES.len()]; DEPTHS.len()];
+    for step in steps(windows) {
+        let (Some(d), Some(s)) = (DEPTHS.iter().rposition(|&d| step.at >= d), SIZES.iter().rposition(|&s| step.tokens >= s)) else { continue };
+        cells[d][s].push(step.took * 1_000.0 / step.tokens as f64);
+    }
+    print!("{:>9}", "depth\\n");
+    for s in SIZES { print!("{:>16}", format!(">={s}")); }
+    println!();
+    for (d, row) in cells.iter_mut().enumerate() {
+        print!("{:>9}", format!(">={}k", DEPTHS[d] / 1_000));
+        for cell in row.iter_mut() {
+            cell.sort_by(f64::total_cmp);
+            match cell.get(cell.len() / 2) {
+                Some(median) => print!("{:>16}", format!("{} @{median:.2}ms/t", cell.len())),
+                None => print!("{:>16}", "-"),
+            }
+        }
+        println!();
+    }
+}
+
 pub fn gaps(windows: &[&Window]) {
     use continuum_sage::decide::capture::{Boundary, Side};
     // per window, issues in order: (issued at, switch?, the step's engine time once its outcome is seen)

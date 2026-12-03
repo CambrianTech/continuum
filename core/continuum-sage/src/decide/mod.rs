@@ -19,6 +19,7 @@
 
 mod algorithms;
 mod capacity;
+mod chunk_curve;
 pub mod calibration;
 pub mod capture;
 pub mod packed;
@@ -35,6 +36,7 @@ mod use_case;
 
 pub use calibration::{Amount, Calibration, CalibrationParams, Fits, Linear, Margin, Rising, Unusable};
 pub use capacity::{Capacity, Lease, Price, Rate};
+pub use chunk_curve::ChunkCurve;
 pub use measured::{Chunk, ChunkCost, ChunkFit, Ewma, Fraction, Measured, Window};
 pub use algorithms::{Algorithms, Factory, Unknown};
 pub use linear_ucb::{Estimate, Exploration, Featured, LinearUcb, EXPLORING as LINEAR_UCB_EXPLORING, NAME as LINEAR_UCB};
