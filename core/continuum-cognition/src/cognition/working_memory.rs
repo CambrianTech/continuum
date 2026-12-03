@@ -289,6 +289,9 @@ pub struct WorkingMemory {
     /// What holding context costs her acts, per engine and model ([`act_times`]): checkpointed so
     /// a restart keeps the price her allocation holds its window at.
     act_times: Mutex<act_times::ActTimes>,
+    /// The tool set her head holds across her view's turnovers ([`held_tools`]): checkpointed beside her views,
+    /// taken once by the act that resumes it.
+    held_tools: Mutex<Option<held_tools::HeldTools>>,
     /// Her learned tool head: every call she makes is noted here, and the deliberation faculty
     /// reads and adopts the head at each epoch turnover ([`super::tool_head`]).
     tool_head: Arc<super::tool_head::ToolHead>,
@@ -451,6 +454,9 @@ pub struct VolatileSnapshot {
     /// Her act-time fits ([`WorkingMemory`]'s `act_times`). Empty on snapshots written before them.
     #[serde(default, skip_serializing_if = "act_times::ActTimes::is_empty")]
     pub act_times: act_times::ActTimes,
+    /// Her head's held tool set ([`held_tools`]). Absent on snapshots written before it: her head is chosen afresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_tools: Option<held_tools::HeldTools>,
     /// Her private part (what she did and thought in her mind room), sealed under her key, in this
     /// same file. `None` when she held nothing private.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -639,6 +645,7 @@ mod history;
 mod in_hand;
 pub use in_hand::{ActSeq, ThoughtOccurrence};
 pub mod act_times;
+pub mod held_tools;
 mod collapsed_receipt;
 pub(crate) use collapsed_receipt::CollapsedReceipt;
 mod continuity;

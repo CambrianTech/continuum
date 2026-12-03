@@ -1,0 +1,27 @@
+//! The tool set her head holds across her view's turnovers (`llm_deliberation_faculty/prompt/tools_epoch.rs`),
+//! checkpointed with the view it heads. The served template renders her tool schemas first, so the head is part of
+//! the bytes her engine's saved state holds: a restart that resumed her view but re-chose her head rewrote every
+//! token after the schemas (the 5090, 2026-12-03 #2524 on 6c4b9d162f: Kimi and Sahar both diverged at token 1,445, the
+//! held schemas at summary, the re-chosen at whole; 18,205 and 16,610 tokens prefilled again). A restart now resumes
+//! the head the way it resumes the view: exactly like a swap.
+
+use std::collections::BTreeSet;
+
+use crate::cognition::tool_surface::SurfaceReason;
+
+/// What her head holds for its epoch: her verbs as canonical names in the order sent, each at its level, why, the
+/// held-card moves they were selected for, the moves waiting for her head's next epoch, and her menu's expanded
+/// categories.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HeldTools {
+    pub(crate) names: Vec<String>,
+    /// Each verb's level, in sent order (`tool_surface::VerbLevels`: 0 whole).
+    pub(crate) levels: Vec<usize>,
+    pub(crate) reason: SurfaceReason,
+    /// The held-card moves it was selected for (`HeldWork::move_commands`).
+    pub(crate) moves: Vec<String>,
+    /// Moves that changed since and whose set waits for her head's next epoch: said once.
+    pub(crate) waiting: Vec<String>,
+    /// The menu categories her framing shows expanded (`framing.rs`).
+    pub(crate) menu: BTreeSet<String>,
+}

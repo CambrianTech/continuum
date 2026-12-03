@@ -70,6 +70,31 @@ fn her_view_survives_a_restart_in_her_checkpoint() {
     let resumed = restored.take_view(ACTIVITY).expect("the checkpoint carried her view");
     assert_eq!(rendered(&resumed), before);
     assert!(restored.take_view(ACTIVITY).is_none(), "taken once, by the act that resumes it");
+
+    // what this catches: the head re-chosen at a restart while the view resumed (the 5090, 2026-12-03 #2524: Kimi
+    // and Sahar diverged at token 1,445, the held schemas at summary, the re-chosen at whole; ~17k tokens each
+    // prefilled again). Her held tool set is checkpointed beside her view and resumed once, as it was.
+    use crate::cognition::working_memory::held_tools::HeldTools;
+    let held = HeldTools {
+        names: vec!["code/edit".into(), "work/list".into()],
+        levels: vec![1, 2],
+        reason: crate::cognition::tool_surface::SurfaceReason::Hands,
+        moves: vec!["work/submit".into()],
+        waiting: Vec::new(),
+        menu: ["code".to_owned()].into_iter().collect(),
+    };
+    memory.keep_tools(Some(held.clone()));
+    let encoded = serde_json::to_string(&memory.snapshot()).expect("encode");
+    let after = WorkingMemory::new(8);
+    after.restore(serde_json::from_str(&encoded).expect("decode"));
+    assert_eq!(after.take_tools(), Some(held), "her head resumes as she held it");
+    assert_eq!(after.take_tools(), None, "taken once, by the act that resumes it");
+    // a checkpoint written before the head was kept still loads, her head chosen afresh
+    let older = encoded.replace(&encoded[encoded.find(",\"held_tools\":").expect("kept")..encoded.find("\"menu\":[\"code\"]}").expect("its end") + "\"menu\":[\"code\"]}".len()], "");
+    assert!(!older.contains("held_tools"), "the fixture is the older shape");
+    let before_head = WorkingMemory::new(8);
+    before_head.restore(serde_json::from_str(&older).expect("an older checkpoint never refuses her"));
+    assert_eq!(before_head.take_tools(), None);
 }
 
 // what this catches: the 2026-10-31 M5 outage. #5639 added `level` to the view's events, so every

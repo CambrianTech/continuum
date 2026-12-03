@@ -54,23 +54,11 @@ use continuum_context::allocation::{id, ActPlan, Head};
 
 use super::framing::FramingOffer;
 use super::*;
-use crate::cognition::tool_surface::{SelectedSurface, SurfaceReason, ToolSet, ToolsLeveled};
+use crate::cognition::tool_surface::{SelectedSurface, ToolSet, ToolsLeveled};
 
-/// What her head holds for its epoch: her verbs as canonical names in the order sent, each at its
-/// level, why, the held-card moves they were selected for, and her menu's expanded categories.
-#[derive(Clone, Debug)]
-pub(in super::super) struct ToolsEpoch {
-    names: Vec<String>,
-    /// Each verb's level, in sent order (`tool_surface::VerbLevels`: 0 whole).
-    levels: Vec<usize>,
-    reason: SurfaceReason,
-    /// The held-card moves it was selected for (`HeldWork::move_commands`).
-    moves: Vec<String>,
-    /// Moves that changed since and whose set waits for her head's next epoch: said once.
-    waiting: Vec<String>,
-    /// The menu categories her framing shows expanded (`framing.rs`).
-    menu: BTreeSet<String>,
-}
+/// What her head holds for its epoch: one type with what her checkpoint keeps
+/// (`working_memory::held_tools`), so a restart resumes it as it resumes her view.
+pub(in super::super) use crate::cognition::working_memory::held_tools::HeldTools as ToolsEpoch;
 
 impl ToolsEpoch {
     /// The menu categories her head holds expanded.
@@ -134,7 +122,14 @@ impl LlmDeliberationFaculty {
     /// moves add ride the tail until her head's next epoch), else this act's selection. Demand
     /// never depends on a grant.
     pub(in super::super) fn tools_offer(&self, ws: &Workspace, charge: &dyn Fn(usize) -> u32) -> ToolsOffer {
-        let held = self.tools_epoch.lock().clone();
+        let held = {
+            let mut held = self.tools_epoch.lock();
+            // a restart resumes the head her checkpoint kept, as `advance_view` resumes her view
+            if held.is_none() {
+                *held = self.working_memory.as_deref().and_then(|memory| memory.take_tools());
+            }
+            held.clone()
+        };
         let moves = ws.held.move_commands();
         let fresh = self.select_tool_surface(ws);
         let changed = held.as_ref().is_some_and(|held| held.moves != moves);
@@ -249,17 +244,28 @@ impl LlmDeliberationFaculty {
             Some(next) if head_funded => (next.surface, next.levels, next.menu, moves),
             Some(_) if kept => {
                 // Her set waits for her head's next epoch; the change is said once.
-                if let Some(held) = self.tools_epoch.lock().as_mut() {
+                let mut epoch = self.tools_epoch.lock();
+                if let Some(held) = epoch.as_mut() {
                     held.waiting = moves.clone();
                     held.levels = levels;
                     held.menu = menu.clone();
                 }
+                self.keep_tools(epoch.clone());
                 return (sent, menu);
             }
             _ => (sent, levels, menu, moves),
         };
-        *self.tools_epoch.lock() = Some(ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu: menu.clone() });
+        let epoch = Some(ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu: menu.clone() });
+        *self.tools_epoch.lock() = epoch.clone();
+        self.keep_tools(epoch);
         (sent, menu)
+    }
+
+    /// Her head as her checkpoint keeps it, beside her view.
+    pub(in super::super) fn keep_tools(&self, held: Option<ToolsEpoch>) {
+        if let Some(memory) = self.working_memory.as_deref() {
+            memory.keep_tools(held);
+        }
     }
 }
 
