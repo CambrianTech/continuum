@@ -2,16 +2,6 @@
 
 use super::*;
 
-/// Sticky-lease hysteresis band for the host-cache budget: 1/8 of the published
-/// value (move only on >12.5% change). Same band shape as the plan hysteresis —
-/// KV-sample flutter must not churn the plan file's mtime under her per-token poll.
-pub(super) const HOST_CACHE_LEASE_BAND_DIVISOR: u64 = 8;
-/// Recency-window tokens carried on the published plan document. Inert while
-/// `pin_list` is empty (v1 publishes budget-only); matches the golden v1 wire
-/// fixture so the C++ consumer's parse sees the shape it was validated against.
-// context-budget-exempt: the EXPERT PAGER's recency window (thousands of tokens of routing history for the pin list), part of the published plan wire format the C++ consumer validates against — not the prompt
-pub(super) const MOE_PLAN_WINDOW_K: u32 = 8;
-
 /// What the serve's working set costs HOST RAM, by memory topology.
 ///
 /// On unified memory (Apple Silicon) the engine's on-device residency IS host RAM:
@@ -274,17 +264,6 @@ impl ServingDaemonModule {
             return; // no axis changed — no write, no mtime churn
         }
         let pins_count = pins.len();
-        let mut doc = crate::capacity::plan_file::PlanFileDocument::new(
-            budget_bytes,
-            MOE_PLAN_WINDOW_K,
-            pins,
-        );
-        if device_budget_bytes > 0 {
-            doc = doc.with_device_budget(device_budget_bytes);
-        }
-        if let Some((tier_label, _)) = &division {
-            doc = doc.with_resident_tier(tier_label.clone());
-        }
         // Retention verdict (#287): does the published lease retain even one
         // token's expert working set? Below 100 (×100 fixed-point) the cache
         // buys NOTHING — every token evicts the previous token's experts (the
@@ -308,6 +287,20 @@ impl ServingDaemonModule {
                  cache thrashes (zero cross-token reuse); free host RAM or accept \
                  streaming-only decode",
             );
+        }
+        // The recency window is the tokens whose expert sets the lease retains: a longer
+        // window names experts the lease cannot hold, a shorter one forgets ones it can.
+        let window_tokens = (retention_x100 / 100).min(u64::from(u32::MAX)) as u32;
+        let mut doc = crate::capacity::plan_file::PlanFileDocument::new(
+            budget_bytes,
+            window_tokens,
+            pins,
+        );
+        if device_budget_bytes > 0 {
+            doc = doc.with_device_budget(device_budget_bytes);
+        }
+        if let Some((tier_label, _)) = &division {
+            doc = doc.with_resident_tier(tier_label.clone());
         }
         match crate::capacity::plan_file::write_plan_file(&gb.plan, &doc) {
             Ok(()) => continuum_base::probe!(

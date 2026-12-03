@@ -107,26 +107,32 @@ pub fn retention_tokens_x100(lease_bytes: u64, per_token_ws_bytes: u64) -> u64 {
 
 /// Sticky publication of the lease — the never-thrash layer. The raw
 /// derivation flutters with every KV sample; the PUBLISHED budget moves
-/// only when the change is material, and shrinks faster than it grows:
+/// only when the change is material, up as well as down (the #214 grow-back
+/// lesson: recompute UP as well as down, but sticky).
 ///
-/// - SHRINK immediately when the new lease is materially below the
-///   published value (safety: overcommit risk is now).
-/// - GROW only when the new lease exceeds the published value by the
-///   hysteresis band (comfort: reclaiming cache costs evictions, so a
-///   transient dip's recovery must not oscillate the pool). This is the
-///   #214 grow-back lesson: recompute UP as well as down, but sticky.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The band is the derivation's own measured flutter: the moving mean of how far each
+/// sample lands from the one before it (SAGE's `Ewma`). A move larger than the series
+/// usually jitters is material; one inside it holds. Before a second sample there is no
+/// flutter, and any move publishes.
+#[derive(Debug, Clone, Copy)]
 pub struct StickyLease {
     published_bytes: u64,
-    /// Band as 1/N of the published value (N=8 → move on >12.5% change).
-    band_divisor: u64,
+    last_derived: Option<u64>,
+    flutter: continuum_sage::decide::Ewma,
+}
+
+impl Default for StickyLease {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl StickyLease {
-    pub fn new(band_divisor: u64) -> Self {
+    pub fn new() -> Self {
         Self {
             published_bytes: 0,
-            band_divisor: band_divisor.max(1),
+            last_derived: None,
+            flutter: continuum_sage::decide::Ewma::new(continuum_sage::decide::Fraction::QUARTER),
         }
     }
 
@@ -138,12 +144,12 @@ impl StickyLease {
     /// published value changed (the caller writes the plan file), `None`
     /// when it held (no write, no mtime churn on her per-token poll).
     pub fn observe(&mut self, derived_bytes: u64) -> Option<u64> {
-        let band = self.published_bytes / self.band_divisor;
-        let changed = if derived_bytes < self.published_bytes {
-            // Material shrink → act now. Sub-band jitter holds.
-            self.published_bytes.saturating_sub(derived_bytes) > band
-        } else {
-            derived_bytes.saturating_sub(self.published_bytes) > band
+        if let Some(last) = self.last_derived.replace(derived_bytes) {
+            self.flutter.observe(last.abs_diff(derived_bytes) as f64);
+        }
+        let changed = match self.flutter.mean() {
+            continuum_sage::decide::Measured::Value(flutter) => self.published_bytes.abs_diff(derived_bytes) as f64 > flutter,
+            continuum_sage::decide::Measured::Unmeasured => self.published_bytes != derived_bytes,
         };
         if changed {
             self.published_bytes = derived_bytes;
@@ -247,7 +253,7 @@ mod tests {
     /// DOES come back (not frozen at the floor) once past the band.
     #[test]
     fn sticky_lease_holds_jitter_moves_on_material_change() {
-        let mut s = StickyLease::new(8);
+        let mut s = StickyLease::new();
         assert_eq!(
             s.observe(8 * GB),
             Some(8 * GB),
