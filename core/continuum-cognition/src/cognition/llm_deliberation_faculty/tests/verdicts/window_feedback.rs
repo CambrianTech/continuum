@@ -440,6 +440,7 @@ async fn provider_context_feedback_faults_when_required_input_cannot_fit() {
     ws.now_ms = Some(1_000);
     let outcome = faculty.contribute(&ws).await.expect("fault contribution");
     assert!(outcome.fault.is_none());
+    assert!(wm.held_tools().is_none(), "the locally fitted head never reached a successful generation");
     assert!(outcome.capacity_refusal.is_some());
     assert_eq!(
         outcome.receipts.len(),
