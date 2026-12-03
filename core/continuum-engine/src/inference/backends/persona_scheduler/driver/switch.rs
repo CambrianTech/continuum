@@ -64,9 +64,12 @@ impl Driver<'_, '_> {
         self.retire_previous()
     }
 
-    /// Hand every move of a mind's blocks since the last call to the record stage, which says it on `engine/swap`.
+    /// Every move of a mind's blocks since the last call: the lane hears what it copied (her switch is priced at the
+    /// bytes it moves), and the record stage says it on `engine/swap`.
     pub(super) fn record_swaps(&mut self) {
         for swapped in self.engine.take_swaps() {
+            let out = matches!(swapped.tag.direction, continuum_persona_engine::residency::Direction::Out);
+            self.lane.observe(Observation::Moved { mind: swapped.tag.mind.persona, out, kv: swapped.traffic.kv_bytes, rs: swapped.traffic.rs_bytes });
             self.record.send(record::Fact::Swap(swapped));
         }
     }

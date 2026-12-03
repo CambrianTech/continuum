@@ -69,6 +69,7 @@ impl Driver<'_, '_> {
             (Some(from), Phase::Decoding { .. }) => turn.prompt.len().saturating_sub(from),
             (Some(_), Phase::Waiting) | (None, _) => usize::from(decoding && advanced.is_ok()),
         };
+        self.record_swaps(); // the moves before this step reach the lane first: a switched step is priced against them
         self.lane.observe(Observation::Stepped { mind: turn.id, took, tokens: tokens as u64, at: at as u64, prefill: !decoding, switched });
         if let Ok(Advanced::Done { tokens_generated, .. }) = advanced {
             self.lane.observe(Observation::TurnEnded { mind: turn.id, decoded: *tokens_generated as u64 });
@@ -80,7 +81,6 @@ impl Driver<'_, '_> {
         }
         prefill_rate::observe(turn, prefill_from);
         self.record.send(record::Fact::Busy { started: stepping, ended: stepped });
-        self.record_swaps();
         if turn.spent.milestones.step(advanced.is_ok()) {
             let progress = transition::At::FirstProgress { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), step_ms: record::whole_ms(took), prefill: !decoding };
             self.transition(turn, progress);

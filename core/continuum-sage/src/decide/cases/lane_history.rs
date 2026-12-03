@@ -7,6 +7,7 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use super::super::measured::{Chunk, ChunkFit, Ewma, Fraction, Measured, Window};
+use super::super::ridge::Ridge;
 use super::lane::{Mind, Phase};
 
 /// What the executor saw happen to one mind.
@@ -29,7 +30,19 @@ pub enum Observation<K> {
     /// She left this Core (a one-off finished, a mind forgotten): her track goes with her, so the
     /// history holds only the minds the Core still serves.
     Left { mind: K },
+    /// Her blocks moved, out of the Core or into it, copying `kv` attention bytes and `rs` recurrent bytes (none for a
+    /// move by pointer). A move out copies only what she wrote since she came in; a move in copies all she holds.
+    /// Said before the step it preceded, so the step after a switch is priced against what that switch moved.
+    Moved { mind: K, out: bool, kv: u64, rs: u64 },
 }
+
+/// The fit's byte feature is in GiB, so its scale is about one like every feature the ridge reads.
+const GIB: f64 = (1u64 << 30) as f64;
+
+/// The switch-cost fit's unit, in seconds: a millisecond, the resolution a switch's cost is said in (`engine.swap`'s
+/// took and the lane's outcome). A miss within it, at an input the fit has seen little of, is ignorance, not a change:
+/// a bigger one cuts its memory, so the fit follows a node whose copies slow (heat, contention) within a few switches.
+const SWITCH_UNIT: f64 = 1e-3;
 
 /// How the history summarizes, set by whoever builds it.
 #[derive(Debug, Clone, Copy)]
@@ -91,6 +104,9 @@ struct Track<K> {
     decoded: u64,
     kv_bytes: Measured<u64>,
     cold_bytes: Measured<u64>,
+    /// What bringing her in copies: all the attention rows she holds and her recurrent state. Set by her move in,
+    /// grown by what each move out copied (only her new rows), so it follows her as she writes.
+    holds: Measured<(u64, u64)>,
 }
 
 /// Every mind the lane has seen, a linear table: a Core serves a handful of minds, and a scan of a few
@@ -112,12 +128,21 @@ pub struct LaneHistory<K> {
     turns: Window,
     /// Every mind's prefill steps on this Core, the same line: a mind not yet measured is sized by it.
     chunks: ChunkFit,
+    /// Bytes the moves since the last step copied: what the next step, if it follows a switch, paid for.
+    moved: u64,
+    /// This Core's switch cost against the bytes a switch copies: what a switched step took beyond her plain steps,
+    /// fitted on [1, GiB copied], forgetting at the rate it is surprised (on a discrete GPU the copies run on the compute queue, so they land inside that
+    /// step; on unified memory a move is by pointer, so the fit learns its fixed part only). Her switch cost is read
+    /// from it at the bytes she would copy now, so a mind who wrote much since her last switch is priced at it.
+    switch_fit: Ridge<2, 1>,
+    /// Bytes a move out copies on this Core: the running mind's leaving, which any switch pays beside her coming in.
+    leaving: Ewma,
 }
 
 impl<K: Copy + PartialEq> LaneHistory<K> {
     pub fn new(views: Views) -> Self {
         let rate = || Ewma::new(views.rates);
-        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing) } // cold: built once, with the lane
+        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing) } // cold: built once, with the lane
     }
 
     fn track(&mut self, mind: K) -> &mut Track<K> {
@@ -126,7 +151,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             Some(at) => at,
             None => {
                 let ewma = || Ewma::new(views.smoothing);
-                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured });
+                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured });
                 self.tracks.len() - 1
             }
         };
@@ -152,6 +177,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         match observation {
             Observation::Stepped { mind, took, tokens, at, prefill, switched } => {
                 let phase = usize::from(!prefill);
+                let copied = std::mem::take(&mut self.moved);
                 if tokens > 0 {
                     self.core[phase].observe(took.as_secs_f64() / tokens as f64);
                     if prefill {
@@ -175,11 +201,29 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 // nothing to compare it with, so it waits for one.
                 match (switched, track.plain[phase].mean()) {
                     (false, _) => track.plain[phase].observe(per_token),
-                    (true, Measured::Value(plain)) => track.rebuild.observe((took.as_secs_f64() - plain * tokens as f64).max(0.0)),
+                    (true, Measured::Value(plain)) => {
+                        let beyond = (took.as_secs_f64() - plain * tokens as f64).max(0.0);
+                        track.rebuild.observe(beyond);
+                        if self.switch_fit.observe(&[1.0, copied as f64 / GIB], &[beyond]).is_err() {
+                            continuum_base::probe!(class = "persona.lane.switch_fit_refused", copied, beyond_us = (beyond * 1e6) as u64, "a switched step could not teach the switch-cost fit");
+                        }
+                    }
                     (true, Measured::Unmeasured) => {}
                 }
             }
             Observation::SwitchedIn { mind, took } => self.track(mind).switch_in.observe(took.as_secs_f64()),
+            Observation::Moved { mind, out, kv, rs } => {
+                self.moved += kv + rs;
+                if out {
+                    self.leaving.observe((kv + rs) as f64);
+                }
+                let track = self.track(mind);
+                track.holds = match (out, track.holds) {
+                    (false, _) => Measured::Value((kv, rs)),
+                    (true, Measured::Value((held, _))) => Measured::Value((held + kv, rs)),
+                    (true, Measured::Unmeasured) => Measured::Unmeasured, // her rows before this are not known: her next move in says
+                };
+            }
             Observation::TurnEnded { mind, decoded } => {
                 self.turns.observe(decoded as f64);
                 let track = self.track(mind);
@@ -252,8 +296,16 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             }
         }
         let Some(track) = track else { return };
-        // her bind and the rebuild her next step pays after it; a part not yet seen adds nothing yet
-        mind.switch_in = match (track.switch_in.mean(), track.rebuild.mean()) {
+        // her bind and the rebuild her next step pays after it, the rebuild read from this Core's fit at the bytes her
+        // coming in and the running mind's leaving would copy now, once both are measured; a part not yet seen adds nothing
+        let rebuild = match (track.holds, self.leaving.mean(), self.switch_fit.scale(0)) {
+            (Measured::Value((kv, rs)), Measured::Value(leaving), Measured::Value(_)) => {
+                let bytes = (kv + rs) as f64 + leaving;
+                Measured::Value(self.switch_fit.predict(&[1.0, bytes / GIB]).mean[0].max(0.0))
+            }
+            _ => track.rebuild.mean(),
+        };
+        mind.switch_in = match (track.switch_in.mean(), rebuild) {
             (Measured::Value(bind), Measured::Value(rebuild)) => seconds(Measured::Value(bind + rebuild)),
             (bind, Measured::Unmeasured) => seconds(bind),
             (Measured::Unmeasured, rebuild) => seconds(rebuild),

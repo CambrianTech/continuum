@@ -287,6 +287,43 @@ fn lane_algorithms_are_created_by_name_with_typed_params_and_saved_state() {
 // mind left, a step time not per
 // token, a remainder that ignores what she already decoded (or reads a mind past her median as done), and an unseen
 // mind given invented numbers.
+// what this catches: a switch priced from an average when what it copies grows (the 5090, 2026-12-02: 2,584 switches
+// in 900 s at ~105 ms, every mind priced alike). A Core whose switched step costs 2 ms plus 50 ms a GiB copied prices
+// a mind who holds 1 GiB near that line, and higher than one who holds 256 MiB.
+#[test]
+fn a_switch_is_priced_at_the_bytes_it_would_copy() {
+    use super::cases::lane_history::{LaneHistory, Observation, Views};
+    const MIB: u64 = 1 << 20;
+    let line = |bytes: u64| Duration::from_secs_f64(0.002 + 0.050 * bytes as f64 / (1u64 << 30) as f64);
+    let mut history = LaneHistory::new(Views::default());
+    for mind in [1u8, 2] {
+        history.observe(Observation::Stepped { mind, took: Duration::from_millis(10), tokens: 1, at: 0, prefill: false, switched: false });
+    }
+    let leaving = 64 * MIB;
+    for i in 0..1_024u64 { // a busy node switches thousands of times an hour: the ridge prior (one zero a feature) is outweighed
+        let (coming, going) = if i % 2 == 0 { (1u8, 2u8) } else { (2, 1) };
+        let holds = (i % 4 + 1) * 256 * MIB;
+        history.observe(Observation::Moved { mind: going, out: true, kv: leaving, rs: 0 });
+        history.observe(Observation::Moved { mind: coming, out: false, kv: holds, rs: 0 });
+        history.observe(Observation::SwitchedIn { mind: coming, took: Duration::from_micros(10) });
+        // a real switch's cost jitters (a noiseless line would read every tiny residual as a change in the world)
+        let jitter = if i % 3 == 0 { Duration::from_micros(300) } else { Duration::ZERO };
+        history.observe(Observation::Stepped { mind: coming, took: Duration::from_millis(10) + line(holds + leaving) + jitter, tokens: 1, at: 1, prefill: false, switched: true });
+    }
+    let median = Fraction::of(0.5).expect("test: a quantile"); // expect: the test's own precondition
+    let priced = |history: &mut LaneHistory<u8>, id: u8, holds: u64| {
+        history.observe(Observation::Moved { mind: id, out: false, kv: holds, rs: 0 });
+        let mut her = super::cases::lane::Mind { switch_in: Measured::Unmeasured, ..mind(id, 0) };
+        history.fill(&mut her, median);
+        her.switch_in.value().expect("test: her switch is priced") // expect: the test's own assertion
+    };
+    let big = priced(&mut history, 1, 1024 * MIB);
+    let small = priced(&mut history, 2, 256 * MIB);
+    let want = Duration::from_micros(10) + line(1024 * MIB + leaving);
+    assert!(big > small, "a mind holding more is priced higher: {big:?} vs {small:?}");
+    assert!(big.abs_diff(want) < Duration::from_millis(1), "within its jitter of the Core's line: {big:?} vs {want:?}");
+}
+
 #[test]
 fn the_lane_history_fills_what_the_executor_observed_and_nothing_else() {
     use super::cases::lane_history::{LaneHistory, Observation, Views};
