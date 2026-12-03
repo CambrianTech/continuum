@@ -13,11 +13,12 @@ use futures::FutureExt;
 use std::time::Duration;
 
 /// The IntelMac's wait: the floor checkpoint, and an unmoved window of two batches at the
-/// 20 tok/s it prefilled at, through the one owner that sizes it.
+/// 20 tok/s it prefilled at in 2,048-token batches, through the one owner that sizes it.
 fn intelmac_bounds() -> WaitBounds {
     let checkpoint = kv_page_wedge_bound(0);
     let rate = Some(20.0);
-    WaitBounds { checkpoint, unmoved: window_at_rate(checkpoint, rate), unmoved_rate: rate, unmoved_rate_source: "per_request" }
+    let batch = std::num::NonZeroU32::new(2048);
+    WaitBounds { checkpoint, unmoved: window_at_rate(checkpoint, rate, batch), unmoved_rate: rate, unmoved_rate_source: "per_request" }
 }
 
 /// A CPU source the test scripts: each read returns the next sample, the last one repeating.

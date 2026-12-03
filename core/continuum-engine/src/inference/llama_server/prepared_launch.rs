@@ -7,6 +7,8 @@ pub(super) struct PreparedLocalLaunch {
     pub(super) engine_program: String,
     pub(super) endpoint: String,
     pub(super) invocation: crate::inference::lane_args::LaneInvocation,
+    /// The micro-batch the invocation launches with (`inference::ubatch`).
+    pub(super) ubatch: std::num::NonZeroU32,
     pub(super) engine_install: Option<crate::inference::engine_install::EngineInstallReceipt>,
     pub(super) gguf: PathBuf,
     pub(super) slot_save_dir: PathBuf,

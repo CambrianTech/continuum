@@ -40,12 +40,6 @@
 //! the reason and invites the reversion. They are copied verbatim from
 //! `llama_server.rs`, not paraphrased.
 
-/// The physical micro-batch a lane prefills in (`--ubatch-size`): the unit its `/slots`
-/// prefill counters advance by, so also how long a starved stream must be willing to see no
-/// counter move (`inference::sse_stream`). One number, set once here.
-// derived-or-floor: measured 2026-08-21 on the M5 (llama-bench, production gguf): 2048 nearly doubles prefill over 1024, and 4096 failed to allocate beside a serving lane.
-// context-budget-exempt: the engine's physical prefill micro-batch (--ubatch-size), a compute-pass size, never a context or prompt budget.
-pub(crate) const UBATCH_TOKENS: u32 = 2048;
 
 use std::path::Path;
 
@@ -274,6 +268,7 @@ pub fn base_invocation(
     lanes: u32,
     total_ctx: u32,
     cache_ram_mib: u32,
+    ubatch: std::num::NonZeroU32,
     slot_save_dir: &Path,
 ) -> LaneInvocation {
     let arg = |s: &str| s.to_string();
@@ -363,26 +358,14 @@ pub fn base_invocation(
             // waited out their 496 s bound for the other lane; card 912e606d).
             arg("--n-predict"),
             (total_ctx / lanes.max(1)).to_string(),
-            // PREFILL THROUGHPUT (#139). Live personas are prefill-bound: a real turn
-            // re-prefills ~4k tokens of fresh RAG context at ~109 tok/s → 30-110s turns
-            // (decode is tiny and fast; the mind is NOT slow, the re-read is). The
-            // physical micro-batch (`--ubatch-size`, llama.cpp default 512) is how many
-            // prompt tokens Metal processes per compute pass — bigger batch = more
-            // parallel prefill = higher tok/s, traded against a larger per-slot compute
-            // buffer. 1024 doubles prefill parallelism; the compute-buffer growth is the
-            // same axis that OOMs (kIOGPUCommandBufferCallbackErrorOutOfMemory) so it is
-            // sized WITH the 2-lane headroom, not blindly. Measured knob: watch prefill
-            // tok/s in the captures and back off if the lane 500s "Compute error".
-            //
-            // 1024 → 2048 (2026-08-21, llama-bench on the production gguf, fa on,
-            // q8 KV, identical conditions back-to-back): 4k-token prefill 67 → 125
-            // tok/s — the near-2× the comment above predicted, measured. 4096 was
-            // ALSO benched and REJECTED: its compute buffer failed to allocate
-            // (`failed to decode prompt batch, res = -3`) beside a resident serving
-            // lane, and production always runs beside one. The live receipt to watch
-            // stays `inference.prefill.complete`'s ingest_tok_per_s.
+            // PREFILL THROUGHPUT (#139): a bigger micro-batch prefills faster and costs a bigger
+            // compute buffer, the axis that OOMs. Its size and history: `inference::ubatch`.
+            // The micro-batch (`inference::ubatch`): the largest whose context the fork plans
+            // inside the plan's budget, one per decode call.
+            arg("--batch-size"),
+            ubatch.to_string(),
             arg("--ubatch-size"),
-            arg(&UBATCH_TOKENS.to_string()),
+            ubatch.to_string(),
             // Overflow must FAIL, never silently amputate. With context shift on
             // (the llama.cpp default), a prompt larger than the slot's window has
             // its MIDDLE evicted and generation proceeds on the mutilated prompt —
@@ -485,9 +468,6 @@ pub struct LaneOptions<'a> {
     pub fit_off: bool,
     /// `--no-warmup` (`ModelServingPrefs::no_warmup`) — default false = warmup runs.
     pub no_warmup: bool,
-    /// Per-model `--ubatch-size` ceiling (`ModelServingPrefs::max_ubatch`) — only ever
-    /// LOWERS the base invocation's value, never raises it past the lane-sized default.
-    pub max_ubatch: Option<u32>,
     /// `--reasoning-budget N` (`ModelServingPrefs::reasoning_budget`) — cap on the
     /// thinking phase for models whose native think-appetite exceeds the served
     /// window (Flash-Next: 40k measured vs 32k window).
@@ -665,15 +645,6 @@ impl LaneInvocation {
         }
         if let Some(rb) = opts.reasoning_budget {
             pair(&mut self.args, "--reasoning-budget", rb);
-        }
-        if let Some(cap) = opts.max_ubatch {
-            if let Some(i) = self.args.iter().position(|a| a == "--ubatch-size") {
-                if let Some(v) = self.args.get(i + 1).and_then(|s| s.parse::<u32>().ok()) {
-                    if cap < v {
-                        self.args[i + 1] = cap.to_string();
-                    }
-                }
-            }
         }
         if let Some(ov) = opts.resident_override {
             self.envs.push((

@@ -262,7 +262,7 @@ pub struct LlamaCppBackend {
     /// Native weight buffer allocations reported by the loaded model.
     pub(super) weights: llama::WeightAllocation,
     /// Model metadata used to quote a pooled context before leasing its buffers.
-    pub(super) embed_planner: OnceLock<llama::PooledContextPlanner>,
+    pub(super) embed_planner: OnceLock<llama::ContextPlanner>,
     /// The embed lane's resident claim, made at its first embed and cleared when this backend is
     /// dropped: the embedder's whole need stays reserved between embeds.
     pub(super) embed_residency: OnceLock<crate::inference::embed_lane_memory::EmbedResidency>,

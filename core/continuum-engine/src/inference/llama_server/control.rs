@@ -49,6 +49,14 @@ pub enum LlamaServerError {
     /// The engine refused an adapter change (`/lora-adapters/{fresh,load,unload}`), by its answer.
     #[error("adapter change refused: {0}")]
     AdapterChange(AdapterChangeRefusal),
+
+    /// No micro-batch could be sized for the lane's context, by the fork's own quote.
+    #[error("the lane's micro-batch: {0}")]
+    MicroBatch(crate::inference::ubatch::UbatchRefused),
+
+    /// The task pricing the micro-batch ended without an answer.
+    #[error("the micro-batch pricing task failed: {0}")]
+    MicroBatchTask(tokio::task::JoinError),
 }
 
 #[derive(Debug, Clone, thiserror::Error)]

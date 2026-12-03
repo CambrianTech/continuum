@@ -159,6 +159,15 @@ impl LlamaServerProcess {
         let kv_plan = crate::inference::kv_cache_plan::resolve();
         let kv_cache_type = kv_plan.launcher_cache_type().map(|s| s.to_string());
         let flash_attn = kv_plan.flash_attn;
+        // The micro-batch, priced by the fork against the plan's budget for this context: blocking
+        // native work, off the runtime.
+        let ubatch = {
+            let (pricing, at, plan) = (target.clone(), gguf.clone(), kv_plan.clone());
+            tokio::task::spawn_blocking(move || crate::inference::ubatch::for_server(&pricing, &at, &plan))
+                .await
+                .map_err(LlamaServerError::MicroBatchTask)?
+                .map_err(LlamaServerError::MicroBatch)?
+        };
         // THE RECEIPT. The chosen type, WHERE it came from, the backend it was decided
         // against, what a token of KV therefore costs, and the window the plan derived
         // from that cost — one line, so a half-size lane can never again be invisible.
@@ -281,6 +290,7 @@ impl LlamaServerProcess {
             lanes,
             total_ctx,
             target.host_prompt_cache_mib,
+            ubatch,
             &slot_save_dir,
         )
         .with_options(&crate::inference::lane_args::LaneOptions {
@@ -307,7 +317,6 @@ impl LlamaServerProcess {
             host_pinned_tensors: target.model.serving.host_pinned_tensors,
             fit_off: target.model.serving.fit_off,
             no_warmup: target.model.serving.no_warmup,
-            max_ubatch: target.model.serving.max_ubatch,
             reasoning_budget: target.model.serving.reasoning_budget,
         });
         let mut invocation = super::shared_pool::on_shared_pool(invocation);
@@ -524,6 +533,7 @@ impl LlamaServerProcess {
             engine_program: bin.clone(),
             endpoint: self.root.clone(),
             invocation,
+            ubatch,
             engine_install,
             gguf,
             slot_save_dir,

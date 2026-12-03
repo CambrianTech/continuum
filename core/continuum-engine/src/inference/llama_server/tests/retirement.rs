@@ -160,6 +160,7 @@ async fn retiring_page_owner_requires_observed_child_exit() {
             requested.parallel_lanes(),
             requested.served_total_ctx(),
             requested.host_prompt_cache_mib,
+            std::num::NonZeroU32::MIN,
             &engine.join("pages"),
         );
         let prepared = Arc::new(PreparedLocalLaunch {
@@ -167,6 +168,7 @@ async fn retiring_page_owner_requires_observed_child_exit() {
             engine_program: process.engine_bin().unwrap(),
             endpoint: process.root.clone(),
             invocation: invocation.clone(),
+            ubatch: std::num::NonZeroU32::MIN,
             engine_install: engine_install.clone(),
             gguf: requested.model.gguf_local_path.clone().unwrap(),
             slot_save_dir: engine.join("pages"),
@@ -262,6 +264,7 @@ async fn retiring_page_owner_requires_observed_child_exit() {
         launch_target.parallel_lanes(),
         launch_target.served_total_ctx(),
         launch_target.host_prompt_cache_mib,
+        std::num::NonZeroU32::MIN,
         Path::new("/fixture/pages"),
     )
     .with_options(&crate::inference::lane_args::LaneOptions::default());

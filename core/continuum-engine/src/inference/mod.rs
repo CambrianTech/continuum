@@ -94,6 +94,7 @@ pub mod training_admission;
 pub mod throughput_expectation;
 pub mod turn_admission;
 pub mod turn_bound;
+pub mod ubatch;
 pub mod wire_tap;
 pub mod placement_watch;
 pub mod planning;

@@ -170,14 +170,10 @@ pub fn find_candidate(
             skipped.push(format!("{}: no mmproj projector on disk", m.id));
             continue;
         };
-        let weights_bytes = match std::fs::metadata(&gguf) {
-            Ok(md) if md.len() > 0 => md.len(),
-            Ok(_) => {
-                skipped.push(format!("{}: GGUF empty at {}", m.id, gguf.display()));
-                continue;
-            }
-            Err(e) => {
-                skipped.push(format!("{}: GGUF unreadable at {}: {e}", m.id, gguf.display()));
+        let weights_bytes = match std::fs::metadata(&gguf).map(|md| md.len()) {
+            Ok(len) if len > 0 => len,
+            read => {
+                skipped.push(format!("{}: GGUF unreadable or empty at {} ({read:?})", m.id, gguf.display()));
                 continue;
             }
         };

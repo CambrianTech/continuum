@@ -382,8 +382,9 @@ impl From<ContextCreationRefused> for String {
     }
 }
 
-/// Model metadata and placement used to size a pooled context without loading its weights.
-pub struct PooledContextPlanner(Model);
+/// Model metadata and placement used to size a context without loading its weights: the fork
+/// plans every buffer on the unallocated model and reports the bytes it would hold.
+pub struct ContextPlanner(Model);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextBufferBytes {
@@ -435,14 +436,23 @@ impl Weights {
     }
 }
 
-impl PooledContextPlanner {
+impl ContextPlanner {
     pub fn open(path: &Path, n_gpu_layers: i32) -> Result<Self, ModelLoadError> {
         let params = ModelParams { n_gpu_layers, use_mmap: false };
         Model::load_impl(path, params, Weights::Unallocated).map(Self)
     }
 
-    pub fn quote(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
-        let context = self.0.new_pooled_context(params)?;
+    /// A pooled-embedding context's bytes (no logits).
+    pub fn quote_pooled(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
+        Self::bytes_of(&self.0.new_pooled_context(params)?)
+    }
+
+    /// A generating context's bytes: its KV, compute and output buffers.
+    pub fn quote_generation(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
+        Self::bytes_of(&self.0.build_context(params, false)?)
+    }
+
+    fn bytes_of(context: &Context<'_>) -> Result<ContextBufferBytes, ContextQuoteError> {
         let mut bytes = sys::llama_context_buffer_bytes { host: 0, device: 0 };
         // SAFETY: the context and writable result both outlive this synchronous query.
         if unsafe { sys::llama_context_get_buffer_bytes(context.ptr.as_ptr(), &mut bytes) } {

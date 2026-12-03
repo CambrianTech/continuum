@@ -18,6 +18,7 @@
 //! synchronous today), and paging cold minds out of RAM.
 
 mod driver;
+pub(crate) use driver::CoreContext;
 /// Where a lane's decisions are captured, passed in by the engine's owner.
 pub mod lane_capture;
 mod emit;

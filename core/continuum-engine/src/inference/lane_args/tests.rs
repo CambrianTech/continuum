@@ -125,6 +125,7 @@
             lanes,
             total_ctx,
             4096, // any grant: these tests pin arg shape, not sizing
+            std::num::NonZeroU32::new(1536).expect("nonzero"), // any micro-batch, likewise
             &PathBuf::from("/tmp/kv-pages/test"),
         )
     }
@@ -458,8 +459,8 @@
     // repeated-flag parsing risks last-wins (the --lora collapse shape), so both
     // MUST merge into one comma-joined value; (2) fit/warmup flags silently absent →
     // instant Metal OOM (fit counts the 35.8 GB pinned table as loadable) / a 36 GB
-    // warmup fault-in; (3) max_ubatch RAISING the lane default instead of only
-    // capping it (the default is sized to the resident lane's compute headroom).
+    // warmup fault-in; (3) the micro-batch the launch priced not being the one that
+    // launches, as both the batch and the micro-batch (one micro-batch per decode call).
     #[test]
     fn host_pins_merge_into_one_override_and_prefs_flags_land() {
         let i = inv(1, 4096).with_options(&LaneOptions {
@@ -467,7 +468,6 @@
             host_pinned_tensors: &["per_layer_token_embd.*"],
             fit_off: true,
             no_warmup: true,
-            max_ubatch: Some(512),
             ..Default::default()
         });
         // ONE --override-tensor, comma-joined, pager first then pins.
@@ -478,11 +478,7 @@
         );
         assert_eq!(i.value_of("-fit"), Some("off"));
         assert!(i.args.iter().any(|a| a == "--no-warmup"));
-        assert_eq!(i.value_of("--ubatch-size"), Some("512"));
-
-        // The cap only lowers: a ceiling above the lane default leaves it alone.
-        let j = inv(1, 4096)
-            .with_options(&LaneOptions { max_ubatch: Some(1 << 20), ..Default::default() });
-        assert_eq!(j.value_of("--ubatch-size"), Some("2048"));
+        assert_eq!(i.value_of("--ubatch-size"), Some("1536"));
+        assert_eq!(i.value_of("--batch-size"), Some("1536"));
     }
 

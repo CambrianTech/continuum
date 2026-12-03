@@ -209,7 +209,7 @@ pub(super) fn restore_probe_response(status: reqwest::StatusCode, body: &serde_j
     if body.is_array() {
         return slots_progress(body).map_or(EngineProbe::Busy, EngineProbe::Progress);
     }
-    restore_progress(body, operation, slot).unwrap_or(EngineProbe::Busy)
+    restore_progress(body, operation, slot).unwrap_or(EngineProbe::Busy) // unwrap_or: a body naming no progress for this operation is a busy engine; progress is never borrowed from another
 }
 
 
@@ -307,7 +307,7 @@ pub(crate) const UNMOVED_CEILING: std::time::Duration = crate::inference::turn_b
 /// longer. [`UNMOVED_CEILING`] caps the RATE-derived part only; a caller's floor above it
 /// stands (the window never shortens a bound the caller already chose), so the result is
 /// `max(floor, min(two batches, ceiling))`. The counters advance a whole batch at a time
-/// (`lane_args::UBATCH_TOKENS`), so a lane prefilling one 2,048-token chunk every ~176 s (the
+/// (the micro-batch its engine launched with, `inference::ubatch::launched`), so a lane prefilling one 2,048-token chunk every ~176 s (the
 /// IntelMac at 11.6 tok/s; measured chunk gaps 124 / 168 / 214 / 171 s, Cormac on #4506)
 /// shows no move for most of any shorter window. One owner for every wait that reads
 /// `/slots`: the stream's starvation check, a generation's header wait and a page switch
@@ -338,7 +338,7 @@ pub(crate) fn unmoved_window_and_rate(
             crate::inference::prefill_rate::measured_rate_for(m).tps,
         )
     });
-    (window_at_rate(floor, rate), rate, source)
+    (window_at_rate(floor, rate, model.and_then(crate::inference::ubatch::launched)), rate, source)
 }
 
 /// PURE: the rate a no-movement window is sized from: the slower of the server-total and the
@@ -354,14 +354,20 @@ pub(crate) fn window_rate(server_total: Option<f64>, per_request: Option<f64>) -
     }
 }
 
-/// PURE: [`unmoved_window`] at a known rate: `max(floor, min(two batches, UNMOVED_CEILING))`.
-pub(crate) fn window_at_rate(floor: std::time::Duration, prefill_tps: Option<f64>) -> std::time::Duration {
+/// PURE: [`unmoved_window`] at a known rate and batch: `max(floor, min(two batches, UNMOVED_CEILING))`.
+/// With no rate measured or no launched batch known, the floor.
+pub(crate) fn window_at_rate(
+    floor: std::time::Duration,
+    prefill_tps: Option<f64>,
+    batch: Option<std::num::NonZeroU32>,
+) -> std::time::Duration {
+    let Some(batch) = batch else { return floor };
     prefill_tps
         .filter(|r| r.is_finite() && *r > 0.0)
         // try_: a vanishing rate would overflow Duration and panic (Codex on #4506); anything
         // past the ceiling is the ceiling
         .map(|r| {
-            std::time::Duration::try_from_secs_f64(2.0 * f64::from(crate::inference::lane_args::UBATCH_TOKENS) / r)
+            std::time::Duration::try_from_secs_f64(2.0 * f64::from(batch.get()) / r)
                 .map_or(UNMOVED_CEILING, |d| d.min(UNMOVED_CEILING))
         })
         .map_or(floor, |chunk| floor.max(chunk))

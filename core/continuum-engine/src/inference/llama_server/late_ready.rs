@@ -378,6 +378,7 @@ mod tests {
             engine_program: "llama-server".into(),
             endpoint: root.to_string(),
             invocation: crate::inference::lane_args::LaneInvocation { args: vec!["-c".into(), ctx.into()], ..Default::default() },
+            ubatch: std::num::NonZeroU32::MIN,
             engine_install: None,
             gguf: dir.join("late.gguf"),
             slot_save_dir: dir.join("pages"),

@@ -438,29 +438,10 @@ fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Cont
     // each stream holds a whole window (a window never shrinks to seat more): the context holds them all
     let n_ctx = config.n_ctx.checked_mul(streams).ok_or_else(|| StartError::Context("the streams' windows exceed what a context addresses".into()))?;
     model
-        .new_context(ContextParams {
-            n_ctx,
-            n_batch: config.n_batch,
-            n_ubatch: config.n_ubatch,
-            n_seq_max: streams,
-            // Required by the copy-out every switch runs: the fork refuses to move a mind out of a
-            // transposed V cache (live on the M5: "backend status 3: transposed_v", 191 refused
-            // deliberations, build 4aefe5131a, 2026-11-18 22:26Z). Flash attention keeps V
-            // untransposed; a backend without it refuses this context by name (`Refused`).
-            flash_attn: FlashAttn::Enabled,
-            // The fused Gated Delta Net graphs, the fork's defaults (llama-context.cpp:3601-3602)
-            // and what llama-bench measures: Qwen3.6 is mostly GDN layers. The launch had turned
-            // them off ("their fused Metal kernels threw across FFI", no receipt); with them off the
-            // M5 decoded ~31-38 ms/token (8 ms of it CPU in the forward call) where llama-bench
-            // with them on decodes the same GGUF and Q4_0 KV at ~20.5 ms at 15k (a990358854 vs
-            // fork a58c3b4cf, 2026-11-19 01:44-01:51Z). The fork probes support and falls back
-            // where a backend lacks the op (llama-context.cpp:565-566).
-            type_k: config.type_k,
-            type_v: config.type_v,
-            embeddings: false,
-            pooling_type: llama::PoolingType::None,
-            expert_observer: None,
-        })
+        .new_context(
+            CoreContext { total_ctx: n_ctx, streams, n_batch: config.n_batch, n_ubatch: config.n_ubatch, type_k: config.type_k, type_v: config.type_v }
+                .params(),
+        )
         .map_err(StartError::Context)
 }
 
@@ -477,5 +458,45 @@ fn tell(caller: &tokio::sync::mpsc::UnboundedSender<TokenEvent>, event: TokenEve
 fn report(stop: tokio::sync::oneshot::Sender<Suspended>, suspended: Suspended) {
     if let Err(late) = stop.send(suspended) {
         continuum_base::probe!(class = "persona.engine.suspend_unheard", preserved = late.preserved as u64, retained = late.retained.len() as u64, "a suspend finished after its stop gave up");
+    }
+}
+
+/// The Core's context as it is created: one owner, read by the start above and by the launch that
+/// prices it before (`inference::ubatch`).
+pub(crate) struct CoreContext {
+    /// Every stream's window together.
+    pub total_ctx: u32,
+    pub streams: u32,
+    pub n_batch: u32,
+    pub n_ubatch: u32,
+    pub type_k: llama::KvCacheType,
+    pub type_v: llama::KvCacheType,
+}
+
+impl CoreContext {
+    pub(crate) fn params(&self) -> ContextParams {
+        ContextParams {
+            n_ctx: self.total_ctx,
+            n_batch: self.n_batch,
+            n_ubatch: self.n_ubatch,
+            n_seq_max: self.streams,
+            // Required by the copy-out every switch runs: the fork refuses to move a mind out of a
+            // transposed V cache (live on the M5: "backend status 3: transposed_v", 191 refused
+            // deliberations, build 4aefe5131a, 2026-11-18 22:26Z). Flash attention keeps V
+            // untransposed; a backend without it refuses this context by name (`Refused`).
+            flash_attn: FlashAttn::Enabled,
+            // The fused Gated Delta Net graphs, the fork's defaults (llama-context.cpp:3601-3602)
+            // and what llama-bench measures: Qwen3.6 is mostly GDN layers. The launch had turned
+            // them off ("their fused Metal kernels threw across FFI", no receipt); with them off the
+            // M5 decoded ~31-38 ms/token (8 ms of it CPU in the forward call) where llama-bench
+            // with them on decodes the same GGUF and Q4_0 KV at ~20.5 ms at 15k (a990358854 vs
+            // fork a58c3b4cf, 2026-11-19 01:44-01:51Z). The fork probes support and falls back
+            // where a backend lacks the op (llama-context.cpp:565-566).
+            type_k: self.type_k,
+            type_v: self.type_v,
+            embeddings: false,
+            pooling_type: llama::PoolingType::None,
+            expert_observer: None,
+        }
     }
 }

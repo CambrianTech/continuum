@@ -48,7 +48,7 @@ fn pooled_embedding_preserves_text_after_interior_nul() {
 #[test]
 fn pooled_quote_matches_allocated_buffers() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::path::PathBuf::from(std::env::var("CONTINUUM_TEST_EMBED_MODEL")?);
-    let planner = PooledContextPlanner::open(&path, 0)?;
+    let planner = ContextPlanner::open(&path, 0)?;
     let model = Model::load(&path, ModelParams { n_gpu_layers: 0, use_mmap: true })?;
     for width in [256, 2048] {
         let params = || ContextParams {
@@ -58,13 +58,39 @@ fn pooled_quote_matches_allocated_buffers() -> Result<(), Box<dyn std::error::Er
             n_ubatch: width,
             ..Default::default()
         };
-        let projected = planner.quote(params())?;
+        let projected = planner.quote_pooled(params())?;
         let allocated = model.new_pooled_context(params())?;
         let mut bytes = sys::llama_context_buffer_bytes { host: 0, device: 0 };
         // SAFETY: the allocated context and output buffer live through the call.
         assert!(unsafe { sys::llama_context_get_buffer_bytes(allocated.ptr.as_ptr(), &mut bytes) });
         assert!(bytes.host + bytes.device > 0);
         assert_eq!((projected.host, projected.device), (bytes.host, bytes.device), "width {width}");
+    }
+    Ok(())
+}
+
+// what this catches (card ea0cc485): the micro-batch owner (`inference::ubatch`) sizing a generating
+// context from a quote BELOW what the context allocates (a micro-batch that then fails to allocate), or a
+// quote that does not grow with the micro-batch (its bisection assumes it does). On the CPU backend the
+// quote runs above the allocation (IntelMac 2026-12-02, ubatch 64: qwen2.5-0.5b q4_K 132,078,080 vs
+// 91,508,736; stories260K f32 4,105,216 vs 3,364,352), so this pins the bound, not equality.
+#[test]
+fn generation_quote_matches_allocated_buffers_and_grows_with_the_micro_batch() -> Result<(), Box<dyn std::error::Error>> {
+    let path = std::path::PathBuf::from(std::env::var("CONTINUUM_TEST_EMBED_MODEL")?);
+    let planner = ContextPlanner::open(&path, 0)?;
+    let model = Model::load(&path, ModelParams { n_gpu_layers: 0, use_mmap: true })?;
+    let mut previous = 0;
+    for ubatch in [64, 512, 2048] {
+        let params = || ContextParams { n_ctx: 4096, n_batch: ubatch, n_ubatch: ubatch, pooling_type: PoolingType::None, ..Default::default() };
+        let projected = planner.quote_generation(params())?;
+        let allocated = model.new_context(params())?;
+        let mut bytes = sys::llama_context_buffer_bytes { host: 0, device: 0 };
+        // SAFETY: the allocated context and output buffer live through the call.
+        assert!(unsafe { sys::llama_context_get_buffer_bytes(allocated.ptr.as_ptr(), &mut bytes) });
+        let total = projected.host + projected.device;
+        assert!(total >= bytes.host + bytes.device, "ubatch {ubatch}: quoted {total}, allocated {}", bytes.host + bytes.device);
+        assert!(total >= previous, "ubatch {ubatch}: {total} bytes, below the smaller micro-batch's {previous}");
+        previous = total;
     }
     Ok(())
 }

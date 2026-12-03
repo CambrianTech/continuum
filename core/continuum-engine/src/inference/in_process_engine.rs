@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use crate::ai::adapter::AIProviderAdapter;
 use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState};
 use crate::inference::llama_server::{
-    LanePlacement, LlamaServerControl, LlamaServerError, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
+    LlamaServerControl, LlamaServerError, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
 };
 use crate::inference::llamacpp_adapter::{EngineKv, EngineLaunch, LlamaCppAdapter, Offload};
 use crate::inference::weight_residency::ContextGeometry;
@@ -32,8 +32,8 @@ pub enum InProcessRefusal {
     ZeroWindow { model: String },
     #[error("the in-process engine for {model}: serving planned no stream for any mind")]
     NoStreams { model: String },
-    #[error("the in-process engine for {model}: the model's catalog ceiling allows no micro-batch")]
-    NoMicroBatch { model: String },
+    #[error("the in-process engine for {model}: {refusal}")]
+    MicroBatch { model: String, refusal: crate::inference::ubatch::UbatchRefused },
     #[error("the in-process engine for {model}: serving's KV plan names `{cache_type}`, which this engine cannot hold")]
     KvType { model: String, cache_type: String },
     #[error("the in-process engine for {model}: {refusal}")]
@@ -130,8 +130,9 @@ impl InProcessEngine {
     }
 
     /// The launch serving's own owners decide: the window and placement from the target, the
-    /// micro-batch from the measured prefill batch and the model's ceiling, the KV types from the KV
-    /// plan. Anything serving cannot name is refused here, never filled with a default.
+    /// micro-batch the largest whose context fits the plan (`inference::ubatch`), the KV types from
+    /// the KV plan. Anything serving cannot name is refused here, never filled with a default.
+    /// Pricing the micro-batch is blocking native work: called off the runtime.
     fn launch_for(target: &ServingTarget, lane_capture: &LaneCapture) -> Result<EngineLaunch, LlamaServerError> {
         let model = || target.model.id.clone();
         let gguf_path = target
@@ -144,18 +145,30 @@ impl InProcessEngine {
         let context = NonZeroU32::new(target.context_window).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
         // the minds the Core binds at once: serving's fit (the most whole windows that fit), a stream each
         let streams = NonZeroU32::new(target.lanes).ok_or_else(|| InProcessRefusal::NoStreams { model: model() })?;
-        // The micro-batch the launched server's `--ubatch-size` applies, lowered (never raised) by the
-        // model's own catalog ceiling; a ceiling of zero allows no batch, and is refused.
-        let ceiling = target.model.serving.max_ubatch.map_or(crate::inference::lane_args::UBATCH_TOKENS, |cap| cap.min(crate::inference::lane_args::UBATCH_TOKENS));
-        let n_ubatch = NonZeroU32::new(ceiling).ok_or_else(|| InProcessRefusal::NoMicroBatch { model: model() })?;
         let kv_plan = crate::inference::kv_cache_plan::resolve();
         let kv = kv_plan
             .engine_cache_type()
             .ok_or_else(|| InProcessRefusal::KvType { model: model(), cache_type: kv_plan.cache_type.to_string() })?;
-        let offload = match target.placement {
-            LanePlacement::Gpu => Offload::AllLayers,
-            LanePlacement::Cpu => Offload::CpuOnly,
-        };
+        let offload = Offload::of(target.placement);
+        let (ceiling, budget_bytes) = crate::inference::ubatch::bounds_for(target)
+            .map_err(|refusal| InProcessRefusal::MicroBatch { model: model(), refusal })?;
+        let total_ctx = context.get().checked_mul(streams.get()).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
+        let n_ubatch = crate::inference::ubatch::largest_fitting(crate::inference::ubatch::UbatchAsk {
+            gguf: &gguf_path,
+            n_gpu_layers: offload.n_gpu_layers(),
+            context: crate::inference::backends::persona_scheduler::CoreContext {
+                total_ctx,
+                streams: streams.get(),
+                n_batch: ceiling.get(),
+                n_ubatch: ceiling.get(),
+                type_k: kv,
+                type_v: kv,
+            }
+            .params(),
+            ceiling,
+            budget_bytes,
+        })
+        .map_err(|refusal| InProcessRefusal::MicroBatch { model: model(), refusal })?;
         EngineLaunch {
             model_id: target.model.id.clone(),
             gguf_path,
@@ -173,7 +186,10 @@ impl InProcessEngine {
     }
 
     async fn load(target: &ServingTarget, lane_capture: &LaneCapture) -> Result<Loaded, LlamaServerError> {
-        let launch = Self::launch_for(target, lane_capture)?;
+        let (pricing, capture) = (target.clone(), lane_capture.clone());
+        let launch = tokio::task::spawn_blocking(move || Self::launch_for(&pricing, &capture))
+            .await
+            .map_err(InProcessRefusal::LoadTask)??;
         let model_id = launch.model_id.clone();
         let gguf = launch.gguf_path.clone();
         let adapter = Arc::new(LlamaCppAdapter::for_engine(launch));
@@ -185,6 +201,11 @@ impl InProcessEngine {
             .map_err(InProcessRefusal::Start)?;
         if state.wait_for(|s| !matches!(s, EngineState::Starting(_))).await.is_err() {
             return Err(InProcessRefusal::DriverExited.into());
+        }
+        if let EngineState::Ready(geometry) = &*state.borrow() {
+            if let Some(ubatch) = NonZeroU32::new(geometry.n_ubatch) {
+                crate::inference::ubatch::note_launched(&model_id, ubatch);
+            }
         }
         continuum_base::probe!(
             class = "serving.engine.in_process.loaded",

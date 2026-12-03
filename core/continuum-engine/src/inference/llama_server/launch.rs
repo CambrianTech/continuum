@@ -175,6 +175,7 @@ impl LlamaServerProcess {
             std::sync::atomic::Ordering::Relaxed,
         );
         *self.launched_prompt_cache_mib.lock() = Some(target.host_prompt_cache_mib);
+        crate::inference::ubatch::note_launched(&target.model.id, prepared.ubatch);
         // KV disk-paging dir (restore economy): one per MODEL, so a relaunch at
         // another window keeps every page (the engine refuses, loudly, one that
         // no longer fits its slot; the ledger refuses another model's). Tracked +

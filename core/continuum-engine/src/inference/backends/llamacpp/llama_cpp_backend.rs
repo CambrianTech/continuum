@@ -103,12 +103,12 @@ impl LlamaCppBackend {
         let planner = match self.embed_planner.get() {
             Some(planner) => planner,
             None => {
-                let planner = llama::PooledContextPlanner::open(&self.config.model_path, self.config.n_gpu_layers)
+                let planner = llama::ContextPlanner::open(&self.config.model_path, self.config.n_gpu_layers)
                     .map_err(llama::ContextQuoteError::from)?;
                 self.embed_planner.get_or_init(|| planner)
             }
         };
-        let bytes = planner.quote(super::embedding_batch::pooled_params(width))?;
+        let bytes = planner.quote_pooled(super::embedding_batch::pooled_params(width))?;
         Ok(super::ContextBytes { host: bytes.host, device: bytes.device })
     }
 
