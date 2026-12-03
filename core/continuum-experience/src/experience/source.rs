@@ -78,6 +78,7 @@ const EMBEDDED_RECIPES: &[(&str, &str)] = &[
     ("profile.json", include_str!("recipes/profile.json")),
     ("project.json", include_str!("recipes/project.json")),
     ("board-triage.json", include_str!("recipes/board-triage.json")),
+    // persona HOME room recipe (card 977706d7)
     ("home.json", include_str!("recipes/home.json")),
 ];
 
