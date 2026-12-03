@@ -141,25 +141,12 @@
     fn context_checkpoints_are_dense_enough_for_a_hybrid_cache() {
         let i = inv(5, 5 * 138_240);
         assert_eq!(i.value_of("--ctx-checkpoints"), Some("32"));
-        assert_eq!(i.value_of("--checkpoint-min-step"), Some("4320"));
+        // the engine spaces them per sequence over its own prompt (the 5090, 2026-10-05:
+        // a fixed 1024 x 32 covered 32k, so a 55k prompt erased the stable head's checkpoint
+        // and the next turn re-prefilled from 0)
+        assert_eq!(i.value_of("--checkpoint-min-step"), Some("auto"));
     }
 
-    // regression for the 5090, 2026-10-05 (cached 15064 or 0 on Kimi's 55k turns):
-    // 32 checkpoints at a fixed 1024 covered 32k, so a longer prompt erased the
-    // oldest one, the stable head's, and the next turn re-prefilled from 0.
-    // what this catches: a slot whose checkpoints stop short of its window, and a
-    // short window losing the 1024 granularity.
-    #[test]
-    fn checkpoints_cover_the_whole_slot_window_at_the_finest_spacing_that_does() {
-        for per_slot in [8_192u32, 32_768, 73_216, 138_240, 262_144] {
-            let step = checkpoint_min_step(per_slot);
-            assert!(step * CTX_CHECKPOINTS >= per_slot, "{per_slot}: {step} x {CTX_CHECKPOINTS} stops short");
-            assert!(step >= MIN_CHECKPOINT_STEP);
-        }
-        assert_eq!(checkpoint_min_step(8_192), MIN_CHECKPOINT_STEP, "a short window keeps the kilotoken spacing");
-        assert_eq!(checkpoint_min_step(73_216), 2_288);
-        assert_eq!(inv(2, 2 * 73_216).value_of("--checkpoint-min-step"), Some("2288"));
-    }
 
     // what this catches (card 912e606d, the MacBookPro 2026-10-21): a lane launched without
     // `--n-predict` lets a request with no max_tokens decode forever (n_predict -1 plus
