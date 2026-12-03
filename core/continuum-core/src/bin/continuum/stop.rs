@@ -167,7 +167,11 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
             .map_err(|e| format!("cannot establish lane teardown ownership before drain: {e}"))?;
     }
     let pids = cores_to_tear_down();
-    let target = if cfg!(windows) && (keep_lanes || require_durable) {
+    // Probe for shutdown-target capability on ALL platforms. This is an IPC command
+    // that discovers whether the core supports the receipt-bound exit rail; it does
+    // not require elevation — the socket already gates access by ownership. On older
+    // cores (pre-rail) the probe returns None, and we fall through to request_graceful_stop.
+    let target = if !pids.is_empty() {
         probe_shutdown_target(&pids).await?
     } else {
         None
