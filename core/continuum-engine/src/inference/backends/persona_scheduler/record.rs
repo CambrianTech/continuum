@@ -38,8 +38,8 @@ pub(super) fn whole_ms(span: Duration) -> u64 {
 
 /// What the engine reports.
 pub(super) enum Fact {
-    /// The engine worked from `started` to `ended`.
-    Busy { started: Instant, ended: Instant },
+    /// The engine worked on `work` from `started` to `ended`.
+    Busy { started: Instant, ended: Instant, work: crate::inference::engine_time::Work },
     /// A turn reached a transition (admitted, frame started, first progress, refused).
     Transition(super::transition::Transition),
     /// A mind's blocks moved (a swap), as the engine timed it.
@@ -58,13 +58,17 @@ pub(super) struct Record {
     busy: Duration,
     last_end: Instant,
     longest_idle: Duration,
+    /// The busy time by kind of work since `time_from`: said at every swap and every turn's end, so a window where no
+    /// turn finishes (the 5090's #2507: 900 s, none) still says where its time went.
+    time: crate::inference::engine_time::EngineTime,
+    time_from: Instant,
     published: watch::Sender<EngineSnapshot>,
 }
 
 impl Record {
     pub(super) fn new(incarnation: u64, published: watch::Sender<EngineSnapshot>) -> Self {
         let now = Instant::now();
-        Self { incarnation, steps: 0, window_start: now, busy: Duration::ZERO, last_end: now, longest_idle: Duration::ZERO, published }
+        Self { incarnation, steps: 0, window_start: now, busy: Duration::ZERO, last_end: now, longest_idle: Duration::ZERO, time: Default::default(), time_from: now, published }
     }
 
     /// The snapshot before any window closes.
@@ -97,18 +101,35 @@ impl Record {
     }
 }
 
+impl Record {
+    /// Say the split since the last one, through `at`, on the epoch clock (its end is now's epoch less how long ago
+    /// `at` was).
+    fn say_time(&mut self, at: Instant) {
+        let span = at.saturating_duration_since(self.time_from);
+        let to_ms = continuum_base::time::EpochMs::now().millis().saturating_sub(whole_ms(Instant::now().saturating_duration_since(at)));
+        let time = crate::inference::engine_time::EngineTime { from_ms: to_ms.saturating_sub(whole_ms(span)), to_ms, ..std::mem::take(&mut self.time) };
+        crate::inference::engine_time::say(time);
+        self.time_from = at;
+    }
+}
+
 impl Stage for Record {
     type Input = Fact;
     const QOS: Qos = Qos::Utility;
 
     async fn handle(&mut self, fact: Fact) {
         match fact {
-            Fact::Swap(swapped) => crate::inference::engine_swap::say(swapped.into()),
-            Fact::Busy { started, ended } => {
-                self.steps += 1;
-                let started = started.max(self.last_end); // steps arrive in order; overlap counts once
+            Fact::Swap(swapped) => {
+                crate::inference::engine_swap::say(swapped.into());
+                self.say_time(self.last_end.max(self.time_from));
+            }
+            Fact::Busy { started, ended, work } => {
+                self.steps += u64::from(matches!(work, crate::inference::engine_time::Work::Decode | crate::inference::engine_time::Work::Prefill));
+                let started = started.max(self.last_end); // spans arrive in order; overlap (a batch's minds) counts once
                 self.longest_idle = self.longest_idle.max(started.saturating_duration_since(self.last_end));
-                self.busy += ended.saturating_duration_since(started);
+                let took = ended.saturating_duration_since(started);
+                self.busy += took;
+                self.time.add(work, took);
                 self.last_end = self.last_end.max(ended);
             }
             // A window is one turn: from the last turn's end through this one's last step, so the
@@ -117,6 +138,7 @@ impl Stage for Record {
             Fact::Turn(turn) => {
                 crate::inference::engine_turn::say_turn(turn);
                 self.close_window(self.last_end);
+                self.say_time(self.last_end.max(self.time_from));
             }
             Fact::Barrier(written) => {
                 if written.send(()).is_err() {

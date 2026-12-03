@@ -33,6 +33,9 @@ const LOST: u8 = 8;
 /// whose copies were not counted, so a window recorded before this layout keeps its swaps and their time.
 const SWAPPED_COPIED: u8 = 9;
 const MOVE_TIMED: u8 = 10;
+/// Where the Core's time went over a span: its from and to, then each kind's time (decode, prefill, switch, resume,
+/// learn) as seconds and nanoseconds.
+const CORE_TIME: u8 = 11;
 
 /// A turn key in the log: a request's id as its text, or an arrival (a turn the engine named no request for), whose
 /// number is the process's own and is given afresh when read back.
@@ -208,6 +211,16 @@ pub(super) fn encode(record: &Record<TurnKey>) -> Vec<u8> {
                 }
             }
         }
+        Record::CoreTime { at, time } => {
+            out.u8(CORE_TIME);
+            out.u64(*at);
+            out.u64(time.from_ms);
+            out.u64(time.to_ms);
+            for part in [time.decode, time.prefill, time.switch, time.resume, time.learn] {
+                out.u64(part.as_secs());
+                out.u64(u64::from(part.subsec_nanos()));
+            }
+        }
         Record::MoveTimed { at, persona, time } => {
             out.u8(MOVE_TIMED);
             out.u64(*at);
@@ -314,6 +327,16 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
                 _ => None,
             };
             Record::Swapped { at, persona, took, copied }
+        }
+        CORE_TIME => {
+            let (from_ms, to_ms) = (b.u64()?, b.u64()?);
+            let mut parts = [std::time::Duration::ZERO; 5];
+            for part in &mut parts {
+                let (secs, nanos) = (b.u64()?, b.u64()?);
+                *part = std::time::Duration::new(secs, u32::try_from(nanos).map_err(|_| Malformed)?);
+            }
+            let [decode, prefill, switch, resume, learn] = parts;
+            Record::CoreTime { at, time: continuum_engine::inference::engine_time::EngineTime { from_ms, to_ms, decode, prefill, switch, resume, learn } }
         }
         MOVE_TIMED => {
             let persona = b.uuid()?;
@@ -432,6 +455,7 @@ mod tests {
             Record::Finished { at: 1, turn: TurnKey::Arrival(0), measured: turn(her) },
             Record::Swapped { at: 2, persona: her, took: Duration::new(3, 24_000), copied: None },
             Record::Swapped { at: 2, persona: her, took: Duration::new(0, 105_000_000), copied: Some(continuum_engine::inference::engine_swap::Traffic { kv_bytes: 12_288, rs_bytes: 20_201_472, kept_rows: 24, waited: 1, move_id: 7 }) },
+            Record::CoreTime { at: 2, time: continuum_engine::inference::engine_time::EngineTime { from_ms: 1, to_ms: 2, decode: Duration::from_micros(310), prefill: Duration::new(0, 7), switch: Duration::from_millis(1), resume: Duration::ZERO, learn: Duration::from_secs(3) } },
             Record::MoveTimed { at: 2, persona: her, time: continuum_engine::inference::engine_swap::DeviceTime { move_id: 6, direction: continuum_engine::inference::engine_swap::Direction::Out, device: Duration::from_micros(9_250), legs: 1, timed: true } },
             Record::MoveTimed { at: 2, persona: her, time: continuum_engine::inference::engine_swap::DeviceTime { move_id: 5, direction: continuum_engine::inference::engine_swap::Direction::In, device: Duration::ZERO, legs: 2, timed: false } },
             Record::Diverged { at: 3, diverged: EngineDiverged { persona: her, held_tokens: 15_287, prompt_tokens: 127_505, shared_tokens: 9_713 } },

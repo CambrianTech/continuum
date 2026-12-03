@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 
 use continuum_base::time::EpochMs;
 use continuum_engine::inference::engine_swap::{EngineSwap, ENGINE_SWAP};
+use continuum_engine::inference::engine_time::{EngineTime, ENGINE_TIME};
 use continuum_engine::inference::engine_turn::{
     EngineBegan, EngineDiverged, EngineTurn, EngineUnanswered, Stamped, ENGINE_DIVERGED, ENGINE_TURN, ENGINE_TURN_BEGAN, ENGINE_TURN_UNANSWERED,
 };
@@ -250,6 +251,7 @@ pub enum Heard {
     Turn(Event<Stamped<EngineTurn>>),
     Diverged(Event<Stamped<EngineDiverged>>),
     Swap(Event<Stamped<EngineSwap>>),
+    Time(Event<Stamped<EngineTime>>),
     Memory(Event<Stamped<HostFrame>>),
 }
 
@@ -262,6 +264,7 @@ impl Heard {
             Self::Turn(event) => event.revision,
             Self::Diverged(event) => event.revision,
             Self::Swap(event) => event.revision,
+            Self::Time(event) => event.revision,
             Self::Memory(event) => event.revision,
         }
     }
@@ -274,6 +277,7 @@ impl Heard {
             Self::Turn(event) => event.value.said_ms,
             Self::Diverged(event) => event.value.said_ms,
             Self::Swap(event) => event.value.said_ms,
+            Self::Time(event) => event.value.said_ms,
             Self::Memory(event) => event.value.said_ms,
         }
     }
@@ -306,6 +310,12 @@ impl From<Event<Stamped<EngineTurn>>> for Heard {
 impl From<Event<Stamped<EngineDiverged>>> for Heard {
     fn from(event: Event<Stamped<EngineDiverged>>) -> Self {
         Self::Diverged(event)
+    }
+}
+
+impl From<Event<Stamped<EngineTime>>> for Heard {
+    fn from(event: Event<Stamped<EngineTime>>) -> Self {
+        Self::Time(event)
     }
 }
 
@@ -364,6 +374,7 @@ impl Component for Account {
         wiring.hear_on::<Stamped<EngineTurn>>(&node, ENGINE_TURN, window);
         wiring.hear_on::<Stamped<EngineDiverged>>(&node, ENGINE_DIVERGED, window);
         wiring.hear_on::<Stamped<EngineSwap>>(&node, ENGINE_SWAP, window);
+        wiring.hear_on::<Stamped<EngineTime>>(&node, ENGINE_TIME, window);
         wiring.hear_on::<Stamped<HostFrame>>(&node, HOST_MEMORY, window);
         wiring.hear_on::<Stamped<EngineBegan>>(&node, ENGINE_TURN_BEGAN, window);
         wiring.hear_on::<Stamped<EngineUnanswered>>(&node, ENGINE_TURN_UNANSWERED, window);
@@ -413,6 +424,7 @@ impl Component for Account {
                     store.said(Record::MoveTimed { at: event.value.said_ms, persona: swap.persona, time: *time });
                 }
             }
+            Heard::Time(event) => store.said(Record::CoreTime { at: event.value.fact.to_ms, time: event.value.fact }),
             Heard::Memory(event) => {
                 let frame = event.value.fact;
                 let ours = match frame.ours {

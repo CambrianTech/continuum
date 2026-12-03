@@ -61,6 +61,7 @@ pub mod weights_stamp;
 pub mod applied_basis;
 pub mod resident_need;
 pub mod engine_swap;
+pub mod engine_time;
 pub mod engine_turn;
 pub mod engine_residency;
 pub mod learning;

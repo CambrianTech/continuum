@@ -47,6 +47,8 @@ pub enum Record<K> {
     Segment { at: Ms, segment: Segment },
     /// A host memory poll: free physical bytes, and this process's footprint (`None` where the OS gave none).
     Memory { at: Ms, free: u64, ours: Option<u64> },
+    /// Where the engine thread's time went over a span, by kind of work (`time.from_ms` to `time.to_ms`; `at` is its end).
+    CoreTime { at: Ms, time: continuum_engine::inference::engine_time::EngineTime },
     /// Something the account should hold is not in it: a window over this time is not whole.
     Lost { since: Ms, at: Ms, loss: Loss },
 }
@@ -80,7 +82,7 @@ pub enum Loss {
 impl<K> Record<K> {
     pub fn at(&self) -> Ms {
         match self {
-            Record::Began { at, .. } | Record::Finished { at, .. } | Record::Unanswered { at, .. } | Record::Swapped { at, .. } | Record::MoveTimed { at, .. } | Record::Diverged { at, .. } | Record::Segment { at, .. } | Record::Memory { at, .. } | Record::Lost { at, .. } => *at,
+            Record::Began { at, .. } | Record::Finished { at, .. } | Record::Unanswered { at, .. } | Record::Swapped { at, .. } | Record::MoveTimed { at, .. } | Record::Diverged { at, .. } | Record::Segment { at, .. } | Record::Memory { at, .. } | Record::CoreTime { at, .. } | Record::Lost { at, .. } => *at,
         }
     }
 }
@@ -183,6 +185,47 @@ pub struct WindowAccount {
     pub inflations: usize,
     /// The host's memory over the window, from its polls; `None` when no poll fell inside it.
     pub memory: Option<MemoryWindow>,
+    /// Where the Core's time went over the window, by kind of work.
+    pub core: CoreSplit,
+}
+
+/// The Core's time over a window by kind of work, from the engine's `engine/time` spans: each span's part inside the
+/// window, its kinds taken in proportion (a span is a residency between switches, so a span crossing the window's edge
+/// is split by time). `covered` is how much of the window the spans cover; `idle` is the covered time no kind used.
+/// A window the spans do not cover (an older log, a stopped engine) reads `covered` short of its length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+pub struct CoreSplit {
+    pub covered_ms: u64,
+    pub decode_ms: u64,
+    pub prefill_ms: u64,
+    pub switch_ms: u64,
+    pub resume_ms: u64,
+    pub learn_ms: u64,
+    pub idle_ms: u64,
+}
+
+impl CoreSplit {
+    /// Add the part of `time` inside `window`.
+    fn add(&mut self, time: &continuum_engine::inference::engine_time::EngineTime, window: Window) {
+        let span = time.to_ms.saturating_sub(time.from_ms);
+        let inside = window.overlap(time.from_ms, time.to_ms);
+        if inside == 0 {
+            return;
+        }
+        // a span of no length (a swap right after another) lies wholly inside or wholly out: its kinds count whole
+        let share = |part: std::time::Duration| -> u64 {
+            let ms = part.as_millis().min(u128::from(u64::MAX)) as u64; // at most u64::MAX by the min
+            if span == 0 { ms } else { ((u128::from(ms) * u128::from(inside)) / u128::from(span)) as u64 } // at most ms: inside <= span
+        };
+        let parts = [share(time.decode), share(time.prefill), share(time.switch), share(time.resume), share(time.learn)];
+        self.decode_ms += parts[0];
+        self.prefill_ms += parts[1];
+        self.switch_ms += parts[2];
+        self.resume_ms += parts[3];
+        self.learn_ms += parts[4];
+        self.covered_ms += inside;
+        self.idle_ms += inside.saturating_sub(parts.iter().sum());
+    }
 }
 
 /// The host's memory over a window, from the polls inside it.
@@ -261,7 +304,15 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
             Record::Unanswered { at, turn, persona } => {
                 spans.entry(turn.clone()).or_insert_with(|| Span::of(*persona)).finished = Some(*at);
             }
-            Record::Swapped { .. } | Record::MoveTimed { .. } | Record::Diverged { .. } | Record::Segment { .. } | Record::Memory { .. } | Record::Lost { .. } => {}
+            Record::Swapped { .. } | Record::MoveTimed { .. } | Record::Diverged { .. } | Record::Segment { .. } | Record::Memory { .. } | Record::CoreTime { .. } | Record::Lost { .. } => {}
+        }
+    }
+
+    // the Core's split: every span that overlaps the window, wherever it ends
+    let mut core = CoreSplit::default();
+    for record in records {
+        if let Record::CoreTime { time, .. } = record {
+            core.add(time, window);
         }
     }
 
@@ -295,6 +346,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
         rewritten_tokens: 0,
         inflations: 0,
         memory: None,
+        core,
     };
 
     let mut residents = std::collections::HashSet::new();
@@ -357,7 +409,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
             }
             Record::Memory { at, free, ours } => polls.push((*at, *free, *ours)),
             Record::Unanswered { .. } => account.unanswered += 1,
-            Record::Began { .. } | Record::Segment { .. } | Record::Lost { .. } => {}
+            Record::Began { .. } | Record::Segment { .. } | Record::CoreTime { .. } | Record::Lost { .. } => {}
         }
     }
     account.total_ms = Spread::of(total);
@@ -430,6 +482,22 @@ pub fn compare(before: WindowRead, after: WindowRead) -> Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a window that cannot say where the Core's time went (Joel, 2026-12-03: "know where the time is
+    // going, attack them one at a time"), or that loses it when no turn finishes (the 5090's #2507). A span crossing the
+    // window's edge counts in proportion; idle is the covered time no kind used; a window past every span is uncovered.
+    #[test]
+    fn the_core_split_says_where_the_window_went() {
+        use continuum_engine::inference::engine_time::EngineTime;
+        use std::time::Duration;
+        let span = |from_ms, to_ms, decode, switch| Record::<u64>::CoreTime { at: to_ms, time: EngineTime { from_ms, to_ms, decode: Duration::from_millis(decode), switch: Duration::from_millis(switch), ..EngineTime::default() } };
+        let records = [span(0, 1_000, 400, 300), span(1_000, 1_200, 200, 0)];
+        let window = Window::new(500, 1_500).expect("test: a window"); // expect: the test's own precondition
+        let split = of(&records, window, 2_000).core;
+        assert_eq!(split, CoreSplit { covered_ms: 700, decode_ms: 400, prefill_ms: 0, switch_ms: 150, resume_ms: 0, learn_ms: 0, idle_ms: 150 }, "half of the first span (200 decode, 150 switch, 150 idle) and all of the second (200 decode)");
+        let past = Window::new(2_000, 3_000).expect("test: a window"); // expect: the test's own precondition
+        assert_eq!(of(&records, past, 3_000).core.covered_ms, 0, "a window no span covers says so");
+    }
     use continuum_engine::inference::engine_turn::{Miss, Start};
 
     fn turn(persona: Uuid, total_ms: u64) -> EngineTurn {

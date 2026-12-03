@@ -1,6 +1,7 @@
 //! One step of a turn: her checkpoints, a prefill chunk or a decoded token.
 
 use super::*;
+use crate::inference::engine_time::Work;
 
 impl Driver<'_, '_> {
     /// One frame for `turn`: bind her if another mind is bound, then one step (a prefill chunk, or
@@ -19,12 +20,16 @@ impl Driver<'_, '_> {
             let switching = Instant::now();
             self.switch_to(turn.id, turn.one_off)?;
             let took = switching.elapsed();
+            self.record.send(record::Fact::Busy { started: switching, ended: switching + took, work: Work::Switch });
             self.lane.observe(Observation::SwitchedIn { mind: turn.id, took });
             turn.spent.switch += took;
             turn.spent.switches += 1;
         }
         if matches!(turn.phase, Phase::Waiting) {
-            let from = self.resume(turn)?;
+            let resuming = Instant::now();
+            let resumed = self.resume(turn);
+            self.record.send(record::Fact::Busy { started: resuming, ended: Instant::now(), work: Work::Resume });
+            let from = resumed?;
             self.lane.observe(Observation::Reused { mind: turn.id, reused: from as u64, prompt: turn.prompt.len() as u64 });
             if from >= turn.prompt.len() {
                 return Err(TurnError::NothingDecoded);
@@ -80,7 +85,7 @@ impl Driver<'_, '_> {
             turn.spent.prefill += took;
         }
         prefill_rate::observe(turn, prefill_from);
-        self.record.send(record::Fact::Busy { started: stepping, ended: stepped });
+        self.record.send(record::Fact::Busy { started: stepping, ended: stepped, work: if decoding { Work::Decode } else { Work::Prefill } });
         if turn.spent.milestones.step(advanced.is_ok()) {
             let progress = transition::At::FirstProgress { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), step_ms: record::whole_ms(took), prefill: !decoding };
             self.transition(turn, progress);
