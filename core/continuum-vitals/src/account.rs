@@ -192,7 +192,11 @@ pub struct WindowAccount {
 /// The Core's time over a window by kind of work, from the engine's `engine/time` spans: each span's part inside the
 /// window, its kinds taken in proportion (a span is a residency between switches, so a span crossing the window's edge
 /// is split by time). `covered` is how much of the window the spans cover; `idle` is the covered time no kind used.
-/// A window the spans do not cover (an older log, a stopped engine) reads `covered` short of its length.
+/// `pending` is the window's time after the last span the engine has said: the engine says a stretch at its next swap
+/// or turn end, so a window read before then holds a stretch still open (the 5090's #2517, 2026-12-03: read at its
+/// close, 265 s of one prefill stretch had not arrived and looked like untagged work; read again, 372 ms of 900 s was
+/// uncovered). A window is final when `pending` is 0; what neither covers nor pends (an older log, a stopped engine) is
+/// the window's length less both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
 pub struct CoreSplit {
     pub covered_ms: u64,
@@ -202,6 +206,7 @@ pub struct CoreSplit {
     pub resume_ms: u64,
     pub learn_ms: u64,
     pub idle_ms: u64,
+    pub pending_ms: u64,
 }
 
 impl CoreSplit {
@@ -310,10 +315,16 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
 
     // the Core's split: every span that overlaps the window, wherever it ends
     let mut core = CoreSplit::default();
+    let mut said_to: Option<Ms> = None;
     for record in records {
         if let Record::CoreTime { time, .. } = record {
             core.add(time, window);
+            said_to = said_to.max(Some(time.to_ms)); // None orders below every span
         }
+    }
+    // an engine that has said no span at all has said nothing about this window: nothing pends, nothing covers
+    if let Some(to) = said_to {
+        core.pending_ms = window.overlap(to, window.to);
     }
 
     let mut account = WindowAccount {
@@ -494,9 +505,14 @@ mod tests {
         let records = [span(0, 1_000, 400, 300), span(1_000, 1_200, 200, 0)];
         let window = Window::new(500, 1_500).expect("test: a window"); // expect: the test's own precondition
         let split = of(&records, window, 2_000).core;
-        assert_eq!(split, CoreSplit { covered_ms: 700, decode_ms: 400, prefill_ms: 0, switch_ms: 150, resume_ms: 0, learn_ms: 0, idle_ms: 150 }, "half of the first span (200 decode, 150 switch, 150 idle) and all of the second (200 decode)");
+        assert_eq!(split, CoreSplit { covered_ms: 700, decode_ms: 400, prefill_ms: 0, switch_ms: 150, resume_ms: 0, learn_ms: 0, idle_ms: 150, pending_ms: 300 }, "half of the first span (200 decode, 150 switch, 150 idle) and all of the second (200 decode); 1,200-1,500 not yet said");
         let past = Window::new(2_000, 3_000).expect("test: a window"); // expect: the test's own precondition
-        assert_eq!(of(&records, past, 3_000).core.covered_ms, 0, "a window no span covers says so");
+        let later = of(&records, past, 3_000).core;
+        assert_eq!((later.covered_ms, later.pending_ms), (0, 1_000), "a window after the last span said pends whole");
+        // what catches: the 5090's #2517 read at its close, its last stretch said later; read again it is final
+        let said = [span(0, 1_000, 400, 300), span(1_000, 1_600, 600, 0)];
+        let finished = of(&said, window, 2_000).core;
+        assert_eq!((finished.covered_ms, finished.pending_ms), (1_000, 0), "the late stretch said, the window is final");
     }
     use continuum_engine::inference::engine_turn::{Miss, Start};
 
