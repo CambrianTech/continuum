@@ -147,6 +147,14 @@ extern "C" int continuum_chat_render_describe(const continuum_chat_render *rende
     }, reply);
 }
 
+// The rendered prompt alone, as text (card ea0cc485: a request counted before it is sent needs the
+// prompt, never a JSON document to take it back out of).
+extern "C" int continuum_chat_render_prompt(const continuum_chat_render *render, continuum_chat_reply *reply) noexcept {
+    return guarded([&] {
+        reply->out = owned(render->params.prompt.str());
+    }, reply);
+}
+
 // Parse what the model has written so far (`length` bytes of `text`) with the render's own parser:
 // the assistant message in the OpenAI shape (content, reasoning_content, tool_calls).
 extern "C" int continuum_chat_render_parse(const continuum_chat_render *render, const continuum_chat_utterance *said,

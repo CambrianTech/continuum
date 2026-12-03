@@ -63,14 +63,17 @@ pub enum MediaCountRefused {
     Markers { markers: usize, images: usize },
     #[error("the projector could not preprocess the request's images (mtmd_tokenize {0})")]
     Preprocess(i32),
+    #[error(transparent)]
+    Template(#[from] crate::ChatRefusal),
 }
 
 /// A request's tokens, counted by the fork's own tokenizer before any server sees it: a projector
 /// bound for counting (`mtmd_init_for_counting`: preprocessing and slicing run, no weights) over
 /// the text model opened with no weights, fed placeholder bitmaps of each image's size.
 pub struct MediaCounter {
-    // Declared first: dropped before the model it was bound to.
+    // Declared first: dropped before the model they were bound to.
     ctx: std::ptr::NonNull<sys::mtmd_context>,
+    templates: crate::ChatTemplates,
     _planner: crate::ContextPlanner,
 }
 
@@ -90,7 +93,17 @@ impl MediaCounter {
         // SAFETY: the path outlives the call; the model outlives the context (field order above).
         let raw = unsafe { sys::mtmd_init_for_counting(c_path.as_ptr(), planner.model().as_ptr(), params) };
         let ctx = std::ptr::NonNull::new(raw).ok_or_else(|| MediaCountRefused::Projector(mmproj.to_path_buf()))?;
-        Ok(Self { ctx, _planner: planner })
+        let templates = crate::ChatTemplates::new(planner.model(), None)?;
+        Ok(Self { ctx, templates, _planner: planner })
+    }
+
+    /// The tokens an OpenAI chat request becomes on the server: rendered through the model's own
+    /// template (`--jinja`, as llama-server renders it), then counted with `images` at its media
+    /// markers. `request` is the chat request with each image part already a media marker in its
+    /// text, as llama-server rewrites it before rendering.
+    pub fn count_chat(&self, request: &str, images: &[ImageSize]) -> Result<u64, MediaCountRefused> {
+        let prompt = self.templates.render(request, crate::ReasoningFormat::Auto)?.prompt()?;
+        self.count(&prompt, images)
     }
 
     /// The tokens `text` becomes with `images` spliced in at its media markers (one per image,
@@ -197,6 +210,12 @@ mod tests {
         unsafe { sys::mtmd_free(real) };
         eprintln!("512x512 {small}, 2048x1536 placeholder {large}, real {real_count}");
         assert_eq!(large, real_count, "the placeholder count is the real tokenizer's");
+
+        // a chat request, rendered by the model's own template: more than the bare text, by its roles
+        let request = format!(r#"{{"messages":[{{"role":"user","content":"Describe this image. {marker}"}}]}}"#);
+        let chat = counter.count_chat(&request, &[size(2048, 1536)])?;
+        eprintln!("chat request at 2048x1536: {chat}");
+        assert!(chat > large, "the template adds its role tokens: chat {chat}, bare {large}");
         Ok(())
     }
 }

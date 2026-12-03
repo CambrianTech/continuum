@@ -28,6 +28,7 @@ extern "C" {
     fn continuum_chat_render_new(chat: *const c_void, request: *const c_char, reasoning: c_int, reply: *mut Reply) -> c_int;
     fn continuum_chat_render_free(render: *mut c_void);
     fn continuum_chat_render_describe(render: *const c_void, reply: *mut Reply) -> c_int;
+    fn continuum_chat_render_prompt(render: *const c_void, reply: *mut Reply) -> c_int;
     fn continuum_chat_render_parse(render: *const c_void, said: *const Utterance, reply: *mut Reply) -> c_int;
     #[cfg(test)]
     fn continuum_chat_render_content_only(reply: *mut Reply) -> c_int;
@@ -151,6 +152,11 @@ impl ChatRender {
     /// parser and everything her sampler is built from stay native.
     pub fn describe(&self) -> Result<String, ChatRefusal> {
         returned("describe", |reply| unsafe { continuum_chat_render_describe(self.ptr.as_ptr(), reply) })
+    }
+
+    /// The rendered prompt alone, as the server would tokenize it.
+    pub fn prompt(&self) -> Result<String, ChatRefusal> {
+        returned("prompt", |reply| unsafe { continuum_chat_render_prompt(self.ptr.as_ptr(), reply) })
     }
 
     /// Parse what the model has written so far into the assistant message in the OpenAI shape
