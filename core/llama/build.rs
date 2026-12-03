@@ -16,6 +16,8 @@ use std::path::PathBuf;
 mod cargo_cache_custody;
 mod native_cache;
 mod msvc_cache;
+#[path = "cpu_target.rs"]
+mod cpu_target;
 
 fn main() {
     let producer_out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be set"));

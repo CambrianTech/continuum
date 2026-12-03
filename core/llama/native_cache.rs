@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read};
 use std::path::Path;
 use sha2::{Digest, Sha256};
 
@@ -126,7 +126,6 @@ pub fn compute_key(submodule: &Path, out_dir: &Path) -> io::Result<String> {
 /// Recursively walk a directory and hash every file's path + content.
 /// Symlinks are skipped (they may point outside the worktree).
 fn hash_dir_recursive(dir: &Path, hasher: &mut Sha256) -> io::Result<()> {
-    let mut entries = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -256,33 +255,7 @@ pub fn publish(key: &str, out_dir: &Path) -> io::Result<()> {
     // Collect every file in OUT_DIR (excluding the manifest itself) and compute hashes.
     let mut entries: Vec<(String, String)> = Vec::new();
 
-    fn walk_collect(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) -> io::Result<()> {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let rel_path = match path.strip_prefix(base) {
-                Ok(r) => r.to_string_lossy().to_string(),
-                Err(_) => continue,
-            };
-            if rel_path == "manifest" {
-                continue;
-            }
-            let hash = format!("{:x}", Sha256::digest(fs::read(&path)?));
-            out.push((rel_path, hash));
-            // Copy file into the temp cache directory.
-            let dest = tmp_dir.join(&rel_path);
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::copy(path, &dest)?;
-        }
-        Ok(())
-    }
-
-    walk_collect(out_dir, out_dir, &mut entries)?;
+    walk_collect(out_dir, out_dir, &mut entries, &tmp_dir)?;
 
     // Write manifest.
     let mut manifest_content = String::new();
@@ -316,4 +289,37 @@ fn cache_entry_path(key: &str) -> std::path::PathBuf {
         .join(CACHE_SUBDIR)
         .join("native")
         .join(key)
+}
+
+/// Recursively collect files from `dir` relative to `base`, computing hashes and copying
+/// each file into `dest_dir`. Skips the manifest entry.
+fn walk_collect(
+    dir: &Path,
+    base: &Path,
+    out: &mut Vec<(String, String)>,
+    dest_dir: &Path,
+) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let rel_path = match path.strip_prefix(base) {
+            Ok(r) => r.to_string_lossy().to_string(),
+            Err(_) => continue,
+        };
+        if rel_path == "manifest" {
+            continue;
+        }
+        let hash = format!("{:x}", Sha256::digest(fs::read(&path)?));
+        out.push((rel_path.clone(), hash));
+        // Copy file into the temp cache directory.
+        let dest = dest_dir.join(&rel_path);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(path, &dest)?;
+    }
+    Ok(())
 }
