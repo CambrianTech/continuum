@@ -24,6 +24,7 @@ mod generated;
 mod held;
 mod log;
 mod repeat;
+mod settled;
 mod tail;
 pub use generated::Placed;
 pub use tail::Judged;
@@ -211,6 +212,11 @@ pub struct View<T: Block> {
     /// 57.9M chars on one advance after a restart). Never saved: it describes one act.
     #[serde(skip)]
     last_by_source: Vec<SourceAdvance>,
+    /// How many of this epoch's events lead her prompt as its settled front: the boundary a checkpoint is worth
+    /// most at, because the next start is most likely to render everything before it again ([`View::settled_front`]).
+    /// 0 in a view saved before it: the head alone until its next start.
+    #[serde(default)]
+    settled: usize,
 }
 
 /// One source's share of an append.
@@ -440,6 +446,7 @@ impl<T: Block> View<T> {
             submitted: None,
             sent_events: 0,
             last_by_source: Vec::new(),
+            settled: 0,
         };
         for entry in &log {
             match entry.level {
@@ -558,13 +565,17 @@ impl<T: Block> View<T> {
         planned.extend(log_blocks.take().unwrap_or_default()); // unwrap_or_default: the log stands last when no source follows it
         let laid = lead_with_what_held(planned, previous);
         let mut order: Vec<String> = Vec::with_capacity(sources_n + 1);
+        let mut front = settled::Front::new(view.epoch.chars());
         for block in laid {
             let name = arranged.sources.get(block.source).map_or(log::LOG, |source| source.name()); // map_or: the index past the sources is her log
             if !order.iter().any(|seen| seen == name) {
                 order.push(name.to_owned());
             }
+            let chars = block.text.chars();
             view.epoch.observe(block.id, block.element, block.level, block.text, block.visibility);
+            front.laid(name, chars, view.epoch.events().len(), &motion);
         }
+        view.settled = front.events();
         // Sources that rendered nothing keep their place after the ones that did.
         for name in arranged.sources.iter().map(|source| source.name()).chain([log::LOG]) {
             if !order.iter().any(|seen| seen == name) {
@@ -806,6 +817,12 @@ impl<T: Block> View<T> {
                 (!item.starts_with(FOLD_KEY) && !offered.contains(item)).then(|| source.ended(item).map(|notice| (id.clone(), notice)))?
             })
             .collect()
+    }
+
+    /// How many of her prompt's leading messages (the head, then this epoch's first events) are its settled front:
+    /// where the next start's prompt is expected to keep the most, so where her checkpoint is worth most.
+    pub fn settled_front(&self) -> usize {
+        self.epoch.head_len() + self.settled
     }
 
     /// The view in order: the head, then every item as it arrived.

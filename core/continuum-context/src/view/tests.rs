@@ -768,6 +768,31 @@ fn a_start_leads_with_every_unchanged_block_the_epoch_before_it_led_with() -> Re
     Ok(())
 }
 
+// what this catches: a hybrid mind with no checkpoint where her next start resumes (Sahar on the 5090, #2507,
+// 2026-12-03: 7,420 tokens shared, none reused). Her settled front ends after the sources that held still and before
+// the one that changes at every start, and the next start renders that front again, message for message.
+#[test]
+fn the_settled_front_is_what_the_next_start_renders_again() -> Result<(), GrantMismatch> {
+    let mut rules = Fake::new("rules", 6);
+    let mut board = Fake::new("board", 6);
+    rules.push("doctrine", &"a rule she keeps\n".repeat(40));
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&rules, &board], all_full)?;
+    assert_eq!(view.settled_front(), 1, "before any start is measured, only her head is settled");
+    let messages = |view: &View<String>| view.render().cloned().collect::<Vec<_>>();
+    for start in 1..=4 {
+        board.push("wall", &format!("the wall at start {start}"));
+        view.advance(&[&rules, &board]);
+        view.turn_over(&crate::cost::Chars, vec!["identity".into()], &[&rules, &board], all_full)?;
+    }
+    let front = view.settled_front();
+    assert_eq!(front, 2, "her head and the rules, never the wall that changes at every start");
+    let before = messages(&view);
+    board.push("wall", "the wall at the last start");
+    view.turn_over(&crate::cost::Chars, vec!["identity".into()], &[&rules, &board], all_full)?;
+    assert_eq!(messages(&view)[..front], before[..front], "the next start renders her settled front again");
+    Ok(())
+}
+
 // what this catches: the start's lay-down rule itself, whatever the measured order. The previous
 // epoch's unchanged blocks lead in its order even when the start ranks their sources the other
 // way; the first changed block ends the reuse; and an item never passes an earlier item of its
