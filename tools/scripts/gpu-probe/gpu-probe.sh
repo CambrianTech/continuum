@@ -6,10 +6,13 @@
 #                                                           gpuswitch 1), probe, restore the setting
 #
 # Prints one JSON line per device: verdict ok | hang | error, the step a hang stopped in, and the
-# SIMD width the kernel saw (llama.cpp's Metal kernels assume 32). Measured on the IntelMac
-# (2026-12-02, macOS 15.7.7): Intel UHD 630 ok, width 32; AMD Radeon Pro 560X hangs in
-# makeCommandQueue with gpuswitch 2 (automatic), the process left in uninterruptible wait.
-# A hung probe cannot be killed; it is left behind and named, and clears at the next reboot.
+# SIMD width the kernel saw (llama.cpp's Metal kernels assume 32).
+#
+# Measured on the IntelMac (macOS 15.7.7): the AMD Radeon Pro 560X wedged in makeCommandQueue
+# (2026-12-02 and 12-03, probes left in uninterruptible wait); one --force-discrete run (gpuswitch set
+# to 1, then restored) cleared it: the stuck probes exited, the 560X ran at SIMD width 64, and it kept
+# answering with gpuswitch back at 2. The Intel UHD 630 answers at width 32 throughout. So a wedged
+# discrete GPU is a recoverable state: run --force-discrete, then probe again.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ "$(uname -s)" = Darwin ] || { echo "gpu-probe: Metal probe, macOS only" >&2; exit 2; }
@@ -29,7 +32,7 @@ if [ "$force_discrete" = 1 ]; then
   restore="$previous"
   trap 'sudo pmset -a gpuswitch "$restore"' EXIT
 fi
-gpuswitch="$(pmset -g | awk '/gpuswitch/ {print $2}')"
+forced="$([ "$force_discrete" = 1 ] && echo true || echo false)"
 
 # event-exempt: a GPU's queue, buffer and one 64-thread dispatch complete in milliseconds when the
 # driver answers (UHD 630, 2026-12-02); the deadline only names a driver that never answers.
@@ -45,11 +48,11 @@ deadline_s="${GPU_PROBE_DEADLINE_S:-10}"
   if kill -0 "$pid" 2>/dev/null; then
     stuck="$(tail -1 "$err" | sed 's/^step //')"
     state="$(ps -o stat= -p "$pid" | tr -d ' ')"
-    printf '{"gpuswitch":%s,"verdict":"hang","step":"%s","pid":%s,"process_state":"%s","device":%s}\n' \
-      "$gpuswitch" "$stuck" "$pid" "$state" "$device"
+    printf '{"forced_discrete":%s,"verdict":"hang","step":"%s","pid":%s,"process_state":"%s","device":%s}\n' \
+      "$forced" "$stuck" "$pid" "$state" "$device"
   else
     wait "$pid" || true
-    printf '{"gpuswitch":%s,"result":%s}\n' "$gpuswitch" "$(cat "$out")"
+    printf '{"forced_discrete":%s,"result":%s}\n' "$forced" "$(cat "$out")"
   fi
   rm -f "$out" "$err"
 done
