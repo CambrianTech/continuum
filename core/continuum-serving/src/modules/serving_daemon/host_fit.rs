@@ -183,11 +183,11 @@ impl WholeWindows {
     /// Native streams have equal capacity. Admit them only when the largest
     /// resident's whole window fits in each, including per-sequence state.
     pub(super) fn for_device_rows(self, claims: &[MindClaim], lanes: u32, footprint: Option<&ModelFootprint>, rooms: Rooms, cache: u64) -> Self {
-        let count = lanes.min(u32::try_from(claims.len()).unwrap_or(u32::MAX));
+        let count = lanes.min(u32::try_from(claims.len()).unwrap_or(u32::MAX)); // unwrap_or: a larger roster can fill every representable lane.
         if count < 2 || rooms.device.is_none() {
             return self;
         }
-        let needed = claims.iter().map(|claim| claim.window(self.window)).max().unwrap_or(0);
+        let needed = claims.iter().map(|claim| claim.window(self.window)).max().unwrap_or(0); // unwrap_or: an empty roster claims zero tokens.
         let window = needed.next_multiple_of(256);
         if window == 0 || window > u64::from(self.window) {
             return self;

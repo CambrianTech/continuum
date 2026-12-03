@@ -72,7 +72,7 @@ pub(super) async fn run_persona_host(
     });
     let mut supervisor = supervisor;
     let population = provider.identities_available();
-    serving_daemon.set_lane_demand(u32::try_from(population).unwrap_or(u32::MAX));
+    serving_daemon.set_lane_demand(u32::try_from(population).unwrap_or(u32::MAX)); // unwrap_or: population above the lane counter saturates at its maximum.
     if population > persona_floor {
         tracing::info!(
             resumed_plus_floor = population,
