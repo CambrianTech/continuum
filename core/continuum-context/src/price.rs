@@ -71,6 +71,11 @@ struct Moments {
     /// Its measured memory (`Surprise`): the span and its recent squared miss; `None` before its first.
     span: Option<f64>,
     recent: Option<f64>,
+    /// The smallest and largest contexts it remembers, each aged toward the mean by what every later act keeps:
+    /// where it was measured. `None` before its first act, or in a fit saved before it kept them (no line until it
+    /// observes again).
+    low: Option<f64>,
+    high: Option<f64>,
 }
 
 impl Moments {
@@ -79,6 +84,20 @@ impl Moments {
             return;
         }
         let keep = self.keep(x, y);
+        // Its edges age as its acts do: an act it keeps whole keeps where it was measured (a trial past the top
+        // widens the top at once), one it forgets pulls its edges toward the mean with its weight. Two standard
+        // deviations stood here and lagged the largest context measured, so an upward trial never widened the
+        // range it was tried past: Aiko's trials held ~37.5k for 15 min on a top of 33,729 -> 34,152 while her
+        // view turned over every few minutes (the M5, 2026-12-03 on e370e4f997).
+        let aged = |edge: Option<f64>| edge.map(|edge| self.mean_x + (edge - self.mean_x) * keep);
+        self.low = Some(match aged(self.low) {
+            Some(low) => low.min(x),
+            None => x,
+        });
+        self.high = Some(match aged(self.high) {
+            Some(high) => high.max(x),
+            None => x,
+        });
         self.weight *= keep;
         self.sxx *= keep;
         self.sxy *= keep;
@@ -122,22 +141,22 @@ impl Moments {
 
     /// The fitted line; `None` while it remembers fewer than three acts or has no spread in context (the slope and
     /// its error are then undetermined). The error counts each ACT as one observation: an act's tokens share one
-    /// engine state, never independent draws. Its context is where the acts it remembers lie (their mean, two
-    /// standard deviations either side): measured inside, extrapolated outside.
+    /// engine state, never independent draws. Its context is where the acts it remembers lie (its aged
+    /// edges): measured inside, extrapolated outside.
     fn line(&self) -> Option<Line> {
         if self.effective < FLOOR.get() as f64 || !(self.sxx > 0.0 && self.weight > 0.0) {
             return None;
         }
+        let (Some(low), Some(high)) = (self.low, self.high) else { return None };
         let slope = self.sxy / self.sxx;
         let residual = self.residual() * self.weight / self.effective;
-        let spread = 2.0 * (self.sxx / self.weight).sqrt();
         Some(Line {
             intercept: self.mean_y - slope * self.mean_x,
             slope,
             slope_se: (residual / self.sxx).sqrt(),
             intercept_se: (residual * (1.0 / self.weight + self.mean_x * self.mean_x / self.sxx)).sqrt(),
             acts: self.acts,
-            context: ((self.mean_x - spread).max(0.0) as u32, (self.mean_x + spread) as u32), // whole tokens: a context is never negative
+            context: (low.max(0.0) as u32, high.max(0.0) as u32), // whole tokens: a context is never negative
         })
     }
 }
