@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use super::chunk;
-use super::lane::{self, Action, Lane, Mind, Situation, SLOTS};
+use super::lane::{self, Action, Lane, Mind, Phase, Situation, SLOTS};
 use super::lane_history::{LaneHistory, Observation, Views};
 use crate::decide::{Calibration, DecisionId, Decided, Decider, Ewma, Fraction, Margin, Measured, Rising};
 
@@ -248,7 +248,17 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
                     match self.sizing.decide(&chunk, &[]) {
                         Decided::Act(decision, action) => {
                             sized = Some((decision, room));
-                            chunk.tokens(action)
+                            // sized by her measured curve over chunk sizes (`ChunkCurve::choose`): the line prices a
+                            // big chunk at depth ~10x too dear and the room alone fits the regime that reads her whole
+                            // cache per token (the M5, 2026-12-03: 10-17-token chunks at 120-167k, 43 ms a token)
+                            let (at, left) = match mind.phase {
+                                Phase::Prefill { at, remaining } => (at, remaining),
+                                Phase::Decode => (0, most.get()),
+                            };
+                            match self.history.chunk(&mind.mind, room, at, chunk.margin(action).factor(), most.get(), left) {
+                                Some(tokens) => tokens,
+                                None => 1, // nothing priced yet: the lane's minimum quantum, which measures her
+                            }
                         }
                         Decided::Defer(..) | Decided::Full { .. } => lane::step_tokens(&self.situation, mind, most, Margin::None),
                     }

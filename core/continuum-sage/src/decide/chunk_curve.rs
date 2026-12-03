@@ -65,6 +65,34 @@ impl ChunkCurve {
         Self { smoothing, lines: [Line::default(); RANGES] }
     }
 
+    /// Its sums as learned state (640 bytes).
+    pub fn save(&self, into: &mut Vec<u8>) {
+        for line in &self.lines {
+            for value in [line.weight, line.x, line.y, line.xx, line.xy] {
+                into.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+
+    /// What `save` wrote, from the front of `from`; returns the rest. `None` (it unchanged) for bytes it did not write.
+    pub fn load<'a>(&mut self, from: &'a [u8]) -> Option<&'a [u8]> {
+        let (head, rest) = from.split_at_checked(RANGES * 5 * 8)?;
+        let mut lines = [Line::default(); RANGES];
+        for (line, bytes) in lines.iter_mut().zip(head.chunks_exact(5 * 8)) {
+            let mut values = [0.0; 5];
+            for (value, b) in values.iter_mut().zip(bytes.chunks_exact(8)) {
+                *value = f64::from_le_bytes(b.try_into().ok()?);
+            }
+            if !values.iter().all(|value| value.is_finite()) || values[0] < 0.0 {
+                return None;
+            }
+            let [weight, x, y, xx, xy] = values;
+            *line = Line { weight, x, y, xx, xy };
+        }
+        self.lines = lines;
+        Some(rest)
+    }
+
     /// One chunk as it ran.
     pub fn observe(&mut self, chunk: Chunk) {
         if chunk.tokens == 0 {
@@ -79,41 +107,77 @@ impl ChunkCurve {
     }
 
     /// Seconds `tokens` starting at position `at` take: their range's time a token at the chunk's middle, never more
-    /// than a smaller range's there; `Unmeasured` while no range at or below it has a line.
+    /// than a smaller range's there. A range below every measured one is priced at the nearest measured range above
+    /// it: a token never costs less in a smaller step, so that is the optimistic bound, and the first such step
+    /// measures it. `Unmeasured` while no range has a line.
     pub fn seconds(&self, tokens: u64, at: u64) -> Measured<f64> {
         let x = at as f64 + tokens as f64 / 2.0;
-        let per_token = self.lines[..=range(tokens)].iter().filter_map(|line| line.at(x)).reduce(f64::min);
+        let r = range(tokens);
+        let at_or_below = self.lines[..=r].iter().filter_map(|line| line.at(x)).reduce(f64::min);
+        let per_token = at_or_below.or_else(|| self.lines[r + 1..].iter().find_map(|line| line.at(x)));
         match per_token {
             Some(per_token) => Measured::Value(per_token * tokens as f64),
             None => Measured::Unmeasured,
         }
     }
 
-    /// The most tokens, at most `most`, whose predicted time from `at` times `margin` stays within `room`; `None`
-    /// when not one does or nothing is measured. Time rises with tokens within a range, but can fall across a range's
-    /// edge (64 tokens cost less than 16 at depth), so every range is searched, never only the smallest.
-    pub fn within(&self, room: std::time::Duration, at: u64, margin: f64, most: u64) -> Option<u64> {
+    /// Seconds a token costs at depth `at` in the cheapest measured range: what any chunk there could cost at best.
+    fn best_per_token(&self, at: u64) -> Option<f64> {
+        self.lines.iter().enumerate().filter_map(|(r, line)| line.at(at as f64 + (1u64 << r) as f64 / 2.0)).reduce(f64::min)
+    }
+
+    /// The chunk to step her by, at most `most` and her `remaining` tokens, when the waiters beside her have `room`
+    /// before their bounds: the size whose cost to everyone else, per token it moves, is least. A step costs the
+    /// waiters what it overruns their room by (each waits that much longer) and what it wastes (its time past what its
+    /// tokens cost at the cheapest measured rate at this depth: engine time every waiter waits through). Both are each
+    /// waiter's seconds, so their count cancels and nothing is weighed by a chosen constant. At 150k with a 170 ms room
+    /// (the M5, 2026-12-03) this is about 64 tokens, 4.0 ms a token to the others, where the room alone fit 3 at 38;
+    /// with a second of room it fills the room in its cheapest range. Time rises with tokens within a range but can fall
+    /// across a range's edge (64 tokens cost less than 16 at depth), so every range is searched. `margin` scales the
+    /// predicted time, as the lane's calibration does. `None` while nothing is measured.
+    pub fn choose(&self, room: std::time::Duration, at: u64, margin: f64, most: u64, remaining: u64) -> Option<u64> {
+        let most = most.min(remaining.max(1));
+        let best = self.best_per_token(at)?;
         let room = room.as_secs_f64();
-        let fits = |tokens: u64| matches!(self.seconds(tokens, at), Measured::Value(seconds) if seconds * margin <= room);
-        let mut best = None;
+        let cost = |tokens: u64| match self.seconds(tokens, at) {
+            Measured::Value(seconds) => {
+                let took = seconds * margin;
+                let waste = (took - tokens as f64 * best * margin).max(0.0);
+                Some(((took - room).max(0.0) + waste) / tokens as f64)
+            }
+            Measured::Unmeasured => None,
+        };
+        let mut chosen: Option<(u64, f64)> = None;
         for r in 0..RANGES {
             let low = 1u64 << r;
             if low > most {
                 break;
             }
             let high = if r + 1 == RANGES { most } else { ((1u64 << (r + 1)) - 1).min(most) };
-            if !fits(low) {
-                continue;
+            // within a range its cost a token falls until the room ends and rises past it: its ends and that edge
+            for tokens in [Some(low), self.within_range(room, at, margin, low, high), Some(high)].into_iter().flatten() {
+                if let Some(c) = cost(tokens) {
+                    if chosen.is_none_or(|(_, least)| c <= least) { // a tie goes to the larger: fewer steps
+                        chosen = Some((tokens, c));
+                    }
+                }
             }
-            // within one range time rises with tokens: the largest that fits, by bisection
-            let (mut lo, mut hi) = (low, high);
-            while lo < hi {
-                let mid = lo + (hi - lo).div_ceil(2);
-                if fits(mid) { lo = mid } else { hi = mid - 1 }
-            }
-            best = Some(lo);
         }
-        best
+        chosen.map(|(tokens, _)| tokens)
+    }
+
+    /// The most tokens in `[low, high]` whose time stays within `room`, or `None` when `low` does not.
+    fn within_range(&self, room: f64, at: u64, margin: f64, low: u64, high: u64) -> Option<u64> {
+        let fits = |tokens: u64| matches!(self.seconds(tokens, at), Measured::Value(seconds) if seconds * margin <= room);
+        if !fits(low) {
+            return None;
+        }
+        let (mut lo, mut hi) = (low, high);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if fits(mid) { lo = mid } else { hi = mid - 1 }
+        }
+        Some(lo)
     }
 }
 
@@ -137,13 +201,22 @@ mod tests {
             curve.observe(chunk(4, at, 43.0 * deep));
             curve.observe(chunk(16, at, 34.0 * deep));
             curve.observe(chunk(32, at, 10.0 * deep));
+            curve.observe(chunk(100, at, 5.7 * deep));
             curve.observe(chunk(300, at, 4.9 * deep));
         }
         let Measured::Value(small) = curve.seconds(16, 150_000) else { panic!("measured") };
         let Measured::Value(large) = curve.seconds(300, 150_000) else { panic!("measured") };
         assert!(large / 300.0 < small / 16.0 / 5.0, "a token in 300 costs under a fifth of one in 16 at depth: {large} vs {small}");
         // a room of 1.6 s fits ~300 tokens in the 256 range though 16-31 fit too, and 32-63 cost less than 16
-        assert!(curve.within(Duration::from_millis(1_600), 150_000, 1.0, 4_096).is_some_and(|n| n >= 256), "{:?}", curve.within(Duration::from_millis(1_600), 150_000, 1.0, 4_096));
+        // a room of 170 ms fits only the regime a token reads the whole cache in: the chunk past it costs the waiters less
+        let tight = curve.choose(Duration::from_millis(170), 150_000, 1.0, 4_096, 10_000);
+        assert!(tight.is_some_and(|n| (32..=511).contains(&n)), "{tight:?}");
+        // never past what she has left: 40 tokens left, a chunk in the tiled regime of at most 40
+        let left = curve.choose(Duration::from_millis(170), 150_000, 1.0, 4_096, 40);
+        assert!(left.is_some_and(|n| (32..=40).contains(&n)), "{left:?}");
+        // a second of room fills it in the cheapest range, overrunning nothing
+        let roomy = curve.choose(Duration::from_secs(1), 150_000, 1.0, 4_096, 10_000);
+        assert!(roomy.is_some_and(|n| n >= 64 && matches!(curve.seconds(n, 150_000), Measured::Value(s) if s <= 1.0)), "{roomy:?}");
         // an unmeasured range above is bounded by the measured below it, never cheaper than the data says nor unpriced
         assert!(matches!(curve.seconds(2_000, 150_000), Measured::Value(s) if (s / 2_000.0 - 0.0049).abs() < 0.0015));
     }

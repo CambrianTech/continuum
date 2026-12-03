@@ -22,7 +22,7 @@ use continuum_sage::decide::cases::lane::{self, Action, Mind, Phase};
 use continuum_sage::decide::cases::lane_core::{Closed, LaneCore};
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::cases::chunk;
-use continuum_sage::decide::{Chunk, ChunkFit, Decider, Fraction, Measured};
+use continuum_sage::decide::{ChunkCurve, Chunk, ChunkFit, Decider, Fraction, Measured};
 
 use super::Window;
 
@@ -42,6 +42,10 @@ struct Turn {
 struct Recorded {
     turns: HashMap<PersonaId, Vec<Turn>>,
     chunk: HashMap<PersonaId, ChunkFit>,
+    /// Each mind's prefill steps by their size's range (`ChunkCurve`): what a step of hers costs here.
+    curve: HashMap<PersonaId, ChunkCurve>,
+    /// Every mind's, for a mind with too few of her own.
+    node_curve: ChunkCurve,
     decode: HashMap<PersonaId, Duration>,
     /// Each mind's decode steps as recorded, in order: replayed in turn, so their tail (a median prices 36.6 ms where
     /// the record's mean is 47.2 ms on the M5) and the node's state at each time come with them.
@@ -127,6 +131,8 @@ fn record(windows: &[&Window]) -> Recorded {
     let mut open: HashMap<PersonaId, Open> = HashMap::new();
     let mut turns: HashMap<PersonaId, Vec<Turn>> = HashMap::new();
     let mut chunk: HashMap<PersonaId, ChunkFit> = HashMap::new();
+    let mut curve: HashMap<PersonaId, ChunkCurve> = HashMap::new();
+    let mut node_curve = ChunkCurve::new(Fraction::reciprocal(lane::DECISIONS));
     let mut decode: HashMap<PersonaId, Vec<f64>> = HashMap::new();
     let mut batch: HashMap<u32, Vec<f64>> = HashMap::new();
     let mut switch_in: HashMap<PersonaId, Vec<Duration>> = HashMap::new();
@@ -226,6 +232,8 @@ fn record(windows: &[&Window]) -> Recorded {
                                     prefill_steps += 1;
                                     prefill_moved += tokens;
                                     chunk.entry(mind.mind).or_insert_with(|| ChunkFit::new(Fraction::reciprocal(lane::DECISIONS))).observe(Chunk { tokens, at, took });
+                                    curve.entry(mind.mind).or_insert_with(|| ChunkCurve::new(Fraction::reciprocal(lane::DECISIONS))).observe(Chunk { tokens, at, took });
+                                    node_curve.observe(Chunk { tokens, at, took });
                                     if let Some((turn, _)) = open.get_mut(&mind.mind).and_then(|entry| entry.turn.as_mut()) {
                                         if turn.prompt == 0 {
                                             turn.at = at;
@@ -303,6 +311,8 @@ fn record(windows: &[&Window]) -> Recorded {
     Recorded {
         turns,
         chunk,
+        curve,
+        node_curve,
         drift,
         decode,
         decode_steps,
@@ -363,12 +373,19 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
     // a mind never recorded switching in: the node's median transfer
     let node_transfer = median(recorded.switch_in.values().flatten().map(Duration::as_secs_f64).collect()).map_or(Duration::ZERO, Duration::from_secs_f64); // map_or: a node that recorded no switch prices none
     let decode_of = |mind: &PersonaId| recorded.decode.get(mind).copied().or_else(|| recorded.decode.values().copied().min()).unwrap_or(Duration::from_millis(30)); // unwrap_or: a node with no decode recorded; ESTIMATED
+    // a step's time by her measured curve over chunk sizes, which holds the kernel's regimes (a line made small chunks
+    // cheap here, so this world showed no thrash while the M5 sized 10-17-token chunks at 43 ms a token, 2026-12-03);
+    // the curve's time a token carries the step's fixed part, so none is added
     let chunk_of = |mind: &PersonaId, tokens: u64, at: u64| -> Duration {
-        let per = match recorded.chunk.get(mind).map(ChunkFit::fit) {
-            Some(Measured::Value(cost)) => tokens as f64 * (cost.per_token + cost.depth * (at as f64 + tokens as f64 / 2.0)),
-            _ => tokens as f64 * 0.002, // ESTIMATED: a mind with no fitted chunk, 2 ms a token
+        let own = recorded.curve.get(mind).map(|curve| curve.seconds(tokens, at));
+        let seconds = match own {
+            Some(Measured::Value(seconds)) => seconds,
+            Some(Measured::Unmeasured) | None => match recorded.node_curve.seconds(tokens, at) {
+                Measured::Value(seconds) => seconds,
+                Measured::Unmeasured => costs.step.as_secs_f64() + tokens as f64 * 0.002, // ESTIMATED: a node with no prefill recorded, 2 ms a token
+            },
         };
-        costs.step + Duration::from_secs_f64(per.max(0.0))
+        Duration::from_secs_f64(seconds.max(0.0))
     };
     let mut now = Duration::ZERO;
     let mut next_gap = 0usize;

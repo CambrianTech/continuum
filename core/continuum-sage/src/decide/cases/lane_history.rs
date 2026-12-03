@@ -7,6 +7,7 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use super::super::measured::{Chunk, ChunkFit, Ewma, Fraction, Measured, Window};
+use super::super::chunk_curve::ChunkCurve;
 use super::super::policy::Refused;
 use super::super::ridge::{Forgetting, Ridge};
 use super::lane::{Mind, Phase};
@@ -94,6 +95,8 @@ struct Track<K> {
     /// token, so a chunk is sized by what it buys (the M5, 2026-11-26: chunks sized by a per-token rate
     /// shrank under a crowd toward one token, each paying a full step: 3,197 tokens in 57.6 s).
     chunks: ChunkFit,
+    /// The same chunks by their size's range (`ChunkCurve`): what her chunk is sized by.
+    curve: ChunkCurve,
     switch_in: Ewma,
     /// What a switched step took beyond her plain steps at the same count of tokens: the rest of a
     /// switch's cost (the M5, 2026-11-25: binds 0.28 ms, the graph rebuild after them 5.6 ms a step).
@@ -129,6 +132,8 @@ pub struct LaneHistory<K> {
     turns: Window,
     /// Every mind's prefill steps on this Core, the same line: a mind not yet measured is sized by it.
     chunks: ChunkFit,
+    /// Every mind's prefill chunks on this Core by their size's range: a mind not yet measured is sized by it.
+    curve: ChunkCurve,
     /// Bytes the moves since the last step copied: what the next step, if it follows a switch, paid for.
     moved: u64,
     /// This Core's switch cost against the bytes a switch copies: what a switched step took beyond her plain steps,
@@ -152,6 +157,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             rate.save(into);
         }
         self.chunks.save(into);
+        self.curve.save(into);
         self.leaving.save(into);
         let span = match self.switch_fit.forgetting() {
             Forgetting::Measured { span, .. } => span,
@@ -173,6 +179,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             rest = rate.load(rest).ok_or(refused)?;
         }
         rest = loaded.chunks.load(rest).ok_or(refused)?;
+        rest = loaded.curve.load(rest).ok_or(refused)?;
         rest = loaded.leaving.load(rest).ok_or(refused)?;
         let (span, fit) = rest.split_at_checked(8).ok_or(refused)?;
         let span = span.try_into().map(f64::from_le_bytes).map_err(|_| refused)?;
@@ -187,7 +194,14 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
 
     pub fn new(views: Views) -> Self {
         let rate = || Ewma::new(views.rates);
-        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing) } // cold: built once, with the lane
+        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), curve: ChunkCurve::new(Fraction::reciprocal(super::lane::DECISIONS)), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing) } // cold: built once, with the lane
+    }
+
+    /// Her prefill chunk when the waiters beside her have `room` (`ChunkCurve::choose`): by her own curve once it
+    /// prices one, else this Core's; `None` while neither does.
+    pub fn chunk(&self, mind: &K, room: Duration, at: u64, margin: f64, most: u64, remaining: u64) -> Option<u64> {
+        let own = self.tracks.iter().find(|track| track.mind == *mind).and_then(|track| track.curve.choose(room, at, margin, most, remaining));
+        own.or_else(|| self.curve.choose(room, at, margin, most, remaining))
     }
 
     fn track(&mut self, mind: K) -> &mut Track<K> {
@@ -196,7 +210,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             Some(at) => at,
             None => {
                 let ewma = || Ewma::new(views.smoothing);
-                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured });
+                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), curve: ChunkCurve::new(Fraction::reciprocal(super::lane::DECISIONS)), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured });
                 self.tracks.len() - 1
             }
         };
@@ -227,6 +241,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                     self.core[phase].observe(took.as_secs_f64() / tokens as f64);
                     if prefill {
                         self.chunks.observe(Chunk { tokens, at, took });
+                        self.curve.observe(Chunk { tokens, at, took });
                     }
                 }
                 let track = self.track(mind);
@@ -240,6 +255,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 (if prefill { &mut track.prefill } else { &mut track.decode }).observe(per_token);
                 if prefill {
                     track.chunks.observe(Chunk { tokens, at, took });
+                    track.curve.observe(Chunk { tokens, at, took });
                 }
                 // A switched step is not one of her plain steps: what it took beyond them, at her plain
                 // time a token, is the switch's rebuild. Before a plain step is measured there is
