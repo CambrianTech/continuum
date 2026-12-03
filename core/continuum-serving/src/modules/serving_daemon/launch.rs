@@ -557,7 +557,8 @@ impl ServingDaemonModule {
             // because their mind's model doesn't see. Every gap publishes no
             // endpoint WITH the reason probed loud, so the observe path fails
             // honestly instead of POSTing pixels a text-only lane would drop.
-            let vision = match &outcome {
+            // The verified vision endpoint, and the row awaiting its first measured need.
+            let (vision, vision_pending) = match &outcome {
                 EnsureOutcome::AlreadyServing | EnsureOutcome::Spawned { .. } if current() => {
                     let declares_vision =
                         target.model.has(crate::model_registry::Capability::Vision);
@@ -624,10 +625,14 @@ impl ServingDaemonModule {
                         if current() {
                             *slot = None;
                         }
-                        Some(crate::inference::vision_sidecar::SidecarLane {
-                            base_url: serving_v1_url(),
-                            model_id: desired.clone(),
-                        })
+                        (
+                            Some(crate::inference::vision_sidecar::SidecarLane {
+                                base_url: serving_v1_url(),
+                                model_id: desired.clone(),
+                                window: served_window,
+                            }),
+                            None,
+                        )
                     } else if persona_floor.is_some_and(|f| served_window > 0 && served_window < f)
                     {
                         // THE MAIN LANE IS BELOW WHAT ITS RESIDENTS NEED: the sidecar's
@@ -644,11 +649,10 @@ impl ServingDaemonModule {
                         if current() {
                             *slot = None;
                         }
-                        None
+                        (None, None)
                     } else {
                         use crate::inference::vision_sidecar as sidecar;
-                        let candidate = sidecar_candidate;
-                        match &candidate {
+                        match &sidecar_candidate {
                             Err(skipped) => {
                                 continuum_base::probe!(
                                     target: "continuum_core::modules::serving_daemon", class = "serving.vision.sidecar_no_candidate",
@@ -657,7 +661,7 @@ impl ServingDaemonModule {
                                      have no local vision endpoint (models/pull a \
                                      *-VL-*-GGUF repo to give them eyes)",
                                 );
-                                None
+                                (None, None)
                             }
                             Ok(cand) => {
                                 // Gate on BOTH the live free-memory read (the eval-lane
@@ -684,69 +688,91 @@ impl ServingDaemonModule {
                                 );
                                 let free =
                                     sidecar_admissible_bytes(live_free, planned_headroom, physical);
+                                // The window is the largest request measured for this row
+                                // (`vision_demand`); with none, no sidecar runs and the row is
+                                // published pending for the first request to size.
+                                let need = crate::inference::vision_demand::need_for(&cand.model.id);
+                                let verdict = sidecar::plan_sidecar(false, Ok(cand), need, free);
                                 continuum_base::probe!(
                                     target: "continuum_core::modules::serving_daemon", class = "serving.vision.sidecar_headroom",
                                     live_free,
                                     live_free_after_floor = live_free.saturating_sub(host_os_floor_bytes(physical)),
                                     planned_headroom,
                                     admissible = free,
-                                    need_bytes = cand.need_bytes,
-                                    "sidecar admission reads the tighter of the live free read (minus the OS floor) and the planned headroom"
+                                    verdict = ?verdict,
+                                    "sidecar admission reads the tighter of the live free read (minus the OS floor) and the planned headroom, at the measured need"
                                 );
-                                match sidecar::plan_sidecar(false, Ok(cand), free) {
-                                    sidecar::SidecarVerdict::Spawn => {
+                                match verdict {
+                                    sidecar::SidecarVerdict::Spawn { window, .. } => {
                                         let mut slot = sidecar_slot.lock().await;
                                         if !current() {
-                                            None
+                                            (None, None)
                                         } else {
-                                            match sidecar::ensure_sidecar(&mut slot, cand).await {
+                                            match sidecar::ensure_sidecar(&mut slot, cand, window).await {
                                                 Ok(lane) => {
                                                     continuum_base::probe!(
                                                         target: "continuum_core::modules::serving_daemon", class = "serving.vision.sidecar_up",
                                                         model = lane.model_id.as_str(),
                                                         base_url = lane.base_url.as_str(),
-                                                        "vision sidecar verified — personas can see",
+                                                        window = lane.window,
+                                                        "vision sidecar verified at its measured need — personas can see",
                                                     );
-                                                    Some(lane)
+                                                    (Some(lane), None)
                                                 }
                                                 Err(why) => {
                                                     continuum_base::probe!(
                                                         target: "continuum_core::modules::serving_daemon", class = "serving.vision.sidecar_failed",
                                                         model = cand.model.id.as_str(),
-                                                        why = why.as_str(),
-                                                        "vision sidecar could not come up — this                                                      candidate is benched for the rest of the                                                      boot; the next reconcile tries the next row",
+                                                        why = %why,
+                                                        "vision sidecar could not come up — this candidate is benched for the rest of the boot; the next reconcile tries the next row",
                                                     );
                                                     sidecar::mark_candidate_failed(&cand.model.id);
-                                                    None
+                                                    (None, None)
                                                 }
                                             }
                                         }
                                     }
-                                    sidecar::SidecarVerdict::NoBudget {
-                                        need_bytes,
-                                        free_bytes,
-                                    } => {
+                                    // No request has measured this row's need yet: nothing runs,
+                                    // and the row is published for the first request to size.
+                                    sidecar::SidecarVerdict::AwaitingDemand => {
+                                        let mut slot = sidecar_slot.lock().await;
+                                        if current() {
+                                            *slot = None;
+                                        }
+                                        (None, Some(cand.model.id.clone()))
+                                    }
+                                    sidecar::SidecarVerdict::Unsized { window } => {
+                                        continuum_base::probe!(
+                                            target: "continuum_core::modules::serving_daemon", class = "serving.vision.sidecar_unsized",
+                                            model = cand.model.id.as_str(),
+                                            window = window.get(),
+                                            "vision sidecar refused: its residency cannot be calculated (no footprint or projector size) — benched for this boot",
+                                        );
+                                        sidecar::mark_candidate_failed(&cand.model.id);
+                                        (None, None)
+                                    }
+                                    sidecar::SidecarVerdict::NoBudget { window, need_bytes, free_bytes } => {
                                         continuum_base::probe!(
                                             target: "continuum_core::modules::serving_daemon", class = "serving.vision.sidecar_no_budget",
                                             model = cand.model.id.as_str(),
+                                            window = window.get(),
                                             need_bytes,
                                             free_bytes,
                                             "vision sidecar refused: not enough free host \
-                                             memory beside the live lane",
+                                             memory beside the live lane at its measured need",
                                         );
-                                        None
+                                        (None, None)
                                     }
-                                    // plan_sidecar was called with
-                                    // main_vision_ready=false and Ok(cand), so the
-                                    // remaining variants cannot arise; publish no
-                                    // endpoint rather than assert in the reconcile.
-                                    _ => None,
+                                    // plan_sidecar was called with main_vision_ready=false and
+                                    // Ok(cand), so these cannot arise; publish no endpoint
+                                    // rather than assert in the reconcile.
+                                    sidecar::SidecarVerdict::MainLaneSees | sidecar::SidecarVerdict::NoCandidate { .. } => (None, None),
                                 }
                             }
                         }
                     }
                 }
-                _ => None, // Failed or superseded intent cannot begin sidecar lifecycle work.
+                _ => (None, None), // Failed or superseded intent cannot begin sidecar lifecycle work.
             };
             let snapshot = snapshot_from_outcome(
                 &outcome,
@@ -756,6 +782,7 @@ impl ServingDaemonModule {
                 served_lanes,
                 launched_cache_mib,
                 vision,
+                vision_pending,
             );
             continuum_base::probe!(
                 target: "continuum_core::modules::serving_daemon", class = "serving.reconcile",

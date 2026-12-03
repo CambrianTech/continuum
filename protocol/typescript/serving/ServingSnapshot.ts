@@ -133,6 +133,20 @@ vision_base_url?: string,
  */
 vision_model?: string, 
 /**
+ * The per-slot window the verified vision endpoint serves, off its own `/props`: the main
+ * lane's `served_context_window` when its model sees, else the sidecar's, sized from the
+ * measured vision demand (`vision_demand`, card ea0cc485). Same `None`-iff-not-ready contract
+ * as `vision_base_url`. A request routed to the sidecar is admitted against THIS window.
+ */
+vision_context_window?: number, 
+/**
+ * The vision row the daemon will bring up as the sidecar once a request has measured what it
+ * needs (`vision_demand`): published while no vision endpoint is up and none has a recorded
+ * need, so the describe path can select it and its admission records the need that sizes it.
+ * `None` whenever a vision endpoint is up, or no row can serve as the sidecar.
+ */
+vision_pending?: string, 
+/**
  * THE MODEL THIS NODE IS BRINGING UP RIGHT NOW, if a lane is loading.
  *
  * Before this field the snapshot was BINARY — ready with a model, or not-ready with

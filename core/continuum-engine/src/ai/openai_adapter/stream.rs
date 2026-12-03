@@ -375,8 +375,29 @@ impl OpenAICompatibleAdapter {
         // tool-surface probe) — `inference::request_body`.
         // ONE snapshot decides both where this request goes and whether it may carry its tail;
         // a tail the destination cannot take is refused, never dropped (Codex on #5491).
-        let route = self.route_now(model, &endpoints);
-        crate::inference::request_body::finish_body(&self.config, &request, model, route.tail_tools, terms.think, &mut body)?;
+        // A request for the vision sidecar's model (up, or pending its first measured need) is
+        // finished for the sidecar, counted before any server sees it, its need recorded, and
+        // routed only once the sidecar serves a window that holds it
+        // (`inference::vision_admission`, card ea0cc485). The sidecar's build is never read by the
+        // gateway reconcile, so its body never carries a tail (`route_for`).
+        let route = if self.config.provider_id == crate::inference::llama_server::PROVIDER_ID
+            && !self.dedicated_lane
+            && crate::inference::llama_server::current_serving().is_vision_sidecar_model(model)
+        {
+            crate::inference::request_body::finish_body(&self.config, &request, model, false, terms.think, &mut body)?;
+            crate::inference::vision_admission::admit(crate::inference::vision_admission::VisionAsk {
+                model,
+                body: &body,
+                max_tokens: request.max_tokens,
+                turn_bound: request.turn_bound,
+            })
+            .await?;
+            self.route_now(model, &endpoints)
+        } else {
+            let route = self.route_now(model, &endpoints);
+            crate::inference::request_body::finish_body(&self.config, &request, model, route.tail_tools, terms.think, &mut body)?;
+            route
+        };
 
         // Make request — the endpoint base for THIS request's model. Normally the
         // runtime/config base; for the local serving gateway, a request for the
@@ -491,6 +512,7 @@ impl OpenAICompatibleAdapter {
             &self.config,
             self.dedicated_lane,
             model,
+            request.turn_bound,
             crate::inference::serving_guard::PromptCount::Estimated(if exact_prompt_quote { 0 } else { prompt_tokens }),
             request.persona_id.as_deref().unwrap_or("non-persona"), // unwrap_or: no persona = a non-persona caller in the refusal text
         )

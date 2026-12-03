@@ -228,7 +228,7 @@ pub(crate) async fn send_with_lane_retry(
             // same prepared body on EVERY attempt; never reuse its predecessor's
             // template/projector count. A failed quote refuses this attempt.
             super::serving_guard::guard_resident_model(
-                cfg, quote.dedicated_lane, fill.model, super::serving_guard::PromptCount::Estimated(0), quote.caller,
+                cfg, quote.dedicated_lane, fill.model, turn_bound, super::serving_guard::PromptCount::Estimated(0), quote.caller,
             ).await?;
             let count_started = Instant::now();
             fill.prompt_tokens = super::serving_guard::quote_prompt(
@@ -249,7 +249,7 @@ pub(crate) async fn send_with_lane_retry(
                     // The quote awaited the engine, which may have been replaced meanwhile:
                     // residency again (Codex on #5947), then the size against her grant.
                     super::serving_guard::guard_resident_model(
-                        cfg, quote.dedicated_lane, fill.model, super::serving_guard::PromptCount::Estimated(0), quote.caller,
+                        cfg, quote.dedicated_lane, fill.model, turn_bound, super::serving_guard::PromptCount::Estimated(0), quote.caller,
                     ).await?;
                     (request_builder, attempt_reply) = measured_reply(
                         request_builder, fill.prompt_tokens, admission.window, quote.reply,
@@ -257,7 +257,7 @@ pub(crate) async fn send_with_lane_retry(
                     super::serving_guard::PromptCount::Measured { prompt: fill.prompt_tokens, reply: attempt_reply }
                         .check(admission.window, &cfg.name, quote.caller)?;
                 }
-                None => super::serving_guard::guard_resident_model(cfg, quote.dedicated_lane, fill.model,
+                None => super::serving_guard::guard_resident_model(cfg, quote.dedicated_lane, fill.model, turn_bound,
                     super::serving_guard::PromptCount::Measured { prompt: fill.prompt_tokens, reply: quote.reply }, quote.caller).await?,
             }
             continuum_base::probe!(

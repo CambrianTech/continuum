@@ -3176,6 +3176,7 @@ dependencies = [
  "fs2",
  "futures",
  "half",
+ "image",
  "inventory",
  "libc",
  "llama",

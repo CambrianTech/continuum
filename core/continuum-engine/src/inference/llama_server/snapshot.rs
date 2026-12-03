@@ -129,6 +129,20 @@ pub struct ServingSnapshot {
     #[serde(default)]
     #[ts(optional)]
     pub vision_model: Option<String>,
+    /// The per-slot window the verified vision endpoint serves, off its own `/props`: the main
+    /// lane's `served_context_window` when its model sees, else the sidecar's, sized from the
+    /// measured vision demand (`vision_demand`, card ea0cc485). Same `None`-iff-not-ready contract
+    /// as `vision_base_url`. A request routed to the sidecar is admitted against THIS window.
+    #[serde(default)]
+    #[ts(optional)]
+    pub vision_context_window: Option<u32>,
+    /// The vision row the daemon will bring up as the sidecar once a request has measured what it
+    /// needs (`vision_demand`): published while no vision endpoint is up and none has a recorded
+    /// need, so the describe path can select it and its admission records the need that sizes it.
+    /// `None` whenever a vision endpoint is up, or no row can serve as the sidecar.
+    #[serde(default)]
+    #[ts(optional)]
+    pub vision_pending: Option<String>,
     /// THE MODEL THIS NODE IS BRINGING UP RIGHT NOW, if a lane is loading.
     ///
     /// Before this field the snapshot was BINARY — ready with a model, or not-ready with
@@ -173,6 +187,31 @@ impl ServingSnapshot {
         self.ready && self.active_model.is_some()
     }
 
+    /// Does a request for `model` route to the vision SIDECAR: the verified vision endpoint's
+    /// model, which the main lane does not serve? The one predicate for the route
+    /// (`endpoints_for_model`), the window such a request is admitted against
+    /// ([`Self::sidecar_window_for`]) and its demand ([`Self::is_vision_sidecar_model`]).
+    pub fn routes_to_sidecar(&self, model: &str) -> bool {
+        self.vision_ready
+            && self.vision_model.as_deref() == Some(model)
+            && self.active_model.as_deref() != Some(model)
+    }
+
+    /// The window the sidecar serves when a request for `model` routes to it; `None` when the
+    /// request routes to the main lane (its window is `served_context_window`).
+    pub fn sidecar_window_for(&self, model: &str) -> Option<u32> {
+        if self.routes_to_sidecar(model) {
+            return self.vision_context_window;
+        }
+        None
+    }
+
+    /// Does a request for `model` reach the vision SIDECAR, up or pending? Such a request is
+    /// counted and its need recorded before it is routed (`vision_admission`).
+    pub fn is_vision_sidecar_model(&self, model: &str) -> bool {
+        self.vision_pending.as_deref() == Some(model) || self.routes_to_sidecar(model)
+    }
+
     /// The "nothing served" state — boot, or after a node drops its server.
     pub fn empty() -> Self {
         Self {
@@ -196,6 +235,8 @@ impl ServingSnapshot {
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
+            vision_context_window: None,
+            vision_pending: None,
             loading_model: None,
             held_for: None,
         }
@@ -408,6 +449,7 @@ pub fn current_serving() -> ServingSnapshot {
 pub const DEFAULT_SERVING_WAIT: Duration = Duration::from_secs(READY_TIMEOUT.as_secs() + 30);
 
 
+
 /// The registry id of the local OpenAI-compatible serving gateway this seam
 /// fronts — `llama-server` (llama.cpp's `/v1` server, proven live on :58057).
 /// ONE source of truth for the id string: the catalog entry, the registration
@@ -441,6 +483,15 @@ pub async fn await_ready_serving(timeout: Duration) -> Option<ServingSnapshot> {
     if external_serving_pin().is_some() {
         return probe_external_serving(timeout).await;
     }
+    await_serving_where(timeout, ServingSnapshot::is_live).await
+}
+
+/// Await the first published snapshot `wanted` accepts, bounded by `timeout`: the daemon's own
+/// `watch`, a push, never a poll of the process. `None` on timeout.
+pub async fn await_serving_where(
+    timeout: Duration,
+    wanted: impl Fn(&ServingSnapshot) -> bool,
+) -> Option<ServingSnapshot> {
     // The park must also cover the boot window BEFORE the serving daemon has
     // initialized SERVING_STATE at all. `get()?` here made every early-boot
     // caller's "600s park" return instantly (measured 2026-09-01: the round
@@ -458,9 +509,9 @@ pub async fn await_ready_serving(timeout: Duration) -> Option<ServingSnapshot> {
         tokio::time::sleep(Duration::from_millis(250)).await;
     };
     {
-        // Fast path: already ready, no await.
+        // Fast path: already there, no await.
         let cur = rx.borrow_and_update();
-        if cur.is_live() {
+        if wanted(&cur) {
             return Some(cur.clone());
         }
     }
@@ -468,7 +519,7 @@ pub async fn await_ready_serving(timeout: Duration) -> Option<ServingSnapshot> {
     // drops before `rx` does (else the borrow outlives `rx` — E0597).
     // `timeout_at` the SAME deadline the init-poll spent from — the caller
     // asked for one bounded park, never up to double.
-    let waited = tokio::time::timeout_at(deadline, rx.wait_for(|s| s.is_live())).await;
+    let waited = tokio::time::timeout_at(deadline, rx.wait_for(|s| wanted(s))).await;
     match waited {
         Ok(Ok(guard)) => Some(guard.clone()),
         _ => None,

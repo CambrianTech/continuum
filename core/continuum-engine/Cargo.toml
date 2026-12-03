@@ -35,6 +35,7 @@ libc = { workspace = true }     # Process group management (setsid, kill -pgid)
 fs2 = { workspace = true }      # Cross-platform advisory file locks (flock / LockFileEx)
 continuum-cli-lifecycle = { workspace = true }  # the CLI's platform lifecycle; its tests must not link this crate
 base64 = { workspace = true }  # Base64 encoding for audio data
+image = { workspace = true }  # image headers only: a vision request's sizes, never its pixels
 sha2 = { workspace = true }   # SHA-256 for OAuth 2.0 PKCE code challenges (RFC 7636) + L1-6 contract canonical hash
 airc-core.workspace = true
 airc-protocol.workspace = true

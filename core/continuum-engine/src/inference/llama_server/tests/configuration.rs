@@ -165,6 +165,8 @@ async fn ready_predicate_requires_ready_and_a_model() {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_context_window: None,
+        vision_pending: None,
         loading_model: None,
         held_for: None,
     });
@@ -184,6 +186,8 @@ async fn ready_predicate_requires_ready_and_a_model() {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_context_window: None,
+        vision_pending: None,
         loading_model: None,
         held_for: None,
     });
@@ -203,6 +207,8 @@ async fn ready_predicate_requires_ready_and_a_model() {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_context_window: None,
+        vision_pending: None,
         loading_model: None,
         held_for: None,
     });

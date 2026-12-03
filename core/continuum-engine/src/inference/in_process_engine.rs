@@ -150,8 +150,9 @@ impl InProcessEngine {
             .engine_cache_type()
             .ok_or_else(|| InProcessRefusal::KvType { model: model(), cache_type: kv_plan.cache_type.to_string() })?;
         let offload = Offload::of(target.placement);
-        let (ceiling, budget_bytes) = crate::inference::ubatch::bounds_for(target)
+        let bounds = crate::inference::ubatch::bounds_for(target)
             .map_err(|refusal| InProcessRefusal::MicroBatch { model: model(), refusal })?;
+        let ceiling = bounds.ceiling;
         let total_ctx = context.get().checked_mul(streams.get()).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
         let n_ubatch = crate::inference::ubatch::largest_fitting(crate::inference::ubatch::UbatchAsk {
             gguf: &gguf_path,
@@ -165,8 +166,7 @@ impl InProcessEngine {
                 type_v: kv,
             }
             .params(),
-            ceiling,
-            budget_bytes,
+            bounds,
         })
         .map_err(|refusal| InProcessRefusal::MicroBatch { model: model(), refusal })?;
         EngineLaunch {

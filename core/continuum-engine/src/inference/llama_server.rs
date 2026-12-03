@@ -115,7 +115,7 @@ mod serving_state;
 pub use serving_state::ServingState;
 pub mod serving_hold;
 pub use snapshot::{
-    await_ready_serving, await_snapshot_resettle, current_serving, has_reconciled,
+    await_ready_serving, await_serving_where, await_snapshot_resettle, current_serving, has_reconciled,
     install_serving_state, mark_first_reconcile, serving_state_receiver, MultimodalSupport,
     ServingSnapshot, SERVING_TOPIC, SnapshotSettle, DEFAULT_SERVING_WAIT, PROVIDER_ID,
 };

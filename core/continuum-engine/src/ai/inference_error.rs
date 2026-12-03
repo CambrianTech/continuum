@@ -120,6 +120,11 @@ pub enum InferenceError {
     /// Her turn's sampler refused: the render's grammar or thinking tags could not become a sampler,
     /// or a step its grammar could not accept. PERMANENT for the same render: resending meets it again.
     Sampler(llama::ChatRefusal),
+
+    /// A request for the vision sidecar's model could not be admitted: its need could not be
+    /// counted (no answer budget, an image it cannot size, missing artifacts), or no sidecar served
+    /// a window that holds it within its wait. Retryable only in that last case.
+    VisionAdmission(crate::inference::vision_admission::SharedRefusal),
 }
 
 impl InferenceError {
@@ -139,6 +144,7 @@ impl InferenceError {
             Self::FormatUnenforceable { .. } => false,
             Self::Sampler(_) => false,
             Self::ContinuationLost(_) => false,
+            Self::VisionAdmission(refused) => refused.0.is_retryable_unchanged(),
             Self::Unavailable(_) | Self::Transient(_) => true,
         }
     }
@@ -234,11 +240,18 @@ impl fmt::Display for InferenceError {
             ),
             Self::Sampler(refused) => write!(f, "her sampler refused: {refused}"),
             Self::ContinuationLost(lost) => write!(f, "the generation this request follows is not her stream's end: {lost}"),
+            Self::VisionAdmission(refused) => write!(f, "vision admission refused: {refused}"),
         }
     }
 }
 
 impl std::error::Error for InferenceError {}
+
+impl From<crate::inference::vision_admission::AdmissionRefused> for InferenceError {
+    fn from(refused: crate::inference::vision_admission::AdmissionRefused) -> Self {
+        Self::VisionAdmission(crate::inference::vision_admission::SharedRefusal(std::sync::Arc::new(refused)))
+    }
+}
 
 impl From<llama::ChatRefusal> for InferenceError {
     fn from(refused: llama::ChatRefusal) -> Self {

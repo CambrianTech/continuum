@@ -234,6 +234,15 @@ pub(crate) fn approx_prompt_tokens(body: &serde_json::Value) -> usize {
         .unwrap_or(0) // unwrap_or: no messages array = nothing to prefill; 0 is the honest estimate
 }
 
+/// The window a request for `model` is admitted against: the sidecar's own when it routes there,
+/// else the main lane's.
+fn admission_window(snap: &crate::inference::llama_server::ServingSnapshot, model: &str) -> u32 {
+    match snap.sidecar_window_for(model) {
+        Some(sidecar) => sidecar,
+        None => snap.served_context_window,
+    }
+}
+
 /// The pre-flight guard as one call. `Ok(())` = the lane guarantees `model` (or this
 /// adapter is not a single-resident gateway / runs a dedicated lane); `Err` = the refusal
 /// the turn surfaces. Measured overflow carries capacity fields for
@@ -243,6 +252,7 @@ pub(crate) async fn guard_resident_model(
     cfg: &OpenAICompatibleConfig,
     dedicated_lane: bool,
     model: &str,
+    turn_bound: Option<std::time::Duration>,
     prompt_count: PromptCount,
     caller: &str,
 ) -> Result<(), InferenceError> {
@@ -276,6 +286,20 @@ pub(crate) async fn guard_resident_model(
         // model (the daemon verified its `/props` before publishing), and
         // `endpoints_for_model` (via `route_now`) routes it to `vision_base_url`.
         let mut snap = snap;
+        // The vision row the daemon brings up once a request measures its need: a TRANSITION
+        // this request's own admission started (`vision_admission`), waited out until the
+        // sidecar serves it, within the request's own bound, never refused as another model.
+        if !snapshot_guarantees(&snap, model) && snap.vision_pending.as_deref() == Some(model) {
+            let bound = crate::inference::turn_bound::effective_bound(
+                crate::inference::llama_server::DEFAULT_SERVING_WAIT,
+                turn_bound,
+            );
+            if let Some(served) =
+                crate::inference::llama_server::await_serving_where(bound, |s| snapshot_guarantees(s, model)).await
+            {
+                snap = served;
+            }
+        }
         if !snapshot_guarantees(&snap, model) && !settled_on_another_model(&snap) {
             // A TRANSITION, not a fault — wait it out instead of failing the turn.
             // `await_ready_serving` is the daemon's own readiness signal (the same
@@ -339,7 +363,10 @@ pub(crate) async fn guard_resident_model(
         // reserve the explicit reply allowance; their refusal reports prompt
         // tokens and the full window so the existing fitter can recalibrate.
         // [[fallbacks-are-illegal-fail-loud]] [[llama-compute-error-wedge-is-per-slot-context-overflow]]
-        prompt_count.check(snap.served_context_window, &cfg.name, caller)?;
+        // Against the window of the lane the request reaches: the sidecar's own for a request
+        // routed to it, never the main lane's (which once admitted a sidecar prompt against the
+        // persona lane's far larger window).
+        prompt_count.check(admission_window(&snap, model), &cfg.name, caller)?;
     }
 
     Ok(())
@@ -348,6 +375,26 @@ pub(crate) async fn guard_resident_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches (card ea0cc485): a request routed to the vision sidecar admitted against
+    // the MAIN lane's window (a 1,536-token sidecar took a 2,000-token prompt because the persona
+    // lane serves 32k), and a main-lane request admitted against the sidecar's.
+    #[test]
+    fn a_sidecar_request_is_checked_against_the_sidecars_window() {
+        let snap = crate::inference::llama_server::ServingSnapshot {
+            active_model: Some("mind".into()),
+            ready: true,
+            served_context_window: 32_768,
+            vision_ready: true,
+            vision_base_url: Some("http://127.0.0.1:58091/v1".into()),
+            vision_model: Some("eyes".into()),
+            vision_context_window: Some(1_536),
+            ..crate::inference::llama_server::ServingSnapshot::empty()
+        };
+        assert_eq!(admission_window(&snap, "eyes"), 1_536);
+        assert_eq!(admission_window(&snap, "mind"), 32_768);
+        assert!(PromptCount::Measured { prompt: 1_500, reply: 500 }.check(admission_window(&snap, "eyes"), "p", "c").is_err());
+    }
 
     // what this catches: the M5, 2026-11-11 16:13Z (#5947): Benchy's 22,949-token prompt with
     // the reply sized from her 136,517 grant fits that grant, and only the lane's equal share

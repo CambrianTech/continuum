@@ -130,7 +130,9 @@ fn snapshot_mapping_is_honest() {
         Some(crate::inference::vision_sidecar::SidecarLane {
             base_url: "http://127.0.0.1:58091/v1".to_string(),
             model_id: "vl-7b".to_string(),
+            window: 1_536,
         }),
+        None,
     );
     assert_eq!(up.active_model.as_deref(), Some("coder-14b"));
     assert!(up.ready);
@@ -163,6 +165,8 @@ fn snapshot_mapping_is_honest() {
              address can never publish without verified readiness"
     );
     assert_eq!(up.vision_model.as_deref(), Some("vl-7b"));
+    assert_eq!(up.vision_context_window, Some(1_536), "the sidecar's served window rides with its address");
+    assert_eq!(up.vision_pending, None, "a vision endpoint is up: nothing pending");
 
     let already = snapshot_from_outcome(
         &EnsureOutcome::AlreadyServing,
@@ -172,6 +176,7 @@ fn snapshot_mapping_is_honest() {
         4,
         None, // adopted: no known launch grant
         None,
+        Some("vl-7b".to_string()),
     );
     assert_eq!(already.active_model.as_deref(), Some("coder-14b"));
     assert!(already.ready);
@@ -182,8 +187,13 @@ fn snapshot_mapping_is_honest() {
         "a text lane (no verified endpoint) must never read as sighted"
     );
     assert!(
-        already.vision_base_url.is_none() && already.vision_model.is_none(),
-        "no verified endpoint → no address, no model (None-iff-not-ready)"
+        already.vision_base_url.is_none() && already.vision_model.is_none() && already.vision_context_window.is_none(),
+        "no verified endpoint → no address, no model, no window (None-iff-not-ready)"
+    );
+    assert_eq!(
+        already.vision_pending.as_deref(),
+        Some("vl-7b"),
+        "the row awaiting its first measured need is published, so describe can select it"
     );
 
     // Ready outcome but the served window was unreadable (0) → publish the gap,
@@ -196,7 +206,9 @@ fn snapshot_mapping_is_honest() {
         4,
         Some(8_704),
         None,
+        Some("vl-7b".to_string()),
     );
+    assert_eq!(windowless.vision_pending, None, "nothing live publishes nothing pending");
     assert_eq!(
         windowless.active_model, None,
         "ready-but-no-window → nothing live"
@@ -215,6 +227,7 @@ fn snapshot_mapping_is_honest() {
         11008,
         4,
         Some(8_704),
+        None,
         None,
     );
     assert_eq!(degraded.active_model, None, "degraded → nothing live");
@@ -262,6 +275,7 @@ fn the_snapshot_reports_the_engines_lanes_and_grant_not_the_plans() {
         67_072,
         published_lanes(Some(2), 1),
         Some(14_396),
+        None,
         None,
     );
     assert_eq!(snap.lanes, 2);
@@ -485,6 +499,8 @@ async fn reconcile_is_noop_when_already_serving() {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_context_window: None,
+        vision_pending: None,
         loading_model: None,
         held_for: None,
     });
@@ -607,6 +623,8 @@ async fn no_plan_publishes_empty_snapshot() {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_context_window: None,
+        vision_pending: None,
         loading_model: None,
         held_for: None,
     });

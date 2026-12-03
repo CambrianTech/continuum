@@ -161,10 +161,7 @@ impl OpenAICompatibleAdapter {
         snap: &crate::inference::llama_server::ServingSnapshot,
     ) -> OpenAiBase {
         if self.config.provider_id == crate::inference::llama_server::PROVIDER_ID {
-            if snap.vision_ready
-                && snap.vision_model.as_deref() == Some(model)
-                && snap.active_model.as_deref() != Some(model)
-            {
+            if snap.routes_to_sidecar(model) {
                 if let Some(url) = snap.vision_base_url.as_deref() {
                     return OpenAiBase::new(url);
                 }

@@ -173,6 +173,8 @@ pub async fn probe_external_serving(timeout: Duration) -> Option<ServingSnapshot
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_context_window: None,
+        vision_pending: None,
     })
 }
 

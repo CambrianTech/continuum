@@ -100,6 +100,8 @@ pub mod placement_watch;
 pub mod planning;
 pub mod weight_residency;
 pub mod vendored;
+pub mod vision_admission;
+pub mod vision_demand;
 pub mod vision_sidecar;
 pub mod wedge;
 pub mod workload;

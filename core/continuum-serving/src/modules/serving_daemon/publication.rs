@@ -86,6 +86,9 @@ pub(super) fn snapshot_from_outcome(
     // `vision_model` are all projected from this ONE value, so an address can
     // never be published without the verified flag (or vice versa).
     vision: Option<crate::inference::vision_sidecar::SidecarLane>,
+    // The vision row awaiting its first measured need (`vision_demand`), published so the
+    // describe path can select it and its admission records the need that sizes the sidecar.
+    vision_pending: Option<String>,
 ) -> ServingSnapshot {
     match outcome {
         EnsureOutcome::AlreadyServing | EnsureOutcome::Spawned { .. }
@@ -132,7 +135,9 @@ pub(super) fn snapshot_from_outcome(
                 // gates on THIS, never on a row's declaration alone.
                 vision_ready: vision.is_some(),
                 vision_base_url: vision.as_ref().map(|v| v.base_url.clone()),
+                vision_context_window: vision.as_ref().map(|v| v.window),
                 vision_model: vision.map(|v| v.model_id),
+                vision_pending,
             }
         }
         // Ready outcome but the served window was unreadable (0) → do NOT publish

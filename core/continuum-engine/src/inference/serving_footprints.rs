@@ -39,7 +39,6 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use crate::inference::llama_server::ServingSnapshot;
-use crate::inference::vision_sidecar::SIDECAR_CTX;
 use crate::model_registry::live::ModelCatalog;
 use crate::model_registry::types::Model;
 use crate::resources::footprint_source::{FootprintReading, FootprintSource};
@@ -141,16 +140,17 @@ pub fn lane_claim(snap: &ServingSnapshot, vision: bool) -> LaneClaim {
         );
     }
 
-    match &snap.vision_model {
-        // A separate describe sidecar: one lane, at the window `ensure_sidecar` spawns
-        // it with. SIDECAR_CTX is read from the one constant the spawn uses, never
-        // copied — a second copy is how a size silently stops tracking the thing.
-        Some(id) => LaneClaim::Holds(LaneShape {
+    match (&snap.vision_model, snap.vision_context_window) {
+        // A separate describe sidecar: one lane, at the window it SERVES, off its own `/props`
+        // as the snapshot publishes it — the window its measured demand sized it to, read from
+        // the process, never a copy of what the spawn asked for.
+        (Some(id), Some(window)) if window > 0 => LaneClaim::Holds(LaneShape {
             model_id: id.clone(),
-            window: SIDECAR_CTX,
+            window,
             lanes: 1,
         }),
-        None => LaneClaim::Live("vision verified but no model named"),
+        (Some(_), _) => LaneClaim::Live("vision sidecar verified but its served window is unread"),
+        (None, _) => LaneClaim::Live("vision verified but no model named"),
     }
 }
 
@@ -384,7 +384,7 @@ mod tests {
     // read as UNOWNED on the live board, and unowned reads as immovable — so the planner
     // treated a releasable lane as permanent and refused a model that fits.
     #[test]
-    fn a_separate_vision_sidecar_is_charged_at_the_window_the_spawn_uses() {
+    fn a_separate_vision_sidecar_is_charged_at_the_window_it_serves() {
         let mut s = snap();
         s.ready = true;
         s.base_url = "http://127.0.0.1:58080".into();
@@ -394,16 +394,20 @@ mod tests {
         s.vision_ready = true;
         s.vision_base_url = Some("http://127.0.0.1:58091".into());
         s.vision_model = Some("qwen2.5-vl-7b".into());
+        s.vision_context_window = Some(1_536);
 
         assert_eq!(
             lane_claim(&s, true),
             LaneClaim::Holds(LaneShape {
                 model_id: "qwen2.5-vl-7b".into(),
-                window: SIDECAR_CTX,
+                window: 1_536,
                 lanes: 1,
             }),
-            "sized at the sidecar's own spawn window, not the persona lane's"
+            "sized at the sidecar's own served window, not the persona lane's"
         );
+        // A sidecar whose window the snapshot does not carry is live and unknown, never zero.
+        s.vision_context_window = None;
+        assert!(matches!(lane_claim(&s, true), LaneClaim::Live(_)));
     }
 
     // what this catches: a live lane whose shape can't be read degrading to zero bytes.

@@ -175,6 +175,12 @@ fn llama_server_row_ready(
     if !snap.ready || snap.active_model.is_none() {
         return Err("serving lane has no ready model".to_string());
     }
+    // The sidecar row awaiting its first measured need (card ea0cc485): no sidecar runs until a
+    // request sizes it, so this row IS the node's vision endpoint-to-be. Selecting it is what
+    // lets the request's admission count it, record its need and wait for the sidecar.
+    if snap.vision_pending.as_deref() == Some(model_id) {
+        return Ok(());
+    }
     // The node's ONE verified vision endpoint (#106): the main lane when the
     // mind's model itself sees, or the SIDECAR lane beside a text-only mind.
     // A row is servable iff it IS that endpoint's model — the snapshot's
@@ -761,6 +767,13 @@ mod tests {
         let err = llama_server_row_ready("vl-model", &snap).unwrap_err();
         assert!(err.contains("no verified vision endpoint"), "{err}");
         assert!(err.contains("sidecar"), "teaches the sidecar path: {err}");
+
+        // PENDING shape (card ea0cc485): no sidecar runs until a request measures its need, so
+        // the pending row is servable (its admission sizes the sidecar); no other row is.
+        snap.vision_pending = Some("vl-model".into());
+        assert!(llama_server_row_ready("vl-model", &snap).is_ok());
+        assert!(llama_server_row_ready("other-vl", &snap).is_err());
+        snap.vision_pending = None;
 
         // SIDECAR shape: text mind stays active, the verified endpoint is the
         // sidecar's model → the VL row is servable, the mind's row is not.
