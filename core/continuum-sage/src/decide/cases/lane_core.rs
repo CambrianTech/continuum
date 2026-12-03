@@ -91,6 +91,13 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         part(into, |into| self.decider.save(into));
         part(into, |into| self.sizing.save(into));
         part(into, |into| self.history.save(into));
+        part(into, |into| self.chunk.save(into));
+    }
+
+    /// How many verdicts its algorithm and its chunk race have reached: when this changes, a winner changed or a
+    /// challenger retired, and the owner keeps what was learned (`save`) before anything can lose it.
+    pub fn verdicts(&self) -> u64 {
+        self.decider.verdicts() + self.sizing.verdicts()
     }
 
     /// What `save` wrote: each part loaded, or refused and left as it was.
@@ -98,11 +105,18 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         let (decider, rest) = take_part(from);
         let (sizing, rest) = take_part(rest);
         let (history, rest) = take_part(rest);
+        let (calibration, rest) = take_part(rest);
         let truncated = |algorithm| Err(crate::decide::Refused::State { algorithm, bytes: from.len() });
         Loaded {
             decider: decider.map_or_else(|| truncated("lane"), |bytes| self.decider.load(bytes)),
             sizing: sizing.map_or_else(|| truncated(chunk::RACE), |bytes| self.sizing.load(bytes)),
             history: history.map_or_else(|| truncated("lane-history"), |bytes| self.history.load(bytes)),
+            // empty: a state saved before the calibration was kept, which starts it cold
+            calibration: match calibration {
+                Some([]) => Ok(()),
+                Some(bytes) if self.chunk.load(bytes) => Ok(()),
+                Some(_) | None => truncated("chunk-calibration"),
+            },
             trailing: rest.len(),
         }
     }
@@ -253,6 +267,7 @@ pub struct Loaded {
     pub decider: Result<(), crate::decide::Refused>,
     pub sizing: Result<(), crate::decide::Refused>,
     pub history: Result<(), crate::decide::Refused>,
+    pub calibration: Result<(), crate::decide::Refused>,
     pub trailing: usize,
 }
 

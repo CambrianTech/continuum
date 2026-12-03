@@ -116,6 +116,11 @@ impl<U: UseCase> Decider<U> {
         self.policy.param(name)
     }
 
+    /// How many verdicts its policy has reached on what serves ([`super::Policy::verdicts`]).
+    pub fn verdicts(&self) -> u64 {
+        self.policy.verdicts()
+    }
+
     /// The policy's learned state, appended to `into`, for its owner's saved state.
     pub fn save(&self, into: &mut Vec<u8>) {
         self.policy.save(into);

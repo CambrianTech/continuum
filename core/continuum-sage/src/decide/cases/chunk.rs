@@ -258,6 +258,42 @@ pub fn algorithms() -> Result<Algorithms<Chunk>, Unknown> {
 mod tests {
     use super::*;
 
+    // what this catches: a restart racing a decided contest again from its start, or serving a winner other than the
+    // last one (Joel, 2026-12-03: "start near equilibrium at the last best known configuration"). A race undecided at
+    // the stop resumes racing beside the same incumbent; a promoted winner serves from the first decision on; a state
+    // naming another contestant is refused and leaves the race as built.
+    #[test]
+    fn the_race_resumes_its_last_winner() {
+        let fresh = || algorithms().and_then(|registry| registry.create(RACE)).expect("test: the race exists"); // expect: the test's own precondition
+        let built = fresh();
+        let mut racing = Vec::new();
+        built.save(&mut racing);
+        let mut resumed = fresh();
+        resumed.load(&racing).expect("test: its own state loads"); // expect: the test's own assertion
+        let mut again = Vec::new();
+        resumed.save(&mut again);
+        assert_eq!(again, racing, "a race undecided at the stop resumes as it was: the same incumbent, still racing");
+        // the calibrated sizing was promoted: its name serving, no challenger, its (empty) state
+        let promoted = |winner: &str| {
+            let mut state = vec![winner.len() as u8];
+            state.extend_from_slice(winner.as_bytes());
+            state.push(0);
+            state.extend_from_slice(&0u64.to_le_bytes());
+            state
+        };
+        let mut won = fresh();
+        won.load(&promoted(CALIBRATED)).expect("test: a promoted state loads"); // expect: the test's own assertion
+        assert_eq!(won.id().name, CALIBRATED, "the winner serves from the first decision");
+        let mut kept = Vec::new();
+        won.save(&mut kept);
+        assert_eq!(kept, promoted(CALIBRATED), "and saves itself as the winner, racing no one");
+        let mut foreign = fresh();
+        assert!(foreign.load(&promoted("a policy no one declared")).is_err(), "another contestant's state is refused");
+        let mut unchanged = Vec::new();
+        foreign.save(&mut unchanged);
+        assert_eq!(unchanged, racing, "and leaves the race as built");
+    }
+
     fn situation(calibrated: Option<f64>) -> Situation {
         Situation { room: Duration::from_millis(1_000), fixed: Duration::from_millis(127), per_token: Duration::from_micros(437), depth: 0.0, most: NonZeroU64::MIN.saturating_add(4_095), calibrated }
     }

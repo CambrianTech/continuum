@@ -63,8 +63,8 @@ impl LearnedLane {
     /// the history's empty (each starts fresh). A node's learned policy (the 5090's linear-ucb gen 34, 2026-12-03)
     /// survives the change; its stream count was not recorded, so it is adopted at the count the node runs now.
     fn from_algorithm(algorithm: Vec<u8>) -> Vec<u8> {
-        let mut parts = Vec::with_capacity(algorithm.len() + 24); // cold: once, at an upgrade
-        for part in [algorithm.as_slice(), &[], &[]] {
+        let mut parts = Vec::with_capacity(algorithm.len() + 32); // cold: once, at an upgrade
+        for part in [algorithm.as_slice(), &[], &[], &[]] {
             parts.extend_from_slice(&(part.len() as u64).to_le_bytes()); // usize to u64: lossless on every target we build
             parts.extend_from_slice(part);
         }
@@ -87,6 +87,8 @@ pub(super) struct Lanes {
     origin: Instant,
     /// Where what the algorithm learned is kept, once the node's home is known, and under what.
     learned: Option<(Store<LearnedLane>, uuid::Uuid, LaneContract)>,
+    /// The verdicts its saved state already holds: a new one (a winner promoted, a challenger retired) is kept at once.
+    kept_verdicts: u64,
     algorithm: &'static str,
 }
 
@@ -110,6 +112,7 @@ impl Lanes {
             tokens: 1,
             origin: Instant::now(),
             learned: None,
+            kept_verdicts: 0,
             algorithm,
         })
     }
@@ -124,7 +127,7 @@ impl Lanes {
         let saved = store.load_rebuildable(&class, &contract);
         if !saved.is_empty() {
             let loaded = self.core.load(&saved);
-            let parts = [("algorithm", &loaded.decider), ("chunk sizing", &loaded.sizing), ("history", &loaded.history)];
+            let parts = [("algorithm", &loaded.decider), ("chunk sizing", &loaded.sizing), ("history", &loaded.history), ("chunk calibration", &loaded.calibration)];
             for (part, refused) in parts.iter().filter_map(|(part, result)| result.as_ref().err().map(|refused| (part, refused))) {
                 continuum_base::probe!(class = "persona.lane.learned_refused", algorithm = self.algorithm, part = *part, refused = ?refused, "a part of the lane's saved state was refused; that part learns again from its start");
             }
@@ -137,9 +140,10 @@ impl Lanes {
 
     /// Keep what the algorithm has learned, at the stop. A failed save is probed by the store and the
     /// next stop saves afresh.
-    pub(super) fn save(&self) {
+    pub(super) fn save(&mut self) {
+        self.kept_verdicts = self.core.verdicts();
         let Some((store, class, contract)) = &self.learned else { return };
-        let mut state = Vec::new(); // cold: once, at the stop
+        let mut state = Vec::new(); // cold: at a verdict and at the stop
         self.core.save(&mut state);
         store.save_rebuildable(class, contract, &state);
     }
@@ -226,7 +230,13 @@ impl Driver<'_, '_> {
                 lanes.slots.push(index);
             }
         }
-        let step = match lanes.core.decide(lanes.origin.elapsed(), most, learning_waiting) {
+        let closed = lanes.core.decide(lanes.origin.elapsed(), most, learning_waiting);
+        // a verdict since the last save: the winner (or a retirement) is kept now, never only at a stop a crash skips.
+        // cold: a verdict comes after many settled trials, a handful in an hour
+        if lanes.core.verdicts() != lanes.kept_verdicts {
+            lanes.save();
+        }
+        let step = match closed {
             Closed::Decided(step) => step,
             Closed::Undecided => return lanes.slots.first().copied().or(lanes.running).map(Picked::One),
         };
@@ -274,8 +284,9 @@ mod tests {
         let upgraded = LearnedLane::upgrade(1, serde_json::json!([7, 8, 9])).expect("test: format 1 upgrades"); // expect: the test's own assertion
         let mut want = 3u64.to_le_bytes().to_vec();
         want.extend_from_slice(&[7, 8, 9]);
-        want.extend_from_slice(&0u64.to_le_bytes());
-        want.extend_from_slice(&0u64.to_le_bytes());
+        for _ in 0..3 {
+            want.extend_from_slice(&0u64.to_le_bytes());
+        }
         assert_eq!(upgraded, want);
         assert_eq!(LearnedLane::upgrade(0, serde_json::json!([7])), None, "a file from before the envelope is not guessed at");
     }

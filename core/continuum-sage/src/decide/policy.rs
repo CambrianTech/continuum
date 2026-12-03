@@ -92,6 +92,12 @@ pub trait Policy<U: UseCase>: Send {
         Err(Refused::Unknown(name))
     }
 
+    /// How many verdicts it has reached on what serves (selection's promotions and retirements; none for a policy that
+    /// does not select): a change is the moment its owner keeps what it learned, so a winner is never lost to a crash.
+    fn verdicts(&self) -> u64 {
+        0
+    }
+
     /// Its learned state as bytes (appended to `into`), so a restart resumes what it learned.
     fn save(&self, into: &mut Vec<u8>) {
         let _ = into;

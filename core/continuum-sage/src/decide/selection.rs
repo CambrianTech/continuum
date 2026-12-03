@@ -9,8 +9,13 @@
 //!   per look) on each policy's settled outcomes: a better challenger is promoted and the incumbent retired; a worse
 //!   one, or one alike at the last look, is retired.
 //!
-//! The envelope's hard bounds are never relaxed: either policy chooses only among what the envelope offered. Its history
-//! is volatile (the decider's records are the durable side today); persisted selector state is the open item.
+//! The envelope's hard bounds are never relaxed: either policy chooses only among what the envelope offered.
+//!
+//! What it keeps across a restart (Joel, 2026-12-03: "start near equilibrium at the last best known configuration"):
+//! which contestant serves, whether the challenger is still racing, and each live contestant's learned state. Its
+//! owner saves at every verdict (`verdicts` changes) and at the stop, through the one saved-state store, whose write
+//! is atomic: an interrupted save leaves the last committed winner. A trial undecided at the stop is not kept: its
+//! settled outcomes are volatile, so it starts again beside the same winner, which a restart never demotes.
 
 use std::marker::PhantomData;
 
@@ -21,7 +26,7 @@ use continuum_contest::measure::{Direction, Kind, Measure, Measures, Observed};
 use continuum_contest::trial::{Attempt, ContestantId, Island, Regime, Trial, TrialId};
 
 use super::linear_ucb::Featured;
-use super::policy::{Choice, Policy, PolicyId};
+use super::policy::{Choice, Policy, PolicyId, Refused};
 use super::record::{Record, Verdict};
 use super::use_case::UseCase;
 
@@ -116,6 +121,70 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Selection<U, D, M> {
         self.serving.id().name
     }
 
+    /// Who serves and who races, then each live one's learned state: what a restart resumes before its first decision.
+    fn save_state(&self, into: &mut Vec<u8>) {
+        name(into, self.serving.id().name);
+        match &self.challenger {
+            Some(challenger) => {
+                into.push(1);
+                name(into, challenger.id().name);
+            }
+            None => into.push(0),
+        }
+        part(into, |into| self.serving.save(into));
+        if let Some(challenger) = &self.challenger {
+            part(into, |into| challenger.save(into));
+        }
+    }
+
+    /// What `save_state` wrote, against the two contestants this selection was built with: the saved winner serves
+    /// (the challenger, when it was promoted), a retired challenger stays retired, a race undecided at the stop starts
+    /// again. Refused whole (it unchanged) for other contestants or bytes it did not write.
+    fn load_state(&mut self, from: &[u8]) -> Result<(), Refused> {
+        let refused = Refused::State { algorithm: NAME, bytes: from.len() };
+        let (serving, rest) = take_name(from).ok_or(refused)?;
+        let (racing, rest) = match rest.split_first().ok_or(refused)? {
+            (0, rest) => (None, rest),
+            (1, rest) => take_name(rest).map(|(racing, rest)| (Some(racing), rest)).ok_or(refused)?,
+            _ => return Err(refused),
+        };
+        let (serving_state, rest) = take_part(rest).ok_or(refused)?;
+        let (racing_state, rest) = match racing {
+            Some(_) => take_part(rest).map(|(state, rest)| (Some(state), rest)).ok_or(refused)?,
+            None => (None, rest),
+        };
+        if !rest.is_empty() {
+            return Err(refused);
+        }
+        let (built, challenger) = (self.ids.0.name.as_bytes(), self.ids.1.name.as_bytes());
+        match (serving, racing) {
+            // the race goes on beside the same winner
+            (s, Some(r)) if s == built && r == challenger => {
+                self.serving.load(serving_state)?;
+                if let (Some(policy), Some(state)) = (&mut self.challenger, racing_state) {
+                    policy.load(state)?;
+                }
+            }
+            // the built incumbent won: the challenger stays retired
+            (s, None) if s == built => {
+                self.serving.load(serving_state)?;
+                self.challenger = None;
+            }
+            // the challenger was promoted: it serves, the built incumbent retired
+            (s, None) if s == challenger => {
+                let Some(mut winner) = self.challenger.take() else { return Err(refused) };
+                if let Err(refused) = winner.load(serving_state) {
+                    self.challenger = Some(winner);
+                    return Err(refused);
+                }
+                self.serving = winner;
+                self.ids = (self.ids.1, self.ids.0);
+            }
+            _ => return Err(refused),
+        }
+        Ok(())
+    }
+
     fn challengers_turn(&self) -> bool {
         self.challenger.is_some() && self.next == Some(self.ids.1)
     }
@@ -200,6 +269,22 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for Selection<
     }
 
     /// Every closed record teaches both; a decision a policy chose closes its trial; then the floor judges.
+    fn verdicts(&self) -> u64 {
+        self.selected.len() as u64 // usize to u64: lossless on every target we build
+    }
+
+    fn save(&self, into: &mut Vec<u8>) {
+        self.save_state(into);
+    }
+
+    /// Empty bytes leave it as built; anything else is its own state against its own contestants, or refused whole.
+    fn load(&mut self, from: &[u8]) -> Result<(), Refused> {
+        if from.is_empty() {
+            return Ok(());
+        }
+        self.load_state(from)
+    }
+
     fn learn(&mut self, record: &Record<U>) {
         self.serving.learn(record);
         if let Some(challenger) = &mut self.challenger {
@@ -213,4 +298,30 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for Selection<
         self.close_trial(record, observed);
         self.judge();
     }
+}
+
+/// A contestant's name: its length (one byte), then its bytes.
+fn name(into: &mut Vec<u8>, name: &str) {
+    let bytes = &name.as_bytes()[..name.len().min(u8::MAX as usize)];
+    into.push(bytes.len() as u8); // at most u8::MAX: cut above
+    into.extend_from_slice(bytes);
+}
+
+fn take_name(from: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (len, rest) = from.split_first()?;
+    rest.split_at_checked(usize::from(*len))
+}
+
+/// One part: its length (u64, little-endian), then what `write` wrote.
+fn part(into: &mut Vec<u8>, write: impl FnOnce(&mut Vec<u8>)) {
+    let at = into.len();
+    into.extend_from_slice(&[0; 8]);
+    write(into);
+    let len = (into.len() - at - 8) as u64; // usize to u64: lossless on every target we build
+    into[at..at + 8].copy_from_slice(&len.to_le_bytes());
+}
+
+fn take_part(from: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (len, rest) = from.split_first_chunk::<8>()?;
+    rest.split_at_checked(usize::try_from(u64::from_le_bytes(*len)).ok()?)
 }

@@ -120,6 +120,32 @@ impl Window {
         Self { capacity, samples: VecDeque::with_capacity(capacity.get()), sorted: Vec::with_capacity(capacity.get()) } // cold: a view is built once; observing reuses its buffers
     }
 
+    /// Its samples in arrival order as learned state: a count (u64), then each sample.
+    pub fn save(&self, into: &mut Vec<u8>) {
+        into.extend_from_slice(&(self.samples.len() as u64).to_le_bytes()); // usize to u64: lossless on every target we build
+        for sample in &self.samples {
+            into.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+
+    /// What `save` wrote, from the front of `from`, replayed in arrival order (a window smaller than the saved one
+    /// keeps the newest); returns the rest. `None` (it unchanged) for bytes it did not write.
+    pub fn load<'a>(&mut self, from: &'a [u8]) -> Option<&'a [u8]> {
+        let (count, rest) = from.split_first_chunk::<8>()?;
+        let count = usize::try_from(u64::from_le_bytes(*count)).ok()?;
+        let (samples, rest) = rest.split_at_checked(count.checked_mul(8)?)?;
+        let mut loaded = Self::new(self.capacity); // cold: once, at start
+        for bytes in samples.chunks_exact(8) {
+            let sample = f64::from_le_bytes(bytes.try_into().ok()?);
+            if !sample.is_finite() {
+                return None;
+            }
+            loaded.observe(sample);
+        }
+        *self = loaded;
+        Some(rest)
+    }
+
     pub fn observe(&mut self, sample: f64) {
         if self.samples.len() == self.capacity.get() {
             if let Some(leaving) = self.samples.pop_front() {

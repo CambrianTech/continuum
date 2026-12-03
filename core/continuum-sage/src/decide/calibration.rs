@@ -89,6 +89,25 @@ impl Calibration {
         Ok(ratio)
     }
 
+    /// What it measured, as learned state: how many outcomes it has seen, then its window of ratios.
+    pub fn save(&self, into: &mut Vec<u8>) {
+        into.extend_from_slice(&self.seen.to_le_bytes());
+        self.window.save(into);
+    }
+
+    /// What `save` wrote, whole or refused (`false`, it unchanged).
+    pub fn load(&mut self, from: &[u8]) -> bool {
+        let Some((seen, rest)) = from.split_first_chunk::<8>() else { return false };
+        let mut window = self.window.clone(); // cold: once, at start
+        match window.load(rest) {
+            Some([]) => {
+                (self.seen, self.window) = (u64::from_le_bytes(*seen), window);
+                true
+            }
+            Some(_) | None => false,
+        }
+    }
+
     /// The margin that covers its declared share of recent outcomes, or why it cannot say yet.
     pub fn margin(&self) -> Margin {
         let needs = self.params.warm_from.get() as u64;
