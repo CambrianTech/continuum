@@ -496,7 +496,7 @@ impl LlmDeliberationFaculty {
         self.judge_tail(&mut all_messages, false);
         // The surface this act sends: her head's held set and levels, or, when this act started an
         // epoch of her view that funded it, the next head (`tools_epoch.rs`).
-        let (selected, menu) = self.retain_tools(tools_choice, start_refusal.is_some(), head_funded);
+        let (selected, menu, pending_tools) = self.prepare_tools(tools_choice, start_refusal.is_some(), head_funded);
         // The system message at the menu levels her head holds, composed once.
         let system = self.compose_system_split(&menu, ws.now_ms).stable;
         let framing_tokens = Self::framing_cost(&system);
@@ -827,6 +827,7 @@ impl LlmDeliberationFaculty {
         };
         let segments = segment_map(&system, &messages);
         DeliberationPromptView {
+            pending_tools,
             refit,
             activity: crate::cognition::context_streams::activity::of_step(ws),
             system,

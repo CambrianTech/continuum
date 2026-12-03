@@ -235,6 +235,8 @@ async fn a_grant_that_shrinks_before_dispatch_re_renders_her_turn_against_it() {
     let seen = adapter.seen.lock().unwrap(); // JUSTIFIED: test fixture lock, never poisoned
     assert_eq!(seen.len(), 2, "the refused dispatch and one re-render");
     let fresh = &seen[1];
+    let restored = faculty.prompt_view_within(&ws, current);
+    assert_eq!(serde_json::to_value(&fresh.tools).expect("sent schemas"), serde_json::to_value(&restored.tools.specs).expect("held schemas"));
     let terms = adapter.terms_seen.lock().unwrap().clone(); // JUSTIFIED: test fixture lock, never poisoned
     assert_eq!(terms[0].admission.map(|a| a.window), Some(rendered));
     let admission = terms[1].admission.expect("the re-render carries its admission");

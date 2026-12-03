@@ -396,7 +396,10 @@ impl LlmDeliberationFaculty {
     /// one plus what is new and the engine resumes where it stops matching
     /// (`DeliberationPromptView::resumes_at`); then nothing may rewind this act ([`View::sent`]).
     /// Her result's attachments are never held: the next act shows it as text.
-    pub(in super::super) fn view_served(&self, activity: continuum_persona_engine::protocol::ActivityId, view: &DeliberationPromptView) {
+    pub(in super::super) fn view_served(&self, activity: continuum_persona_engine::protocol::ActivityId, view: &mut DeliberationPromptView) {
+        if let Some(held) = view.pending_tools.take() {
+            self.commit_tools(held);
+        }
         let sent: Vec<_> = view.sent_tail().into_iter().map(|(item, _)| item.clone()).collect();
         let memory = self.working_memory.as_deref();
         self.views.with_mut(activity, |held| {

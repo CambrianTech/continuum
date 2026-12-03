@@ -255,7 +255,7 @@ fn a_served_prompt_is_the_whole_head_of_her_next_act() {
     for seq in 1..=3u64 {
         let workspace = ws(seq);
         acted(&wm, workspace.activity_room_id, seq);
-        let now = faculty.prompt_view(&workspace);
+        let mut now = faculty.prompt_view(&workspace);
         assert!(now.capacity_error.is_none() && now.budget_fault.is_none(), "{:?} {:?}", now.capacity_error, now.budget_fault);
         if let Some(before) = &previous {
             let (sent, next) = (wire_of(&before.messages), wire_of(&now.messages));
@@ -277,7 +277,7 @@ fn a_served_prompt_is_the_whole_head_of_her_next_act() {
             MessageContent::Text(text) => panic!("her call is native protocol, not text: {text}"),
         }
         assert_eq!(now.resumes_at(), Some(now.messages.len() as u32), "the engine checkpoints her prompt's end");
-        faculty.view_served(crate::cognition::context_streams::activity::of_room(ws(seq).activity_room_id), &now);
+        faculty.view_served(crate::cognition::context_streams::activity::of_room(ws(seq).activity_room_id), &mut now);
         previous = Some(now);
     }
 }
