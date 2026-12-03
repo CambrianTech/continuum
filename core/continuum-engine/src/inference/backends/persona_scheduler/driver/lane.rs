@@ -89,6 +89,8 @@ pub(super) struct Lanes {
     learned: Option<(Store<LearnedLane>, uuid::Uuid, LaneContract)>,
     /// The verdicts its saved state already holds: a new one (a winner promoted, a challenger retired) is kept at once.
     kept_verdicts: u64,
+    /// A verdict's write failed: it is retried at each turn's end until one commits.
+    retrying: bool,
     algorithm: &'static str,
 }
 
@@ -113,6 +115,7 @@ impl Lanes {
             origin: Instant::now(),
             learned: None,
             kept_verdicts: 0,
+            retrying: false,
             algorithm,
         })
     }
@@ -138,14 +141,22 @@ impl Lanes {
         self.learned = Some((store, class, contract));
     }
 
-    /// Keep what the algorithm has learned, at the stop. A failed save is probed by the store and the
-    /// next stop saves afresh.
+    /// Keep what the lane has learned: at a verdict, at a turn's end while a verdict is still unkept, and at the
+    /// stop. A verdict counts as kept only once its write committed; a failed write (probed by the store) is tried
+    /// again at the next turn's end, never at every step, and the last committed state stays on disk meanwhile.
     pub(super) fn save(&mut self) {
-        self.kept_verdicts = self.core.verdicts();
         let Some((store, class, contract)) = &self.learned else { return };
-        let mut state = Vec::new(); // cold: at a verdict and at the stop
+        let verdicts = self.core.verdicts();
+        let mut state = Vec::new(); // cold: at a verdict, a turn's end with one unkept, and the stop
         self.core.save(&mut state);
-        store.save_rebuildable(class, contract, &state);
+        if store.save(class, contract, &state).is_ok() {
+            self.kept_verdicts = verdicts;
+        }
+    }
+
+    /// A verdict the saved state does not yet hold (its write failed or has not happened).
+    fn unkept(&self) -> bool {
+        self.learned.is_some() && self.core.verdicts() != self.kept_verdicts
     }
 
     /// How many tokens the step the lane just picked may move.
@@ -170,7 +181,12 @@ impl Lanes {
 
     /// What the driver measured, as the lane's executor.
     pub(super) fn observe(&mut self, observation: Observation<PersonaId>) {
+        let ended = matches!(observation, Observation::TurnEnded { .. });
         self.core.observe(observation);
+        if ended && self.retrying {
+            self.save(); // cold: a turn's end, only while a verdict's write has failed
+            self.retrying = self.unkept();
+        }
     }
 }
 
@@ -233,8 +249,10 @@ impl Driver<'_, '_> {
         let closed = lanes.core.decide(lanes.origin.elapsed(), most, learning_waiting);
         // a verdict since the last save: the winner (or a retirement) is kept now, never only at a stop a crash skips.
         // cold: a verdict comes after many settled trials, a handful in an hour
-        if lanes.core.verdicts() != lanes.kept_verdicts {
+        if lanes.core.verdicts() != lanes.kept_verdicts && !lanes.retrying {
+            lanes.retrying = true; // one attempt here; a failure is retried at turn ends, never at every step
             lanes.save();
+            lanes.retrying = lanes.unkept();
         }
         let step = match closed {
             Closed::Decided(step) => step,
@@ -275,6 +293,34 @@ mod tests {
         // another stream count: a switch cost and a policy learned by pointer moves do not hold for copies
         let other = LaneContract { algorithm: "cost-model", model: "qwen3.6-35b-a3b".to_owned(), streams: 2 };
         continuum_saved_state::round_trip::every_outcome::<LearnedLane>(dir.path(), uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, live.model.as_bytes()), live, Some(other), vec![1, 2, 3]);
+    }
+
+    // what this catches: a verdict whose write failed counted as kept, so a crash before the next verdict loses the
+    // winner (Codex on 53718f6b5e). The write fails (its directory is a file), the verdict stays unkept; the next turn's
+    // end writes it once the directory can be made, and the state loads back.
+    #[test]
+    fn a_failed_save_is_retried_at_the_next_turn_end() {
+        let home = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+        let capture = super::super::super::lane_capture::LaneCapture::none();
+        let mut lanes = Lanes::new("cost-model", &capture).expect("test: the algorithm exists"); // expect: the test's own precondition
+        let blocked = home.path().join(LearnedLane::KIND);
+        std::fs::write(&blocked, b"a file where its directory goes").expect("test: block the store"); // expect: the test's own precondition
+        let streams = std::num::NonZeroU32::MIN;
+        lanes.resume(home.path(), "qwen3.6-35b-a3b", streams);
+        lanes.kept_verdicts = 1; // a verdict the saved state does not hold (the lane has reached none: it is 0)
+        lanes.retrying = true;
+        lanes.save();
+        assert!(lanes.unkept(), "a failed write leaves the verdict unkept");
+        std::fs::remove_file(&blocked).expect("test: unblock the store"); // expect: the test's own precondition
+        lanes.observe(Observation::TurnEnded { mind: PersonaId(uuid::Uuid::nil()), decoded: 1 });
+        assert!(!lanes.unkept() && !lanes.retrying, "the next turn's end writes it");
+        let mut resumed = Lanes::new("cost-model", &capture).expect("test: the algorithm exists"); // expect: the test's own precondition
+        resumed.resume(home.path(), "qwen3.6-35b-a3b", streams);
+        let mut state = Vec::new();
+        resumed.core.save(&mut state);
+        let mut written = Vec::new();
+        lanes.core.save(&mut written);
+        assert_eq!(state, written, "what it wrote loads back");
     }
 
     // what this catches: the format change discarding a node's learned policy (the 5090's linear-ucb gen 34). A

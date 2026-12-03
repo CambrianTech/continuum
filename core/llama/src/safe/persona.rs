@@ -50,7 +50,7 @@ pub struct IoFailure {
 fn io_failure(persona: std::ptr::NonNull<sys::llama_persona>) -> Option<IoFailure> {
     // SAFETY: `persona` is live; the fork only reads her recorded failure.
     let receipt = unsafe { sys::llama_persona_last_io_failure(persona.as_ptr()) };
-    let step = match receipt.step as u32 {
+    let step = match receipt.step as sys::llama_persona_io_step {
         sys::llama_persona_io_step_LLAMA_PERSONA_IO_OPEN => IoStep::Open,
         sys::llama_persona_io_step_LLAMA_PERSONA_IO_WRITE => IoStep::Write,
         sys::llama_persona_io_step_LLAMA_PERSONA_IO_FLUSH => IoStep::Flush,

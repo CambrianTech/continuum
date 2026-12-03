@@ -160,9 +160,18 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Selection<U, D, M> {
         match (serving, racing) {
             // the race goes on beside the same winner
             (s, Some(r)) if s == built && r == challenger => {
+                // whole or nothing: the incumbent's state as it was, put back if the challenger's is refused (a
+                // policy's own saved bytes load back; a stateless one saves none and has nothing to put back)
+                let mut prior = Vec::new(); // cold: once, at start
+                self.serving.save(&mut prior);
                 self.serving.load(serving_state)?;
                 if let (Some(policy), Some(state)) = (&mut self.challenger, racing_state) {
-                    policy.load(state)?;
+                    if let Err(refused) = policy.load(state) {
+                        if self.serving.load(&prior).is_err() {
+                            continuum_base::probe!(class = "sage.decide.selection.unrestored", use_case = U::NAME, "the incumbent's prior state did not load back after its challenger's was refused");
+                        }
+                        return Err(refused);
+                    }
                 }
             }
             // the built incumbent won: the challenger stays retired

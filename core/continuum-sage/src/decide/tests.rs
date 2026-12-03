@@ -814,3 +814,46 @@ fn a_batch_replaces_the_continue_and_switches_it_dominates() {
     let one_stream = lane::Situation { batch_width: 1, ..calm };
     assert!(envelope::<Lane<u8>>(&one_stream).1.contains(&lane::Action::Continue), "with one stream nothing changes");
 }
+
+// what this catches: a whole-or-nothing load that half-applies (Codex on 53718f6b5e): a race's saved state whose
+// challenger part is refused must leave the incumbent's learned state as it was, not the saved one.
+#[test]
+fn a_refused_challenger_leaves_the_incumbent_as_it_was() {
+    use super::cases::chunk::{Action, Chunk, Situation};
+    use super::{Choice, Policy, PolicyId, Refused, Selection};
+    struct Held(&'static str, u8);
+    impl Policy<Chunk> for Held {
+        fn id(&self) -> PolicyId {
+            PolicyId { name: self.0, parameters: 0 }
+        }
+        fn choose(&mut self, _: &Situation, _: &[Action]) -> Choice {
+            Choice { index: 0, expected: None }
+        }
+        fn save(&self, into: &mut Vec<u8>) {
+            into.push(self.1);
+        }
+        fn load(&mut self, from: &[u8]) -> Result<(), Refused> {
+            match from {
+                [held] => {
+                    self.1 = *held;
+                    Ok(())
+                }
+                _ => Err(Refused::State { algorithm: self.0, bytes: from.len() }),
+            }
+        }
+    }
+    let rule = continuum_contest::differentiator::Sequential::new(0.05, 8, 64).expect("test: a rule"); // expect: the test's own precondition
+    let mut race = Selection::<Chunk, { super::cases::chunk::FEATURES }, { super::cases::chunk::TARGETS }>::new(Box::new(Held("a", 5)), Box::new(Held("b", 0)), rule, continuum_contest::assign::Seed::new(1)).expect("test: two names"); // expect: the test's own precondition
+    let mut before = Vec::new();
+    race.save(&mut before);
+    // serving "a" with state 9, "b" racing with a state its load refuses (two bytes)
+    let mut saved = vec![1, b'a', 1, 1, b'b'];
+    saved.extend_from_slice(&1u64.to_le_bytes());
+    saved.push(9);
+    saved.extend_from_slice(&2u64.to_le_bytes());
+    saved.extend_from_slice(&[0, 0]);
+    assert!(race.load(&saved).is_err(), "the challenger's part is refused");
+    let mut after = Vec::new();
+    race.save(&mut after);
+    assert_eq!(after, before, "and the incumbent keeps its state (5), not the saved one (9)");
+}
