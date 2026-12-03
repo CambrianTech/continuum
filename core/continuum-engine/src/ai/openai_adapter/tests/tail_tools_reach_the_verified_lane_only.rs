@@ -23,15 +23,17 @@ fn serving(active: &str, eyes_on_sidecar: bool) -> ServingSnapshot {
         active_model: Some(active.into()),
         ready: true,
         base_url: MAIN.into(),
-        vision_ready: eyes_on_sidecar,
-        vision_base_url: eyes_on_sidecar.then(|| SIDECAR.into()),
-        vision_model: eyes_on_sidecar.then(|| "eyes".into()),
+        vision: if eyes_on_sidecar {
+            crate::inference::llama_server::VisionEndpoint::Ready { base_url: SIDECAR.into(), model: "eyes".into(), window: 4_096 }
+        } else {
+            crate::inference::llama_server::VisionEndpoint::None
+        },
         ..ServingSnapshot::empty()
     }
 }
 
 // what this catches (Codex on #5491): the capability decided for the main lane while the request
-// goes elsewhere. A request for the vision sidecar's model is routed to `vision_base_url`, an
+// goes elsewhere. A request for the vision sidecar's model is routed to the sidecar's `base_url`, an
 // engine whose build the gateway reconcile never read, so it must not carry tail verbs; nor may a
 // dedicated lane, a provider outside the fork family, or a lane whose build is not verified.
 #[test]

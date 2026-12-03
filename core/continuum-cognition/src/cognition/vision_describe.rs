@@ -162,7 +162,7 @@ fn pick_vision_candidate<'a>(
 ///
 /// The lane serves exactly ONE model, so a vision row is a real candidate only
 /// when it IS the active model, the lane is decode-ready, AND the daemon's
-/// verified multimodal verdict (`vision_ready`: declared Vision + resolved
+/// verified multimodal verdict (`vision`: declared Vision + resolved
 /// mmproj + `/props modalities.vision`, #106) came back true. Anything less and
 /// routing an image here would either hard-error at `select()` (model not
 /// served) or be silently dropped by a text-only lane — the capability lie the
@@ -175,30 +175,24 @@ fn llama_server_row_ready(
     if !snap.ready || snap.active_model.is_none() {
         return Err("serving lane has no ready model".to_string());
     }
-    // The sidecar row awaiting its first measured need (card ea0cc485): no sidecar runs until a
-    // request sizes it, so this row IS the node's vision endpoint-to-be. Selecting it is what
-    // lets the request's admission count it, record its need and wait for the sidecar.
-    if snap.vision_pending.as_deref() == Some(model_id) {
-        return Ok(());
-    }
-    // The node's ONE verified vision endpoint (#106): the main lane when the
-    // mind's model itself sees, or the SIDECAR lane beside a text-only mind.
-    // A row is servable iff it IS that endpoint's model — the snapshot's
-    // vision fields are projected from a single verified value, so this check
-    // covers both shapes without caring which lane answers.
-    if !snap.vision_ready {
-        return Err(
-            "no verified vision endpoint on this node (main lane is text-only and no \
-             sidecar came up) — see the serving daemon's `serving.vision.*` probes for \
-             the reason (`models/pull` a *-VL-*-GGUF repo to enable the sidecar)"
-                .to_string(),
-        );
-    }
-    if snap.vision_model.as_deref() != Some(model_id) {
-        return Err(format!(
-            "the verified vision endpoint serves {:?}, not this row",
-            snap.vision_model.as_deref().unwrap_or("<none>")
-        ));
+    // The node's ONE vision endpoint (#106): the main lane when the mind's model itself sees,
+    // the SIDECAR lane beside a text-only mind, or the sidecar row awaiting its first measured
+    // need (card ea0cc485): no sidecar runs until a request sizes it, so selecting the pending
+    // row is what lets that request's admission count it, record its need and wait for it.
+    use crate::inference::llama_server::VisionEndpoint;
+    let serves = match &snap.vision {
+        VisionEndpoint::Ready { model, .. } | VisionEndpoint::Pending { model } => model,
+        VisionEndpoint::None => {
+            return Err(
+                "no verified vision endpoint on this node (main lane is text-only and no \
+                 sidecar came up) — see the serving daemon's `serving.vision.*` probes for \
+                 the reason (`models/pull` a *-VL-*-GGUF repo to enable the sidecar)"
+                    .to_string(),
+            )
+        }
+    };
+    if serves != model_id {
+        return Err(format!("the node's vision endpoint serves {serves:?}, not this row"));
     }
     Ok(())
 }
@@ -763,23 +757,24 @@ mod tests {
         // reason teaches the fix (pull a VL repo to enable the sidecar).
         snap.ready = true;
         snap.active_model = Some("coder-14b".into());
-        snap.vision_ready = false;
+        snap.vision = crate::inference::llama_server::VisionEndpoint::None;
         let err = llama_server_row_ready("vl-model", &snap).unwrap_err();
         assert!(err.contains("no verified vision endpoint"), "{err}");
         assert!(err.contains("sidecar"), "teaches the sidecar path: {err}");
 
         // PENDING shape (card ea0cc485): no sidecar runs until a request measures its need, so
         // the pending row is servable (its admission sizes the sidecar); no other row is.
-        snap.vision_pending = Some("vl-model".into());
+        snap.vision = crate::inference::llama_server::VisionEndpoint::Pending { model: "vl-model".into() };
         assert!(llama_server_row_ready("vl-model", &snap).is_ok());
         assert!(llama_server_row_ready("other-vl", &snap).is_err());
-        snap.vision_pending = None;
 
         // SIDECAR shape: text mind stays active, the verified endpoint is the
         // sidecar's model → the VL row is servable, the mind's row is not.
-        snap.vision_ready = true;
-        snap.vision_base_url = Some("http://127.0.0.1:58091/v1".into());
-        snap.vision_model = Some("vl-model".into());
+        snap.vision = crate::inference::llama_server::VisionEndpoint::Ready {
+            base_url: "http://127.0.0.1:58091/v1".into(),
+            model: "vl-model".into(),
+            window: 4_096,
+        };
         assert!(llama_server_row_ready("vl-model", &snap).is_ok());
         let err = llama_server_row_ready("coder-14b", &snap).unwrap_err();
         assert!(

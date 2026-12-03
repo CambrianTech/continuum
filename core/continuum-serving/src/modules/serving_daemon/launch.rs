@@ -3,7 +3,7 @@
 use super::*;
 use crate::inference::planning::window_allocator::Measure;
 use crate::inference::planning::MIN_SERVE_CTX;
-use crate::inference::llama_server::StreamLayout;
+use crate::inference::llama_server::{StreamLayout, VisionEndpoint};
 
 /// Owned inputs that passed the reconcile decision guards. The operation remains held
 /// through launch and is moved into the same asynchronous lifecycle task.
@@ -557,8 +557,8 @@ impl ServingDaemonModule {
             // because their mind's model doesn't see. Every gap publishes no
             // endpoint WITH the reason probed loud, so the observe path fails
             // honestly instead of POSTing pixels a text-only lane would drop.
-            // The verified vision endpoint, and the row awaiting its first measured need.
-            let (vision, vision_pending) = match &outcome {
+            // The node's vision endpoint: verified, pending its first measured need, or none.
+            let vision = match &outcome {
                 EnsureOutcome::AlreadyServing | EnsureOutcome::Spawned { .. } if current() => {
                     let declares_vision =
                         target.model.has(crate::model_registry::Capability::Vision);
@@ -625,14 +625,11 @@ impl ServingDaemonModule {
                         if current() {
                             *slot = None;
                         }
-                        (
-                            Some(crate::inference::vision_sidecar::SidecarLane {
-                                base_url: serving_v1_url(),
-                                model_id: desired.clone(),
-                                window: served_window,
-                            }),
-                            None,
-                        )
+                        VisionEndpoint::Ready {
+                            base_url: serving_v1_url(),
+                            model: desired.clone(),
+                            window: served_window,
+                        }
                     } else if persona_floor.is_some_and(|f| served_window > 0 && served_window < f)
                     {
                         // THE MAIN LANE IS BELOW WHAT ITS RESIDENTS NEED: the sidecar's
@@ -649,7 +646,7 @@ impl ServingDaemonModule {
                         if current() {
                             *slot = None;
                         }
-                        (None, None)
+                        VisionEndpoint::None
                     } else {
                         use crate::inference::vision_sidecar as sidecar;
                         match &sidecar_candidate {
@@ -661,7 +658,7 @@ impl ServingDaemonModule {
                                      have no local vision endpoint (models/pull a \
                                      *-VL-*-GGUF repo to give them eyes)",
                                 );
-                                (None, None)
+                                VisionEndpoint::None
                             }
                             Ok(cand) => {
                                 // Gate on BOTH the live free-memory read (the eval-lane
@@ -706,7 +703,7 @@ impl ServingDaemonModule {
                                     sidecar::SidecarVerdict::Spawn { window, .. } => {
                                         let mut slot = sidecar_slot.lock().await;
                                         if !current() {
-                                            (None, None)
+                                            VisionEndpoint::None
                                         } else {
                                             match sidecar::ensure_sidecar(&mut slot, cand, window).await {
                                                 Ok(lane) => {
@@ -717,7 +714,7 @@ impl ServingDaemonModule {
                                                         window = lane.window,
                                                         "vision sidecar verified at its measured need — personas can see",
                                                     );
-                                                    (Some(lane), None)
+                                                    lane.into_endpoint()
                                                 }
                                                 Err(why) => {
                                                     continuum_base::probe!(
@@ -727,7 +724,7 @@ impl ServingDaemonModule {
                                                         "vision sidecar could not come up — this candidate is benched for the rest of the boot; the next reconcile tries the next row",
                                                     );
                                                     sidecar::mark_candidate_failed(&cand.model.id);
-                                                    (None, None)
+                                                    VisionEndpoint::None
                                                 }
                                             }
                                         }
@@ -739,7 +736,7 @@ impl ServingDaemonModule {
                                         if current() {
                                             *slot = None;
                                         }
-                                        (None, Some(cand.model.id.clone()))
+                                        VisionEndpoint::Pending { model: cand.model.id.clone() }
                                     }
                                     sidecar::SidecarVerdict::Unsized { window } => {
                                         continuum_base::probe!(
@@ -749,7 +746,7 @@ impl ServingDaemonModule {
                                             "vision sidecar refused: its residency cannot be calculated (no footprint or projector size) — benched for this boot",
                                         );
                                         sidecar::mark_candidate_failed(&cand.model.id);
-                                        (None, None)
+                                        VisionEndpoint::None
                                     }
                                     sidecar::SidecarVerdict::NoBudget { window, need_bytes, free_bytes } => {
                                         continuum_base::probe!(
@@ -761,18 +758,18 @@ impl ServingDaemonModule {
                                             "vision sidecar refused: not enough free host \
                                              memory beside the live lane at its measured need",
                                         );
-                                        (None, None)
+                                        VisionEndpoint::None
                                     }
                                     // plan_sidecar was called with main_vision_ready=false and
                                     // Ok(cand), so these cannot arise; publish no endpoint
                                     // rather than assert in the reconcile.
-                                    sidecar::SidecarVerdict::MainLaneSees | sidecar::SidecarVerdict::NoCandidate { .. } => (None, None),
+                                    sidecar::SidecarVerdict::MainLaneSees | sidecar::SidecarVerdict::NoCandidate { .. } => VisionEndpoint::None,
                                 }
                             }
                         }
                     }
                 }
-                _ => (None, None), // Failed or superseded intent cannot begin sidecar lifecycle work.
+                _ => VisionEndpoint::None, // Failed or superseded intent cannot begin sidecar lifecycle work.
             };
             let snapshot = snapshot_from_outcome(
                 &outcome,
@@ -782,7 +779,6 @@ impl ServingDaemonModule {
                 served_lanes,
                 launched_cache_mib,
                 vision,
-                vision_pending,
             );
             continuum_base::probe!(
                 target: "continuum_core::modules::serving_daemon", class = "serving.reconcile",

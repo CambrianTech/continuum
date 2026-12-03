@@ -102,47 +102,15 @@ pub struct ServingSnapshot {
     #[serde(default)]
     #[ts(optional)]
     pub degraded_reason: Option<String>,
-    /// True iff the active model declares [`Capability::Vision`] AND the lane
-    /// VERIFIED its multimodal endpoint actually answers: an mmproj projector
-    /// resolved at spawn (`--mmproj` was passed) and the running server's own
-    /// `/props` reports `modalities.vision == true` (#106). This is the gate the
-    /// observation path (`cognition/vision-describe` → the persona's eyes) reads
-    /// before routing image bytes to this lane — a text-only lane, or a vision
-    /// row whose projector failed to load, reads `false` and the observe act
-    /// fails HONESTLY instead of POSTing pixels a server would silently drop
-    /// ([[fallbacks-are-illegal-fail-loud]]). `serde(default)` keeps older
-    /// persisted snapshots (pre-#106) readable as not-vision-ready.
-    #[serde(default)]
-    pub vision_ready: bool,
-    /// The `/v1` base url of the VERIFIED vision endpoint on this node — the
-    /// address the observation path routes image bytes to. When the MAIN lane's
-    /// model itself sees, this is `base_url`; when a vision SIDECAR lane serves
-    /// beside a text-only mind (#106, `vision_sidecar`), it is the sidecar's
-    /// own url. `None` exactly when `vision_ready == false` — an address is
-    /// only ever published for an endpoint whose `/props` confirmed sight.
-    #[serde(default)]
-    #[ts(optional)]
-    pub vision_base_url: Option<String>,
-    /// The model id the verified vision endpoint serves — what the describe
-    /// path selects and stamps on its result. Same `None`-iff-not-ready
-    /// contract as `vision_base_url`.
-    #[serde(default)]
-    #[ts(optional)]
-    pub vision_model: Option<String>,
-    /// The per-slot window the verified vision endpoint serves, off its own `/props`: the main
-    /// lane's `served_context_window` when its model sees, else the sidecar's, sized from the
-    /// measured vision demand (`vision_demand`, card ea0cc485). Same `None`-iff-not-ready contract
-    /// as `vision_base_url`. A request routed to the sidecar is admitted against THIS window.
-    #[serde(default)]
-    #[ts(optional)]
-    pub vision_context_window: Option<u32>,
-    /// The vision row the daemon will bring up as the sidecar once a request has measured what it
-    /// needs (`vision_demand`): published while no vision endpoint is up and none has a recorded
-    /// need, so the describe path can select it and its admission records the need that sizes it.
-    /// `None` whenever a vision endpoint is up, or no row can serve as the sidecar.
-    #[serde(default)]
-    #[ts(optional)]
-    pub vision_pending: Option<String>,
+    /// THE vision endpoint on this node, one state (#106, card ea0cc485): none, a sidecar row
+    /// pending its first measured need, or a VERIFIED endpoint (the main lane when its own model
+    /// sees, else the sidecar). This is the gate the observation path
+    /// (`cognition/vision-describe` → the persona's eyes) reads before routing image bytes — a
+    /// text-only lane, or a vision row whose projector failed to load, reads `None` and the
+    /// observe act fails HONESTLY instead of POSTing pixels a server would silently drop
+    /// ([[fallbacks-are-illegal-fail-loud]]). One field, so an address, a model and a window are
+    /// never published without the verification they rest on, nor beside a pending row.
+    pub vision: VisionEndpoint,
     /// THE MODEL THIS NODE IS BRINGING UP RIGHT NOW, if a lane is loading.
     ///
     /// Before this field the snapshot was BINARY — ready with a model, or not-ready with
@@ -169,6 +137,46 @@ pub struct ServingSnapshot {
 }
 
 
+/// The node's vision endpoint, as the snapshot publishes it: one state, never flags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[ts(export, export_to = "../../../protocol/typescript/serving/VisionEndpoint.ts")]
+pub enum VisionEndpoint {
+    /// Nothing on this node can see: the main lane is text-only and no sidecar row can serve.
+    None,
+    /// A vision row the daemon brings up as the sidecar once a request has measured what it
+    /// needs (`vision_demand`): the describe path may select it, and its admission records the
+    /// need that sizes the sidecar. No endpoint runs yet.
+    Pending { model: String },
+    /// A VERIFIED endpoint: its `/props` confirmed `modalities.vision`. `base_url` is the main
+    /// lane's own when its model sees, else the sidecar's; `window` is the per-slot window it
+    /// serves off its own `/props` (for the sidecar, sized from the measured vision demand).
+    Ready { base_url: String, model: String, window: u32 },
+}
+
+impl VisionEndpoint {
+    /// The verified endpoint's model, if one is up.
+    pub fn ready_model(&self) -> Option<&str> {
+        match self {
+            Self::Ready { model, .. } => Some(model),
+            Self::None | Self::Pending { .. } => None,
+        }
+    }
+
+    /// The row pending its first measured need, if any.
+    pub fn pending_model(&self) -> Option<&str> {
+        match self {
+            Self::Pending { model } => Some(model),
+            Self::None | Self::Ready { .. } => None,
+        }
+    }
+
+    /// Is a verified endpoint up?
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready { .. })
+    }
+}
+
 impl ServingSnapshot {
     /// Is a lane ACTUALLY live right now — a model resident AND decode-ready?
     ///
@@ -192,24 +200,22 @@ impl ServingSnapshot {
     /// (`endpoints_for_model`), the window such a request is admitted against
     /// ([`Self::sidecar_window_for`]) and its demand ([`Self::is_vision_sidecar_model`]).
     pub fn routes_to_sidecar(&self, model: &str) -> bool {
-        self.vision_ready
-            && self.vision_model.as_deref() == Some(model)
-            && self.active_model.as_deref() != Some(model)
+        self.vision.ready_model() == Some(model) && self.active_model.as_deref() != Some(model)
     }
 
     /// The window the sidecar serves when a request for `model` routes to it; `None` when the
     /// request routes to the main lane (its window is `served_context_window`).
     pub fn sidecar_window_for(&self, model: &str) -> Option<u32> {
-        if self.routes_to_sidecar(model) {
-            return self.vision_context_window;
+        match &self.vision {
+            VisionEndpoint::Ready { window, .. } if self.routes_to_sidecar(model) => Some(*window),
+            _ => None,
         }
-        None
     }
 
     /// Does a request for `model` reach the vision SIDECAR, up or pending? Such a request is
     /// counted and its need recorded before it is routed (`vision_admission`).
     pub fn is_vision_sidecar_model(&self, model: &str) -> bool {
-        self.vision_pending.as_deref() == Some(model) || self.routes_to_sidecar(model)
+        self.vision.pending_model() == Some(model) || self.routes_to_sidecar(model)
     }
 
     /// The "nothing served" state — boot, or after a node drops its server.
@@ -232,11 +238,7 @@ impl ServingSnapshot {
             host_prompt_cache_grant_mib: Some(0),
             degraded_reason: None,
             // Nothing served → nothing can see.
-            vision_ready: false,
-            vision_base_url: None,
-            vision_model: None,
-            vision_context_window: None,
-            vision_pending: None,
+            vision: VisionEndpoint::None,
             loading_model: None,
             held_for: None,
         }

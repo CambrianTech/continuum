@@ -170,11 +170,7 @@ pub async fn probe_external_serving(timeout: Duration) -> Option<ServingSnapshot
         // An external OpenAI-compatible endpoint does not tell us whether it can
         // see, and we have not asked. Absence of knowledge, reported as absence
         // — not as `false` meaning "we checked and it cannot".
-        vision_ready: false,
-        vision_base_url: None,
-        vision_model: None,
-        vision_context_window: None,
-        vision_pending: None,
+        vision: crate::inference::llama_server::VisionEndpoint::None,
     })
 }
 

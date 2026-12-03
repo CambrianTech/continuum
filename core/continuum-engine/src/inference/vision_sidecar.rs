@@ -6,7 +6,7 @@
 //! (`VisionDescriptionService` → `cognition/vision-describe`) needs a
 //! vision-capable endpoint to turn an observe/look image into words. Before
 //! this module, a headless box with a text mind had NO local vision endpoint:
-//! `vision_ready: false`, every describe skipped all candidates, and the
+//! no vision endpoint, every describe skipped all candidates, and the
 //! persona's eyes (the connected eye-node, `perception/observe`) delivered
 //! pixels nobody could interpret.
 //!
@@ -219,6 +219,13 @@ pub struct SidecarLane {
     pub window: u32,
 }
 
+impl SidecarLane {
+    /// The verified endpoint the snapshot publishes for this lane.
+    pub fn into_endpoint(self) -> crate::inference::llama_server::VisionEndpoint {
+        crate::inference::llama_server::VisionEndpoint::Ready { base_url: self.base_url, model: self.model_id, window: self.window }
+    }
+}
+
 /// Why the sidecar did not come up at the planned window.
 #[derive(Debug, thiserror::Error)]
 pub enum SidecarRefused {
@@ -275,7 +282,7 @@ async fn incumbent_holds(existing: &EphemeralServingLane, cand: &SidecarCandidat
 /// endpoint still answers at a window that holds `window` is kept as-is (no churn); a dead,
 /// wrong-model, sight-lost or outgrown lane is dropped (child killed via `Drop`) and respawned at
 /// `window`. Any failure returns the NAMED reason and leaves `slot` empty — the snapshot then
-/// publishes `vision_ready: false` honestly.
+/// publishes no vision endpoint, honestly.
 pub async fn ensure_sidecar(
     slot: &mut Option<EphemeralServingLane>,
     cand: &SidecarCandidate,

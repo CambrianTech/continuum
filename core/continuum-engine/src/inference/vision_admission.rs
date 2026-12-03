@@ -14,6 +14,7 @@ use std::sync::{Arc, LazyLock};
 use serde_json::Value;
 
 use crate::inference::vision_demand::VisionNeed;
+use crate::inference::vision_wire::{marked_chat, MarkedChat};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdmissionRefused {
@@ -25,24 +26,8 @@ pub enum AdmissionRefused {
     NoGguf { model: String },
     #[error("vision model {model} has no projector on disk to count with")]
     NoProjector { model: String },
-    #[error("an image arrived by url, not inline: its size cannot be read without fetching it")]
-    ImageByUrl,
-    #[error("an image part carries no url")]
-    ImageEmpty,
-    #[error("a part of type {kind:?} cannot be counted by the vision sidecar's projector")]
-    UncountablePart { kind: Option<String> },
-    #[error("the request body has no messages array to count")]
-    NoMessages,
-    #[error("the marked request could not be encoded for the count: {0}")]
-    Encode(#[from] serde_json::Error),
-    #[error("an image's base64 is invalid: {0}")]
-    Base64(#[from] base64::DecodeError),
-    #[error("an image's header is unreadable: {0}")]
-    Header(#[from] image::ImageError),
-    #[error("an image's format could not be read: {0}")]
-    Format(#[from] std::io::Error),
-    #[error("an image has a zero dimension ({width}x{height})")]
-    ZeroSize { width: u32, height: u32 },
+    #[error(transparent)]
+    Wire(#[from] crate::inference::vision_wire::WireRefused),
     #[error(transparent)]
     Count(#[from] llama::MediaCountRefused),
     #[error(transparent)]
@@ -108,53 +93,7 @@ fn tokenizer_for(model: &str) -> Result<Arc<VisionTokenizer>, AdmissionRefused> 
     // The sidecar runs on the CPU (`LanePlacement::Cpu`): its projector's facts are priced there.
     let quote = llama::quote_mmproj(&mmproj, false)?;
     let opened = Arc::new(VisionTokenizer { counter: llama::MediaCounter::open(&gguf, &mmproj)?, non_causal: quote.non_causal });
-    tokenizers.insert(model.to_string(), opened.clone());
-    Ok(opened)
-}
-
-/// One inline image's size, read from its header only: no pixel is decoded to size a request.
-fn image_size(url: &str) -> Result<llama::ImageSize, AdmissionRefused> {
-    use base64::Engine;
-    let Some((_, encoded)) = url.strip_prefix("data:").and_then(|rest| rest.split_once(";base64,")) else {
-        return Err(AdmissionRefused::ImageByUrl);
-    };
-    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)?;
-    let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?.into_dimensions()?;
-    match (NonZeroU32::new(width), NonZeroU32::new(height)) {
-        (Some(width), Some(height)) => Ok(llama::ImageSize { width, height }),
-        _ => Err(AdmissionRefused::ZeroSize { width, height }),
-    }
-}
-
-/// A chat request as llama-server renders it: each image part rewritten to text holding one
-/// media marker, and the images' sizes in marker order.
-pub struct MarkedChat {
-    /// The OpenAI chat request JSON, images as markers.
-    pub request: String,
-    pub images: Vec<llama::ImageSize>,
-}
-
-/// Mark the finished wire `body`: every `image_url` part becomes `{"type":"text","text":marker}`
-/// and its size is read from its header. Any other non-text part cannot be counted and is refused.
-fn marked_chat(body: &Value) -> Result<MarkedChat, AdmissionRefused> {
-    let marker = llama::MtmdContext::default_marker();
-    let mut marked = body.clone();
-    let messages = marked.get_mut("messages").and_then(Value::as_array_mut).ok_or(AdmissionRefused::NoMessages)?;
-    let mut images = Vec::new();
-    for parts in messages.iter_mut().filter_map(|m| m.get_mut("content").and_then(Value::as_array_mut)) {
-        for part in parts.iter_mut() {
-            match part.get("type").and_then(Value::as_str) {
-                Some("text") => {}
-                Some("image_url") => {
-                    let url = part.pointer("/image_url/url").and_then(Value::as_str).ok_or(AdmissionRefused::ImageEmpty)?;
-                    images.push(image_size(url)?);
-                    *part = serde_json::json!({ "type": "text", "text": marker });
-                }
-                other => return Err(AdmissionRefused::UncountablePart { kind: other.map(str::to_string) }),
-            }
-        }
-    }
-    Ok(MarkedChat { request: serde_json::to_string(&marked)?, images })
+    Ok(Arc::clone(tokenizers.entry(model.to_string()).or_insert(opened)))
 }
 
 /// THE count of a vision request's prompt tokens: every admission goes through this one function.
@@ -223,7 +162,8 @@ pub async fn admit(ask: VisionAsk<'_>) -> Result<VisionNeed, AdmissionRefused> {
         let (body, model) = (ask.body.clone(), model.to_string());
         tokio::task::spawn_blocking(move || measure(&model, &body, max_tokens)).await??
     };
-    crate::inference::vision_demand::observe(model, need);
+    // Held while it waits: the published need covers this request until the sidecar serves it.
+    let _waiting = crate::inference::vision_demand::admit(model, need);
     let bound = crate::inference::turn_bound::effective_bound(crate::inference::llama_server::DEFAULT_SERVING_WAIT, ask.turn_bound);
     let started = std::time::Instant::now();
     let served = crate::inference::llama_server::await_serving_where(bound, |snap| {
@@ -249,51 +189,6 @@ pub async fn admit(ask: VisionAsk<'_>) -> Result<VisionNeed, AdmissionRefused> {
 mod tests {
     use super::*;
 
-    fn png(width: u32, height: u32) -> String {
-        use base64::Engine;
-        let mut bytes = Vec::new();
-        image::RgbImage::new(width, height)
-            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
-            .expect("an in-memory png encodes");
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    }
-
-    fn describe(image_part: Value) -> Value {
-        serde_json::json!({
-            "model": "vl",
-            "max_tokens": 500,
-            "messages": [
-                { "role": "system", "content": "be brief" },
-                { "role": "user", "content": [ { "type": "text", "text": "Describe this image." }, image_part ] },
-            ],
-        })
-    }
-
-    // what this catches: a request counted without its image (no marker, so the projector never
-    // sees it), with its size taken from anything but its own header, or with the rest of the body
-    // altered (the template must render what the server renders); and an image the count cannot
-    // size (a remote url, no url, audio) admitted on a guess instead of refused.
-    #[test]
-    fn each_image_becomes_one_marker_and_its_header_size() -> Result<(), AdmissionRefused> {
-        let body = describe(serde_json::json!({ "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{}", png(64, 48)) } }));
-        let chat = marked_chat(&body)?;
-        let marker = llama::MtmdContext::default_marker();
-        let mut expected = body.clone();
-        expected["messages"][1]["content"][1] = serde_json::json!({ "type": "text", "text": marker });
-        assert_eq!(serde_json::from_str::<Value>(&chat.request)?, expected);
-        assert_eq!(chat.images.len(), 1);
-        assert_eq!((chat.images[0].width.get(), chat.images[0].height.get()), (64, 48));
-
-        let remote = describe(serde_json::json!({ "type": "image_url", "image_url": { "url": "https://x/y.png" } }));
-        assert!(matches!(marked_chat(&remote), Err(AdmissionRefused::ImageByUrl)));
-        let empty = describe(serde_json::json!({ "type": "image_url", "image_url": {} }));
-        assert!(matches!(marked_chat(&empty), Err(AdmissionRefused::ImageEmpty)));
-        let audio = describe(serde_json::json!({ "type": "input_audio", "input_audio": { "data": "x", "format": "wav" } }));
-        assert!(matches!(marked_chat(&audio), Err(AdmissionRefused::UncountablePart { ref kind }) if kind.as_deref() == Some("input_audio")));
-        assert!(matches!(marked_chat(&serde_json::json!({})), Err(AdmissionRefused::NoMessages)));
-        Ok(())
-    }
-
     // what this catches: a sidecar window sized without the answer the request asked for (its
     // reply overflows), or at exactly prompt + answer (the engine refuses a total equal to the
     // window); a causal projector given a micro-batch floor; a need past u32 wrapped.
@@ -312,7 +207,7 @@ mod tests {
     // is counted or sent.
     #[tokio::test]
     async fn a_request_without_max_tokens_is_refused() {
-        let body = describe(serde_json::json!({ "type": "text", "text": "x" }));
+        let body = serde_json::json!({ "messages": [] });
         let refused = admit(VisionAsk { model: "vl", body: &body, max_tokens: None, turn_bound: None }).await;
         assert!(matches!(refused, Err(AdmissionRefused::NoAnswerBudget { ref model }) if model == "vl"), "{refused:?}");
     }

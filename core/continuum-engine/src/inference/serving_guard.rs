@@ -115,7 +115,7 @@ pub(crate) async fn quote_prompt(
 /// The gateway serves ONE resident model and answers every request as that model whatever
 /// the request's `model` field says, so "guaranteed" means the daemon has PUBLISHED that
 /// this exact model is the live one — on the main lane, or on the verified #106 vision
-/// sidecar (whose `/props` the daemon checked before publishing `vision_ready`).
+/// sidecar (whose `/props` the daemon checked before publishing it `Ready`).
 ///
 /// One predicate, two readers: the pre-flight guard below and the post-wait re-check. Written
 /// out once so the two can never drift into disagreeing about what "serving our model" means.
@@ -125,7 +125,7 @@ pub(crate) fn snapshot_guarantees(
 ) -> bool {
     snap.ready
         && (snap.active_model.as_deref() == Some(model)
-            || (snap.vision_ready && snap.vision_model.as_deref() == Some(model)))
+            || snap.vision.ready_model() == Some(model))
 }
 
 /// Is refusing POINTLESS to wait out — i.e. has the daemon SETTLED on a different model?
@@ -284,12 +284,12 @@ pub(crate) async fn guard_resident_model(
         // the #106 sidecar lane beside a text-only mind. A request for the
         // sidecar's model is exactly as guaranteed as one for the active
         // model (the daemon verified its `/props` before publishing), and
-        // `endpoints_for_model` (via `route_now`) routes it to `vision_base_url`.
+        // `endpoints_for_model` (via `route_now`) routes it to the endpoint's `base_url`.
         let mut snap = snap;
         // The vision row the daemon brings up once a request measures its need: a TRANSITION
         // this request's own admission started (`vision_admission`), waited out until the
         // sidecar serves it, within the request's own bound, never refused as another model.
-        if !snapshot_guarantees(&snap, model) && snap.vision_pending.as_deref() == Some(model) {
+        if !snapshot_guarantees(&snap, model) && snap.vision.pending_model() == Some(model) {
             let bound = crate::inference::turn_bound::effective_bound(
                 crate::inference::llama_server::DEFAULT_SERVING_WAIT,
                 turn_bound,
@@ -385,10 +385,11 @@ mod tests {
             active_model: Some("mind".into()),
             ready: true,
             served_context_window: 32_768,
-            vision_ready: true,
-            vision_base_url: Some("http://127.0.0.1:58091/v1".into()),
-            vision_model: Some("eyes".into()),
-            vision_context_window: Some(1_536),
+            vision: crate::inference::llama_server::VisionEndpoint::Ready {
+                base_url: "http://127.0.0.1:58091/v1".into(),
+                model: "eyes".into(),
+                window: 1_536,
+            },
             ..crate::inference::llama_server::ServingSnapshot::empty()
         };
         assert_eq!(admission_window(&snap, "eyes"), 1_536);

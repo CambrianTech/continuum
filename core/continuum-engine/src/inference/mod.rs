@@ -103,6 +103,7 @@ pub mod vendored;
 pub mod vision_admission;
 pub mod vision_demand;
 pub mod vision_sidecar;
+pub mod vision_wire;
 pub mod wedge;
 pub mod workload;
 

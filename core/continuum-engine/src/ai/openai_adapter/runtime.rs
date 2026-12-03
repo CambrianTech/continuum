@@ -146,7 +146,7 @@ impl OpenAICompatibleAdapter {
     /// except for the local serving gateway when the requested model is the
     /// serving snapshot's VISION model but not its main-lane model: that is the
     /// #106 vision SIDECAR (a VL lane beside a text-only mind), and the request
-    /// routes to the snapshot's verified `vision_base_url`. Driven entirely by
+    /// routes to the snapshot's verified vision endpoint's `base_url`. Driven entirely by
     /// the ONE published snapshot (id-equality against the gateway's canonical
     /// [`PROVIDER_ID`](crate::inference::llama_server::PROVIDER_ID) const — no
     /// name sniffing), and the address exists only when `/props` confirmed
@@ -161,9 +161,9 @@ impl OpenAICompatibleAdapter {
         snap: &crate::inference::llama_server::ServingSnapshot,
     ) -> OpenAiBase {
         if self.config.provider_id == crate::inference::llama_server::PROVIDER_ID {
-            if snap.routes_to_sidecar(model) {
-                if let Some(url) = snap.vision_base_url.as_deref() {
-                    return OpenAiBase::new(url);
+            if let crate::inference::llama_server::VisionEndpoint::Ready { base_url, .. } = &snap.vision {
+                if snap.routes_to_sidecar(model) {
+                    return OpenAiBase::new(base_url);
                 }
             }
         }

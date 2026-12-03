@@ -402,7 +402,7 @@ impl OpenAICompatibleAdapter {
         // Make request — the endpoint base for THIS request's model. Normally the
         // runtime/config base; for the local serving gateway, a request for the
         // snapshot's VISION model (the #106 sidecar lane serving beside a
-        // text-only mind) routes to the snapshot's verified `vision_base_url`.
+        // text-only mind) routes to the snapshot's verified vision endpoint.
         // Snapshot-driven: the daemon publishes the address only after `/props`
         // confirmed sight, so this can never aim pixels at a text lane.
         let url = route.base.chat_completions();

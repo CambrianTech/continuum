@@ -541,11 +541,7 @@ pub(super) fn ready_snapshot() -> ServingSnapshot {
         lanes: 4,
         host_prompt_cache_grant_mib: None, // test fixture: grant not under test here
         degraded_reason: None,
-        vision_ready: false,
-        vision_base_url: None,
-        vision_model: None,
-        vision_context_window: None,
-        vision_pending: None,
+        vision: crate::inference::llama_server::VisionEndpoint::None,
         loading_model: None,
         held_for: None,
     }

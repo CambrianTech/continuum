@@ -80,15 +80,10 @@ pub(super) fn snapshot_from_outcome(
     // None = unknown). Rides the snapshot so the measurement and the board charge the
     // engine's grant, never the plan's latest derivation.
     host_prompt_cache_grant_mib: Option<u32>,
-    // The VERIFIED vision endpoint on this node, if any (#106): the main lane
-    // itself when its model sees, or the sidecar lane. `Some` ⇒ its `/props`
-    // confirmed sight; the snapshot's `vision_ready`/`vision_base_url`/
-    // `vision_model` are all projected from this ONE value, so an address can
-    // never be published without the verified flag (or vice versa).
-    vision: Option<crate::inference::vision_sidecar::SidecarLane>,
-    // The vision row awaiting its first measured need (`vision_demand`), published so the
-    // describe path can select it and its admission records the need that sizes the sidecar.
-    vision_pending: Option<String>,
+    // The node's vision endpoint (#106, card ea0cc485): verified (the main lane itself when
+    // its model sees, or the sidecar), a sidecar row pending its first measured need, or none.
+    // Published only on a ready lane; nothing live publishes none.
+    vision: crate::inference::llama_server::VisionEndpoint,
 ) -> ServingSnapshot {
     match outcome {
         EnsureOutcome::AlreadyServing | EnsureOutcome::Spawned { .. }
@@ -129,15 +124,10 @@ pub(super) fn snapshot_from_outcome(
                 lanes,
                 host_prompt_cache_grant_mib,
                 degraded_reason: None,
-                // The reconcile's verified multimodal verdict (#106): the ONE
-                // `vision` value projects all three fields, so readiness and
-                // the routing address can never disagree. The observe path
-                // gates on THIS, never on a row's declaration alone.
-                vision_ready: vision.is_some(),
-                vision_base_url: vision.as_ref().map(|v| v.base_url.clone()),
-                vision_context_window: vision.as_ref().map(|v| v.window),
-                vision_model: vision.map(|v| v.model_id),
-                vision_pending,
+                // The reconcile's vision verdict (#106), one state: readiness, the routing
+                // address and the window can never disagree. The observe path gates on
+                // THIS, never on a row's declaration alone.
+                vision,
             }
         }
         // Ready outcome but the served window was unreadable (0) → do NOT publish

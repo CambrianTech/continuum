@@ -36,7 +36,7 @@ fn only_a_resident_ready_other_model_is_worth_refusing_immediately() {
 // gateway answers every request as its ONE resident model whatever the request says,
 // so a false positive here is a silently wrong brain — the failure this whole guard
 // exists to prevent. The vision arm is a real guarantee (the daemon verifies the
-// sidecar's /props before publishing `vision_ready`), so it must keep passing.
+// sidecar's /props before publishing it `Ready`), so it must keep passing.
 #[test]
 fn a_guarantee_needs_ready_plus_this_exact_model_on_either_lane() {
     assert!(snapshot_guarantees(&serving("m"), "m"));
@@ -51,14 +51,13 @@ fn a_guarantee_needs_ready_plus_this_exact_model_on_either_lane() {
     assert!(!snapshot_guarantees(&warming, "m"));
     // the #106 vision sidecar is its own verified residency
     let with_vision = ServingSnapshot {
-        vision_ready: true,
-        vision_model: Some("vl".into()),
+        vision: crate::inference::llama_server::VisionEndpoint::Ready { base_url: "http://127.0.0.1:58091/v1".into(), model: "vl".into(), window: 4_096 },
         ..serving("m")
     };
     assert!(snapshot_guarantees(&with_vision, "vl"));
-    // ... but only when the daemon actually verified it
+    // ... but only when the daemon actually verified it: a row pending its need is no guarantee
     let unverified = ServingSnapshot {
-        vision_ready: false,
+        vision: crate::inference::llama_server::VisionEndpoint::Pending { model: "vl".into() },
         ..with_vision
     };
     assert!(!snapshot_guarantees(&unverified, "vl"));

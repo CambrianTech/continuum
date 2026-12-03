@@ -36,11 +36,7 @@ async fn a_ready_lane_is_never_relaunched_for_its_window_or_lanes() {
         lanes,
         host_prompt_cache_grant_mib: None, // test fixture: grant not under test here
         degraded_reason: None,
-        vision_ready: false,
-        vision_base_url: None,
-        vision_model: None,
-        vision_context_window: None,
-        vision_pending: None,
+        vision: crate::inference::llama_server::VisionEndpoint::None,
         loading_model: None,
         held_for: None,
     };

@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use tokio::sync::watch;
 
-use crate::inference::llama_server::ServingSnapshot;
+use crate::inference::llama_server::{ServingSnapshot, VisionEndpoint};
 use crate::model_registry::live::ModelCatalog;
 use crate::model_registry::types::Model;
 use crate::resources::footprint_source::{FootprintReading, FootprintSource};
@@ -123,10 +123,19 @@ pub fn lane_claim(snap: &ServingSnapshot, vision: bool) -> LaneClaim {
         };
     }
 
-    if !snap.vision_ready {
+    let (base_url, model, window) = match &snap.vision {
         // PERSONAS ARE BLIND. Same byte count as the happy case below, opposite meaning.
-        return LaneClaim::HoldsNothing("no vision provider is running — personas cannot see");
-    }
+        VisionEndpoint::None => {
+            return LaneClaim::HoldsNothing("no vision provider is running — personas cannot see")
+        }
+        // Nothing runs until a request measures what the sidecar must hold.
+        VisionEndpoint::Pending { .. } => {
+            return LaneClaim::HoldsNothing(
+                "a vision sidecar row awaits its first measured need — nothing runs yet",
+            )
+        }
+        VisionEndpoint::Ready { base_url, model, window } => (base_url, model, *window),
+    };
 
     // THE DOUBLE-COUNT GUARD. When the verified vision endpoint IS the persona lane,
     // serving already charges every one of those bytes. Charging them again would
@@ -134,24 +143,23 @@ pub fn lane_claim(snap: &ServingSnapshot, vision: bool) -> LaneClaim {
     // the same amount — a self-inflicted scarcity that looks exactly like real
     // pressure. The vision FEATURE holds nothing of its own here, and that is a
     // measured zero, not an unknown.
-    if snap.vision_base_url.as_deref() == Some(snap.base_url.as_str()) {
+    if base_url == &snap.base_url {
         return LaneClaim::HoldsNothing(
             "the main lane's own model sees — vision costs no extra residency",
         );
     }
 
-    match (&snap.vision_model, snap.vision_context_window) {
-        // A separate describe sidecar: one lane, at the window it SERVES, off its own `/props`
-        // as the snapshot publishes it — the window its measured demand sized it to, read from
-        // the process, never a copy of what the spawn asked for.
-        (Some(id), Some(window)) if window > 0 => LaneClaim::Holds(LaneShape {
-            model_id: id.clone(),
-            window,
-            lanes: 1,
-        }),
-        (Some(_), _) => LaneClaim::Live("vision sidecar verified but its served window is unread"),
-        (None, _) => LaneClaim::Live("vision verified but no model named"),
+    // A separate describe sidecar: one lane, at the window it SERVES, off its own `/props` as
+    // the snapshot publishes it — the window its measured demand sized it to, read from the
+    // process, never a copy of what the spawn asked for.
+    if window == 0 {
+        return LaneClaim::Live("vision sidecar verified but its served window is unread");
     }
+    LaneClaim::Holds(LaneShape {
+        model_id: model.clone(),
+        window,
+        lanes: 1,
+    })
 }
 
 /// One footprint adapter over the live catalog + serving board.
@@ -355,9 +363,7 @@ mod tests {
         s.active_model = Some("qwen3.8-27b".into());
         s.served_context_window = 26_368;
         s.lanes = 2;
-        s.vision_ready = true;
-        s.vision_base_url = Some("http://127.0.0.1:58080".into());
-        s.vision_model = Some("qwen3.8-27b".into());
+        s.vision = VisionEndpoint::Ready { base_url: "http://127.0.0.1:58080".into(), model: "qwen3.8-27b".into(), window: 26_368 };
 
         // The reason is asserted, not just the variant: this zero means "vision is FREE",
         // and the test would pass just as happily on the "personas are blind" zero if it
@@ -391,10 +397,7 @@ mod tests {
         s.active_model = Some("devstral-24b".into());
         s.served_context_window = 16_384;
         s.lanes = 2;
-        s.vision_ready = true;
-        s.vision_base_url = Some("http://127.0.0.1:58091".into());
-        s.vision_model = Some("qwen2.5-vl-7b".into());
-        s.vision_context_window = Some(1_536);
+        s.vision = VisionEndpoint::Ready { base_url: "http://127.0.0.1:58091".into(), model: "qwen2.5-vl-7b".into(), window: 1_536 };
 
         assert_eq!(
             lane_claim(&s, true),
@@ -405,9 +408,12 @@ mod tests {
             }),
             "sized at the sidecar's own served window, not the persona lane's"
         );
-        // A sidecar whose window the snapshot does not carry is live and unknown, never zero.
-        s.vision_context_window = None;
+        // A sidecar whose served window reads zero is live and unknown, never zero bytes.
+        s.vision = VisionEndpoint::Ready { base_url: "http://127.0.0.1:58091".into(), model: "qwen2.5-vl-7b".into(), window: 0 };
         assert!(matches!(lane_claim(&s, true), LaneClaim::Live(_)));
+        // A row pending its first need runs nothing: a real zero, named apart from blindness.
+        s.vision = VisionEndpoint::Pending { model: "qwen2.5-vl-7b".into() };
+        assert!(matches!(lane_claim(&s, true), LaneClaim::HoldsNothing(why) if why.contains("awaits")));
     }
 
     // what this catches: a live lane whose shape can't be read degrading to zero bytes.
@@ -422,10 +428,8 @@ mod tests {
         assert!(matches!(lane_claim(&s, false), LaneClaim::Live(_)));
 
         let mut v = snap();
-        v.vision_ready = true;
         v.base_url = "http://127.0.0.1:58080".into();
-        v.vision_base_url = Some("http://127.0.0.1:58091".into());
-        v.vision_model = None;
+        v.vision = VisionEndpoint::Ready { base_url: "http://127.0.0.1:58091".into(), model: "vl".into(), window: 0 };
         assert!(matches!(lane_claim(&v, true), LaneClaim::Live(_)));
     }
 
@@ -456,9 +460,7 @@ mod tests {
         free.active_model = Some("qwen3.8-27b".into());
         free.served_context_window = 22_528;
         free.lanes = 4;
-        free.vision_ready = true;
-        free.vision_base_url = Some("http://127.0.0.1:58057/v1".into());
-        free.vision_model = Some("qwen3.8-27b".into());
+        free.vision = VisionEndpoint::Ready { base_url: "http://127.0.0.1:58057/v1".into(), model: "qwen3.8-27b".into(), window: 22_528 };
         let free_why = match lane_claim(&free, true) {
             LaneClaim::HoldsNothing(why) => why,
             other => panic!("expected HoldsNothing, got {other:?}"),

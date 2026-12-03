@@ -137,11 +137,7 @@ impl ServingDaemonModule {
             let mut live = self.serving_tx.borrow().clone();
             if live.ready {
                 live.ready = false;
-                live.vision_ready = false;
-                live.vision_base_url = None;
-                live.vision_model = None;
-                live.vision_context_window = None;
-                live.vision_pending = None;
+                live.vision = crate::inference::llama_server::VisionEndpoint::None;
                 live.degraded_reason =
                     Some("KV paging completion unverified; replacing owned engine".into());
                 Self::emit_serving(self.bus.get(), &live);

@@ -73,11 +73,7 @@ pub(crate) fn serving(grant_mib: u32) -> ServingSnapshot {
         lanes: 5,
         host_prompt_cache_grant_mib: Some(grant_mib),
         degraded_reason: None,
-        vision_ready: false,
-        vision_base_url: None,
-        vision_model: None,
-        vision_context_window: None,
-        vision_pending: None,
+        vision: crate::inference::llama_server::VisionEndpoint::None,
     }
 }
 
