@@ -69,7 +69,9 @@ pub mod sys {
 }
 
 mod mtmd;
+mod mmproj_quote;
 mod safe;
 mod decode_boundary;
 pub use mtmd::{MediaKind, MtmdContext, MtmdEvalParams};
+pub use mmproj_quote::{quote_mmproj, ImageSize, MediaCountRefused, MediaCounter, MmprojQuote, MmprojQuoteRefused};
 pub use safe::*;

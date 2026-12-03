@@ -442,6 +442,11 @@ impl ContextPlanner {
         Model::load_impl(path, params, Weights::Unallocated).map(Self)
     }
 
+    /// The model as opened: its vocabulary and hparams, no weights (what a counter tokenizes with).
+    pub fn model(&self) -> &Model {
+        &self.0
+    }
+
     /// A pooled-embedding context's bytes (no logits).
     pub fn quote_pooled(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
         Self::bytes_of(&self.0.new_pooled_context(params)?)
