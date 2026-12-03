@@ -521,9 +521,6 @@ impl VisionCache {
 /// commands capture. Wires the event bus into the cache on init.
 pub struct VisionModule {
     cache: Arc<VisionCache>,
-    /// Executor slot for verbs that re-enter the bus (vision/look → the
-    /// describe generate). Installed by the runtime's install_executor hook.
-    executor: Arc<crate::runtime::LateBound<crate::runtime::CommandExecutor>>,
     /// The code module's state: `vision/look` resolves the file it is handed through
     /// the caller's workspace engine, the one path authority (card d598c806).
     code: Arc<crate::modules::code::CodeState>,
@@ -533,7 +530,6 @@ impl VisionModule {
     pub fn new(code: Arc<crate::modules::code::CodeState>) -> Self {
         Self {
             cache: Arc::new(VisionCache::new()),
-            executor: Arc::new(crate::runtime::LateBound::new("vision module executor")),
             code,
         }
     }
@@ -576,11 +572,7 @@ impl ServiceModule for VisionModule {
     }
 
     fn commands(&self) -> Vec<Arc<dyn crate::sdk_codegen::DynCommand>> {
-        crate::commands::vision::command_objects(self.cache.clone(), self.executor.clone(), self.code.clone())
-    }
-
-    fn install_executor(&self, executor: Arc<crate::runtime::CommandExecutor>) {
-        self.executor.install(executor);
+        crate::commands::vision::command_objects(self.cache.clone(), self.code.clone())
     }
 
     fn as_any(&self) -> &dyn Any {

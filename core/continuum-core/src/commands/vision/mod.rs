@@ -27,15 +27,14 @@ pub mod description_put;
 pub mod description_status;
 
 /// Build the dep-holding `vision/*` command objects over the shared
-/// [`VisionCache`] + the module's executor slot (vision/look re-enters the bus
-/// for the describe generate). Called from `VisionModule::commands`.
+/// [`VisionCache`] + the code module's state (vision/look resolves its file through
+/// the caller's workspace). Called from `VisionModule::commands`.
 pub fn command_objects(
     cache: Arc<VisionCache>,
-    executor_slot: Arc<crate::runtime::LateBound<crate::runtime::CommandExecutor>>,
     code: Arc<crate::modules::code::CodeState>,
 ) -> Vec<Arc<dyn DynCommand>> {
     vec![
-        Arc::new(look::VisionLook { executor_slot, code }),
+        Arc::new(look::VisionLook { code }),
         Arc::new(description_get::VisionDescriptionGet {
             cache: cache.clone(),
         }),
@@ -85,14 +84,13 @@ mod tests {
     #[tokio::test]
     async fn command_objects_assembles_all_seven() {
         let cache = Arc::new(VisionCache::new());
-        let slot = Arc::new(crate::runtime::LateBound::new("vision executor"));
         let code = Arc::new(crate::modules::code::CodeState::new(
             Arc::new(dashmap::DashMap::new()),
             Arc::new(dashmap::DashMap::new()),
             tokio::runtime::Handle::current(),
             Arc::new(crate::modules::acting_provider::CoreActing),
         ));
-        let objs = command_objects(cache, slot, code);
+        let objs = command_objects(cache, code);
         assert_eq!(objs.len(), 7);
     }
 }

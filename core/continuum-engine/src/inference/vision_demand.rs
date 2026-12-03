@@ -83,10 +83,20 @@ impl ModelDemand {
     }
 }
 
+/// A vision model's registry id, as this owner keys its demand.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct VisionModel(String);
+
+impl VisionModel {
+    fn of(model: &str) -> Self {
+        Self(model.to_string())
+    }
+}
+
 /// Every vision model's demand: the pure owner behind the process-wide state.
 #[derive(Default)]
 struct Demand {
-    models: BTreeMap<String, ModelDemand>,
+    models: BTreeMap<VisionModel, ModelDemand>,
     next_lease: u64,
 }
 
@@ -94,34 +104,34 @@ impl Demand {
     fn from_samples(saved: BTreeMap<String, Vec<VisionNeed>>) -> Self {
         let mut demand = Self::default();
         for (model, samples) in saved {
-            let record = demand.models.entry(model).or_insert_with(ModelDemand::new);
+            let record = demand.models.entry(VisionModel(model)).or_insert_with(ModelDemand::new);
             samples.into_iter().for_each(|need| record.observe(need));
         }
         demand
     }
 
     fn samples(&self) -> BTreeMap<String, Vec<VisionNeed>> {
-        self.models.iter().map(|(model, record)| (model.clone(), record.samples.iter().copied().collect())).collect()
+        self.models.iter().map(|(model, record)| (model.0.clone(), record.samples.iter().copied().collect())).collect()
     }
 
     /// Record an admitted need and hold it in flight until its lease is released.
     fn admit(&mut self, model: &str, need: VisionNeed) -> u64 {
         let lease = self.next_lease;
         self.next_lease += 1;
-        let record = self.models.entry(model.to_string()).or_insert_with(ModelDemand::new);
+        let record = self.models.entry(VisionModel::of(model)).or_insert_with(ModelDemand::new);
         record.observe(need);
         record.in_flight.insert(lease, need);
         lease
     }
 
     fn release(&mut self, model: &str, lease: u64) {
-        if let Some(record) = self.models.get_mut(model) {
+        if let Some(record) = self.models.get_mut(&VisionModel::of(model)) {
             record.in_flight.remove(&lease);
         }
     }
 
     fn needs(&self) -> BTreeMap<String, VisionNeed> {
-        self.models.iter().filter_map(|(model, record)| record.need().map(|need| (model.clone(), need))).collect()
+        self.models.iter().filter_map(|(model, record)| record.need().map(|need| (model.0.clone(), need))).collect()
     }
 }
 

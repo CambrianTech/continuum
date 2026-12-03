@@ -5,14 +5,9 @@
 //! and returns the parsed description. Migrated from `system/vision/VisionInferenceProvider.ts`
 //! (continuum#1276) — the TS file becomes a thin shim over this IPC.
 //!
-//! Capture shape: unlike the state-holding cognition commands, this one holds the module's
-//! shared late-bound [`CommandExecutor`](crate::runtime::CommandExecutor) slot (an
-//! `Arc<LateBound<CommandExecutor>>`), because `describe_image` re-enters the command bus to
-//! run `ai/generate`. Same pattern as the `chat/*` family
-//! ([`crate::commands::chat`]). The slot is installed by
-//! [`CognitionModule::install_executor`](crate::modules::cognition::CognitionModule); calling
-//! before install fails loud (`CommandError::Internal` with the slot's diagnostic name)
-//! rather than dispatching into a null executor.
+//! Capture shape: stateless — `describe_image` generates through the process's adapter registry
+//! (`ai::adapter::generate_text`), so the command holds nothing and self-routes like the other
+//! stateless cognition commands.
 //!
 //! Output note: `Option<VisionDescription>` — `None` means no vision-capable model is
 //! registered on this deploy (the caller's vision pipeline interprets the null and bridges via
@@ -23,13 +18,10 @@
 //! `access: Internal` — host-driven sensory IPC (the media-preprocess path calls it), not a
 //! persona toolbelt verb.
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::cognition::vision_describe::{describe_image, VisionDescribeRequest, VisionDescription};
-use crate::runtime::{CommandExecutor, LateBound};
 use crate::sdk_codegen::CommandError;
 
 /// Result of `cognition/vision-describe`: the parsed description, or `None`.
@@ -57,20 +49,13 @@ crate::action_command! {
     /// prompt override), selects a vision model, runs a multimodal generate, and returns the
     /// description (or null when no vision model is available). Host-invoked sensory bridge;
     /// not a persona toolbelt verb.
-    pub struct VisionDescribe { executor_slot: Arc<LateBound<CommandExecutor>> }
+    pub struct VisionDescribe;
     name: "cognition/vision-describe",
     access: Internal,
     params: VisionDescribeRequest,
     output: VisionDescribeResult,
-    run(this, _ctx, req) => {
-        // describe_image re-enters the bus to run ai/generate, so it needs the executor.
-        // Fail loud if the module hasn't installed it yet (diagnostic name from LateBound).
-        let executor = this
-            .executor_slot
-            .require()
-            .map_err(CommandError::Internal)?;
-
-        let description = describe_image(req, executor)
+    run(_this, _ctx, req) => {
+        let description = describe_image(req.into_ask())
             .await
             .map_err(CommandError::Internal)?;
         Ok(VisionDescribeResult { description })

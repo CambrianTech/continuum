@@ -22,12 +22,6 @@ impl ServiceModule for VoiceModule {
         }
     }
 
-    /// Receive the wired command executor at boot (the #224 late-bind slot). The
-    /// perception-ingest drain reads it lazily to build the vision describer.
-    fn install_executor(&self, executor: Arc<CommandExecutor>) {
-        self.state.executor.install(executor);
-    }
-
     async fn initialize(&self, ctx: &ModuleContext) -> Result<(), String> {
         // Spawn idle watcher here (inside tokio runtime), not in VoiceState::new()
         self.state.resource_lifecycle.spawn_idle_watcher();

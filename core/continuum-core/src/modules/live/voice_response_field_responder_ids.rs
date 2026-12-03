@@ -25,10 +25,6 @@ pub struct VoiceState {
     /// dropped when their call ends. Empty once slice B ships — that's the
     /// done-signal.
     pub(super) legacy_call_aliases: parking_lot::Mutex<HashMap<String, String>>,
-    /// Late-bound command executor for the vision describer the perception-ingest
-    /// drain builds. Installed post-boot by the runtime (the #224 late-bind slot),
-    /// read lazily on the first live-call frame — never present at `initialize`.
-    pub(super) executor: LateBound<CommandExecutor>,
 }
 
 impl VoiceState {
@@ -47,7 +43,6 @@ impl VoiceState {
             resource_lifecycle,
             active_sessions: parking_lot::Mutex::new(HashSet::new()),
             legacy_call_aliases: parking_lot::Mutex::new(HashMap::new()),
-            executor: LateBound::new("live::perception_ingest::executor"),
         }
     }
 
@@ -111,9 +106,8 @@ impl VoiceModule {
 }
 
 /// Drains the live-call perception-ingest channel (#192): each decoded frame is fanned
-/// out to every persona-viewer of its call. The vision DESCRIBER is built lazily on the
-/// first frame after the executor is installed (boot-once) and reused, so N viewers of
-/// one frame share ONE describe on the content-addressed cache — the multi-persona
+/// out to every persona-viewer of its call. The vision DESCRIBER is built once with the
+/// drain and reused, so N viewers of one frame share ONE describe on the content-addressed cache — the multi-persona
 /// vision moat. Non-blocking per frame: `fan_out` coalesces + gates the warm, so the
 /// ~1 fps ingest never becomes a describe storm and the human video plane is untouched.
 pub(super) async fn perception_ingest_drain(
@@ -122,23 +116,10 @@ pub(super) async fn perception_ingest_drain(
 ) {
     use crate::media::perception_ingest::FrameIngest;
 
-    let mut ingest: Option<FrameIngest> = None;
+    let frame_ingest = FrameIngest::new(Arc::new(crate::cognition::vision_describe::VisionDescribeFramer::default()));
     let mut fanned: u64 = 0;
 
     while let Some(frame) = rx.recv().await {
-        // Build the fan-out (with its vision describer) once the executor is installed.
-        // Until then — boot only, well before any call joins — drop the frame.
-        if ingest.is_none() {
-            match state.executor.cloned() {
-                Some(executor) => {
-                    let describer = Arc::new(
-                        crate::cognition::vision_describe::VisionDescribeFramer::new(executor),
-                    );
-                    ingest = Some(FrameIngest::new(describer));
-                }
-                None => continue,
-            }
-        }
 
         let viewers = state.voice_service.video_viewers(&frame.call_id);
         if viewers.is_empty() {
@@ -157,9 +138,6 @@ pub(super) async fn perception_ingest_drain(
             viewers = viewers.len() as u64,
             "bridge receipt to perception fan-out (not remote capture latency)"
         );
-        let Some(frame_ingest) = ingest.as_ref() else {
-            continue; // describer is built above; absent only before the executor is installed
-        };
         frame_ingest.fan_out(
             &frame.speaker_id,
             &viewers,

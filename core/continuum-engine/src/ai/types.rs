@@ -82,6 +82,16 @@ pub struct ImageInput {
     pub mime_type: Option<String>,
 }
 
+impl ImageInput {
+    /// An image's bytes as the provider image contract carries them: inline base64 with its type,
+    /// the one form every adapter's wire takes (Anthropic's base64 source, the OpenAI data URI).
+    pub fn inline(bytes: &[u8], mime: &str) -> Self {
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes); // boundary: the provider image contract (ImageInput.base64) every adapter's wire takes, encoded once at its owner
+        Self { url: None, base64: Some(encoded), mime_type: Some(mime.to_string()) }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/AudioInput.ts")]
 #[serde(rename_all = "camelCase")]

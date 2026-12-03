@@ -35,7 +35,7 @@
 use crate::gpu::GpuMemoryManager;
 use continuum_text_analysis::LoopDetector;
 use crate::persona::{PersonaCognition, PersonaInboxFrame, PersonaTurnFrame, PersonaTurnFrameReplayRecord};
-use crate::runtime::{CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
+use crate::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 use async_trait::async_trait;
 use dashmap::DashMap;
 use serde_json::Value;
@@ -107,18 +107,11 @@ impl CognitionState {
 
 pub struct CognitionModule {
     state: Arc<CognitionState>,
-    /// Shared late-bound executor slot. `Arc`-wrapped so the `cognition/vision-describe`
-    /// command object can hold the same slot and re-enter the bus for `ai/generate`
-    /// (same pattern as the `chat/*` family).
-    executor: Arc<LateBound<crate::runtime::CommandExecutor>>,
 }
 
 impl CognitionModule {
     pub fn new(state: Arc<CognitionState>) -> Self {
-        Self {
-            state,
-            executor: Arc::new(LateBound::new("cognition::executor")),
-        }
+        Self { state }
     }
 }
 
@@ -283,7 +276,7 @@ impl ServiceModule for CognitionModule {
 
     fn commands(&self) -> Vec<Arc<dyn crate::sdk_codegen::DynCommand>> {
         let mut objects =
-            crate::commands::cognition::command_objects(self.state.clone(), self.executor.clone());
+            crate::commands::cognition::command_objects(self.state.clone());
         // Lane D `persona/*` turn-frame verbs carry the persona/ wire prefix but are
         // owned here (they act on the module's per-persona CognitionState). They live
         // under commands/persona/turn_frame per the rag_inspect precedent (path mirrors
@@ -293,10 +286,6 @@ impl ServiceModule for CognitionModule {
             self.state.clone(),
         ));
         objects
-    }
-
-    fn install_executor(&self, executor: Arc<crate::runtime::CommandExecutor>) {
-        self.executor.install(executor);
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -18,10 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::cognition::vision_describe::{
-    describe_image, VisionDescribeOptions, VisionDescribeRequest,
-};
-use crate::runtime::{CommandExecutor, LateBound};
+use crate::cognition::vision_describe::{describe_image, DescribeAsk, VisionDescribeOptions};
 use crate::sdk_codegen::CommandError;
 
 /// Refuse anything that is not plausibly an image, BEFORE spending a vision
@@ -84,7 +81,6 @@ crate::action_command! {
     /// diagrams, photos. Pass `focus` to direct your attention (e.g. "count the
     /// red shapes"). This runs the image through your own vision system.
     pub struct VisionLook {
-        executor_slot: Arc<LateBound<CommandExecutor>>,
         code: Arc<crate::modules::code::CodeState>,
     }
     name: "vision/look",
@@ -132,16 +128,8 @@ crate::action_command! {
         let artifact = crate::media::artifact::ImageArtifact::retain(
             &crate::media::artifact::store().map_err(CommandError::Internal)?, &bytes,
         ).map_err(CommandError::Internal)?;
-        use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes); // boundary: vision model API takes base64 image payloads on the wire
-
-        let executor = this
-            .executor_slot
-            .require()
-            .map_err(CommandError::Internal)?;
-        let req = VisionDescribeRequest {
-            base64_data: b64,
-            mime_type: mime,
+        let req = DescribeAsk {
+            image: crate::ai::types::ImageInput::inline(&bytes, &mime),
             options: VisionDescribeOptions {
                 prompt: p.focus.map(|f| {
                     format!(
@@ -153,7 +141,7 @@ crate::action_command! {
                 ..Default::default()
             },
         };
-        let described = describe_image(req, executor)
+        let described = describe_image(req)
             .await
             .map_err(CommandError::Internal)?;
         let Some(d) = described else {

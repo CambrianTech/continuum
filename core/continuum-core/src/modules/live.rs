@@ -19,7 +19,7 @@ use crate::live::session::voice_service::VoiceService;
 use crate::live::transport::bridge_client::LiveKitAgentManager;
 use crate::live::{UtteranceEvent, VoiceParticipant};
 use crate::logging::TimingGuard;
-use crate::runtime::{CommandExecutor, CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
+use crate::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 use crate::runtime::params::Params;
 use crate::{log_error, log_info};
 use async_trait::async_trait;

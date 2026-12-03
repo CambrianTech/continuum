@@ -7,15 +7,16 @@
 //! is rust") all four steps belong here. The TS file becomes a thin
 //! shim that calls `Commands.execute('cognition/vision-describe', ...)`.
 //!
-//! The actual inference call delegates to the existing `ai/generate`
-//! IPC handler via `runtime::execute_json`, so the Rust adapters
-//! (Anthropic / OpenAI / LlamaCpp / etc.) handle multimodal payload
-//! shaping per their own native API contracts. This module only owns:
+//! The inference call is a typed generate on the process's adapter registry
+//! (`ai::adapter::generate_text`, the owner `ai/generate` also selects through),
+//! so the Rust adapters (Anthropic / OpenAI / LlamaCpp / etc.) shape the
+//! multimodal payload per their own native API contracts and the answer comes
+//! back typed. This module only owns:
 //!
 //! 1. Vision-capable model selection (filter `model_registry` by
 //!    `Capability::Vision` + the registered adapter set, prefer local).
 //! 2. Prompt construction from `VisionDescribeOptions` flags.
-//! 3. Multimodal request assembly (text + base64 image content parts).
+//! 3. Multimodal request assembly (text + the image as the provider contract carries it).
 //! 4. Response parsing into `VisionDescription`.
 //!
 //! Outlier-validation pair: codex's #1284 (AIDecisionService.evaluateGating
@@ -322,25 +323,39 @@ fn parse_response(text: &str) -> ParsedResponse {
     }
 }
 
+/// One image to describe and how: what every caller hands [`describe_image`].
+pub struct DescribeAsk {
+    /// The image as the provider contract carries it (`ImageInput::inline` from bytes).
+    pub image: crate::ai::types::ImageInput,
+    pub options: VisionDescribeOptions,
+}
+
+impl VisionDescribeRequest {
+    /// The IPC request as a describe: its image already arrives in the provider contract's form.
+    pub fn into_ask(self) -> DescribeAsk {
+        DescribeAsk {
+            image: crate::ai::types::ImageInput { url: None, base64: Some(self.base64_data), mime_type: Some(self.mime_type) },
+            options: self.options,
+        }
+    }
+}
+
 /// Top-level entry — describe an image via the best available
 /// vision-capable model.
 ///
 /// Returns `Ok(None)` only when no vision model is available. A selected
 /// model's failed or empty generation is an error, not model unavailability.
-pub async fn describe_image(
-    req: VisionDescribeRequest,
-    executor: &std::sync::Arc<crate::runtime::CommandExecutor>,
-) -> Result<Option<VisionDescription>, String> {
+pub async fn describe_image(ask: DescribeAsk) -> Result<Option<VisionDescription>, String> {
     let start = Instant::now();
 
-    let Some((model_id, provider_id)) = select_vision_model(&req.options) else {
+    let Some((model_id, provider_id)) = select_vision_model(&ask.options) else {
         return Ok(None);
     };
 
     // If the caller asked for a specific model and we couldn't honor it,
     // log the substitution so the call site can audit which provider
     // actually ran. Quiet on the no-preference path (the common case).
-    if let Some(requested) = req.options.preferred_model.as_deref() {
+    if let Some(requested) = ask.options.preferred_model.as_deref() {
         if requested != model_id {
             runtime::logger("cognition").info(&format!(
                 "vision-describe: preferred_model {:?} unavailable, substituted {:?} (from provider {:?})",
@@ -349,13 +364,16 @@ pub async fn describe_image(
         }
     }
 
-    let generate_params = build_generate_params(&req, &model_id, &provider_id);
+    let request = build_generate_request(ask, &model_id, &provider_id);
+    // A description is all answer: its caller says no think (`request_body::apply_think`).
+    let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::Budget(crate::ai::types::ThinkBudget(0)));
+    let response = {
+        let registry = crate::ai::adapter::global_registry();
+        let registry = registry.read().await;
+        crate::ai::adapter::generate_text(&registry, request, terms).await?
+    };
 
-    let response_value = executor
-        .execute_json("ai/generate", generate_params)
-        .await?;
-
-    let response_text = generation_text(&response_value, &model_id, &provider_id)?;
+    let response_text = generation_text(&response.text, response.finish_reason, &model_id, &provider_id)?;
     let parsed = parse_response(&response_text);
 
     Ok(Some(VisionDescription {
@@ -370,76 +388,46 @@ pub async fn describe_image(
     }))
 }
 
-// Shared by the live dispatch and its regression: preserve the multimodal payload
-// and declare the description's purpose so the gateway reserves answer room.
-fn build_generate_params(
-    req: &VisionDescribeRequest,
-    model_id: &str,
-    provider_id: &str,
-) -> serde_json::Value {
-    let prompt = req
-        .options
-        .prompt
-        .clone()
-        .unwrap_or_else(|| build_prompt(&req.options));
-
-    // Build the multimodal `ai/generate` request payload. Shape mirrors
-    // what the TS-side AIProviderDaemon.generateText expects + what the
-    // Rust adapters (Anthropic / OpenAI / LlamaCpp) parse out.
-    //
-    // `div_ceil` so a max_length of e.g. 100 chars maps to ceil(100/4)
-    // = 25 tokens (vs the prior `(len + 3) / 4` which computed the same
-    // value but obscured intent). The 50-token floor keeps the request
-    // viable when callers pass small max_length hints.
-    let max_tokens = req
-        .options
+/// The answer a describe asks for. PENDING card 62a42b00: a typed owner replaces this guess.
+fn answer_tokens(options: &VisionDescribeOptions) -> u32 {
+    options
         .max_length
         .map(|len| u32::max(50, len.div_ceil(4)))
-        .unwrap_or(500);
+        .unwrap_or(500)
+}
 
-    serde_json::json!({
-        "messages": [{
-            "role": "user",
-            "content": [
-                { "type": "text", "text": prompt },
-                {
-                    "type": "image",
-                    "image": {
-                        "base64": req.base64_data,
-                        "mimeType": req.mime_type,
-                    },
-                },
-            ],
+// Shared by the live dispatch and its regression: preserve the multimodal payload
+// and declare the description's purpose so the gateway reserves answer room.
+fn build_generate_request(
+    ask: DescribeAsk,
+    model_id: &str,
+    provider_id: &str,
+) -> crate::ai::types::TextGenerationRequest {
+    use crate::ai::types::{ChatMessage, ContentPart, MessageContent, TextGenerationRequest};
+    let max_tokens = answer_tokens(&ask.options);
+    let prompt = match ask.options.prompt {
+        Some(prompt) => prompt,
+        None => build_prompt(&ask.options),
+    };
+    TextGenerationRequest {
+        messages: vec![ChatMessage {
+            role: "user".to_string(),
+            content: MessageContent::Parts(vec![ContentPart::Text { text: prompt }, ContentPart::Image { image: ask.image }]),
+            name: None,
         }],
-        "model": model_id,
-        "provider": provider_id,
-        "purpose": crate::inference::request_body::VISION_DESCRIPTION_PURPOSE,
-        // A description is all answer: its caller says no think (`request_body::apply_think`).
-        "think": crate::ai::types::ThinkBudget(0),
-        "maxTokens": max_tokens,
-        "temperature": 0.3,
-    })
+        model: Some(model_id.to_string()),
+        provider: Some(provider_id.to_string()),
+        purpose: Some(crate::inference::request_body::VISION_DESCRIPTION_PURPOSE.to_string()),
+        max_tokens: Some(max_tokens),
+        temperature: Some(0.3),
+        ..Default::default()
+    }
 }
 
 /// Keep operational failure metadata without echoing model reasoning or raw responses.
-fn generation_text<'a>(response_value: &'a serde_json::Value, model: &str, provider: &str) -> Result<std::borrow::Cow<'a, str>, String> {
-    // ai/generate's wire format serializes FinishReason via Display
-    // (`modules/ai_provider.rs::response_to_json`); the sentinel string
-    // matches `crate::ai::types::FinishReason::Error`'s Display impl.
-    // Deserialize back to the typed enum so any future variant rename
-    // is caught at compile time on both sides of the wire.
-    let finish_reason: Option<crate::ai::types::FinishReason> = response_value
-        .get("finishReason")
-        .and_then(|v| v.as_str())
-        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok());
-    let response_text = response_value
-        .get("text")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
-    if matches!(finish_reason, Some(crate::ai::types::FinishReason::Error))
-        || response_text.trim().is_empty()
-    {
+fn generation_text<'a>(response_text: &'a str, finish_reason: crate::ai::types::FinishReason, model: &str, provider: &str) -> Result<std::borrow::Cow<'a, str>, String> {
+    use crate::ai::types::FinishReason;
+    if finish_reason == FinishReason::Error || response_text.trim().is_empty() {
         return Err(format!(
             "vision-describe: selected model {model} (provider {provider}) returned no usable description; finish_reason={finish_reason:?}, text_bytes={}. Model selection succeeded; inspect generation before retrying",
             response_text.len()
@@ -448,7 +436,7 @@ fn generation_text<'a>(response_value: &'a serde_json::Value, model: &str, provi
     // The frame cache and non-vision projections retain prose, not the provider
     // envelope. Keep the limitation attached to that prose so every consumer
     // sees it, while preserving useful partial observations and avoiding a retry.
-    if matches!(finish_reason, Some(crate::ai::types::FinishReason::Length)) {
+    if finish_reason == FinishReason::Length {
         return Ok(std::borrow::Cow::Owned(format!(
             "[Incomplete vision description: generation reached its token limit. Missing details are unknown.]\n{response_text}"
         )));
@@ -459,7 +447,7 @@ fn generation_text<'a>(response_value: &'a serde_json::Value, model: &str, provi
 /// The live [`FrameDescriber`](crate::media::FrameDescriber) — the sensory bridge that
 /// `media/` promises but cannot implement itself (the layering rule forbids `media/`
 /// from depending on `cognition/`). This is the ONE production implementor: it routes a
-/// frame's bytes through [`describe_image`] (i.e. `ai/generate` on the best available
+/// frame's bytes through [`describe_image`] (a typed generate on the best available
 /// vision model) and hands back the prose a non-vision persona reads to "see"
 /// ([[perception-feedback-must-not-blow-rag]]).
 ///
@@ -467,52 +455,16 @@ fn generation_text<'a>(response_value: &'a serde_json::Value, model: &str, provi
 /// wrapping this describer ONCE and pointing every persona's frame at it means the same
 /// image is described a single time and shared — N personas in a call cost one describe
 /// per distinct frame, not N ([[media-is-compute-once-zero-copy-hardware-grade]]).
+#[derive(Default)]
 pub struct VisionDescribeFramer {
-    executor: std::sync::Arc<crate::runtime::CommandExecutor>,
     options: VisionDescribeOptions,
-}
-
-impl VisionDescribeFramer {
-    /// Bridge over the given command executor with default describe options
-    /// (concise prose, best available vision model).
-    pub fn new(executor: std::sync::Arc<crate::runtime::CommandExecutor>) -> Self {
-        Self {
-            executor,
-            options: VisionDescribeOptions::default(),
-        }
-    }
-
-    /// Bridge with caller-tuned options (e.g. `detect_objects`, a length cap, or a
-    /// pinned model) applied to every frame this describer handles.
-    pub fn with_options(
-        executor: std::sync::Arc<crate::runtime::CommandExecutor>,
-        options: VisionDescribeOptions,
-    ) -> Self {
-        Self { executor, options }
-    }
-}
-
-/// Encode + shape a frame's raw bytes into a [`VisionDescribeRequest`]. Pulled out as a
-/// pure function so the base64 + option threading is unit-testable without standing up a
-/// `CommandExecutor` or the model registry (the executor IO lives in `describe_image`).
-fn build_frame_request(
-    source: &[u8],
-    mime: &str,
-    options: VisionDescribeOptions,
-) -> VisionDescribeRequest {
-    use base64::Engine;
-    VisionDescribeRequest {
-        base64_data: base64::engine::general_purpose::STANDARD.encode(source),
-        mime_type: mime.to_string(),
-        options,
-    }
 }
 
 #[async_trait::async_trait]
 impl crate::media::FrameDescriber for VisionDescribeFramer {
     async fn describe(&self, source: &[u8], mime: &str) -> Result<String, String> {
-        let req = build_frame_request(source, mime, self.options.clone());
-        match describe_image(req, &self.executor).await? {
+        let ask = DescribeAsk { image: crate::ai::types::ImageInput::inline(source, mime), options: self.options.clone() };
+        match describe_image(ask).await? {
             Some(desc) => Ok(desc.description),
             // No vision-capable model resolved (or the model errored / returned empty).
             // Fail loud — a describe with no real sight must never fabricate a
@@ -538,44 +490,32 @@ mod tests {
         assert_eq!(prompt, "Describe this image concisely.");
     }
 
-    // what this catches: the live FrameDescriber bridge encodes a frame's raw bytes as
-    // standard base64 and threads the caller's describe options through to the
-    // ai/generate request — the wiring the compute-once description cell depends on to
-    // let a non-vision persona "see". A regression here silently corrupts every frame
-    // the perception pipeline sends for description.
+    // what this catches: the live FrameDescriber bridge loses a frame's bytes or the caller's
+    // describe options on the way to the generate request — the wiring the compute-once
+    // description cell depends on to let a non-vision persona "see" — or dispatches it as
+    // anything but a description.
     #[test]
-    fn build_frame_request_base64_encodes_and_threads_options() {
-        let opts = VisionDescribeOptions {
-            detect_objects: true,
-            max_length: Some(120),
-            ..Default::default()
-        };
-        let req = build_frame_request(b"hello", "image/png", opts);
-        assert_eq!(req.base64_data, "aGVsbG8=", "base64('hello')");
-        assert_eq!(req.mime_type, "image/png");
-        assert!(req.options.detect_objects);
-        assert_eq!(req.options.max_length, Some(120));
-
-        // Regression: Kimi's 2026-09-30 capture succeeded but vision/look spent
-        // the entire completion allowance without description text. A description's caller
-        // says no think (a zero think term, `request_body::apply_think`), so its whole allowance
-        // is the description.
-        for (max_length, allowance) in [(None, 500u64), (Some(120), 50), (Some(4000), 1000)] {
-            let mut request = req.clone();
-            request.options.max_length = max_length;
-            let params = build_generate_params(&request, "vision-model", "provider");
-            assert_eq!(
-                params["messages"][0]["content"][1]["image"]["base64"],
-                "aGVsbG8="
-            );
-            assert_eq!(params["maxTokens"], allowance);
-            assert_eq!(
-                params["purpose"].as_str(),
-                Some(crate::inference::request_body::VISION_DESCRIPTION_PURPOSE),
-                "dispatched as a description"
-            );
-            assert_eq!(params["think"], 0, "a description never thinks: its caller says so");
-            assert_eq!(serde_json::from_value::<crate::ai::types::ThinkBudget>(params["think"].clone()).ok(), Some(crate::ai::types::ThinkBudget(0)), "ai/generate reads it as its think term");
+    fn a_frame_reaches_the_generate_request_whole() {
+        // Regression: Kimi's 2026-09-30 capture succeeded but vision/look spent the entire
+        // completion allowance without description text: a description never thinks (its
+        // terms carry a zero think), so its whole allowance is the description.
+        for (max_length, allowance) in [(None, 500u32), (Some(120), 50), (Some(4000), 1000)] {
+            let ask = DescribeAsk {
+                image: crate::ai::types::ImageInput::inline(b"hello", "image/png"),
+                options: VisionDescribeOptions { detect_objects: true, max_length, ..Default::default() },
+            };
+            let request = build_generate_request(ask, "vision-model", "provider");
+            let crate::ai::types::MessageContent::Parts(parts) = &request.messages[0].content else {
+                panic!("a describe is multipart");
+            };
+            assert!(matches!(&parts[0], crate::ai::types::ContentPart::Text { text } if text.contains("List the main objects")));
+            assert!(matches!(
+                &parts[1],
+                crate::ai::types::ContentPart::Image { image } if image.base64.as_deref() == Some("aGVsbG8=") && image.mime_type.as_deref() == Some("image/png")
+            ));
+            assert_eq!(request.max_tokens, Some(allowance));
+            assert_eq!(request.purpose.as_deref(), Some(crate::inference::request_body::VISION_DESCRIPTION_PURPOSE), "dispatched as a description");
+            assert_eq!((request.model.as_deref(), request.provider.as_deref()), (Some("vision-model"), Some("provider")));
         }
     }
 
@@ -619,26 +559,18 @@ mod tests {
     // hiding a working model selection and encouraging pointless retries.
     #[test]
     fn selected_generation_failure_is_not_model_unavailability() {
-        for payload in [
-            serde_json::json!({"finishReason":"error", "text":"partial output"}),
-            serde_json::json!({"finishReason":"length", "text":"", "reasoning":"private"}),
-            serde_json::json!({"finishReason":"stop", "text":"  "}),
-        ] {
-            let error = generation_text(&payload, "vision-model", "provider").expect_err("generation failed");
+        use crate::ai::types::FinishReason;
+        for (finish, text) in [(FinishReason::Error, "partial output"), (FinishReason::Length, ""), (FinishReason::Stop, "  ")] {
+            let error = generation_text(text, finish, "vision-model", "provider").expect_err("generation failed");
             assert!(error.contains("Model selection succeeded"));
-            assert!(!error.contains("private"));
             assert!(!error.contains("partial output"));
         }
-        let good = serde_json::json!({"finishReason":"stop", "text":"A heading and link."});
-        assert_eq!(generation_text(&good, "vision-model", "provider").unwrap(), "A heading and link.");
-        // A nonempty length-limited response must not become a complete cached
-        // observation, and private reasoning must never enter that observation.
-        let partial = serde_json::json!({"finishReason":"length", "text":"A small line", "reasoning":"private"});
-        let marked = generation_text(&partial, "vision-model", "provider").unwrap();
+        assert_eq!(generation_text("A heading and link.", FinishReason::Stop, "vision-model", "provider").unwrap(), "A heading and link.");
+        // A nonempty length-limited response must not become a complete cached observation.
+        let marked = generation_text("A small line", FinishReason::Length, "vision-model", "provider").unwrap();
         let projected = parse_response(&marked).description;
         assert!(projected.starts_with("[Incomplete vision description:"));
         assert!(projected.ends_with("A small line"));
-        assert!(!projected.contains("private"));
     }
 
     // ─── select_vision_model 4-branch priority logic ──────────────────────
