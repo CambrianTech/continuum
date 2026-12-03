@@ -250,7 +250,11 @@ impl LlmDeliberationFaculty {
         // is what she holds at full detail, never a render her last grant collapsed (Aris on the M5,
         // 2026-11-13, 2b17c41df: each grant was 1.25 x a demand measured from her collapsed view, so
         // it fell 109,745 -> 43,807 alone on a 247,040-token pool).
-        let collapsed_growth = self.view_collapsed_growth(&all_messages.streams, super::epoch::AllocationEstimate(calibration));
+        let collapsed_growth = match self.view_collapsed_growth(&all_messages.streams, super::epoch::AllocationEstimate(calibration)) {
+            Some(growth) => growth,
+            // no live view yet: nothing was collapsed, so no growth is owed
+            None => 0,
+        };
 
         // THE ACT'S ONE ALLOCATION (ONE-ACT stage 2, `continuum_context::allocation`). Owner's rule:
         // "Flexbox is the right way. It's like the governor: if you don't use it for literally
@@ -572,7 +576,7 @@ impl LlmDeliberationFaculty {
         // The served window funds only REQUIRED input, measured after her newest result is cut to its
         // page: the excess never reaches optional history (Codex on af3ff89300).
         let view_estimate = calibration.estimate_all(&view_messages);
-        let tail = super::required_tail::RequiredTail::beside(view_estimate, msg_budget, window_msg_budget);
+        let tail = super::required_tail::RequiredTail::beside(view_estimate, super::required_tail::TailBudgets { granted: msg_budget, served: window_msg_budget });
         // What her page may take: the required input as it stands, funded the same way.
         let paging_budget = tail.funding(all_messages.required_tokens());
         // The page is cut to the space actually available: its grant, and never more than the
@@ -765,7 +769,7 @@ impl LlmDeliberationFaculty {
         // refit keeps frozen; grounding sources themselves are her view's blocks. It is the first
         // item of her act's tail, named by what it says: a block she already holds is not sent again.
         if let Some(block) = deliberation_prompt::working_context_message(&context) {
-            let judged = self.judge_context(crate::cognition::context_streams::activity::of_step(ws), block);
+            let judged = self.judge_context(crate::cognition::context_streams::activity::of_step(ws), &block);
             for item in &judged {
                 messages.insert(grounding_at + refit.grounding_len, item.text.to_chat());
                 refit.grounding_len += 1;

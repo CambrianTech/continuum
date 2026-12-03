@@ -9,14 +9,9 @@ impl PersonaAircRuntime {
     pub async fn bootstrap_as(
         // An agent carries its provider (citizens/agents/<provider>/<label>/) in the kind.
         kind: crate::identity::citizen_path::CitizenKind<'_>,
-        persona_id: Uuid,
-        agent_name: impl Into<String>,
-        continuum_root: &Path,
-        daemon_socket: PathBuf,
-        source: crate::persona::identity_provider::PersonaIdentitySource,
-        executor: Arc<crate::runtime::command_executor::CommandExecutor>,
+        birth: AircBirth<'_>,
     ) -> Result<Self, PersonaAircRuntimeError> {
-        let agent_name = agent_name.into();
+        let AircBirth { persona_id, agent_name, continuum_root, daemon_socket, source, executor } = birth;
         // Slice 4 of #142: symmetric citizens/<kind>/<label>/airc/
         // layout. Use the shared helper so every actor kind shares
         // the same path schema.

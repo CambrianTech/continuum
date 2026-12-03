@@ -572,7 +572,7 @@ impl<T: Block> View<T> {
                 order.push(name.to_owned());
             }
             let chars = block.text.chars();
-            view.epoch.observe(block.id, block.element, block.level, block.text, block.visibility);
+            view.epoch.observe(crate::epoch::Sighting { source: block.id, element: block.element, level: block.level, text: block.text, visibility: block.visibility });
             front.laid(name, chars, view.epoch.events().len(), &motion);
         }
         view.settled = front.events();
@@ -762,7 +762,7 @@ impl<T: Block> View<T> {
                 };
                 if let Some(text) = text {
                     let chars = text.chars();
-                    if let Observed::Appended { .. } = self.epoch.observe(id, Some(element), level, text, visibility) {
+                    if let Observed::Appended { .. } = self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level, text, visibility }) {
                         advance.items += 1;
                         advance.chars += chars;
                         advance.repeats += usize::from(repeat);

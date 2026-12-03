@@ -228,9 +228,7 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
         for tick in 0..3 {
             registry.record_emission_in_memory(
                 persona,
-                834,
-                0,
-                crate::cognition::working_set::EmissionStop::Landed,
+                crate::cognition::working_set::MeasuredEmission::new(834, 0, crate::cognition::working_set::EmissionStop::Landed),
                 tick,
             );
         }

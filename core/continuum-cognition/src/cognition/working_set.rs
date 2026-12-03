@@ -234,7 +234,7 @@ pub use need::{ActRoom, ChannelSample, OutputNeed, NEED_SAMPLES};
 mod emission;
 pub use emission::{answer_payload_bytes, reasoning_answer_split, EmissionStop, ResponseEmission};
 mod output_need;
-pub use output_need::{distillations, Activity, PersonaEmission};
+pub use output_need::{distillations, Activity, MeasuredEmission, PersonaEmission};
 
 /// Per-persona observed turn demand for ONE core.
 ///

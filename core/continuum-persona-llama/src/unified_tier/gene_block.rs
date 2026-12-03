@@ -80,7 +80,7 @@ impl GeneBlock {
         }
         let total = HEADER + bytes;
         match self.intent {
-            Intent::Restore => check_saved(&self.path, total as u64, layout, bytes as u64)?,
+            Intent::Restore => check_saved(&self.path, &Asked { total: total as u64, layout, bytes: bytes as u64 })?,
             Intent::Fresh => match std::fs::remove_file(&self.path) {
                 Ok(()) => {}
                 Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {}
@@ -108,8 +108,17 @@ impl GeneBlock {
     }
 }
 
-/// A saved block, read before it is mapped: exactly `total` bytes long, this format's header, `layout` and `bytes`.
-fn check_saved(path: &Path, total: u64, layout: u64, bytes: u64) -> Result<(), GeneBlockRefusal> {
+/// What a restore asks of a saved block: its whole file length, the layout, and the payload bytes.
+#[derive(Clone, Copy)]
+struct Asked {
+    total: u64,
+    layout: u64,
+    bytes: u64,
+}
+
+/// A saved block, read before it is mapped: exactly `asked.total` bytes long, this format's header, `asked.layout` and `asked.bytes`.
+fn check_saved(path: &Path, asked: &Asked) -> Result<(), GeneBlockRefusal> {
+    let Asked { total, layout, bytes } = *asked;
     let mut file = std::fs::File::open(path).map_err(|failed| GeneBlockRefusal::Unreadable(failed.to_string()))?;
     let found = file.metadata().map_err(|failed| GeneBlockRefusal::Unreadable(failed.to_string()))?.len();
     if found != total {

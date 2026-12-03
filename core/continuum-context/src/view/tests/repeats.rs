@@ -7,14 +7,21 @@ use crate::cause::{Act, ContentHash, Fingerprint, RefusalKey, ToolEffect};
 /// output's hash, never its labelled rendering (two equal outputs compare equal).
 struct Acts(Vec<(&'static str, &'static str, ToolEffect, String, Option<RefusalKey>)>);
 
+/// The call an act made.
+struct Attempt {
+    verb: &'static str,
+    args: &'static str,
+    effect: ToolEffect,
+}
+
 impl Acts {
     fn push(&mut self, verb: &'static str, args: &'static str, effect: ToolEffect, output: &str) {
         self.0.push((verb, args, effect, output.to_owned(), None));
     }
 
     /// An act its producer refused before any effect, with this typed key.
-    fn push_refused(&mut self, verb: &'static str, args: &'static str, effect: ToolEffect, output: &str, key: RefusalKey) {
-        self.0.push((verb, args, effect, output.to_owned(), Some(key)));
+    fn push_refused(&mut self, attempt: Attempt, output: &str, key: RefusalKey) {
+        self.0.push((attempt.verb, attempt.args, attempt.effect, output.to_owned(), Some(key)));
     }
 
     /// Her history as of act `n`: the acts before her newest.
@@ -144,9 +151,9 @@ fn the_same_request_refused_on_the_same_dependency_is_a_repeat() {
     for effect in [ToolEffect::Changes, ToolEffect::Undeclared] {
         let mut acts = Acts(Vec::new());
         let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
-        acts.push_refused("code/github/pr-merge", r#"{"number":1707}"#, effect, REFUSED, review_gap(b"87e6bfaa"));
+        acts.push_refused(Attempt { verb: "code/github/pr-merge", args: r#"{"number":1707}"#, effect }, REFUSED, review_gap(b"87e6bfaa"));
         assert_eq!(view.advance(&[&acts]).repeats, 0, "{effect:?}");
-        acts.push_refused("code/github/pr-merge", r#"{"number":1707}"#, effect, REFUSED, review_gap(b"87e6bfaa"));
+        acts.push_refused(Attempt { verb: "code/github/pr-merge", args: r#"{"number":1707}"#, effect }, REFUSED, review_gap(b"87e6bfaa"));
         assert_eq!(view.advance(&[&acts]).repeats, 1, "{effect:?}");
         assert!(rendered(&view).contains("[#2 repeat of #1, outcome unchanged"), "{effect:?}");
     }
@@ -158,9 +165,9 @@ fn the_same_request_refused_on_the_same_dependency_is_a_repeat() {
 fn a_refusal_on_another_dependency_is_not_a_repeat() {
     let mut acts = Acts(Vec::new());
     let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
-    acts.push_refused("code/github/pr-merge", r#"{"number":1707}"#, ToolEffect::Changes, REFUSED, review_gap(b"87e6bfaa"));
+    acts.push_refused(Attempt { verb: "code/github/pr-merge", args: r#"{"number":1707}"#, effect: ToolEffect::Changes }, REFUSED, review_gap(b"87e6bfaa"));
     view.advance(&[&acts]);
-    acts.push_refused("code/github/pr-merge", r#"{"number":1707}"#, ToolEffect::Changes, REFUSED, review_gap(b"244c059a"));
+    acts.push_refused(Attempt { verb: "code/github/pr-merge", args: r#"{"number":1707}"#, effect: ToolEffect::Changes }, REFUSED, review_gap(b"244c059a"));
     assert_eq!(view.advance(&[&acts]).repeats, 0);
     assert!(view.renders("acts", "1") && view.renders("acts", "2"));
 }

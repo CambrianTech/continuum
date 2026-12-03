@@ -128,7 +128,7 @@ impl<T: Block> View<T> {
                 advance.repeats += 1;
             }
             let chars = text.chars();
-            if let Observed::Appended { .. } = self.epoch.observe(id, Some(element), level, text, visibility) {
+            if let Observed::Appended { .. } = self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level, text, visibility }) {
                 advance.items += 1;
                 advance.chars += chars;
             }

@@ -220,9 +220,7 @@ pub mod test_support {
     pub fn measured(persona: Uuid) -> Uuid {
         crate::cognition::working_set::global().record_emission_in_memory(
             persona,
-            400,
-            120,
-            crate::cognition::working_set::EmissionStop::Landed,
+            crate::cognition::working_set::MeasuredEmission::new(400, 120, crate::cognition::working_set::EmissionStop::Landed),
             1,
         );
         persona

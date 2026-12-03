@@ -337,7 +337,7 @@ impl LlmDeliberationFaculty {
             request.max_tokens = Some(allowance);
             let (terms, output_room) = self.dispatch_terms(kind, &view, calibration, (fit_window, rendered_lease), &request);
             let written_under = super::super::generated_turn::surface(&request);
-            let terms = if following { self.follow_generated(crate::cognition::context_streams::activity::of_step(ws), binding.adapter.capabilities().follows_generation, &mut request, terms) } else { terms };
+            let terms = if following { self.follow_generated(crate::cognition::context_streams::activity::of_step(ws), binding.adapter.capabilities().follows_generation(), &mut request, terms) } else { terms };
             sent_reasoning_budget = terms.think.budget().map(|think| think.0);
             let allocation = view.allocation.clone().map(|allocation| crate::ai::provenance::AllocationReceipt { output_room, ..allocation });
             let estimated_prompt_tokens = view.estimated_prompt_tokens;
@@ -589,9 +589,7 @@ impl LlmDeliberationFaculty {
             let measured = self.working_set.as_ref().and_then(|reg| {
                 reg.record_emission(
                     self.persona_id,
-                    resp.usage.output_tokens,
-                    reasoning_tokens,
-                    stop,
+                    crate::cognition::working_set::MeasuredEmission::new(resp.usage.output_tokens, reasoning_tokens, stop),
                     ws.now_ms.unwrap_or(0), // JUSTIFIED unwrap_or: unstamped cycle still measures honestly (registry keeps peaks, not a time series)
                 )
             });

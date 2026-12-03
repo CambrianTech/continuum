@@ -26,7 +26,7 @@ impl<T: Block> View<T> {
     /// Her turn, as she generated it, joins her view now, after everything her last prompt held: it is in her
     /// stream already, so nothing may rewind past it ([`View::sent`]).
     pub fn generated(&mut self, id: SourceId, element: ElementId, text: T, visibility: Visibility) -> Placed {
-        self.epoch.observe(id, Some(element), Level::Full, text, visibility);
+        self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level: Level::Full, text, visibility });
         self.sent_events = self.epoch.events().len();
         Placed { epoch: self.epoch.id(), at: self.epoch.events().len().saturating_sub(1), element }
     }

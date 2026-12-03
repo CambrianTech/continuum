@@ -247,12 +247,13 @@ impl WorkingMemory {
     /// happened, whether those operations completed, or what side effects they
     /// produced. The persona decides what to do with that uncertainty.
     /// Keep her view of `activity` as this act left it, for the checkpoint; `None` forgets it.
-    pub(crate) fn keep_view(&self, activity: continuum_persona_engine::protocol::ActivityId, view: Option<ContextView>) {
+    pub(crate) fn keep_view(&self, activity: continuum_persona_engine::protocol::ActivityId, view: Option<&ContextView>) {
         self.touch();
         let mut views = self.views.lock();
         match view {
             Some(view) => {
-                views.insert(activity, view);
+                let kept = view.clone();
+                views.insert(activity, kept);
             }
             None => {
                 views.remove(&activity);
@@ -316,7 +317,7 @@ impl WorkingMemory {
                 return true;
             }
             // Its room moves with it: a thought that lost its room belongs to no activity's view (`context_streams::activity`).
-            thoughts.push(super::thought_log::ThoughtRecord::new(entry.occurrence, entry.text.clone(), snap.saved_at_ms, entry.room));
+            thoughts.push(super::thought_log::ThoughtRecord::new(entry.occurrence, &entry.text, snap.saved_at_ms, entry.room));
             false
         });
         *self.thoughts.lock() = super::thought_log::ThoughtLog::from_records(thoughts);

@@ -29,7 +29,11 @@ pub const RELIEVED: TopicName = TopicName("blocks/relief");
 /// Say the daemon's board on `bus` at every tick, for components to watch. One writer: a second call is refused.
 pub fn say_board(daemon: &ResourceDaemon, bus: &Bus) -> Result<(), continuum_sage::component::Taken> {
     let source = Mutex::new(Source::on(bus, BOARD, Key::ONE, "resource-daemon")?);
-    daemon.on_tick(Arc::new(move |board: &LeaseBoard| source.lock().say(board.clone())));
+    daemon.on_tick(Arc::new(move |board: &LeaseBoard| {
+        // the bus owns what it says: the tick's live board is copied once, here
+        let snapshot = board.clone();
+        source.lock().say(snapshot);
+    }));
     Ok(())
 }
 
@@ -69,41 +73,43 @@ pub struct Moved {
 
 /// What one board asks of the regions: the least worth in memory to flash until memory's excess is covered, or
 /// else the most worth on flash back to memory if it fits what memory has free.
-pub fn plan<K>(memory: &KindLedger, mut ranked: Vec<Ranked<K>>, memory_tier: TierKind) -> Vec<(Ranked<K>, Placement)> {
+pub fn plan<K>(memory: &KindLedger, ranked: &[Ranked<K>], memory_tier: TierKind) -> Vec<(Ranked<K>, Placement)> {
     let in_memory = Placement::Resident(memory_tier);
     let over = memory.granted_bytes.max(memory.physical_used_bytes).saturating_sub(memory.capacity_bytes);
+    // the plan outlives the ranking (it goes to relief's worker): each step holds the region by its handle
+    let step = |region: &Ranked<K>, to: Placement| (Ranked { slab: Arc::clone(&region.slab), worth: region.worth }, to);
     if over > 0 {
-        ranked.retain(|region| region.slab.placement() == in_memory);
-        ranked.sort_by(|a, b| a.worth.total_cmp(&b.worth));
+        let mut candidates: Vec<&Ranked<K>> = ranked.iter().filter(|region| region.slab.placement() == in_memory).collect();
+        candidates.sort_by(|a, b| a.worth.total_cmp(&b.worth));
         let mut freed = 0u64;
-        return ranked
+        return candidates
             .into_iter()
             .take_while(|region| {
                 let more = freed < over;
                 freed += region.slab.capacity() as u64;
                 more
             })
-            .map(|region| (region, Placement::Paged))
+            .map(|region| step(region, Placement::Paged))
             .collect();
     }
     let back = ranked
-        .into_iter()
+        .iter()
         .filter(|region| region.slab.placement() != in_memory && region.worth > 0.0)
         .find(|region| region.slab.capacity() as u64 <= memory.available_bytes);
     match back {
-        Some(region) => vec![(region, in_memory)],
+        Some(region) => vec![step(region, in_memory)],
         None => Vec::new(), // nothing on flash worth bringing back that fits
     }
 }
 
 /// Move each planned region through the OS's paging; a region a reader holds pinned stays and says why.
-pub fn relieve<K>(steps: Vec<(Ranked<K>, Placement)>) -> Vec<Moved> {
+pub fn relieve<K>(steps: &[(Ranked<K>, Placement)]) -> Vec<Moved> {
     steps
-        .into_iter()
+        .iter()
         .map(|(Ranked { slab, worth }, to)| {
             let bytes = slab.capacity() as u64;
-            let refused = move_region(&slab, to).err();
-            Moved { to, bytes, worth, refused }
+            let refused = move_region(slab, *to).err();
+            Moved { to: *to, bytes, worth: *worth, refused }
         })
         .collect()
 }
@@ -170,14 +176,14 @@ impl<K: Send + Sync + 'static> Relief<K> {
             return;
         }
         let Some(memory) = board.kinds.iter().find(|kind| kind.kind == ResourceKind::Ram) else { return };
-        let steps = plan(memory, self.held.ranked(), self.memory_tier);
+        let steps = plan(memory, &self.held.ranked(), self.memory_tier);
         if steps.is_empty() {
             ctx.need(Urgency::Content);
             return;
         }
         ctx.need(Urgency::Urgent);
         self.relieving = true;
-        ctx.off(move || relieve(steps), Frame::Relieved);
+        ctx.off(move || relieve(&steps), Frame::Relieved);
     }
 }
 

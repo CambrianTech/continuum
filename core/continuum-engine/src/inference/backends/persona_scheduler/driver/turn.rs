@@ -51,7 +51,7 @@ pub(super) struct Spent {
     /// Her prefill time when this turn last kept a checkpoint: what a rung on her ladder is spaced by.
     pub(super) kept_at: std::time::Duration,
     /// A rung this turn tried was refused: it takes no more, so a failing capture is not retried at every step.
-    pub(super) rungs_refused: bool,
+    pub(super) rungs: Rungs,
     pub(super) first_step: Option<std::time::Duration>,
     pub(super) longest_gap: std::time::Duration,
     pub(super) switch: std::time::Duration,
@@ -72,6 +72,21 @@ pub(super) struct Spent {
     pub(super) batch_offered: u64,
     pub(super) batch_chosen: u64,
     pub(super) switches: u64,
+}
+
+/// Whether this turn may still capture a rung on her ladder.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rungs {
+    #[default]
+    Open,
+    /// A rung was refused: the turn takes no more.
+    Refused,
+}
+
+impl Rungs {
+    pub(super) fn refused(self) -> bool {
+        self == Rungs::Refused
+    }
 }
 
 /// What a step did to its turn.

@@ -70,9 +70,14 @@ fn encoders() -> (Arc<Bytewise>, Arc<Lengthwise>, Encoders) {
 }
 
 /// A birth for test block `id`, keeping its last four states.
-fn birth(id: u128, kind: Kind, encoders: Encoders, cache: Arc<dyn Watch>) -> Birth {
+fn birth(id: u128, kind: Kind, encoders: &Encoders, cache: &Arc<dyn Watch>) -> Birth {
     let Some(keep) = std::num::NonZeroUsize::new(4) else { panic!("four is not zero") };
-    Birth { id: ElementId::from_u128(id), origin: Origin { kind, from: ElementId::from_u128(100 + id) }, under: None, encoders, regions: Arc::new(Heap), cache, frame: 0, keep }
+    Birth { id: ElementId::from_u128(id), origin: Origin { kind, from: ElementId::from_u128(100 + id) }, under: None, encoders: encoders.clone(), regions: Arc::new(Heap), cache: Arc::clone(cache), frame: 0, keep }
+}
+
+/// A cache that keeps only what the blocks tell it, as the one every block of a test shares.
+fn heard() -> Arc<dyn Watch> {
+    Arc::new(Heard::default())
 }
 
 /// Host memory for tests, a page per region at least.
@@ -92,15 +97,15 @@ fn made(born: Result<Arc<MemoryBlock>, PlaceRefused>) -> Arc<MemoryBlock> {
     }
 }
 
-fn result(encoders: Encoders) -> Arc<MemoryBlock> {
-    made(MemoryBlock::from_bytes(birth(1, Kind::ToolResult, encoders, Arc::new(Heard::default())), b"cargo check: ok"))
+fn result(encoders: &Encoders) -> Arc<MemoryBlock> {
+    made(MemoryBlock::from_bytes(birth(1, Kind::ToolResult, encoders, &heard()), b"cargo check: ok"))
 }
 
 // what this catches: a form made again by every reader. A block read by many threads and many frames encodes once.
 #[test]
 fn a_byte_born_block_encodes_once_however_many_read_it() {
     let (encode, _, encoders) = encoders();
-    let block = result(encoders);
+    let block = result(&encoders);
     std::thread::scope(|scope| {
         for frame in 0..8 {
             let block = Arc::clone(&block);
@@ -117,7 +122,7 @@ fn a_byte_born_block_encodes_once_however_many_read_it() {
 #[test]
 fn a_token_born_block_stays_tokens_until_someone_reads_its_bytes() {
     let (encode, _, encoders) = encoders();
-    let span = made(MemoryBlock::from_tokens(birth(2, Kind::Generated, encoders, Arc::new(Heard::default())), &[104, 105]));
+    let span = made(MemoryBlock::from_tokens(birth(2, Kind::Generated, &encoders, &heard()), &[104, 105]));
     for frame in 0..4 {
         assert!(span.tokens(frame, <[i32]>::len).is_ok());
     }
@@ -133,8 +138,8 @@ fn a_token_born_block_stays_tokens_until_someone_reads_its_bytes() {
 #[test]
 fn a_new_tokenizer_remakes_tokens_and_refuses_stale_born_ids() {
     let (encode, _, encoders) = encoders();
-    let block = result(encoders.clone());
-    let span = made(MemoryBlock::from_tokens(birth(3, Kind::Generated, encoders, Arc::new(Heard::default())), &[104]));
+    let block = result(&encoders);
+    let span = made(MemoryBlock::from_tokens(birth(3, Kind::Generated, &encoders, &heard()), &[104]));
     assert!(block.tokens(0, <[i32]>::len).is_ok());
     encode.revision.store(2, Ordering::Relaxed);
     assert!(block.tokens(1, <[i32]>::len).is_ok() && block.holds(FormKind::Tokens));
@@ -147,9 +152,9 @@ fn a_new_tokenizer_remakes_tokens_and_refuses_stale_born_ids() {
 #[test]
 fn an_expected_read_is_held_until_a_read_meets_it() {
     let (_, _, encoders) = encoders();
-    let block = result(encoders);
-    block.expect(FormKind::Embedding, 12);
-    block.expect(FormKind::Embedding, 10);
+    let block = result(&encoders);
+    block.foresee(FormKind::Embedding, 12);
+    block.foresee(FormKind::Embedding, 10);
     assert_eq!(block.usage(FormKind::Embedding).expected, Some(10));
     assert!(block.embedding(9, <[f32]>::len).is_ok());
     assert_eq!(block.usage(FormKind::Embedding).expected, Some(10));
@@ -162,7 +167,7 @@ fn an_expected_read_is_held_until_a_read_meets_it() {
 #[test]
 fn a_refused_embedding_keeps_nothing_and_is_made_once_when_it_can_be() {
     let (_, embed, encoders) = encoders();
-    let block = result(encoders);
+    let block = result(&encoders);
     embed.loaded.store(false, Ordering::Relaxed);
     assert!(matches!(block.embedding(0, <[f32]>::len), Err(EmbeddingRefused::Embedder(EmbedRefused::Unloaded))));
     assert!(!block.holds(FormKind::Embedding));
@@ -178,8 +183,9 @@ fn a_refused_embedding_keeps_nothing_and_is_made_once_when_it_can_be() {
 fn the_cache_and_the_block_hold_one_state_until_the_last_holder_lets_go() {
     let (encode, _, encoders) = encoders();
     let cache = Arc::new(Heard::default());
-    let block = made(MemoryBlock::from_bytes(birth(4, Kind::FileRevision, encoders, cache.clone()), b"fn a() {}"));
-    block.expect(FormKind::Tokens, 3);
+    let watch: Arc<dyn Watch> = cache.clone();
+    let block = made(MemoryBlock::from_bytes(birth(4, Kind::FileRevision, &encoders, &watch), b"fn a() {}"));
+    block.foresee(FormKind::Tokens, 3);
     assert!(block.tokens(3, <[i32]>::len).is_ok() && block.tokens(4, <[i32]>::len).is_ok());
     let tokens = FormKind::Tokens;
     assert_eq!(cache.told(), vec![Change::Born, Change::Expected(tokens), Change::Made(tokens), Change::Read(tokens), Change::Read(tokens)]);
@@ -207,7 +213,7 @@ fn the_cache_and_the_block_hold_one_state_until_the_last_holder_lets_go() {
 #[test]
 fn a_block_keeps_what_it_is_where_it_came_from_and_what_it_cost() {
     let (_, _, encoders) = encoders();
-    let block = result(encoders);
+    let block = result(&encoders);
     assert_eq!(block.origin(), Origin { kind: Kind::ToolResult, from: ElementId::from_u128(101) });
     assert!(block.tokens(1, <[i32]>::len).is_ok() && block.embedding(2, <[f32]>::len).is_ok() && block.tokens(3, <[i32]>::len).is_ok());
     let cost = block.cost();
@@ -248,12 +254,12 @@ fn a_block_says_what_keeping_a_form_is_worth_from_its_own_history() {
     let costly = Encoders { encode: Arc::new(Slow { slow: std::time::Duration::from_millis(20) }), embed };
     let cache: Arc<dyn Watch> = Arc::new(Heard::default());
     let bytes: &[u8] = b"a result worth keeping";
-    let expensive = made(MemoryBlock::from_bytes(birth(5, Kind::ToolResult, costly, cache.clone()), bytes));
-    let quick = made(MemoryBlock::from_bytes(birth(6, Kind::ToolResult, cheap.clone(), cache.clone()), bytes));
-    let unread = made(MemoryBlock::from_bytes(birth(7, Kind::ToolResult, cheap, cache), bytes));
+    let expensive = made(MemoryBlock::from_bytes(birth(5, Kind::ToolResult, &costly, &cache), bytes));
+    let quick = made(MemoryBlock::from_bytes(birth(6, Kind::ToolResult, &cheap, &cache), bytes));
+    let unread = made(MemoryBlock::from_bytes(birth(7, Kind::ToolResult, &cheap, &cache), bytes));
     for block in [&expensive, &quick] {
         assert!(block.tokens(10, <[i32]>::len).is_ok());
-        block.expect(FormKind::Tokens, 12);
+        block.foresee(FormKind::Tokens, 12);
     }
     let at = |block: &MemoryBlock| block.worth(FormKind::Tokens, 11);
     assert!(at(&expensive) > at(&quick), "{:?} vs {:?}", at(&expensive), at(&quick));
@@ -270,8 +276,8 @@ fn a_block_says_what_keeping_a_form_is_worth_from_its_own_history() {
 fn a_parent_predicts_its_children_by_how_they_are_read_with_it() {
     let (_, _, encoders) = encoders();
     let cache: Arc<dyn Watch> = Arc::new(Heard::default());
-    let file = made(MemoryBlock::from_bytes(birth(10, Kind::FileRevision, encoders.clone(), cache.clone()), b"file"));
-    let span = |id: u128, text: &'static [u8]| made(MemoryBlock::from_bytes(birth(id, Kind::FileRevision, encoders.clone(), cache.clone()), text));
+    let file = made(MemoryBlock::from_bytes(birth(10, Kind::FileRevision, &encoders, &cache), b"file"));
+    let span = |id: u128, text: &'static [u8]| made(MemoryBlock::from_bytes(birth(id, Kind::FileRevision, &encoders, &cache), text));
     let (head, body, tail) = (span(11, b"use a;"), span(12, b"fn b() {}"), span(13, b"// end"));
     for child in [&head, &body, &tail] {
         file.adopt(Arc::clone(child));
@@ -279,7 +285,7 @@ fn a_parent_predicts_its_children_by_how_they_are_read_with_it() {
     for frame in 1..=4 {
         assert!(head.tokens(frame, <[i32]>::len).is_ok() && body.tokens(frame, <[i32]>::len).is_ok());
     }
-    file.expect(FormKind::Tokens, 9);
+    file.foresee(FormKind::Tokens, 9);
     let likely = |block: &MemoryBlock| block.prediction(FormKind::Tokens).map(|predicted| predicted.likely);
     assert!(likely(&head) > Some(0.75) && likely(&body) > Some(0.75), "{:?} {:?}", likely(&head), likely(&body));
     assert!(likely(&tail) < Some(0.2), "never read with the file: only its siblings' mean over the frames seen: {:?}", likely(&tail));
@@ -287,7 +293,7 @@ fn a_parent_predicts_its_children_by_how_they_are_read_with_it() {
 
     let fresh = span(14, b"fn c() {}");
     file.adopt(Arc::clone(&fresh));
-    file.expect(FormKind::Tokens, 10);
+    file.foresee(FormKind::Tokens, 10);
     assert!(likely(&fresh).is_some_and(|p| p > 0.3), "a new span starts at its siblings' mean: {:?}", likely(&fresh));
 
     assert!(head.tokens(9, <[i32]>::len).is_ok());
@@ -302,14 +308,14 @@ fn the_library_shares_one_block_per_content_across_minds_and_revisions() {
     let (encode_calls, _, encoders) = encoders();
     let cache: Arc<dyn Watch> = Arc::new(Heard::default());
     let library = Library::default();
-    let get = |id: u128, text: &'static [u8]| match library.bytes(birth(id, Kind::FileRevision, encoders.clone(), cache.clone()), text) {
+    let get = |id: u128, text: &'static [u8]| match library.bytes(birth(id, Kind::FileRevision, &encoders, &cache), text) {
         Ok(found) => found,
         Err(refused) => panic!("test: no place: {refused:?}"),
     };
     let (unchanged, first) = get(20, b"fn same() {}");
     let (edited, _) = get(21, b"fn old() {}");
     assert_eq!(first, Found::New);
-    let rev1 = made(MemoryBlock::from_bytes(birth(22, Kind::FileRevision, encoders.clone(), cache.clone()), b"rev1"));
+    let rev1 = made(MemoryBlock::from_bytes(birth(22, Kind::FileRevision, &encoders, &cache), b"rev1"));
     rev1.adopt(Arc::clone(&unchanged));
     rev1.adopt(edited);
     assert!(rev1.children().iter().all(|span| span.tokens(1, <[i32]>::len).is_ok()));
@@ -318,7 +324,7 @@ fn the_library_shares_one_block_per_content_across_minds_and_revisions() {
     assert_eq!(shared, Found::Shared);
     assert!(Arc::ptr_eq(&again, &unchanged), "another mind, or the next revision, holds the same block");
     let (changed, _) = get(31, b"fn new() {}");
-    let rev2 = made(MemoryBlock::from_bytes(birth(32, Kind::FileRevision, encoders, cache), b"rev2"));
+    let rev2 = made(MemoryBlock::from_bytes(birth(32, Kind::FileRevision, &encoders, &cache), b"rev2"));
     rev2.adopt(again);
     rev2.adopt(changed);
     let before = encode_calls.encodes.load(Ordering::Relaxed);
@@ -352,7 +358,7 @@ fn a_subtree_lives_in_its_parents_region_and_moves_as_one() {
     let regions: Arc<dyn Regions> = Arc::new(Mapped { dir, opened: AtomicU64::new(0) });
     let cache: Arc<dyn Watch> = Arc::new(Heard::default());
     let under = |id: u128, parent: Option<Arc<MemoryBlock>>| {
-        let mut born = birth(id, Kind::FileRevision, encoders.clone(), cache.clone());
+        let mut born = birth(id, Kind::FileRevision, &encoders, &cache);
         born.regions = Arc::clone(&regions);
         born.under = parent;
         born
@@ -389,21 +395,21 @@ fn a_subtree_hands_the_pager_its_regions_most_worth_first() {
     let (_, embed, cheap) = encoders();
     let costly = Encoders { encode: Arc::new(Slow { slow: std::time::Duration::from_millis(20) }), embed };
     let cache: Arc<dyn Watch> = Arc::new(Heard::default());
-    let at = |id: u128, encoders: Encoders, parent: Option<Arc<MemoryBlock>>, text: &[u8]| {
-        let mut born = birth(id, Kind::FileRevision, encoders, cache.clone());
+    let at = |id: u128, encoders: &Encoders, parent: Option<Arc<MemoryBlock>>, text: &[u8]| {
+        let mut born = birth(id, Kind::FileRevision, encoders, &cache);
         born.under = parent;
         made(MemoryBlock::from_bytes(born, text))
     };
-    let activity = at(50, cheap.clone(), None, b"the activity");
-    let quiet = at(51, cheap.clone(), Some(Arc::clone(&activity)), b"quiet.rs");
-    let hot = at(52, costly.clone(), Some(Arc::clone(&activity)), b"hot.rs");
-    let quiet_span = at(53, cheap, Some(Arc::clone(&quiet)), b"fn quiet() {}");
-    let hot_span = at(54, costly, Some(Arc::clone(&hot)), b"fn hot() {}");
+    let activity = at(50, &cheap, None, b"the activity");
+    let quiet = at(51, &cheap, Some(Arc::clone(&activity)), b"quiet.rs");
+    let hot = at(52, &costly, Some(Arc::clone(&activity)), b"hot.rs");
+    let quiet_span = at(53, &cheap, Some(Arc::clone(&quiet)), b"fn quiet() {}");
+    let hot_span = at(54, &costly, Some(Arc::clone(&hot)), b"fn hot() {}");
     for span in [&quiet_span, &hot_span] {
         assert!(span.tokens(1, <[i32]>::len).is_ok());
     }
-    hot.expect(FormKind::Tokens, 3);
-    quiet.expect(FormKind::Tokens, 3);
+    hot.foresee(FormKind::Tokens, 3);
+    quiet.foresee(FormKind::Tokens, 3);
     let order: Vec<Arc<continuum_blocks::slab::Slab<ElementId>>> = activity.ranked().into_iter().map(|ranked| ranked.slab).collect();
     assert_eq!(order.len(), 3, "the activity's own, and each file's: every region once");
     assert!(Arc::ptr_eq(&order[0], &hot.regions()[0]), "the expensive file expected as soon comes first");
@@ -418,7 +424,7 @@ fn readers_arriving_together_share_one_making_held_under_no_lock() {
     let (_, embed, _) = encoders();
     let slow = Encoders { encode: Arc::new(Slow { slow: std::time::Duration::from_millis(50) }), embed };
     let cache: Arc<dyn Watch> = Arc::new(Heard::default());
-    let block = made(MemoryBlock::from_bytes(birth(60, Kind::ToolResult, slow, cache), b"slow to tokenize"));
+    let block = made(MemoryBlock::from_bytes(birth(60, Kind::ToolResult, &slow, &cache), b"slow to tokenize"));
     let readers: Vec<_> = (0..4)
         .map(|_| {
             let block = Arc::clone(&block);

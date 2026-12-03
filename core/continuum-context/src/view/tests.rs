@@ -279,7 +279,7 @@ impl Source<String> for Leveled {
     fn items(&self) -> Vec<Item<String>> {
         self.0
             .iter()
-            .map(|(key, full, summary)| item(*key, full.clone(), summary.clone(), Some(format!("[{key}]"))))
+            .map(|(key, full, summary)| item(*key, full.to_owned(), summary.to_owned(), Some(format!("[{key}]"))))
             .collect()
     }
 
@@ -487,7 +487,7 @@ impl Source<String> for Folding {
     fn items(&self) -> Vec<Item<String>> {
         self.items
             .iter()
-            .map(|(seq, full, summary)| item(seq.to_string(), full.clone(), summary.clone(), Some(format!("[result #{seq}; room r; operation code/read; output handle: tool/output {seq:0>16} — collapsed; {}]", "p".repeat(80)))).with_visibility(if self.private.contains(seq) { crate::perceived::Visibility::Private } else { crate::perceived::Visibility::Shared }))
+            .map(|(seq, full, summary)| item(seq.to_string(), full.to_owned(), summary.to_owned(), Some(format!("[result #{seq}; room r; operation code/read; output handle: tool/output {seq:0>16} — collapsed; {}]", "p".repeat(80)))).with_visibility(if self.private.contains(seq) { crate::perceived::Visibility::Private } else { crate::perceived::Visibility::Shared }))
             .collect()
     }
     fn fold(&self, folded: &[Item<String>]) -> Option<String> {
@@ -803,7 +803,7 @@ fn lead_with_what_held_reuses_the_previous_order_until_the_first_change() {
     let ids = |laid: &[Planned<String>]| laid.iter().map(|b| b.id.0.clone()).collect::<Vec<_>>();
     let mut previous = Epoch::new(1, Vec::new());
     for (id, text) in [("wall/b", "W"), ("kanban/b", "K"), ("log/1", "one")] {
-        previous.observe(SourceId(id.into()), None, Level::Full, text.to_owned(), crate::perceived::Visibility::Shared);
+        previous.observe(crate::epoch::Sighting { source: SourceId(id.into()), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared });
     }
     let ranked_otherwise = vec![block(0, "log/1", "one"), block(1, "kanban/b", "K"), block(2, "wall/b", "W")];
     assert_eq!(ids(&lead_with_what_held(ranked_otherwise, Some(&previous))), ["wall/b", "kanban/b", "log/1"], "the old order leads");

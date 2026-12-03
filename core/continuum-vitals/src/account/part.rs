@@ -121,15 +121,15 @@ impl Store {
 
     /// A record of this process's boot, kept now and said with the first record heard (the capture writer starts after
     /// the account).
-    fn held_until_heard(&mut self, record: Record<TurnKey>) {
-        self.keep(record.clone());
-        self.unsaid.push(record);
+    fn held_until_heard(&mut self, record: impl Fn() -> Record<TurnKey>) {
+        self.keep(record());
+        self.unsaid.push(record());
     }
 
     /// A process began serving: its segment is said, so a window that spans a restart knows its pieces.
     pub fn begin(&mut self, at: Ms, segment: Segment) {
         self.current = Some((at, segment.clone()));
-        self.held_until_heard(Record::Segment { at, segment });
+        self.held_until_heard(|| Record::Segment { at, segment: segment.clone() });
     }
 
     /// The account of `window`, with turns still running counted up to `now`.
@@ -351,7 +351,7 @@ impl Account {
                 Ok(0) => {}
                 Ok(unread) => {
                     continuum_base::probe!(class = "vitals.account.unread", unread, "account records in the log did not read: a window over them misses them");
-                    store.held_until_heard(Record::Lost { since: now.saturating_sub(HORIZON_MS), at: now, loss: Loss::Unread(unread as u64) });
+                    store.held_until_heard(|| Record::Lost { since: now.saturating_sub(HORIZON_MS), at: now, loss: Loss::Unread(unread as u64) });
                 }
                 Err(error) => continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the account's log did not read: windows before this process are not covered"),
             },

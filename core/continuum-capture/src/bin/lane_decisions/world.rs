@@ -97,7 +97,7 @@ fn drift(windows: &[&Window], chunk: &HashMap<PersonaId, ChunkFit>, decode: &Has
                 }
             }
         }
-        if let Some(ratio) = median(ratios) {
+        if let Some(ratio) = median(&ratios) {
             out.push((window.head.from.saturating_sub(first), ratio));
         }
     }
@@ -114,7 +114,29 @@ impl Recorded {
 /// A decode step past this many times her own median carries time that was not her step.
 const OUTSIDE: f64 = 16.0;
 
-fn median(mut values: Vec<f64>) -> Option<f64> {
+/// `total` over `count`, `None` when nothing was counted: an empty record has no average, never a zero.
+fn per(total: u64, count: u64) -> Option<f64> {
+    match count {
+        0 => None,
+        count => Some(total as f64 / count as f64),
+    }
+}
+
+/// A measurement for a report line to `places` decimals, or "none" when the record holds none.
+fn shown(value: Option<f64>, places: usize) -> String {
+    match value {
+        Some(value) => format!("{value:.places$}"),
+        None => "none".to_owned(),
+    }
+}
+
+/// A record's hour-by-hour offered count as report cells, `a/nk`.
+fn by_hour(hourly: &[(u64, u64)]) -> Vec<String> {
+    hourly.iter().map(|&(a, n)| format!("{}/{}k", shown(per(a, n), 1), n / 1000)).collect()
+}
+
+fn median(values: &[f64]) -> Option<f64> {
+    let mut values = values.to_vec();
     values.sort_by(f64::total_cmp);
     values.get(values.len() / 2).copied()
 }
@@ -165,9 +187,9 @@ fn record(windows: &[&Window]) -> Recorded {
                     let present: Vec<&Mind<PersonaId>> = situation.running.iter().chain(situation.ready.iter()).collect();
                     for mind in &present {
                         let entry = open.entry(mind.mind).or_default();
-                        let (remaining, depth) = match mind.phase {
-                            Phase::Prefill { remaining, at } => (remaining, at),
-                            Phase::Decode => (0, 0),
+                        let remaining = match mind.phase {
+                            Phase::Prefill { remaining, .. } => remaining,
+                            Phase::Decode => 0,
                         };
                         // a new turn: first sight after her last ended, or a prompt larger than what she had left
                         let new_turn = entry.turn.is_none() || (remaining > entry.last_remaining && matches!(mind.phase, Phase::Prefill { .. }));
@@ -179,7 +201,6 @@ fn record(windows: &[&Window]) -> Recorded {
                             }
                             let ready_at = t - mind.waited.as_secs_f64();
                             // her work is what her steps move (her prompt past what she reused, known only once she resumes)
-                            let _ = (remaining, depth);
                             entry.turn = Some((Turn { prompt: 0, at: 0, decode: 0, urgency: mind.urgency, ready_at: Duration::from_secs_f64((ready_at - origin.unwrap_or(ready_at)).max(0.0)) }, ready_at)); // unwrap_or: origin is set above
                         }
                         entry.last_remaining = remaining;
@@ -277,8 +298,8 @@ fn record(windows: &[&Window]) -> Recorded {
     let empty_turns = turns.values().flatten().filter(|t| t.prompt == 0 && t.decode == 0).count();
     println!("  recorded turns that moved nothing: {empty_turns}; switches that moved nothing: {empty_switches}");
     println!("  recorded engine time {:.0} s: decode {:.0} s, prefill {:.0} s", engine_all, engine_decode, engine_prefill);
-    println!("  recorded offered per decision: {:.2}; by hour {:?}", present_sum as f64 / issues.max(1) as f64, hourly.iter().map(|&(a, n)| format!("{:.1}/{}k", a as f64 / n.max(1) as f64, n / 1000)).collect::<Vec<_>>());
-    println!("  recorded steps: prefill {} ({:.0} tokens a step), decode {}; decisions forced {} ({} of them switches), chosen {}", prefill_steps, prefill_moved as f64 / prefill_steps.max(1) as f64, decode_steps, forced, forced_switch, chosen);
+    println!("  recorded offered per decision: {}; by hour {:?}", shown(per(present_sum, issues), 2), by_hour(&hourly));
+    println!("  recorded steps: prefill {} ({} tokens a step), decode {}; decisions forced {} ({} of them switches), chosen {}", prefill_steps, shown(per(prefill_moved, prefill_steps), 0), decode_steps, forced, forced_switch, chosen);
     let seconds = |s: f64| Duration::from_secs_f64(s);
     {
         let mut all: Vec<f64> = decode.values().flatten().copied().collect();
@@ -293,20 +314,20 @@ fn record(windows: &[&Window]) -> Recorded {
     let mut gaps: Vec<(Duration, Duration)> = Vec::new();
     let decode_steps: HashMap<PersonaId, Vec<Duration>> = decode
         .iter()
-        .map(|(mind, v)| {
-            let her = median(v.clone()).unwrap_or(0.0); // unwrap_or: she has steps, so a median
-            (*mind, v.iter().map(|&s| seconds(if s > her * OUTSIDE { her } else { s })).collect())
+        .filter_map(|(mind, v)| {
+            let her = median(v)?; // a mind with no recorded step has no median to price against
+            Some((*mind, v.iter().map(|&s| seconds(if s > her * OUTSIDE { her } else { s })).collect()))
         })
         .collect();
     for (at, mind, s) in &decode_at {
-        let her = decode.get(mind).and_then(|v| median(v.clone())).unwrap_or(0.0); // unwrap_or: she has steps
+        let Some(her) = decode.get(mind).and_then(|v| median(v)) else { continue }; // every decode step was recorded with its mind: a mind with none has no gap
         if *s > her * OUTSIDE {
             gaps.push((*at, seconds(s - her)));
         }
     }
     gaps.sort();
     println!("  gaps carried by decode steps (over {OUTSIDE}x her median): {}, {:.0} s", gaps.len(), gaps.iter().map(|(_, g)| g.as_secs_f64()).sum::<f64>());
-    let decode: HashMap<PersonaId, Duration> = decode.into_iter().filter_map(|(mind, v)| median(v).map(|m| (mind, seconds(m)))).collect();
+    let decode: HashMap<PersonaId, Duration> = decode.into_iter().filter_map(|(mind, v)| median(&v).map(|m| (mind, seconds(m)))).collect();
     let drift = drift(windows, &chunk, &decode);
     Recorded {
         turns,
@@ -317,7 +338,7 @@ fn record(windows: &[&Window]) -> Recorded {
         decode,
         decode_steps,
         gaps,
-        batch: batch.into_iter().filter_map(|(width, v)| median(v).map(|m| (width, seconds(m)))).collect(),
+        batch: batch.into_iter().filter_map(|(width, v)| median(&v).map(|m| (width, seconds(m)))).collect(),
         switch_in,
     }
 }
@@ -377,7 +398,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
     let mut transfers: HashMap<PersonaId, usize> = HashMap::new();
     let mut decoded: HashMap<PersonaId, usize> = HashMap::new();
     // a mind never recorded switching in: the node's median transfer
-    let node_transfer = median(recorded.switch_in.values().flatten().map(Duration::as_secs_f64).collect()).map_or(Duration::ZERO, Duration::from_secs_f64); // map_or: a node that recorded no switch prices none
+    let node_transfer = median(&recorded.switch_in.values().flatten().map(Duration::as_secs_f64).collect::<Vec<_>>()).map_or(Duration::ZERO, Duration::from_secs_f64); // map_or: a node that recorded no switch prices none
     let decode_of = |mind: &PersonaId| recorded.decode.get(mind).copied().or_else(|| recorded.decode.values().copied().min()).unwrap_or(Duration::from_millis(30)); // unwrap_or: a node with no decode recorded; ESTIMATED
     // a step's time by her measured curve over chunk sizes, which holds the kernel's regimes (a line made small chunks
     // cheap here, so this world showed no thrash while the M5 sized 10-17-token chunks at 43 ms a token, 2026-12-03);
@@ -589,9 +610,9 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
     let turns: usize = recorded.turns.values().map(Vec::len).sum();
     println!("world: {} minds, {} recorded turns, {} fitted chunk costs, {} decode costs, batch widths {:?}", recorded.turns.len(), turns, recorded.chunk.len(), recorded.decode.len(), { let mut w: Vec<_> = recorded.batch.iter().map(|(w, d)| (*w, d.as_millis())).collect(); w.sort(); w });
     let drifts: Vec<f64> = recorded.drift.iter().map(|&(_, r)| r).collect();
-    println!("  drift over {} windows (actual / whole-record fit): min {:.2}, median {:.2}, max {:.2}", drifts.len(), drifts.iter().copied().fold(f64::INFINITY, f64::min), median(drifts.clone()).unwrap_or(f64::NAN), drifts.iter().copied().fold(0.0, f64::max)); // unwrap_or: no window measured
+    println!("  drift over {} windows (actual / whole-record fit): min {:.2}, median {}, max {:.2}", drifts.len(), drifts.iter().copied().fold(f64::INFINITY, f64::min), shown(median(&drifts), 2), drifts.iter().copied().fold(0.0, f64::max));
     let transfers: Vec<f64> = recorded.switch_in.values().flatten().map(Duration::as_secs_f64).collect();
-    println!("  switch transfers recorded: {} over {} minds, median {:.3} ms", transfers.len(), recorded.switch_in.len(), median(transfers.clone()).unwrap_or(0.0) * 1e3); // unwrap_or: none recorded
+    println!("  switch transfers recorded: {} over {} minds, median {} ms", transfers.len(), recorded.switch_in.len(), shown(median(&transfers).map(|secs| secs * 1e3), 3));
     println!("  node costs: a step's fixed part {} ms, a switch beyond the step it forces {} ms; span {} s", costs.step.as_millis(), costs.switch.as_millis(), span.as_secs());
     let Some(most) = NonZeroU64::new(2048) else { return };
     for (algorithm, whole, gaps_busy) in [("linear-ucb", false, false), ("need-first", false, false), ("cost-model", false, false), ("linear-ucb", true, false), ("need-first", true, false), ("linear-ucb", false, true)] {
@@ -603,16 +624,16 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
         lag.sort_by(f64::total_cmp);
         let lq = |p: f64| lag.get(((lag.len() as f64 - 1.0) * p) as usize).copied().unwrap_or(f64::NAN); // unwrap_or: no arrival
         println!("  {algorithm} arrival lag vs record: p10 {:.0} s, p50 {:.0} s, p90 {:.0} s, max {:.0} s", lq(0.1), lq(0.5), lq(0.9), lq(1.0));
-        println!("  {algorithm}{} by hour {:?}", if whole { " whole" } else { "" }, result.hourly.iter().map(|&(a, n)| format!("{:.1}/{}k", a as f64 / n.max(1) as f64, n / 1000)).collect::<Vec<_>>());
+        println!("  {algorithm}{} by hour {:?}", if whole { " whole" } else { "" }, by_hour(&result.hourly));
         result.turns.sort();
         result.background.sort();
         let q = |p: f64| result.turns.get(((result.turns.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no turn finished
         let bq = |p: f64| result.background.get(((result.background.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no dream finished
-        println!("  {algorithm:>11} dreams: {} turns, p50 {:.1} s, p90 {:.1} s, max {:.1} s; prefill {} steps, {:.0} tokens a step", result.background.len(), bq(0.5), bq(0.9), bq(1.0), result.background_prefill.0, result.background_prefill.1 as f64 / result.background_prefill.0.max(1) as f64);
+        println!("  {algorithm:>11} dreams: {} turns, p50 {:.1} s, p90 {:.1} s, max {:.1} s; prefill {} steps, {} tokens a step", result.background.len(), bq(0.5), bq(0.9), bq(1.0), result.background_prefill.0, shown(per(result.background_prefill.1, result.background_prefill.0), 0));
         println!(
-            "  {algorithm:>11}{}{}: {:.2} offered a decision, {} prefill steps, {} decode steps; {} turns ({} open at the cutoff), p50 {:.1} s, p90 {:.1} s; {} swaps; prefill {:.0} tokens a step, {:.0} tok/s of busy; worst bounded wait {:.1} s; busy {:.0} s, decoding {:.0} s ({:.0}%), switch transfers {:.1} s",
-            if whole { " whole chunks" } else { "" }, if gaps_busy { " gaps-busy" } else { " gaps-idle" }, result.offered as f64 / result.decisions.max(1) as f64, result.prefill_steps, result.decode_steps, result.turns.len(), result.open, q(0.5), q(0.9), result.swaps,
-            result.prefill_tokens as f64 / result.prefill_steps.max(1) as f64,
+            "  {algorithm:>11}{}{}: {} offered a decision, {} prefill steps, {} decode steps; {} turns ({} open at the cutoff), p50 {:.1} s, p90 {:.1} s; {} swaps; prefill {} tokens a step, {:.0} tok/s of busy; worst bounded wait {:.1} s; busy {:.0} s, decoding {:.0} s ({:.0}%), switch transfers {:.1} s",
+            if whole { " whole chunks" } else { "" }, if gaps_busy { " gaps-busy" } else { " gaps-idle" }, shown(per(result.offered, result.decisions), 2), result.prefill_steps, result.decode_steps, result.turns.len(), result.open, q(0.5), q(0.9), result.swaps,
+            shown(per(result.prefill_tokens, result.prefill_steps), 0),
             result.prefill_tokens as f64 / result.busy.as_secs_f64().max(f64::MIN_POSITIVE),
             result.worst_wait.as_secs_f64(), result.busy.as_secs_f64(), result.decode_busy.as_secs_f64(), 100.0 * result.decode_busy.as_secs_f64() / result.busy.as_secs_f64().max(f64::MIN_POSITIVE), result.transfer.as_secs_f64()
         );

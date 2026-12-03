@@ -88,6 +88,21 @@ fn recent_cuts(e: &PersonaEmission) -> Vec<u32> {
         .collect()
 }
 
+/// One completed generation's measured output, as the registry records it: the server's
+/// output count, the share of it the reasoning channel took, and where it ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeasuredEmission {
+    pub output_tokens: u32,
+    pub reasoning_tokens: u32,
+    pub stop: EmissionStop,
+}
+
+impl MeasuredEmission {
+    pub fn new(output_tokens: u32, reasoning_tokens: u32, stop: EmissionStop) -> Self {
+        Self { output_tokens, reasoning_tokens, stop }
+    }
+}
+
 impl WorkingSetRegistry {
     /// Record one completed generation's measured output for `persona`.
     ///
@@ -103,19 +118,11 @@ impl WorkingSetRegistry {
     /// are the empty-completion fault's territory, not a data point to drag the peak with.
     /// Returns this exact measurement even when persistence fails, so concern-owned
     /// demand can retain its evidence without racing a later registry observation.
-    pub fn record_emission(
-        &self,
-        persona: Uuid,
-        output_tokens: u32,
-        reasoning_tokens: u32,
-        stop: EmissionStop,
-        now_ms: u64,
-    ) -> Option<PersonaEmission> {
-        if output_tokens == 0 {
+    pub fn record_emission(&self, persona: Uuid, measured: MeasuredEmission, now_ms: u64) -> Option<PersonaEmission> {
+        if measured.output_tokens == 0 {
             return None;
         }
-        let updated =
-            self.record_emission_in_memory(persona, output_tokens, reasoning_tokens, stop, now_ms);
+        let updated = self.record_emission_in_memory(persona, measured, now_ms);
         // Same persistence contract as demand: every observation, atomic, best-effort
         // — a restart is a pause, and a mind must not re-earn its reply size per boot.
         self.persist(persona, self.activity.emission_file(), serde_json::to_vec(&updated).map_err(std::io::Error::from), "emission"); // BOUNDARY: disk — the per-persona emission.json durable format
@@ -138,14 +145,8 @@ impl WorkingSetRegistry {
 
     /// The in-memory half of [`Self::record_emission`], without the disk write —
     /// same split (and same reason) as [`Self::record_in_memory`].
-    pub fn record_emission_in_memory(
-        &self,
-        persona: Uuid,
-        output_tokens: u32,
-        reasoning_tokens: u32,
-        stop: EmissionStop,
-        now_ms: u64,
-    ) -> PersonaEmission {
+    pub fn record_emission_in_memory(&self, persona: Uuid, measured: MeasuredEmission, now_ms: u64) -> PersonaEmission {
+        let MeasuredEmission { output_tokens, reasoning_tokens, stop } = measured;
         let reasoning = reasoning_tokens.min(output_tokens);
         let answer = output_tokens - reasoning;
         // The peak is the SUM of the channels as measured. A cut inside the answer is censored

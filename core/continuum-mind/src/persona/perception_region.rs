@@ -128,19 +128,52 @@ pub struct PerceptionRegion {
     reviews: BTreeMap<Uuid, Uuid>,
     state: MindState,
     views: BTreeMap<Uuid, ActivityView>,
-    /// Something she perceives moved since her strip was last taken ([`Self::take_moved`]): her
-    /// senses build and publish the strip only then, never per event (THE-WHOLE-MIND law 10).
-    moved: bool,
+    /// Whether something she perceives moved since her strip was last taken ([`Self::take_moved`]): her
+    /// senses build and publish the strip only when it moved, never per event (THE-WHOLE-MIND law 10).
+    strip: Strip,
     turn_budget_tokens: u32,
     resumed: bool,
-    /// A turn of hers is running: she is asked again the moment it ends, never under it.
-    in_turn: bool,
-    /// Something reached her since her last turn began (or she has had none in this life): what others
-    /// said or did in any activity of hers, or an activity joined or left. A turn is served when she
-    /// has something; serving her with nothing new repeated her last input and she yielded it (Aiko on
-    /// the M5, 2026-12-01 20:19-20:35Z: 16 turns, every one a yield). Joel: "We wake them when we have
-    /// something. They can ignore it."
-    news: bool,
+    /// What has reached her and whether a turn of hers runs (`Attention`).
+    attention: Attention,
+}
+
+/// Whether anything she perceives moved since her strip was last taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Strip {
+    Taken,
+    Moved,
+}
+
+/// Whether something reached her and whether a turn of hers runs: a turn is served when she has something and none
+/// runs, and she is asked again the moment one ends, never under it. News is what others said or did in any activity
+/// of hers, or an activity joined or left; serving her with nothing new repeated her last input and she yielded it
+/// (Aiko on the M5, 2026-12-01 20:19-20:35Z: 16 turns, every one a yield). Joel: "We wake them when we have
+/// something. They can ignore it."
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Attention {
+    /// No turn runs and nothing is new since the last one began.
+    Quiet,
+    /// No turn runs and something reached her (or she has had no turn in this life).
+    News,
+    Running,
+    /// Something reached her under a running turn: served when it ends.
+    RunningWithNews,
+}
+
+impl Attention {
+    fn heard(self) -> Self {
+        match self {
+            Attention::Quiet | Attention::News => Attention::News,
+            Attention::Running | Attention::RunningWithNews => Attention::RunningWithNews,
+        }
+    }
+
+    fn ended(self) -> Self {
+        match self {
+            Attention::Running | Attention::Quiet => Attention::Quiet,
+            Attention::RunningWithNews | Attention::News => Attention::News,
+        }
+    }
 }
 
 impl PerceptionRegion {
@@ -157,7 +190,7 @@ impl PerceptionRegion {
                 "a saved continuation: her first wake continues it"
             );
         }
-        Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), moved: true, turn_budget_tokens, resumed, in_turn: false, news: true }
+        Self { me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), strip: Strip::Moved, turn_budget_tokens, resumed, attention: Attention::News }
     }
 
     /// Her cards as the board holds them when she joins: every card she owns that has not settled,
@@ -206,7 +239,7 @@ impl PerceptionRegion {
     /// say "career-wrangler", not an id.
     pub fn join(&mut self, activity: Uuid, name: impl Into<String>) {
         self.mark_moved();
-        self.news = true;
+        self.attention = self.attention.heard();
         self.views.entry(activity).or_insert_with(|| ActivityView {
             name: name.into(),
             digest: None,
@@ -232,7 +265,7 @@ impl PerceptionRegion {
     /// She left an activity: its line leaves the strip; her cursor is kept.
     pub fn leave(&mut self, activity: Uuid) {
         self.mark_moved();
-        self.news = true;
+        self.attention = self.attention.heard();
         self.views.remove(&activity);
     }
 
@@ -241,7 +274,9 @@ impl PerceptionRegion {
     /// strip. Returns the wake it would cause, if any.
     pub fn observe_speech(&mut self, activity: Uuid, line: SpeechLine, now_ms: u64) -> Option<Wake> {
         // her own words are hers, never news to her
-        self.news |= line.sender != self.me.as_uuid();
+        if line.sender != self.me.as_uuid() {
+            self.attention = self.attention.heard();
+        }
         let view = self.views.entry(activity).or_insert_with(|| blank(airc_core::shown_id::shown_form(activity)));
         if line.occurred_at_ms > 0 {
             view.last_activity_ms = Some(view.last_activity_ms.map_or(line.occurred_at_ms, |m| m.max(line.occurred_at_ms)));
@@ -252,7 +287,9 @@ impl PerceptionRegion {
 
     /// The activity's board changed above her cursor (bus-fed).
     pub fn observe_board(&mut self, activity: Uuid, changes: Vec<BoardChange>, now_ms: u64) -> Option<Wake> {
-        self.news |= !changes.is_empty();
+        if !changes.is_empty() {
+            self.attention = self.attention.heard();
+        }
         let view = self.views.entry(activity).or_insert_with(|| blank(airc_core::shown_id::shown_form(activity)));
         // THE TALLY: a verdict on a card she holds, against the verdict she said she
         // expected here. Confirmed or contradicted, it is her surprise record for this
@@ -375,7 +412,7 @@ impl PerceptionRegion {
         // She is never off: the moment something reaches her and no turn of hers runs, she is served.
         // How much of the Core that gets is the lane's scheduling by her need and activity, never a
         // rest the substrate times. With nothing new she is not served the same input again.
-        if !self.in_turn && self.news {
+        if self.attention == Attention::News {
             return Some(Wake::Own);
         }
         None
@@ -383,13 +420,12 @@ impl PerceptionRegion {
 
     /// A turn of hers began, whatever woke her.
     pub fn turned(&mut self) {
-        self.in_turn = true;
-        self.news = false;
+        self.attention = Attention::Running;
     }
 
     /// Her turn ended: she is runnable again at once.
     pub fn turn_ended(&mut self) {
-        self.in_turn = false;
+        self.attention = self.attention.ended();
     }
 
     /// The typed board changes pending in `activity` (above her cursor), handed to
@@ -527,12 +563,12 @@ impl PerceptionRegion {
 
     /// What she perceives moved: her strip is built again when her senses next take it.
     fn mark_moved(&mut self) {
-        self.moved = true;
+        self.strip = Strip::Moved;
     }
 
     /// Whether anything moved since the last take, clearing the mark.
     pub fn take_moved(&mut self) -> bool {
-        std::mem::take(&mut self.moved)
+        std::mem::replace(&mut self.strip, Strip::Taken) == Strip::Moved
     }
 }
 

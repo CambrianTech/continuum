@@ -40,9 +40,7 @@
         let room = room_uuid.to_string();
         let mut output = stream_rail::subscribe();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let owner = spawn_token_forwarder(
-            rx, None, "stream-test".into(), Some(room_uuid), Some(Uuid::new_v4()),
-        );
+        let owner = spawn_token_forwarder(rx, TokenRail::room_turn(None, "stream-test", room_uuid, Uuid::new_v4()));
         let start = next_for_room(&mut output, &room).await;
         assert!(start.token.is_empty() && !start.done);
         tx.send(GenerationChunk::Reasoning("private fixture".into())).expect("owner alive");
@@ -85,7 +83,7 @@
         let mind = mind_uuid.to_string();
         let mut output = stream_rail::subscribe();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let owner = spawn_token_forwarder(rx, None, "Kimi".into(), Some(mind_uuid), Some(her));
+        let owner = spawn_token_forwarder(rx, TokenRail::room_turn(None, "Kimi", mind_uuid, her));
         tx.send(GenerationChunk::Token("a private thought".into())).expect("owner alive");
         drop(tx);
         owner.await.expect("forwarder drains and closes");

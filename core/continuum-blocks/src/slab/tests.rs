@@ -92,7 +92,9 @@ impl Link<u32> for Gated {
 #[test]
 fn a_move_in_progress_stalls_no_reader_and_no_free_space() {
     let slab = Slab::new(3u32, host(PAGE));
-    let (kept, gone) = match (slab.put(b"kept", 8), slab.put(b"gone", 8)) {
+    const ALIGN: usize = 8;
+    let run = b"gone".len().next_multiple_of(ALIGN); // the run its drop gives back
+    let (kept, gone) = match (slab.put(b"kept", ALIGN), slab.put(b"gone", ALIGN)) {
         (Ok(kept), Ok(gone)) => (kept, gone),
         _ => panic!("test: two extents"),
     };
@@ -109,7 +111,7 @@ fn a_move_in_progress_stalls_no_reader_and_no_free_space() {
         std::thread::spawn(move || {
             let read = kept.read(<[u8]>::to_vec);
             drop(gone);
-            let free = slab.space.lock().take(8, 8).is_some();
+            let free = slab.space.lock().take(run, ALIGN).is_some();
             (read, free)
         })
     };

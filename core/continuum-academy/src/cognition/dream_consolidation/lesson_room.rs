@@ -66,9 +66,7 @@ impl LessonRoom {
         let stop = if lesson_complete { EmissionStop::Landed } else { read.stop };
         distillations().record_emission(
             persona,
-            response.usage.output_tokens,
-            read.reasoning_tokens,
-            stop,
+            crate::cognition::working_set::MeasuredEmission::new(response.usage.output_tokens, read.reasoning_tokens, stop),
             continuum_base::time::EpochMs::now().millis(),
         )?;
         Some(stop)

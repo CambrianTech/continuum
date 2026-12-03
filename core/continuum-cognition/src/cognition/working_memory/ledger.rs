@@ -199,7 +199,7 @@ impl WorkingMemory {
         }
         let occurrence = self.next_entry_seq.fetch_add(1, Ordering::Relaxed);
         self.touch();
-        self.thoughts.lock().push(thought_log::ThoughtRecord::new(occurrence, r.to_string(), continuum_base::time::EpochMs::now().millis(), Some(room)));
+        self.thoughts.lock().push(thought_log::ThoughtRecord::new(occurrence, r, continuum_base::time::EpochMs::now().millis(), Some(room)));
         Some(occurrence)
     }
 

@@ -1,5 +1,31 @@
 use super::*;
 
+/// Where a turn's streamed answer goes: who publishes it to the room, whom the local rail types it for, and the
+/// persona its first-token probe names.
+pub(super) struct TokenRail {
+    /// `None` for non-airc conversations (tests): then the forwarder is only the first-token probe.
+    pub(super) citizen: Option<std::sync::Arc<dyn crate::persona::airc_citizen::AircCitizen>>,
+    persona: String,
+    // #170: room + sender for the local WS token rail. Some on a room turn (tee to the
+    // browser so a persona visibly types); None on an idle self-tick (nothing to show
+    // — an idle mind isn't addressing anyone). Correlate the client typing bubble by
+    // (room_id, sender_id) — the per-turn `stream_id` is NOT the final message id.
+    room_id: Option<Uuid>,
+    sender_id: Option<Uuid>,
+}
+
+impl TokenRail {
+    /// A room turn: tokens tee to the browser rail so she types live.
+    pub(super) fn room_turn(citizen: Option<std::sync::Arc<dyn crate::persona::airc_citizen::AircCitizen>>, persona: &str, room_id: Uuid, sender_id: Uuid) -> Self {
+        Self { citizen, persona: persona.to_owned(), room_id: Some(room_id), sender_id: Some(sender_id) }
+    }
+
+    /// An idle self-tick: nothing to show, an idle mind isn't addressing anyone.
+    pub(super) fn unaddressed(persona: &str) -> Self {
+        Self { citizen: None, persona: persona.to_owned(), room_id: None, sender_id: None }
+    }
+}
+
 /// #169/#170: drain a turn's streaming token channel off-thread and publish the
 /// answer to the room as ephemeral airc stream chunks (progressive render for
 /// positron/TTS/avatar). ONE place for both the message and self-tick turn paths.
@@ -12,17 +38,8 @@ use super::*;
 /// `persona.turn.first_token` (the streaming latency floor) on the first token.
 /// `citizen` is `None` for non-airc conversations (tests) → then this is just the
 /// first-token probe, no publishing.
-pub(super) fn spawn_token_forwarder(
-    mut rx: tokio::sync::mpsc::UnboundedReceiver<crate::ai::adapter::GenerationChunk>,
-    citizen: Option<std::sync::Arc<dyn crate::persona::airc_citizen::AircCitizen>>,
-    persona: String,
-    // #170: room + sender for the local WS token rail. Some on a room turn (tee to the
-    // browser so a persona visibly types); None on an idle self-tick (nothing to show
-    // — an idle mind isn't addressing anyone). Correlate the client typing bubble by
-    // (room_id, sender_id) — the per-turn `stream_id` is NOT the final message id.
-    room_id: Option<Uuid>,
-    sender_id: Option<Uuid>,
-) -> tokio::task::JoinHandle<()> {
+pub(super) fn spawn_token_forwarder(mut rx: tokio::sync::mpsc::UnboundedReceiver<crate::ai::adapter::GenerationChunk>, rail: TokenRail) -> tokio::task::JoinHandle<()> {
+    let TokenRail { citizen, persona, room_id, sender_id } = rail;
     // 250ms: a typing indicator does NOT need per-token frames (the durable `say`
     // is the authoritative text) — batching to ~4 frames/sec keeps the render smooth
     // to a human eye while cutting wire traffic ~6x. 50ms flooded the bus (a room of
@@ -54,7 +71,7 @@ pub(super) fn spawn_token_forwarder(
         flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Tee one flushed chunk onto the local WS rail (#170) — no-op unless this is a
         // room turn (room+sender Some) AND a browser is subscribed.
-        let tee = |seq: u64, token: String, done: bool| {
+        let tee = |seq: u64, token: &str, done: bool| {
             if let (Some(room), Some(sender)) = (&room_id, &sender_id) {
                 crate::persona::stream_rail::publish(crate::persona::stream_rail::StreamDelta {
                     // The browser rail's wire is text: the typed ids render only here, at its edge.
@@ -62,7 +79,7 @@ pub(super) fn spawn_token_forwarder(
                     sender_id: sender.to_string(),
                     stream_id: stream_id.clone(),
                     seq,
-                    token,
+                    token: token.to_owned(),
                     done,
                 });
             }
@@ -73,7 +90,7 @@ pub(super) fn spawn_token_forwarder(
         // responding…" under the last message (Joel 2026-07-30: the interface
         // looked DEAD while four minds were mid-turn). The `done` flush at turn
         // close retires the beacon even if the turn settles without speech.
-        tee(seq, String::new(), false);
+        tee(seq, "", false);
         loop {
             let closed = tokio::select! {
                 // A continuously ready producer cannot starve the flush deadline.
@@ -99,15 +116,9 @@ pub(super) fn spawn_token_forwarder(
             if !buf.is_empty() {
                 let flushed = std::mem::take(&mut buf);
                 // Local subscribers must see this batch before remote publication waits.
-                tee(seq, flushed.clone(), false);
+                tee(seq, &flushed, false);
                 if let Some(c) = &citizen {
-                    let _ = c
-                        .publish_stream_chunk(&airc_lib::StreamChunk::text_token(
-                            stream_id.clone(),
-                            seq,
-                            flushed,
-                        ))
-                        .await;
+                    publish(c.as_ref(), &persona, airc_lib::StreamChunk::text_token(stream_id.to_owned(), seq, flushed)).await;
                 }
                 seq += 1;
             }
@@ -116,13 +127,19 @@ pub(super) fn spawn_token_forwarder(
             }
         }
         // Retire the local bubble independently of remote end-marker delivery.
-        tee(seq, String::new(), true);
+        tee(seq, "", true);
         if let Some(c) = &citizen {
-            let _ = c
-                .publish_stream_chunk(&airc_lib::StreamChunk::text_end(stream_id.clone(), seq))
-                .await;
+            publish(c.as_ref(), &persona, airc_lib::StreamChunk::text_end(stream_id.to_owned(), seq)).await;
         }
     })
+}
+
+/// Publish one stream chunk to the room; a refusal is a probe the room's owner reads, never a dropped result. The
+/// chunks are ephemeral and coalesced, so the turn carries on without the one that was refused.
+async fn publish(citizen: &dyn crate::persona::airc_citizen::AircCitizen, persona: &str, chunk: airc_lib::StreamChunk) {
+    if let Err(refused) = citizen.publish_stream_chunk(&chunk).await {
+        continuum_base::probe!(class = "persona.stream.chunk_unpublished", persona = %persona, error = ?refused, "a turn's stream chunk was refused by the room");
+    }
 }
 
 /// Whether a turn moved her work, so she continues at once, or rests until something calls her.
@@ -134,19 +151,24 @@ pub(super) enum Momentum {
     Rest,
 }
 
+/// What one self-cycle runs on: her hosting, her conversation, the serve options, the room her mind woke her in and
+/// the input still pending for her.
+pub(super) struct SelfCycle<'a> {
+    pub(super) ctx: &'a HostedPersona,
+    pub(super) conversation: &'a mut dyn CitizenConversation,
+    pub(super) opts: &'a ServeOptions,
+    /// The room her own mind woke her in (a Perceive wake): she works there this cycle,
+    /// and that room counts as perceived. `None` = her held claim's room, else home.
+    pub(super) wake_room: Option<uuid::Uuid>,
+    pub(super) pending: &'a mut crate::persona::wake_backlog::PendingInput,
+}
+
 /// A turn her own mind woke her for (her senses called her, her continuation came due, her
 /// momentum): she perceives her whole world and chooses, through the one drive every turn
 /// takes; its generation asks the lane at ambient priority. Nothing here judges whether she has
 /// something to attend to: her senses did, when they called her.
-pub(super) async fn run_self_cycle(
-    ctx: &HostedPersona,
-    conversation: &mut dyn CitizenConversation,
-    opts: &ServeOptions,
-    // The room her own mind woke her in (a Perceive wake): she works there this cycle,
-    // and that room counts as perceived. `None` = her held claim's room, else home.
-    wake_room: Option<uuid::Uuid>,
-    pending: &mut crate::persona::wake_backlog::PendingInput,
-) -> Momentum {
+pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
+    let SelfCycle { ctx, conversation, opts, wake_room, pending } = request;
     let now_ms = (opts.now_ms)();
     // A self-cycle IS cognition: the claim-renewal pump reads this pulse, and it
     // was stamped only on message turns — a holder working her card for thirty
@@ -441,8 +463,7 @@ pub(super) async fn run_self_cycle(
         );
         return Momentum::Rest;
     }
-    let forwarder =
-        spawn_token_forwarder(tok_rx, None, ctx.identity.agent_name.clone(), None, None);
+    let forwarder = spawn_token_forwarder(tok_rx, TokenRail::unaddressed(&ctx.identity.agent_name));
     // HER HANDS ARE HER HELD CARD'S, on this turn as on every other (cards c8546b52, 566e390e).
     // This musing turn drove with no hands bound, so it acted in her home workspace while her
     // message turns acted in her card's checkout and her map and receipts still named the card:
@@ -467,7 +488,9 @@ pub(super) async fn run_self_cycle(
         crate::cognition::act_observe::SettleStep::from_settled(outcome)
     };
     cycle.set_token_sink(None);
-    let _ = forwarder.await;
+    if let Err(lost) = forwarder.await {
+        continuum_base::probe!(class = "persona.selftick.forwarder_lost", persona = %ctx.identity.agent_name, error = %lost, "the self-tick's token forwarder ended abnormally");
+    }
     pending.settle_self(tick_room, &step);
     // HER MOMENTUM: a turn that moved her work (an act that did not repeat one she already
     // made since she last answered, her Repetition part; CONTINUUM-ENGINE §6: a cycle cannot

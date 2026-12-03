@@ -147,9 +147,9 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, 
 
     /// What is left of her move.
     fn left_for(&mut self, mind: K) -> Needs<Move> {
-        match self.plan(mind).map_or(0, |plan| plan.bytes) {
-            0 => Needs::Nothing,
-            bytes => Needs::Work(Move { bytes }),
+        match self.plan(mind).map(|plan| plan.bytes) {
+            Some(0) | None => Needs::Nothing, // everything landed, or she holds no plan
+            Some(bytes) => Needs::Work(Move { bytes }),
         }
     }
 

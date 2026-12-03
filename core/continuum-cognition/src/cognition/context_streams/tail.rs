@@ -150,9 +150,9 @@ impl Tail {
 
     /// The room's working-context block as her tail's item, judged after the fit that sizes it:
     /// it sits ahead of the framing, with the grounding a refusal's refit keeps frozen.
-    pub(crate) fn context(persona: uuid::Uuid, block: String) -> Self {
+    pub(crate) fn context(persona: uuid::Uuid, block: &str) -> Self {
         let mut tail = Self::default();
-        tail.push(Part::Context, said(persona, "context", ContextMessage::user(block)));
+        tail.push(Part::Context, said(persona, "context", ContextMessage::user(block.to_owned())));
         tail
     }
 

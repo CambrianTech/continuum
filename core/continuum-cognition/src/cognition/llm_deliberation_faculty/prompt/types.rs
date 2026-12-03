@@ -614,7 +614,7 @@ pub use crate::cognition::workspace::PromptCapacityError;
 #[derive(Debug, Clone)]
 pub struct DeliberationPromptView {
     /// The tool head this exact request will publish when generation succeeds.
-    pub(in crate::cognition::llm_deliberation_faculty) pending_tools: Option<crate::cognition::working_memory::held_tools::HeldTools>,
+    pub pending_tools: Option<crate::cognition::working_memory::held_tools::HeldTools>,
     // Source-owned boundaries over this exact assembled snapshot, never re-inferred
     // from prose or refreshed from working memory during corrective admission.
     pub refit: PromptRefit,

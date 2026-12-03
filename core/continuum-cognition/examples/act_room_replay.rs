@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use continuum_capture::call_frames::CallStatus;
 use continuum_capture::call_playback::{decode, CallHeader, Playback};
 use continuum_cognition::ai::types::TextGenerationResponse;
-use continuum_cognition::cognition::working_set::{ActRoom, EmissionStop, ResponseEmission, WorkingSetRegistry};
+use continuum_cognition::cognition::working_set::{ActRoom, EmissionStop, MeasuredEmission, ResponseEmission, WorkingSetRegistry};
 use uuid::Uuid;
 
 /// Which room a turn is sent with.
@@ -160,7 +160,7 @@ fn replay(persona: Uuid, gens: &[Generation], window: usize) -> HashMap<Kind, Ro
             _ => (out, think, live.stop),
         };
         if record_out > 0 {
-            reg.record_emission_in_memory(persona, record_out, record_think, stop, g.started_at_ms);
+            reg.record_emission_in_memory(persona, MeasuredEmission::new(record_out, record_think, stop), g.started_at_ms);
         }
     }
     rows

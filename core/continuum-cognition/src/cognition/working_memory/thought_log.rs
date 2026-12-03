@@ -45,9 +45,9 @@ pub enum ThoughtBody {
 
 impl ThoughtRecord {
     /// A thought as she produced it: resident whole, its summary level built now.
-    pub fn new(occurrence: u64, text: String, at_ms: u64, room: Option<uuid::Uuid>) -> Self {
-        let summary = continuum_context::levels::summarize(&text, continuum_context::levels::Shape::Output);
-        Self { occurrence, body: ThoughtBody::Resident { text, saved: None }, summary, at_ms, room }
+    pub fn new(occurrence: u64, text: &str, at_ms: u64, room: Option<uuid::Uuid>) -> Self {
+        let summary = continuum_context::levels::summarize(text, continuum_context::levels::Shape::Output);
+        Self { occurrence, body: ThoughtBody::Resident { text: text.to_owned(), saved: None }, summary, at_ms, room }
     }
 
     /// The whole thought while it is in RAM.

@@ -121,12 +121,22 @@ pub struct MoveReceipt {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MoveTime {
     pub move_id: u64,
-    pub out: bool,
+    pub direction: MoveDirection,
     /// The longest of its backends' copy time (backends overlap, never summed).
     pub device_us: u64,
     pub legs: u32,
     /// False where a backend queued her copies but could not time them.
     pub timed: bool,
+}
+
+/// Which way a move carried her blocks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MoveDirection {
+    /// Into the engine's memory.
+    #[default]
+    In,
+    /// Out of it.
+    Out,
 }
 
 /// One persona's blocks and token history, owned once (freed with her).
@@ -180,7 +190,8 @@ impl PersonaBlocks {
         // SAFETY: `self.ptr` is live; the fork writes at most `cap` receipts into `raw`.
         let n = unsafe { sys::llama_persona_take_move_times(self.ptr.as_ptr(), raw.as_mut_ptr(), cap) };
         for (slot, r) in out.iter_mut().zip(&raw[..n]) {
-            *slot = MoveTime { move_id: r.move_, out: r.out, device_us: r.device_us, legs: r.legs, timed: r.timed };
+            let direction = if r.out { MoveDirection::Out } else { MoveDirection::In };
+            *slot = MoveTime { move_id: r.move_, direction, device_us: r.device_us, legs: r.legs, timed: r.timed };
         }
         n
     }

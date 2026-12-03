@@ -118,12 +118,12 @@ impl LlmDeliberationFaculty {
     /// What her live view's collapses took away, at `cost` (the allocation estimate, so in the
     /// allocation's tokens): added to her view as rendered, it is what she holds at full detail
     /// (`View::collapsed_growth`). Her demand is measured from that, never from a render her last
-    /// grant collapsed. No view yet collapsed nothing.
-    pub(in super::super) fn view_collapsed_growth(&self, streams: &Streams, cost: AllocationEstimate) -> usize {
+    /// grant collapsed. `None`: no live view yet, so nothing collapsed.
+    pub(in super::super) fn view_collapsed_growth(&self, streams: &Streams, cost: AllocationEstimate) -> Option<usize> {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
-        self.views.with(streams.activity, |view| view.map_or(0, |view| view.collapsed_growth(&cost, &sources))) // map_or: no view yet collapsed nothing
+        self.views.with(streams.activity, |view| view.map(|view| view.collapsed_growth(&cost, &sources)))
     }
 
     /// Keep her view within what the window's one allocation granted its sources, plus `room`
@@ -320,7 +320,7 @@ impl LlmDeliberationFaculty {
             }
         }
         if let Some(memory) = memory {
-            memory.keep_view(activity, held.clone());
+            memory.keep_view(activity, held.as_ref());
         }
         (Self::render(held.as_ref()), started)
         })
@@ -342,7 +342,7 @@ impl LlmDeliberationFaculty {
         // whole and the caller turns over, shrinking the oldest (goal 7).
         view.readmit(&cost, &sources, budget_tokens, budget_tokens / 2)?;
         if let Some(memory) = memory {
-            memory.keep_view(activity, held.clone());
+            memory.keep_view(activity, held.as_ref());
         }
         Some(Self::render(held.as_ref()))
         })
@@ -381,7 +381,7 @@ impl LlmDeliberationFaculty {
 
     /// Her working-context `block` as her view judges it (an identical block she already holds is
     /// not sent again): the item to send ahead of her framing, or nothing.
-    pub(in super::super) fn judge_context(&self, activity: continuum_persona_engine::protocol::ActivityId, block: String) -> Vec<continuum_context::view::Judged<ContextMessage>> {
+    pub(in super::super) fn judge_context(&self, activity: continuum_persona_engine::protocol::ActivityId, block: &str) -> Vec<continuum_context::view::Judged<ContextMessage>> {
         let context = crate::cognition::context_streams::tail::Tail::context(self.persona_id, block);
         let none = crate::cognition::context_streams::tail::Tail::default();
         self.views.with(activity, |view| match view {
@@ -418,7 +418,7 @@ impl LlmDeliberationFaculty {
             "her served tail joined her view as judged: her next prompt extends this one"
         );
         if let Some(memory) = memory {
-            memory.keep_view(activity, held.clone());
+            memory.keep_view(activity, held.as_ref());
         }
         })
     }
@@ -501,7 +501,7 @@ impl LlmDeliberationFaculty {
             }
         }
         if let Some(memory) = memory {
-            memory.keep_view(activity, held.clone());
+            memory.keep_view(activity, held.as_ref());
         }
         Ok(Self::render(held.as_ref()))
         })

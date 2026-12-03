@@ -68,14 +68,20 @@ struct Moments {
     sxx: f64,
     sxy: f64,
     syy: f64,
-    /// Its measured memory (`Surprise`): the span and its recent squared miss; `None` before its first.
-    span: Option<f64>,
-    recent: Option<f64>,
+    /// Its measured memory (`Surprise`); `None` before its first.
+    memory: Option<Remembered>,
     /// The smallest and largest contexts it remembers, each aged toward the mean by what every later act keeps:
     /// where it was measured. `None` before its first act, or in a fit saved before it kept them (no line until it
     /// observes again).
     low: Option<f64>,
     high: Option<f64>,
+}
+
+/// What a line's `Surprise` carries between acts: its span, and its recent squared miss once one is measured.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Remembered {
+    span: f64,
+    recent: Option<f64>,
 }
 
 impl Moments {
@@ -118,18 +124,17 @@ impl Moments {
     /// expect).
     fn keep(&mut self, x: f64, y: f64) -> f64 {
         let Some(line) = self.line() else { return 1.0 };
-        let mut surprise = match (self.span, self.recent) {
-            (Some(span), recent) => continuum_sage::decide::Surprise::<1>::resume(FLOOR, CEILING, span, [match recent {
+        let mut surprise = match self.memory {
+            Some(Remembered { span, recent }) => continuum_sage::decide::Surprise::<1>::resume(FLOOR, CEILING, span, [match recent {
                 Some(square) => continuum_sage::decide::Measured::Value(square),
                 None => continuum_sage::decide::Measured::Unmeasured,
             }]),
-            (None, _) => continuum_sage::decide::Surprise::<1>::new(FLOOR, CEILING),
+            None => continuum_sage::decide::Surprise::<1>::new(FLOOR, CEILING),
         };
         // the line's own uncertainty at `x`, per unit weight: a miss within it is ignorance, not a change
         let ignorance = self.residual() * (1.0 / self.weight + (x - self.mean_x).powi(2) / self.sxx);
         let keep = surprise.keep_holding([((y - line.at(x)).powi(2), ignorance)], self.effective);
-        self.span = Some(surprise.span());
-        self.recent = surprise.recent()[0].value();
+        self.memory = Some(Remembered { span: surprise.span(), recent: surprise.recent()[0].value() });
         keep
     }
 

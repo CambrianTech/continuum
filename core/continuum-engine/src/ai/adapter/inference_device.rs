@@ -184,10 +184,25 @@ pub struct AdapterCapabilities {
     /// It holds each mind's stream and appends an act after a generation of hers it holds
     /// (`DispatchTerms::after`): only its tail is sent. An adapter without it refuses such an act, so a mind
     /// follows her own turn only through one that holds her stream (the in-process engine).
-    pub follows_generation: bool,
+    pub following: Following,
+}
+
+/// Whether an adapter holds each mind's stream, so an act may follow a generation of hers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Following {
+    /// It does not: an act that follows a generation is refused.
+    #[default]
+    Refused,
+    /// It does: only the act's tail is sent.
+    Held,
 }
 
 impl AdapterCapabilities {
+    /// Whether an act may follow a generation of hers ([`Following::Held`]).
+    pub fn follows_generation(&self) -> bool {
+        self.following == Following::Held
+    }
+
     /// Does the adapter's model declare this capability? The one accessor —
     /// modality routing, tool gating, embedding/image-gen all resolve here.
     pub fn has(&self, cap: Capability) -> bool {
@@ -290,7 +305,7 @@ impl AdapterCapabilitiesBuilder {
 
     /// It holds each mind's stream: an act may follow a generation of hers ([`AdapterCapabilities::follows_generation`]).
     pub fn follows_generation(mut self) -> Self {
-        self.inner.follows_generation = true;
+        self.inner.following = Following::Held;
         self
     }
 

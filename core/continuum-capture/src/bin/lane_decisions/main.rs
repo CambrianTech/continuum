@@ -153,7 +153,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         fits::run(&windows);
         fits::gaps(&windows);
-        let _ = fits::switch_cost(&windows);
+        if fits::switch_cost(&windows).is_none() {
+            println!("  switch cost: no recorded switch to fit");
+        }
         return Ok(());
     }
     let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;

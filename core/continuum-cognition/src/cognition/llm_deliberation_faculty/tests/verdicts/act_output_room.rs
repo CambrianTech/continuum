@@ -6,13 +6,13 @@
 
 use super::*;
 use crate::ai::provenance::PromptAdmission;
-use crate::cognition::working_set::{EmissionStop, WorkingSetRegistry};
+use crate::cognition::working_set::{EmissionStop, MeasuredEmission, WorkingSetRegistry};
 
 /// A mind whose acts measured `reasoning` + `answer` (three landed acts).
 fn measured(persona: Uuid, reasoning: u32, answer: u32) -> WorkingSetRegistry {
     let reg = WorkingSetRegistry::new();
     for tick in 1..=3 {
-        reg.record_emission_in_memory(persona, reasoning + answer, reasoning, EmissionStop::Landed, tick);
+        reg.record_emission_in_memory(persona, MeasuredEmission::new(reasoning + answer, reasoning, EmissionStop::Landed), tick);
     }
     reg
 }

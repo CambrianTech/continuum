@@ -60,8 +60,10 @@ impl LlmDeliberationFaculty {
         let spoke = response.tool_calls.as_ref().is_none_or(|calls| calls.is_empty())
             && !response.text.trim().is_empty()
             && !crate::cognition::prompt_assembly::looks_like_silence_token(&response.text);
+        // absent when the provider reported no call list at all (an empty list is Some(0))
+        let call_count = response.tool_calls.as_ref().map(Vec::len);
         let kept = |outcome: &'static str| continuum_base::probe!(class = "delib.act.turn_kept", persona = %self.persona_name, activity = %activity.0, outcome,
-            calls = response.tool_calls.as_ref().map_or(0, |calls| calls.len() as u64), "her generated turn, kept in her view or not"); // map_or: no calls is none
+            calls = ?call_count, "her generated turn, kept in her view or not");
         if spoke {
             kept("spoke");
             self.generated.0.lock().remove(&activity);
@@ -76,7 +78,7 @@ impl LlmDeliberationFaculty {
         let element = element(self.persona_id, Producer::Tail, id.0.as_bytes());
         // kept with her view at its next serve (`view_served`); a restart before it renders her next prompt whole
         let placed = self.views.with_mut(activity, |held| held.as_mut().map(|view| view.generated(id, element, block, continuum_context::perceived::Visibility::default())));
-        let calls = response.tool_calls.iter().flatten().map(|call| call.id.clone()).collect();
+        let calls = response.tool_calls.iter().flatten().map(|call| &call.id).cloned().collect();
         let mut turns = self.generated.0.lock();
         kept(if placed.is_some() { "kept" } else { "no_view" });
         match placed {

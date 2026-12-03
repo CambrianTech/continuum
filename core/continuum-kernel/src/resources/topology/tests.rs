@@ -13,8 +13,10 @@ fn daemon(ram: u64, disk: u64) -> Arc<ResourceDaemon> {
     )
 }
 
-fn granted(daemon: &ResourceDaemon, kind: ResourceKind) -> u64 {
-    daemon.board().kinds.iter().find(|k| k.kind == kind).map_or(0, |k| k.granted_bytes)
+pub(super) fn granted(daemon: &ResourceDaemon, kind: ResourceKind) -> u64 {
+    let board = daemon.board();
+    let Some(ledger) = board.kinds.iter().find(|k| k.kind == kind) else { panic!("test: the board carries {kind:?}") };
+    ledger.granted_bytes
 }
 
 // what this catches: a region of forms outside the one ledger (a private pool), a tier chosen once at launch, or a

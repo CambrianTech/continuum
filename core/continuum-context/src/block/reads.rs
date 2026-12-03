@@ -62,14 +62,18 @@ impl Reads {
         let used = &self.forms[form.slot()];
         used.reads.fetch_add(1, Ordering::Relaxed);
         used.last.fetch_max(frame, Ordering::Relaxed);
-        match used.expected.fetch_update(Ordering::AcqRel, Ordering::Acquire, |expected| (expected <= frame).then_some(NONE)) {
-            Ok(_met) => {}    // an expectation at or before this read is met, so it is spent
-            Err(_later) => {} // none, or a later one: it stands
+        // An expectation at or before this read is met, so it is spent; none, or a later one, stands.
+        let mut expected = used.expected.load(Ordering::Acquire);
+        while expected <= frame {
+            match used.expected.compare_exchange(expected, NONE, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_spent) => break,
+                Err(moved) => expected = moved, // an earlier expectation landed meanwhile: judge it against this read
+            }
         }
     }
 
     /// Something expects to read `form` in `frame`: the earliest expectation is kept.
-    pub(crate) fn expect(&self, form: FormKind, frame: u64) {
+    pub(crate) fn foresee(&self, form: FormKind, frame: u64) {
         self.forms[form.slot()].expected.fetch_min(frame, Ordering::AcqRel);
     }
 

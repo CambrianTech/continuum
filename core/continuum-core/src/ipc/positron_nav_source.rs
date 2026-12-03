@@ -130,7 +130,7 @@ pub fn project_nav(user: Uuid, snap: NavSnapshot) -> NavViewState {
                 // dispatched from, a pipeline under its project, generically.
                 let (parent_ref, display_label) = match lineage {
                     Some(Lineage { parent, label }) => (Some(parent), Some(label)),
-                    None => (a.parent.clone(), None),
+                    None => (a.parent, None),
                 };
                 NavTab {
                     id: a.id,

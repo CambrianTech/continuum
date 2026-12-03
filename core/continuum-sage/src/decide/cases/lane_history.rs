@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use super::super::measured::{Chunk, ChunkFit, Ewma, Fraction, Measured, Window};
-use super::super::chunk_curve::ChunkCurve;
+use super::super::chunk_curve::{ChunkAsk, ChunkCurve};
 use super::super::policy::Refused;
 use super::super::ridge::{Forgetting, Ridge};
 use super::lane::{Mind, Phase};
@@ -199,9 +199,9 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
 
     /// Her prefill chunk when the waiters beside her have `room` (`ChunkCurve::choose`): by her own curve once it
     /// prices one, else this Core's; `None` while neither does.
-    pub fn chunk(&self, mind: &K, room: Duration, at: u64, margin: f64, most: u64, remaining: u64) -> Option<u64> {
-        let own = self.tracks.iter().find(|track| track.mind == *mind).and_then(|track| track.curve.choose(room, at, margin, most, remaining));
-        own.or_else(|| self.curve.choose(room, at, margin, most, remaining))
+    pub fn chunk(&self, mind: &K, ask: ChunkAsk) -> Option<u64> {
+        let own = self.tracks.iter().find(|track| track.mind == *mind).and_then(|track| track.curve.choose(ask));
+        own.or_else(|| self.curve.choose(ask))
     }
 
     fn track(&mut self, mind: K) -> &mut Track<K> {
@@ -333,7 +333,10 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             Some(own) if !own.is_empty() => own,
             _ => &self.turns,
         };
-        let decoded = track.map_or(0, |track| track.decoded); // map_or: no track has decoded nothing in this turn
+        let decoded = match track {
+            Some(track) => track.decoded,
+            None => 0, // no track yet: no step of hers has run, so she has decoded nothing in this turn
+        };
         let remaining = match turns.beyond(decoded as f64, typical) {
             Measured::Value(turn) => Measured::Value((turn as u64).saturating_sub(decoded).max(1)),
             Measured::Unmeasured if turns.is_empty() => Measured::Unmeasured,

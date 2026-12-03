@@ -293,21 +293,21 @@ impl Span {
 
 /// The account of `window` from `records` (any order). `now` closes a turn still running when the records end.
 pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) -> WindowAccount {
-    let mut spans: HashMap<K, Span> = HashMap::new();
+    let mut spans: HashMap<&K, Span> = HashMap::new();
     for record in records {
         match record {
             // each end of a turn is kept as it is heard, in any order (Codex's review: an end heard before its begin on
             // another topic's queue measured nothing)
             Record::Began { at, turn, persona } => {
-                spans.entry(turn.clone()).or_insert_with(|| Span::of(*persona)).admitted = Some(*at);
+                spans.entry(turn).or_insert_with(|| Span::of(*persona)).admitted = Some(*at);
             }
             Record::Finished { at, turn, measured } => {
-                let span = spans.entry(turn.clone()).or_insert_with(|| Span::of(measured.persona));
+                let span = spans.entry(turn).or_insert_with(|| Span::of(measured.persona));
                 span.measured_from = Some(at.saturating_sub(measured.total_ms));
                 span.finished = Some(*at);
             }
             Record::Unanswered { at, turn, persona } => {
-                spans.entry(turn.clone()).or_insert_with(|| Span::of(*persona)).finished = Some(*at);
+                spans.entry(turn).or_insert_with(|| Span::of(*persona)).finished = Some(*at);
             }
             Record::Swapped { .. } | Record::MoveTimed { .. } | Record::Diverged { .. } | Record::Segment { .. } | Record::Memory { .. } | Record::CoreTime { .. } | Record::Lost { .. } => {}
         }

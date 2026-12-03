@@ -3,7 +3,7 @@
 //! result or a message as bytes, her generated span as token ids) and makes each other form from that one the first
 //! time something reads it, keeping it while its tier keeps it. Text is a form for readers only: the engine reads
 //! `tokens()`, recall reads `embedding()`, and neither passes through a string. Making a form ahead of need is the
-//! same accessor called earlier, or the block told when it will be read ([`MemoryBlock::expect`]). Holders share a
+//! same accessor called earlier, or the block told when it will be read ([`MemoryBlock::foresee`]). Holders share a
 //! block by `Arc`; nothing outside it keeps a table about it.
 
 use std::convert::Infallible;
@@ -208,15 +208,25 @@ impl MemoryBlock {
     pub fn worth(&self, form: FormKind, now: u64) -> Worth {
         let made = self.history.form_cost(form);
         let usage = self.reads.usage(form);
-        let (next, likely) = match (usage.expected, self.prediction(form), usage.last) {
-            (Some(at), _, _) => (NextRead::Expected(at), 1.0),
-            (None, Some(predicted), _) => (NextRead::Expected(predicted.frame), predicted.likely),
-            (None, None, Some(last)) => (NextRead::Cadence { born: self.history.born(), last, reads: usage.reads }, 1.0),
-            (None, None, None) => (NextRead::Unknown, 1.0),
-        };
+        let (next, likely) = self.next_read(form, usage);
         match made.makes {
             0 => Worth(0.0), // never made here: nothing to save by keeping it (a born form is its source, not a copy)
             n => worth::of(made.making.div_f64(n as f64).mul_f64(likely), made.bytes / n as usize, next, now),
+        }
+    }
+
+    /// When `form` is read next and how likely, by the best evidence it has, in order: something told it the frame,
+    /// else its parents predicted one, else its own cadence, else nothing is known.
+    fn next_read(&self, form: FormKind, usage: Usage) -> (NextRead, f64) {
+        if let Some(at) = usage.expected {
+            return (NextRead::Expected(at), 1.0);
+        }
+        if let Some(predicted) = self.prediction(form) {
+            return (NextRead::Expected(predicted.frame), predicted.likely);
+        }
+        match usage.last {
+            Some(last) => (NextRead::Cadence { born: self.history.born(), last, reads: usage.reads }, 1.0),
+            None => (NextRead::Unknown, 1.0),
         }
     }
 
@@ -245,7 +255,10 @@ impl MemoryBlock {
     pub fn tokens<R>(&self, frame: u64, read: impl FnOnce(&[i32]) -> R) -> Result<R, FormRefused> {
         let now = self.encoders.encode.revision();
         let (made, fresh) = match &self.born {
-            Born::Tokens(made) if made.revision == now => (made.clone(), Fresh::Held),
+            Born::Tokens(made) if made.revision == now => {
+                let held = made.clone();
+                (held, Fresh::Held)
+            }
             Born::Tokens(made) => return Err(FormRefused::Stale(Stale { born: made.revision, now })),
             Born::Bytes(bytes) => self
                 .tokens
@@ -301,8 +314,8 @@ impl MemoryBlock {
     }
 
 /// Something expects to read `form` in `frame`; the cache reads it from [`Self::usage`].
-    pub fn expect(&self, form: FormKind, frame: u64) {
-        self.reads.expect(form, frame);
+    pub fn foresee(&self, form: FormKind, frame: u64) {
+        self.reads.foresee(form, frame);
         self.tell(Entry { frame, change: Change::Expected(form), took: None, bytes: 0 });
         self.predict_children(form, frame, 1.0);
     }

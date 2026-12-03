@@ -204,7 +204,7 @@ fn the_pager_ranks_a_mind_once_per_placement_change_never_per_ask() {
     let slab = Slab::new('a', region);
     slab.block_mut(|block| block.set_placement(PINNED));
     let counted = Arc::new(Counted(One(Arc::clone(&slab)), std::sync::atomic::AtomicU64::new(0)));
-    let _ = pager.act(PagerAct::Hold(counted.clone()));
+    assert!(pager.act(PagerAct::Hold(counted.clone())).is_none(), "holding a subtree starts no move");
     let before = crate::block::placements();
     for _ in 0..1000 {
         assert!(matches!(pager.needs('a'), Needs::Work(Move { bytes: 4096 })));
@@ -214,6 +214,6 @@ fn the_pager_ranks_a_mind_once_per_placement_change_never_per_ask() {
     assert!(ranks <= 1 + moved, "{ranks} ranks over {moved} placement changes");
     slab.block_mut(|block| block.set_placement(Placement::Paged));
     let at = counted.1.load(Ordering::Acquire);
-    let _ = pager.needs('a');
+    assert!(matches!(pager.needs('a'), Needs::Work(_)), "her slab is away again, so there is a move to rank");
     assert_eq!(counted.1.load(Ordering::Acquire), at + 1, "a placement change ranks her again at the next ask");
 }

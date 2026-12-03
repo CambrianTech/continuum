@@ -25,7 +25,7 @@ const AIKO_WINDOW: u32 = 30_566;
 fn aikos_act(persona: Uuid, need: Option<u32>) -> (LlmDeliberationFaculty, Workspace) {
     use crate::ai::types::ResultCustody;
     use crate::cognition::working_memory::WorkingMemory;
-    use crate::cognition::working_set::{EmissionStop, WorkingSetRegistry};
+    use crate::cognition::working_set::{EmissionStop, MeasuredEmission, WorkingSetRegistry};
     use crate::cognition::workspace::Burst;
     let wm = Arc::new(WorkingMemory::new(8));
     let result: String = (0..60).map(|i| format!("src/lib.rs:{i}: pub fn handle_{i}(request: &Request) -> Response {{ … }}\n")).collect();
@@ -33,7 +33,7 @@ fn aikos_act(persona: Uuid, need: Option<u32>) -> (LlmDeliberationFaculty, Works
     let registry = WorkingSetRegistry::new();
     if let Some(need) = need {
         for tick in 1..=3 {
-            registry.record_emission_in_memory(persona, need, need / 2, EmissionStop::Landed, tick);
+            registry.record_emission_in_memory(persona, MeasuredEmission::new(need, need / 2, EmissionStop::Landed), tick);
         }
     }
     let faculty = LlmDeliberationFaculty::new(persona, "Aiko", "You are Aiko.", Arc::new(HeuristicInferenceAdapter::new()))

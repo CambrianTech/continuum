@@ -16,9 +16,18 @@ pub(super) struct RequiredTail {
     pub(super) served: usize,
 }
 
+/// The two budgets a tail is measured against, in estimate tokens, before her view's size is taken off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TailBudgets {
+    /// What the act's grants allow for view and tail together.
+    pub(super) granted: usize,
+    /// What the served window allows for view and tail together.
+    pub(super) served: usize,
+}
+
 impl RequiredTail {
-    pub(super) fn beside(view: usize, granted_budget: usize, served_budget: usize) -> Self {
-        Self { granted: granted_budget.saturating_sub(view), served: served_budget.saturating_sub(view) }
+    pub(super) fn beside(view: usize, budgets: TailBudgets) -> Self {
+        Self { granted: budgets.granted.saturating_sub(view), served: budgets.served.saturating_sub(view) }
     }
 
     /// The tail for `required` tokens of required input: the granted tail, raised to the required
@@ -40,12 +49,12 @@ mod tests {
     // served window holds, so the refusal names the real shortfall.
     #[test]
     fn required_input_is_funded_from_the_served_window_and_nothing_more() {
-        let aris = RequiredTail::beside(38_080, 37_434 + 37, 250_076);
+        let aris = RequiredTail::beside(38_080, TailBudgets { granted: 37_434 + 37, served: 250_076 });
         assert_eq!(aris.granted, 0);
         assert_eq!(aris.funding(531), 531, "her required input, exactly");
-        let roomy = RequiredTail::beside(20_000, 30_000, 250_000);
+        let roomy = RequiredTail::beside(20_000, TailBudgets { granted: 30_000, served: 250_000 });
         assert_eq!(roomy.funding(531), 10_000, "a grant that holds it is the budget as before");
-        let full = RequiredTail::beside(249_800, 1_000, 250_000);
+        let full = RequiredTail::beside(249_800, TailBudgets { granted: 1_000, served: 250_000 });
         assert_eq!(full.funding(531), 200, "past the served window: what it holds, and the fit refuses there");
     }
 
@@ -54,7 +63,7 @@ mod tests {
     // the required input after paging, the budget is that smaller size.
     #[test]
     fn the_raise_follows_the_required_input_after_its_page_is_cut() {
-        let tail = RequiredTail::beside(21_758, 21_175, 250_990);
+        let tail = RequiredTail::beside(21_758, TailBudgets { granted: 21_175, served: 250_990 });
         let whole = 9_000;
         let paged = 1_151;
         assert!(tail.funding(paged) < tail.funding(whole));

@@ -294,7 +294,7 @@ fn working(wm: &WorkingMemory, edits: bool, newer: usize, size: usize) -> &'stat
     let think = |text: &str| {
         let returned = wm.actions.lock().records().last().and_then(|record| record.received_ms).unwrap_or(0); // unwrap_or: every record here carries its time
         let occurrence = wm.next_entry_seq.fetch_add(1, Ordering::Relaxed);
-        wm.thoughts.lock().push(ThoughtRecord::new(occurrence, text.to_owned(), returned + 1, Some(TEST_ROOM)));
+        wm.thoughts.lock().push(ThoughtRecord::new(occurrence, text, returned + 1, Some(TEST_ROOM)));
     };
     if edits {
         wm.record_receipt_typed(&[edit(&edited)], "[action] code/edit ok: 1 replacement", Some(TEST_ROOM), saved("the-edit"));

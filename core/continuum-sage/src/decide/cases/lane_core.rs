@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::chunk;
 use super::lane::{self, Action, Lane, Mind, Phase, Situation, SLOTS};
 use super::lane_history::{LaneHistory, Observation, Views};
-use crate::decide::{Calibration, DecisionId, Decided, Decider, Ewma, Fraction, Margin, Measured, Rising};
+use crate::decide::{Calibration, ChunkAsk, DecisionId, Decided, Decider, Ewma, Fraction, Margin, Measured, Rising};
 
 /// The decision awaiting its outcome: its id, when it was made, the tokens the mind it stepped had left in her phase
 /// then, and whether that mind was background work.
@@ -202,7 +202,9 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
                 }
             }
             let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, worst_wait, worst_deadline, switching, served: lane::served(moved, left) };
-            let _ = self.decider.outcome(id, outcome);
+            if self.decider.outcome(id, outcome).is_none() {
+                continuum_base::probe!(class = "persona.lane.outcome_unclosed", decision = id.0, "a lane decision closed nothing");
+            }
         }
         // the background class: dreams' predicted remaining Core time and the learning jobs waiting at their measured
         // cost a job; served, what each took since the last decision
@@ -255,7 +257,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
                                 Phase::Prefill { at, remaining } => (at, remaining),
                                 Phase::Decode => (0, most.get()),
                             };
-                            match self.history.chunk(&mind.mind, room, at, chunk.margin(action).factor(), most.get(), left) {
+                            match self.history.chunk(&mind.mind, ChunkAsk { room, at, margin: chunk.margin(action).factor(), most: most.get(), remaining: left }) {
                                 Some(tokens) => tokens,
                                 None => 1, // nothing priced yet: the lane's minimum quantum, which measures her
                             }

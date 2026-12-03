@@ -29,7 +29,7 @@ pub(super) async fn serve_self_tick(
     // afford (card 7496ed9d) — the message path stays interactive.
     crate::cognition::audience::with(
         crate::inference::prefill_rate::Audience::Unattended,
-        run_self_cycle(ctx, conversation, opts, wake_room, pending),
+        run_self_cycle(SelfCycle { ctx, conversation, opts, wake_room, pending }),
     )
     .await
 }

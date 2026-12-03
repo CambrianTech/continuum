@@ -34,26 +34,31 @@ fn project(request: &TextGenerationRequest, private: &[ChatMessage]) -> TextGene
     }
     for message in &mut projected.messages {
         if private.iter().any(|hers| same(hers, message)) {
-            let chars = chars_of(&message.content);
-            message.content = MessageContent::Text(format!("[private: {chars} chars from her mind room, withheld]"));
+            message.content = MessageContent::Text(match chars_of(&message.content) {
+                Some(chars) => format!("[private: {chars} chars from her mind room, withheld]"),
+                None => "[private: a part list of unknown length from her mind room, withheld]".to_owned(),
+            });
         }
     }
     projected
 }
 
 fn same(a: &ChatMessage, b: &ChatMessage) -> bool {
-    a.role == b.role
-        && match (&a.content, &b.content) {
-            (MessageContent::Text(a), MessageContent::Text(b)) => a == b,
-            (MessageContent::Parts(a), MessageContent::Parts(b)) => a == b,
-            _ => false,
-        }
+    a.role == b.role && same_content(&a.content, &b.content)
 }
 
-fn chars_of(content: &MessageContent) -> usize {
+fn same_content(a: &MessageContent, b: &MessageContent) -> bool {
+    match a {
+        MessageContent::Text(a) => matches!(b, MessageContent::Text(b) if a == b),
+        MessageContent::Parts(a) => matches!(b, MessageContent::Parts(b) if a == b),
+    }
+}
+
+/// The length of what is withheld; `None` when a part list does not serialize (it is still withheld).
+fn chars_of(content: &MessageContent) -> Option<usize> {
     match content {
-        MessageContent::Text(text) => text.chars().count(),
-        MessageContent::Parts(parts) => serde_json::to_string(parts).map_or(0, |json| json.chars().count()), // map_or: a part list that does not serialize reports no length, and is still withheld
+        MessageContent::Text(text) => Some(text.chars().count()),
+        MessageContent::Parts(parts) => serde_json::to_string(parts).ok().map(|json| json.chars().count()), // boundary: a capture's length marker counts the wire text of her parts
     }
 }
 

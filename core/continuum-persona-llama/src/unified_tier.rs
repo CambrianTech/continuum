@@ -390,7 +390,10 @@ impl Tier for UnifiedTier<'_, '_> {
         let n = blocks.native.take_landed(&mut times);
         let mut landed: Landed = [None; LANDED_PER_MOVE];
         for (slot, t) in landed.iter_mut().zip(&times[..n]) {
-            let direction = if t.out { Direction::Out } else { Direction::In };
+            let direction = match t.direction {
+                llama::MoveDirection::Out => Direction::Out,
+                llama::MoveDirection::In => Direction::In,
+            };
             *slot = Some(DeviceTime { move_id: t.move_id, direction, device: std::time::Duration::from_micros(t.device_us), legs: t.legs, timed: t.timed });
         }
         Ok(Moved { tag: FenceTag { mind, direction }, by, traffic, landed })

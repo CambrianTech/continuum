@@ -58,6 +58,16 @@ pub enum Observed {
     Appended { version: u32 },
 }
 
+/// A source's rendering as an epoch records it ([`Epoch::observe`]).
+#[derive(Clone, Debug)]
+pub struct Sighting<T> {
+    pub source: SourceId,
+    pub element: Option<crate::cause::ElementId>,
+    pub level: crate::level::Level,
+    pub text: T,
+    pub visibility: crate::perceived::Visibility,
+}
+
 /// A point in an epoch's events: what [`Epoch::rewind`] returns it to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Mark {
@@ -91,7 +101,8 @@ impl<T: Block> Epoch<T> {
 
     /// Record a source's current rendering. Appends only when it differs from that source's
     /// latest version; never edits an earlier block.
-    pub fn observe(&mut self, source: SourceId, element: Option<crate::cause::ElementId>, level: crate::level::Level, text: T, visibility: crate::perceived::Visibility) -> Observed {
+    pub fn observe(&mut self, sighting: Sighting<T>) -> Observed {
+        let Sighting { source, element, level, text, visibility } = sighting;
         let latest = self.events.iter().rposition(|e| e.source == source);
         if let Some(i) = latest {
             if self.events[i].text == text {
@@ -198,16 +209,16 @@ mod tests {
         use crate::level::Level;
         let mut e = Epoch::<String>::new(1, Vec::new());
         let (first, second) = (ElementId::of(&[b"read 1"]), ElementId::of(&[b"read 2"]));
-        assert_eq!(e.observe(src("open-views/a.rs"), Some(first), Level::Pointer, "a.rs: 3 lines".into(), crate::perceived::Visibility::Shared), Observed::Appended { version: 0 });
-        assert_eq!(e.observe(src("open-views/a.rs"), Some(first), Level::Full, "a.rs: 3 lines".into(), crate::perceived::Visibility::Shared), Observed::Unchanged);
+        assert_eq!(e.observe(Sighting { source: src("open-views/a.rs"), element: Some(first), level: Level::Pointer, text: "a.rs: 3 lines".into(), visibility: crate::perceived::Visibility::Shared }), Observed::Appended { version: 0 });
+        assert_eq!(e.observe(Sighting { source: src("open-views/a.rs"), element: Some(first), level: Level::Full, text: "a.rs: 3 lines".into(), visibility: crate::perceived::Visibility::Shared }), Observed::Unchanged);
         assert_eq!((e.events().len(), e.events()[0].level), (1, Level::Full), "same bytes, now its whole");
-        assert_eq!(e.observe(src("open-views/a.rs"), Some(second), Level::Full, "a.rs: 3 lines".into(), crate::perceived::Visibility::Shared), Observed::Unchanged);
+        assert_eq!(e.observe(Sighting { source: src("open-views/a.rs"), element: Some(second), level: Level::Full, text: "a.rs: 3 lines".into(), visibility: crate::perceived::Visibility::Shared }), Observed::Unchanged);
         assert_eq!((e.events().len(), e.events()[0].element), (1, Some(second)), "same bytes, now the newer occurrence");
     }
 
     /// A test block: whole, standing for no particular occurrence.
     fn seen(e: &mut Epoch<String>, source: SourceId, text: String) -> Observed {
-        e.observe(source, None, crate::level::Level::Full, text, crate::perceived::Visibility::Shared)
+        e.observe(Sighting { source, element: None, level: crate::level::Level::Full, text, visibility: crate::perceived::Visibility::Shared })
     }
 
     use super::*;

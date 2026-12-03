@@ -430,6 +430,17 @@ pub(super) enum BatchStorage {
 
 unsafe impl Send for Batch {}
 
+/// One labelled row of a lesson: `token` at `pos` in sequence `seq`, whose next token should have been `label`,
+/// counting `weight` in the loss.
+#[derive(Clone, Copy)]
+pub struct LabelledRow {
+    pub token: i32,
+    pub pos: super::Pos,
+    pub seq: i32,
+    pub label: super::Label,
+    pub weight: f32,
+}
+
 impl Batch {
     /// Single-sequence batch of the given tokens. Positions auto-assigned by
     /// `llama_decode` based on KV state. Only the last token gets logits.
@@ -506,9 +517,10 @@ impl Batch {
         self.inner.n_tokens += 1;
     }
 
-    /// Append a labelled row (MIND-PARTS §8c): `token` at `pos` in `seq`, whose next token should have been
+    /// Append a labelled row (MIND-PARTS §8c, see [`LabelledRow`]): `token` at `pos` in `seq`, whose next token should have been
     /// `label`, counting `weight` in the open lesson's loss (`Learner::open_lesson`).
-    pub fn push_labelled(&mut self, token: i32, pos: super::Pos, seq: i32, label: super::Label, weight: f32) {
+    pub fn push_labelled(&mut self, row: LabelledRow) {
+        let LabelledRow { token, pos, seq, label, weight } = row;
         self.push(token, pos, &[seq], false);
         let idx = (self.inner.n_tokens - 1) as usize; // the row just pushed
         // SAFETY: llama_batch_init allocated label and label_weight for every slot (the fork's

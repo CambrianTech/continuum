@@ -227,8 +227,8 @@ pub struct LlmDeliberationFaculty {
     /// Each standing block's last version per room (`prompt/messages.rs`): a block this
     /// cycle did not gather keeps its place in her view instead of leaving it.
     held_blocks: parking_lot::Mutex<std::collections::HashMap<(Uuid, String), crate::cognition::context_streams::blocks::Grounding>>,
-    /// A measurement fork's (`fork_eval_cycle`): its turns warm their own page, never hers.
-    forked: bool,
+    /// Whose page her turns warm: hers, or a measurement fork's (`fork_eval_cycle`), which never warms hers.
+    page_owner: PageOwner,
     /// What her hippocampus surfaced, newest frame per room (`context_streams::recall`).
     recalled: Option<continuum_flow::dataflow::Reader<crate::cognition::context_streams::recall::RecalledFrame>>,
 }
@@ -266,7 +266,7 @@ impl LlmDeliberationFaculty {
             tools_resumed: std::sync::atomic::AtomicBool::new(false),
             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
             reading: Default::default(),
-            forked: false,
+            page_owner: PageOwner::Mind,
             recalled: None,
         }
     }

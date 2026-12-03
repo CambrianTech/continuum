@@ -75,7 +75,7 @@ impl Source<String> for Fake {
             .map(|(key, text)| {
                 let summary = if self.shaped { summarize(text, Shape::Output) } else { None };
                 let visibility = if self.private.contains(key) { crate::perceived::Visibility::Private } else { crate::perceived::Visibility::Shared };
-                item(key.clone(), text.clone(), summary, Some(format!("[{key}: {} chars, reopen by key]", text.len()))).with_visibility(visibility)
+                item(key.to_owned(), text.to_owned(), summary, Some(format!("[{key}: {} chars, reopen by key]", text.len()))).with_visibility(visibility)
             })
             .collect()
     }
@@ -88,7 +88,7 @@ impl Source<String> for Fake {
     fn retired(&self) -> Vec<Item<String>> {
         self.retired
             .iter()
-            .map(|(key, text)| item(key.clone(), text.clone(), None, Some(text.clone())))
+            .map(|(key, text)| item(key.to_owned(), text.to_owned(), None, Some(text.to_owned())))
             .collect()
     }
 

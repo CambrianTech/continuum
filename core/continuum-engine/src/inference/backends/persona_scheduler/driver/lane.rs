@@ -48,9 +48,9 @@ impl SavedState for LearnedLane {
     type Value = Vec<u8>;
     type Medium = OwnedFile;
 
-    fn upgrade(found: u32, old: serde_json::Value) -> Option<Vec<u8>> {
+    fn upgrade(found: u32, old: serde_json::Value) -> Option<Vec<u8>> { // cold: the saved-state contract's upgrade hook hands an old file's value, once per load
         match found {
-            1 => serde_json::from_value::<Vec<u8>>(old).ok().map(Self::from_algorithm), // disk boundary: a format-1 value, the algorithm's bytes
+            1 => serde_json::from_value::<Vec<u8>>(old).ok().map(Self::from_algorithm), // cold: disk boundary, a format-1 value read once at resume
             _ => None,
         }
     }

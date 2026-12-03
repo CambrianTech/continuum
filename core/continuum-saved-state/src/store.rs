@@ -122,7 +122,7 @@ impl<K: SavedState> Store<K> {
         let mut held = slot.lock();
         let (loaded, generation) = match path.as_deref() {
             None => (Loaded::Unrooted, 0),
-            Some(path) => judge::<K>(&mut held, path, key, live, &self.medium),
+            Some(path) => judge::<K>(&mut held, &Judging { path, key, live, medium: &self.medium }),
         };
         held.report(K::KIND, path.as_deref(), &loaded, generation);
         (loaded, generation)
@@ -194,7 +194,7 @@ impl<K: SavedState> Store<K> {
         }
         let generation = on_disk.saturating_add(1);
         let bytes = serde_json::to_vec_pretty(&Envelope::<K>::new(key, contract, value, generation, EpochMs::now().millis())).map_err(SaveError::Encode)?;
-        let placed = self.medium.to_disk(bytes.clone()).map_err(SaveError::Medium)?;
+        let placed = self.medium.to_disk(&bytes).map_err(SaveError::Medium)?;
         continuum_host::durable::write_replace(&path, &placed).map_err(SaveError::Io)?;
         // the receipt names exactly the bytes placed on disk
         let digest = Sha256::digest(&placed).iter().map(|b| format!("{b:02x}")).collect();
@@ -237,10 +237,19 @@ impl<K: SavedState> Store<K> {
     }
 }
 
+/// What a verdict is judged on: `key`'s file at `path`, under the `live` contract, opened by `medium`.
+struct Judging<'a, K: SavedState> {
+    path: &'a Path,
+    key: &'a K::Key,
+    live: &'a K::Contract,
+    medium: &'a K::Medium,
+}
+
 /// The verdict on `key`'s file at `path` under `live`, from the slot's copy when it has one: the
 /// disk is read only when this life has not read or placed the file, and the decode is reused
 /// while the live contract is the same (an aged kind's age moves, so it is judged on each load).
-fn judge<K: SavedState>(slot: &mut Slot, path: &Path, key: &K::Key, live: &K::Contract, medium: &K::Medium) -> (Loaded<K::Value>, u64) {
+fn judge<K: SavedState>(slot: &mut Slot, judging: &Judging<'_, K>) -> (Loaded<K::Value>, u64) {
+    let Judging { path, key, live, medium } = *judging;
     let Ok(live_doc) = serde_json::to_value(live) else { // the live contract in the envelope's own shape: the refusal decode gives
         return (Loaded::Corrupt { cause: CorruptCause::Undecodable }, 0);
     };

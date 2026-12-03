@@ -5,6 +5,7 @@ use super::*;
 use crate::resources::capacity::MockCapacitySource;
 use crate::resources::daemon::DaemonConfig;
 use crate::resources::governor::GovernorConfig;
+use crate::resources::topology::tests::granted;
 use crate::resources::topology::Topology;
 use continuum_blocks::Regions;
 
@@ -24,7 +25,14 @@ impl Subtree<u32> for Mind {
     }
 }
 
-fn memory(capacity: u64, granted: u64, physical: u64) -> KindLedger {
+/// What a board reads of memory: its ceiling, what is leased on it, and what is physically used.
+struct Reading {
+    capacity: u64,
+    granted: u64,
+    physical: u64,
+}
+
+fn memory(Reading { capacity, granted, physical }: Reading) -> KindLedger {
     let available = capacity.saturating_sub(granted.max(physical));
     KindLedger { kind: ResourceKind::Ram, capacity_bytes: capacity, granted_bytes: granted, available_bytes: available, measured_bytes: 0, physical_used_bytes: physical, external_bytes: 0, fixed_bytes: 0, ceiling_bytes: capacity, lease_count: 0 }
 }
@@ -48,27 +56,24 @@ fn relief_lets_the_least_worth_go_first_and_brings_the_most_worth_back_first() {
     let (cold, warm, worthless, hot) = (&mind.regions[1].0, &mind.regions[2].0, &mind.regions[3].0, &mind.regions[0].0);
 
     // a game takes memory: the board reads one and a half regions over its ceiling
-    let game = memory(100 * PAGE as u64, 0, 100 * PAGE as u64 + PAGE as u64 + 1);
-    let moved = relieve(plan(&game, mind.ranked(), TierKind::Ram));
+    let game = memory(Reading { capacity: 100 * PAGE as u64, granted: 0, physical: 100 * PAGE as u64 + PAGE as u64 + 1 });
+    let moved = relieve(&plan(&game, &mind.ranked(), TierKind::Ram));
     assert_eq!(moved.iter().map(|m| (m.worth, m.to)).collect::<Vec<_>>(), vec![(0.0, Placement::Paged), (1.0, Placement::Paged)], "least worth first, only to cover the excess");
     assert!(moved.iter().all(|m| m.refused.is_none()));
     assert_eq!((worthless.placement(), cold.placement(), warm.placement(), hot.placement()), (Placement::Paged, Placement::Paged, in_memory, in_memory));
 
     // still over by a little: the next board takes the next least
-    let still = memory(100 * PAGE as u64, 0, 100 * PAGE as u64 + 1);
-    assert_eq!(relieve(plan(&still, mind.ranked(), TierKind::Ram)).iter().map(|m| m.worth).collect::<Vec<_>>(), vec![5.0]);
+    let still = memory(Reading { capacity: 100 * PAGE as u64, granted: 0, physical: 100 * PAGE as u64 + 1 });
+    assert_eq!(relieve(&plan(&still, &mind.ranked(), TierKind::Ram)).iter().map(|m| m.worth).collect::<Vec<_>>(), vec![5.0]);
 
     // the game stops: room for one region at a time, the most worth on flash first, never the worthless one
-    let room = memory(100 * PAGE as u64, 0, 50 * PAGE as u64);
-    assert_eq!(relieve(plan(&room, mind.ranked(), TierKind::Ram)).iter().map(|m| (m.worth, m.to)).collect::<Vec<_>>(), vec![(5.0, in_memory)]);
-    assert_eq!(relieve(plan(&room, mind.ranked(), TierKind::Ram)).iter().map(|m| m.worth).collect::<Vec<_>>(), vec![1.0]);
-    assert!(plan(&room, mind.ranked(), TierKind::Ram).is_empty(), "the worthless region stays on flash");
+    let room = memory(Reading { capacity: 100 * PAGE as u64, granted: 0, physical: 50 * PAGE as u64 });
+    assert_eq!(relieve(&plan(&room, &mind.ranked(), TierKind::Ram)).iter().map(|m| (m.worth, m.to)).collect::<Vec<_>>(), vec![(5.0, in_memory)]);
+    assert_eq!(relieve(&plan(&room, &mind.ranked(), TierKind::Ram)).iter().map(|m| m.worth).collect::<Vec<_>>(), vec![1.0]);
+    assert!(plan(&room, &mind.ranked(), TierKind::Ram).is_empty(), "the worthless region stays on flash");
     assert_eq!(worthless.placement(), Placement::Paged);
 }
 
-fn granted(daemon: &ResourceDaemon, kind: ResourceKind) -> u64 {
-    daemon.board().kinds.iter().find(|k| k.kind == kind).map_or(0, |k| k.granted_bytes)
-}
 
 // what this catches: a demoted region still counted as memory on the board (relief would demote forever), a promoted
 // one not counted, or a file-backed region whose drive bytes are never counted (Codex's review of 33c0c6503f). Both

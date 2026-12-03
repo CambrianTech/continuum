@@ -168,11 +168,8 @@ pub(super) async fn run_turn_cycle(
             // #169/#170: drain + publish this turn's streamed answer, coalesced.
             let forwarder = spawn_token_forwarder(
                 tok_rx,
-                conversation.stream_citizen(),
-                ctx.identity.agent_name.clone(),
                 // #170: a room turn — tee tokens to the browser rail so she types live.
-                Some(turn_room),
-                Some(ctx.identity.peer_id.as_uuid()),
+                TokenRail::room_turn(conversation.stream_citizen(), &ctx.identity.agent_name, turn_room, ctx.identity.peer_id.as_uuid()),
             );
             let turn_act_count;
             let (step, turn_metrics, settled_receipts, turn_credit, card_sync) = {
@@ -217,7 +214,9 @@ pub(super) async fn run_turn_cycle(
             // then join it (all `tok_tx` clones are gone once the turn's Workspaces
             // dropped inside `drive_to_settle`).
             cycle.set_token_sink(None);
-            let _ = forwarder.await;
+            if let Err(lost) = forwarder.await {
+                continuum_base::probe!(class = "persona.turn.forwarder_lost", persona = %ctx.identity.agent_name, error = %lost, "the turn's token forwarder ended abnormally");
+            }
             phase_timings.respond_ms = respond_started.elapsed().as_millis() as u64;
             // Live speed/latency on the probe stream — the model's own measured
             // generation cost for THIS turn (decode tok/s + latency), the same

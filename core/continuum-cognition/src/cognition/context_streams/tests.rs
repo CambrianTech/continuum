@@ -63,7 +63,7 @@ fn her_view_survives_a_restart_in_her_checkpoint() {
     let (view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&actions as &dyn Source<_>], whole).unwrap();
     let rendered = |view: &View<super::ContextMessage>| view.render().map(|m| m.text.clone()).collect::<Vec<_>>();
     let before = rendered(&view);
-    memory.keep_view(ACTIVITY, Some(view));
+    memory.keep_view(ACTIVITY, Some(&view));
 
     let restored = WorkingMemory::new(8);
     restored.restore(memory.snapshot());
@@ -114,7 +114,7 @@ fn a_view_from_an_older_build_is_dropped_and_authoritative_state_survives() {
     let actions = Actions { memory: &memory, persona: uuid::Uuid::nil(), activity: ACTIVITY };
     let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
     let (view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&actions as &dyn Source<_>], whole).unwrap();
-    memory.keep_view(ACTIVITY, Some(view));
+    memory.keep_view(ACTIVITY, Some(&view));
     // Text, never `serde_json::Value`: the view's element ids are u128, which a Value cannot hold.
     let good = serde_json::to_string(&memory.snapshot()).expect("encode");
 
@@ -505,8 +505,8 @@ mod activity_views {
     #[test]
     fn each_activity_keeps_its_own_view_through_a_checkpoint() {
         let memory = WorkingMemory::new(8);
-        memory.keep_view(A, Some(view_of("in A: the parser test fails", Visibility::Shared)));
-        memory.keep_view(B, Some(view_of("in B: review PR 6342", Visibility::Shared)));
+        memory.keep_view(A, Some(&view_of("in A: the parser test fails", Visibility::Shared)));
+        memory.keep_view(B, Some(&view_of("in B: review PR 6342", Visibility::Shared)));
         let restored = WorkingMemory::new(8);
         restored.restore(memory.snapshot());
         assert_eq!(texts(&restored.take_view(A).expect("A's view")), ["in A: the parser test fails"]);
@@ -539,8 +539,8 @@ mod activity_views {
     #[test]
     fn a_private_view_rides_her_sealed_part_and_returns_to_its_activity() {
         let memory = WorkingMemory::new(8);
-        memory.keep_view(A, Some(view_of("in A: shared", Visibility::Shared)));
-        memory.keep_view(B, Some(view_of("in B: my private thought", Visibility::Private)));
+        memory.keep_view(A, Some(&view_of("in A: shared", Visibility::Shared)));
+        memory.keep_view(B, Some(&view_of("in B: my private thought", Visibility::Private)));
         let mut snap = memory.snapshot();
         let part = snap.split_private(|_| false).expect("a private view makes a private part");
         let shared = serde_json::to_string(&snap).expect("encode");

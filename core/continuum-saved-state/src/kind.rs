@@ -81,7 +81,7 @@ impl Key for uuid::Uuid {
 /// medium. A kind names its medium; the store holds one.
 pub trait Medium: Clone + Send + Sync {
     /// The bytes placed on disk for an envelope's `plain` bytes.
-    fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, SealError>;
+    fn to_disk(&self, plain: &[u8]) -> Result<Vec<u8>, SealError>;
     /// An envelope's bytes from what is on disk; `Err` when they cannot be had (a seal that does
     /// not open), which loads as [`crate::loaded::CorruptCause::Unopened`].
     fn from_disk(&self, placed: Vec<u8>) -> Result<Vec<u8>, SealError>;
@@ -91,8 +91,8 @@ pub trait Medium: Clone + Send + Sync {
 #[derive(Clone, Copy, Debug)]
 pub struct OwnedFile;
 impl Medium for OwnedFile {
-    fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, SealError> {
-        Ok(plain)
+    fn to_disk(&self, plain: &[u8]) -> Result<Vec<u8>, SealError> {
+        Ok(plain.to_vec())
     }
     fn from_disk(&self, placed: Vec<u8>) -> Result<Vec<u8>, SealError> {
         Ok(placed)
@@ -129,8 +129,8 @@ pub struct Sealed {
     pub binding: std::sync::Arc<[u8]>,
 }
 impl Medium for Sealed {
-    fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, SealError> {
-        self.seal.seal(&self.binding, &plain)
+    fn to_disk(&self, plain: &[u8]) -> Result<Vec<u8>, SealError> {
+        self.seal.seal(&self.binding, plain)
     }
     fn from_disk(&self, placed: Vec<u8>) -> Result<Vec<u8>, SealError> {
         self.seal.open(&self.binding, &placed)

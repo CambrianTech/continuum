@@ -129,7 +129,7 @@ impl<E: bytemuck::Pod> Form<E> {
         let started = Instant::now();
         let made = make().map_err(Unmade::Maker).and_then(|items| Ok(Made::new(revision, place(&items).map_err(Unmade::Place)?)));
         if let Ok(made) = &made {
-            self.held.store(Some(Arc::new(made.clone())));
+            self.held.store(Some(Arc::new(Made::clone(made))));
         }
         let _told = cell.set(made.as_ref().ok().cloned()); // the only setter of its own cell
         {

@@ -146,7 +146,9 @@ impl Driver<'_, '_> {
                 }
             },
         };
-        turn.spent.rungs_refused |= !kept && matches!(keep, Keep::Rung);
+        if !kept && matches!(keep, Keep::Rung) {
+            turn.spent.rungs = super::turn::Rungs::Refused;
+        }
         turn.spent.checkpoint_ms += record::whole_ms(taking.elapsed());
         Ok(())
     }
@@ -157,7 +159,7 @@ impl Driver<'_, '_> {
     fn rung_due(&mut self, turn: &Turn, end: usize, since: std::time::Duration) -> bool {
         self.model.has_recurrent_state()
             && !turn.one_off
-            && self.engine.active_mut().is_some_and(|her| her.parts().tokens.rung_due(end, since, turn.spent.rungs_refused))
+            && self.engine.active_mut().is_some_and(|her| her.parts().tokens.rung_due(end, since, turn.spent.rungs.refused()))
     }
 
     /// One chunk of her prompt from `pos`. The last chunk asks for logits and samples her first

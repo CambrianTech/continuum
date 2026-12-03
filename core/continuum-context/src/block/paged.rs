@@ -37,7 +37,10 @@ impl MemoryBlock {
     /// The latest frame anything in reach happened in (its own states, or a read under it): the "now" the pager
     /// orders its regions at.
     pub(crate) fn now(&self) -> u64 {
-        self.history.last_frame().max(self.last_touched().unwrap_or(0))
+        match self.last_touched() {
+            Some(touched) => self.history.last_frame().max(touched),
+            None => self.history.last_frame(),
+        }
     }
 }
 

@@ -211,6 +211,17 @@ pub(super) fn persona_identity_card(
     }
 }
 
+/// What bringing a citizen's airc runtime up needs: who she is, where she is homed and attached, how her identity
+/// came to be, and the executor her command pump dispatches through.
+pub struct AircBirth<'a> {
+    pub persona_id: Uuid,
+    pub agent_name: String,
+    pub continuum_root: &'a Path,
+    pub daemon_socket: PathBuf,
+    pub source: crate::persona::identity_provider::PersonaIdentitySource,
+    pub executor: Arc<crate::runtime::command_executor::CommandExecutor>,
+}
+
 impl PersonaAircRuntime {
     /// Bootstrap a persona's airc presence.
     ///
@@ -247,23 +258,7 @@ impl PersonaAircRuntime {
     /// Returns the runtime handle. On any failure surfaces a typed
     /// `PersonaAircRuntimeError` with an actionable remedy in the
     /// message — never a silent fallback.
-    pub async fn bootstrap(
-        persona_id: Uuid,
-        agent_name: impl Into<String>,
-        continuum_root: &Path,
-        daemon_socket: PathBuf,
-        source: crate::persona::identity_provider::PersonaIdentitySource,
-        executor: Arc<crate::runtime::command_executor::CommandExecutor>,
-    ) -> Result<Self, PersonaAircRuntimeError> {
-        Self::bootstrap_as(
-            crate::identity::citizen_path::CitizenKind::Persona,
-            persona_id,
-            agent_name,
-            continuum_root,
-            daemon_socket,
-            source,
-            executor,
-        )
-        .await
+    pub async fn bootstrap(birth: AircBirth<'_>) -> Result<Self, PersonaAircRuntimeError> {
+        Self::bootstrap_as(crate::identity::citizen_path::CitizenKind::Persona, birth).await
     }
 }

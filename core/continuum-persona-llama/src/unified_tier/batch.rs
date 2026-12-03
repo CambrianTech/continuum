@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use continuum_persona_engine::persona::MindId;
 use continuum_persona_engine::residency::{Execute, Native, TierRefusal};
-use llama::{Label, Pos};
+use llama::{Label, LabelledRow, Pos};
 
 use super::{refused, stream_at, Decoded, Step, UnifiedTier, TIER};
 
@@ -86,7 +86,7 @@ impl UnifiedTier<'_, '_> {
                 match (&step.learns, step.tokens.next_after(i)) {
                     // a row whose logits she samples serves only: its output is hers, not a loss's
                     (Some(learns), Label::Target(next)) if !wants_logits && i >= learns_from => {
-                        self.batch.push_labelled(token, pos, seq, Label::Target(next), learns.weight);
+                        self.batch.push_labelled(LabelledRow { token, pos, seq, label: Label::Target(next), weight: learns.weight });
                         labelled += 1;
                     }
                     _ => self.batch.push(token, pos, &[seq], wants_logits),
