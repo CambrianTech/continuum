@@ -18,10 +18,53 @@ pub struct PersonaOwner {
 /// A refusal from the fork, by its status name (`llama_persona_status_name`). Every refusal
 /// leaves both sides as they were.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("persona move refused: {name}")]
+#[error("persona move refused: {name}{}", io.map(|io| format!(" at {:?}, OS error {}", io.step, io.os_error)).unwrap_or_default())]
 pub struct PersonaRefusal {
     pub status: i32,
     pub name: String,
+    /// For a file write or read that failed in the OS: the step and the OS's error (`llama_persona_last_io_failure`).
+    pub io: Option<IoFailure>,
+}
+
+/// The step of a persona file write or read the OS refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IoStep {
+    Open,
+    Write,
+    Flush,
+    Close,
+    /// `<path>.tmp` over `<path>`: rename, or MoveFileEx on Windows (its error is GetLastError's).
+    Replace,
+    Read,
+}
+
+/// Why a persona file call failed in the OS: its step and the OS's error (errno or GetLastError; 0 for a read that met
+/// the end of a short file).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IoFailure {
+    pub step: IoStep,
+    pub os_error: i32,
+}
+
+/// The failure her last file call recorded, when it was the OS's.
+fn io_failure(persona: std::ptr::NonNull<sys::llama_persona>) -> Option<IoFailure> {
+    // SAFETY: `persona` is live; the fork only reads her recorded failure.
+    let receipt = unsafe { sys::llama_persona_last_io_failure(persona.as_ptr()) };
+    let step = match receipt.step as u32 {
+        sys::llama_persona_io_step_LLAMA_PERSONA_IO_OPEN => IoStep::Open,
+        sys::llama_persona_io_step_LLAMA_PERSONA_IO_WRITE => IoStep::Write,
+        sys::llama_persona_io_step_LLAMA_PERSONA_IO_FLUSH => IoStep::Flush,
+        sys::llama_persona_io_step_LLAMA_PERSONA_IO_CLOSE => IoStep::Close,
+        sys::llama_persona_io_step_LLAMA_PERSONA_IO_REPLACE => IoStep::Replace,
+        sys::llama_persona_io_step_LLAMA_PERSONA_IO_READ => IoStep::Read,
+        _ => return None, // none recorded: the refusal was not the OS's
+    };
+    Some(IoFailure { step, os_error: receipt.os_error })
+}
+
+/// A file call's status, carrying the OS's failure when there was one.
+fn file_status(code: i32, persona: std::ptr::NonNull<sys::llama_persona>) -> Result<(), PersonaRefusal> {
+    status(code).map_err(|refusal| PersonaRefusal { io: io_failure(persona), ..refusal })
 }
 
 /// Why a bind was refused: the blocks are not the expected owner's, or the fork refused.
@@ -52,13 +95,13 @@ fn status(code: i32) -> Result<(), PersonaRefusal> {
     let name = unsafe { std::ffi::CStr::from_ptr(sys::llama_persona_status_name(code)) }
         .to_string_lossy()
         .into_owned();
-    Err(PersonaRefusal { status: code, name })
+    Err(PersonaRefusal { status: code, name, io: None })
 }
 
 /// A file path as the fork takes it; a path with an interior NUL is refused by name.
 fn path_c(path: &std::path::Path) -> Result<std::ffi::CString, PersonaRefusal> {
     std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
-        .map_err(|_| PersonaRefusal { status: -1, name: format!("path {} holds a NUL byte", path.display()) })
+        .map_err(|_| PersonaRefusal { status: -1, name: format!("path {} holds a NUL byte", path.display()), io: None })
 }
 
 /// What her last save or load copied, as the fork counted it when it queued the copies (`llama_persona_last_move`).
@@ -198,7 +241,7 @@ impl PersonaBlocks {
     pub fn write_file(&self, path: &std::path::Path, generation: u64) -> Result<(), PersonaRefusal> {
         let path = path_c(path)?;
         // SAFETY: `self.ptr` is live; the fork only reads her blocks and writes the file.
-        status(unsafe { sys::llama_persona_write_file(self.ptr.as_ptr(), path.as_ptr(), generation) })
+        file_status(unsafe { sys::llama_persona_write_file(self.ptr.as_ptr(), path.as_ptr(), generation) }, self.ptr)
     }
 
     /// Fill these blocks (made by [`Self::new`] for the same owner on a context of the same layout)
@@ -209,7 +252,7 @@ impl PersonaBlocks {
     pub fn read_file(&mut self, path: &std::path::Path, generation: u64) -> Result<(), PersonaRefusal> {
         let path = path_c(path)?;
         // SAFETY: `self.ptr` is live; the fork checks the whole record before committing anything.
-        status(unsafe { sys::llama_persona_read_file(self.ptr.as_ptr(), path.as_ptr(), generation) })
+        file_status(unsafe { sys::llama_persona_read_file(self.ptr.as_ptr(), path.as_ptr(), generation) }, self.ptr)
     }
 
     /// The owner stamped by the last completed save; `None` before one.
@@ -293,7 +336,7 @@ impl PersonaCheckpoint {
     pub fn write_file(&self, blocks: &PersonaBlocks, path: &std::path::Path, generation: u64) -> Result<(), PersonaRefusal> {
         let path = path_c(path)?;
         // SAFETY: both pointers are live; the fork only reads them and writes the file.
-        status(unsafe { sys::llama_persona_checkpoint_write_file(blocks.ptr.as_ptr(), self.ptr.as_ptr(), path.as_ptr(), generation) })
+        file_status(unsafe { sys::llama_persona_checkpoint_write_file(blocks.ptr.as_ptr(), self.ptr.as_ptr(), path.as_ptr(), generation) }, blocks.ptr)
     }
 
     /// Fill it from `path`, written by the stop of `generation`, for `blocks` already read back from
@@ -302,7 +345,7 @@ impl PersonaCheckpoint {
     pub fn read_file(&mut self, blocks: &mut PersonaBlocks, path: &std::path::Path, generation: u64) -> Result<(), PersonaRefusal> {
         let path = path_c(path)?;
         // SAFETY: both pointers are live; the fork checks the whole file before committing anything.
-        status(unsafe { sys::llama_persona_checkpoint_read_file(blocks.ptr.as_ptr(), path.as_ptr(), generation, self.ptr.as_ptr()) })
+        file_status(unsafe { sys::llama_persona_checkpoint_read_file(blocks.ptr.as_ptr(), path.as_ptr(), generation, self.ptr.as_ptr()) }, blocks.ptr)
     }
 }
 

@@ -17,8 +17,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
-use continuum_persona_engine::residency::{By, Completion, Direction, Execute, Fence, FenceTag, Native, Tier, TierRefusal, Traffic, DeviceTime, Landed, LANDED_PER_MOVE};
-use llama::{Batch, BindRefusal, ChatRefusal, Context, LoraAdapter, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal, Pos, TurnSampler};
+use continuum_persona_engine::residency::{By, Completion, Direction, Execute, Fence, FenceTag, Native, OsFailure, OsStep, Tier, TierRefusal, Traffic, DeviceTime, Landed, LANDED_PER_MOVE};
+use llama::{Batch, BindRefusal, ChatRefusal, Context, IoStep, LoraAdapter, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal, Pos, TurnSampler};
 
 mod kv_home;
 mod batch;
@@ -528,7 +528,18 @@ fn refused(mind: MindId, reason: &'static str) -> TierRefusal {
 
 /// The fork refused: keep its status and name in the refusal.
 fn native(mind: MindId, reason: &'static str, refusal: PersonaRefusal) -> TierRefusal {
-    TierRefusal { tier: TIER, mind, reason, native: Native::Refused { status: refusal.status, name: refusal.name } }
+    let os = refusal.io.map(|io| OsFailure {
+        step: match io.step {
+            IoStep::Open => OsStep::Open,
+            IoStep::Write => OsStep::Write,
+            IoStep::Flush => OsStep::Flush,
+            IoStep::Close => OsStep::Close,
+            IoStep::Replace => OsStep::Replace,
+            IoStep::Read => OsStep::Read,
+        },
+        os_error: io.os_error,
+    });
+    TierRefusal { tier: TIER, mind, reason, native: Native::Refused { status: refusal.status, name: refusal.name, os } }
 }
 
 /// A refused bind, by who refused: her blocks' stamp (another owner or a stale epoch) or the fork.

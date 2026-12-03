@@ -16,13 +16,33 @@ pub struct TierRefusal {
     pub native: Native,
 }
 
+/// The step of a file write or read the OS refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsStep {
+    Open,
+    Write,
+    Flush,
+    Close,
+    Replace,
+    Read,
+}
+
+/// A file call the OS refused: its step and the OS's error (errno, or GetLastError for a Windows replace; 0 for a read
+/// that met the end of a short file).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OsFailure {
+    pub step: OsStep,
+    pub os_error: i32,
+}
+
 /// What the backend itself said when the tier refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Native {
     /// The refusal is the tier's own (a precondition it checked); the backend was not asked.
     NotAsked,
-    /// The backend refused, by its status and the name it gives that status.
-    Refused { status: i32, name: String },
+    /// The backend refused, by its status and the name it gives that status, and, for a file the OS refused, the
+    /// step and the OS's error (a stop that could not write her record says which call failed and why).
+    Refused { status: i32, name: String, os: Option<OsFailure> },
     /// The backend refused with a message and no status.
     Reported(String),
 }
@@ -31,7 +51,8 @@ impl std::fmt::Display for Native {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotAsked => Ok(()),
-            Self::Refused { status, name } => write!(f, " (backend status {status}: {name})"),
+            Self::Refused { status, name, os: None } => write!(f, " (backend status {status}: {name})"),
+            Self::Refused { status, name, os: Some(os) } => write!(f, " (backend status {status}: {name} at {:?}, OS error {})", os.step, os.os_error),
             Self::Reported(message) => write!(f, " (backend: {message})"),
         }
     }
