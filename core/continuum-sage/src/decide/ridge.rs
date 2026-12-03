@@ -19,6 +19,7 @@ use std::num::NonZeroUsize;
 
 use super::measured::{Ewma, Fraction, Measured};
 use super::policy::Refused;
+use super::surprise::Surprise;
 
 /// The ridge prior: one pseudo-observation of zero per feature. Features are scaled to about one
 /// (a use case states its features that way), so this is one sample's worth of belief that a weight
@@ -40,14 +41,13 @@ pub struct Ridge<const D: usize, const M: usize> {
     gram: [[f64; D]; D],
     moment: [[f64; D]; M],
     residual: [Ewma; M],
-    /// Each target's squared error over its last `D` observations or so: what surprise is measured against (the
-    /// long-run `residual` starts from the first errors and moves at `1/memory`, so it cannot say the learner settled).
-    recent: [Ewma; M],
     /// Derived from `gram` and `moment` after every change: the lower Cholesky factor and the weights.
     factor: [[f64; D]; D],
     weights: [[f64; D]; M],
     keep: f64,
-    forgetting: Forgetting<M>,
+    /// Measured forgetting (`surprise.rs`) and each target's unit, which scales its ignorance at an input; `None`
+    /// forgets at the fixed rate it was built with.
+    measured: Option<(Surprise<M>, [f64; M])>,
     smoothing: Fraction,
 }
 
@@ -69,53 +69,46 @@ impl<const D: usize, const M: usize> Ridge<D, M> {
             gram[i][i] = PRIOR;
             factor[i][i] = PRIOR.sqrt();
         }
-        let recent = Fraction::reciprocal(NonZeroUsize::new(D).unwrap_or(NonZeroUsize::MIN)); // unwrap_or: a learner of no features has one-observation recency
-        Self { gram, moment: [[0.0; D]; M], residual: [Ewma::new(smoothing); M], recent: [Ewma::new(recent); M], factor, weights: [[0.0; D]; M], keep, forgetting: Forgetting::Fixed, smoothing }
+        Self { gram, moment: [[0.0; D]; M], residual: [Ewma::new(smoothing); M], factor, weights: [[0.0; D]; M], keep, measured: None, smoothing }
     }
 
     /// As [`Self::new`], forgetting at the rate the world changes: its memory is the observations since the world
     /// last surprised it, `memory` its ceiling (Joel, 2026-11-28: the ideal "depend[s] on the work itself").
     pub fn adapting(memory: NonZeroUsize, units: [f64; M]) -> Self {
-        let ridge = Self::new(memory);
-        Self { forgetting: Forgetting::Measured { span: ridge.memory(), units }, ..ridge }
+        let floor = match NonZeroUsize::new(D) {
+            Some(features) => features,
+            None => NonZeroUsize::MIN, // a learner of no features remembers at least one observation
+        };
+        Self { measured: Some((Surprise::new(floor, memory), units)), ..Self::new(memory) }
     }
 
-    /// What this observation keeps of the past, and for measured forgetting its span after it: a surprise (this miss
-    /// against what the model expected to miss by: its recent misses and its uncertainty about this input) cuts the span
-    /// to the ceiling over the surprise, never below `D`; an expected one
-    /// adds one, never past the ceiling. A learner whose recent errors are none is maximally surprised by any error.
+    /// What this observation keeps of the past: the fixed rate, or what its surprise measures (`surprise.rs`), never
+    /// remembering fewer than `D` observations.
     fn keep_for(&mut self, x: &[f64; D], y: &[f64; M]) -> f64 {
-        let Forgetting::Measured { span, units } = self.forgetting else { return self.keep };
+        let Some((surprise, units)) = self.measured.as_mut() else { return self.keep };
         // what the model expects to miss by here: its recent misses, and its uncertainty about this input in each
         // target's unit; a miss within that is ignorance (an input it has seen little of), not a change in the world
         let z = forward(&self.factor, x);
         let width = dot(&z, &z);
-        let ceiling = self.memory();
-        let surprise = (0..M)
-            .map(|m| {
-                let square = (y[m] - dot(&self.weights[m], x)).powi(2);
-                let ignorance = units[m] * units[m] * width;
-                match self.recent[m].mean().value().map(|recent| recent + ignorance) {
-                    Some(expected) if expected > 0.0 => square / expected,
-                    Some(_) if square > 0.0 => ceiling,
-                    Some(_) | None => 1.0, // as expected, or nothing yet to expect
-                }
-            })
-            .fold(1.0, f64::max);
-        let span = if surprise > 1.0 { span.min(ceiling / surprise) } else { span + 1.0 }.clamp(D as f64, ceiling);
-        self.forgetting = Forgetting::Measured { span, units };
-        1.0 - 1.0 / span
+        let mut misses = [(0.0, 0.0); M];
+        for (m, miss) in misses.iter_mut().enumerate() {
+            *miss = ((y[m] - dot(&self.weights[m], x)).powi(2), units[m] * units[m] * width);
+        }
+        surprise.keep(misses)
     }
 
     /// How it forgets now: the measured span is learned state, saved with its owner's identity.
     pub fn forgetting(&self) -> Forgetting<M> {
-        self.forgetting
+        match &self.measured {
+            Some((surprise, units)) => Forgetting::Measured { span: surprise.span(), units: *units },
+            None => Forgetting::Fixed,
+        }
     }
 
     /// A measured learner's span as saved (its owner checked it is within the floor and ceiling); a fixed one has none.
     pub fn restore_span(&mut self, saved: f64) {
-        if let Forgetting::Measured { units, .. } = self.forgetting {
-            self.forgetting = Forgetting::Measured { span: saved, units };
+        if let Some((surprise, _)) = self.measured.as_mut() {
+            surprise.restore(saved);
         }
     }
 
@@ -157,7 +150,6 @@ impl<const D: usize, const M: usize> Ridge<D, M> {
         for m in 0..M {
             let square = (y[m] - dot(&self.weights[m], x)).powi(2);
             self.residual[m].observe(square);
-            self.recent[m].observe(square);
             for i in 0..D {
                 self.moment[m][i] = keep * self.moment[m][i] + y[m] * x[i];
             }

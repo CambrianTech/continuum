@@ -20,6 +20,12 @@
 //! statistics only (no sample list, no window to size); each slope carries its standard error;
 //! too few acts to fit a line is the type [`ContextPrice::Unmeasured`], never a number.
 //!
+//! Each line forgets at the rate its own misses measure (`continuum_sage::decide::Surprise`): an act the line
+//! mispredicts by more than its recent misses and its uncertainty explain cuts its memory to the acts since. A fit
+//! that never forgot priced Atlas's 207k-token act at 18.7 s while her acts there took 74-155 s (the M5,
+//! 2026-12-03): every act since her first, at contexts from 17.9k, outweighed the ones that cost what an act
+//! costs now.
+//!
 //! The validator is `cargo run -p continuum-context --example replay -- --act-price`, which feeds a
 //! node's prompt captures through this same fit.
 
@@ -38,19 +44,29 @@ pub struct ActSample {
     pub decode_ms: f64,
 }
 
+/// The fewest acts a line is fitted to (two parameters and one degree of freedom for its error): a line forgets no
+/// further.
+const FLOOR: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN.saturating_add(2);
+/// The most acts a line remembers: about a week of one resident's acts at the M5's pace. Her own misses cut it to the
+/// acts since her engine or her work last changed what an act costs.
+const CEILING: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN.saturating_add(1_023);
+
 /// A weighted least-squares line kept as running co-moments (West's update: stable where the
-/// context's mean dwarfs its spread).
+/// context's mean dwarfs its spread), each act's weight decayed by what its surprise keeps.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Moments {
     acts: u32,
+    /// The acts it remembers: each earlier act's share decays with what each later act keeps.
+    effective: f64,
     weight: f64,
     mean_x: f64,
     mean_y: f64,
     sxx: f64,
     sxy: f64,
     syy: f64,
-    min_x: f64,
-    max_x: f64,
+    /// Its measured memory (`Surprise`): the span and its recent squared miss; `None` before its first.
+    span: Option<f64>,
+    recent: Option<f64>,
 }
 
 impl Moments {
@@ -58,9 +74,13 @@ impl Moments {
         if !(weight > 0.0 && x.is_finite() && y.is_finite()) {
             return;
         }
+        let keep = self.keep(x, y);
+        self.weight *= keep;
+        self.sxx *= keep;
+        self.sxy *= keep;
+        self.syy *= keep;
+        self.effective = self.effective * keep + 1.0;
         self.acts += 1;
-        self.min_x = if self.acts == 1 { x } else { self.min_x.min(x) };
-        self.max_x = if self.acts == 1 { x } else { self.max_x.max(x) };
         self.weight += weight;
         let (dx, dy) = (x - self.mean_x, y - self.mean_y);
         self.mean_x += dx * weight / self.weight;
@@ -70,23 +90,50 @@ impl Moments {
         self.syy += weight * dy * (y - self.mean_y);
     }
 
-    /// The fitted line; `None` below three acts or with no spread in context (the slope and its
-    /// error are then undetermined). The error counts each ACT as one observation (the weights
-    /// normalized to the act count): an act's tokens share one engine state, never independent
-    /// draws.
+    /// What this act keeps of the line's past: its miss against the line, judged by its measured memory against its
+    /// recent misses and the line's uncertainty at `x`. Before a line exists nothing is forgotten (nothing yet to
+    /// expect).
+    fn keep(&mut self, x: f64, y: f64) -> f64 {
+        let Some(line) = self.line() else { return 1.0 };
+        let mut surprise = match (self.span, self.recent) {
+            (Some(span), recent) => continuum_sage::decide::Surprise::<1>::resume(FLOOR, CEILING, span, [match recent {
+                Some(square) => continuum_sage::decide::Measured::Value(square),
+                None => continuum_sage::decide::Measured::Unmeasured,
+            }]),
+            (None, _) => continuum_sage::decide::Surprise::<1>::new(FLOOR, CEILING),
+        };
+        // the line's own uncertainty at `x`, per unit weight: a miss within it is ignorance, not a change
+        let ignorance = self.residual() * (1.0 / self.weight + (x - self.mean_x).powi(2) / self.sxx);
+        let keep = surprise.keep_holding([((y - line.at(x)).powi(2), ignorance)], self.effective);
+        self.span = Some(surprise.span());
+        self.recent = surprise.recent()[0].value();
+        keep
+    }
+
+    /// The residual variance per unit weight, its degrees of freedom the acts it remembers less two.
+    fn residual(&self) -> f64 {
+        let slope = self.sxy / self.sxx;
+        (self.syy - slope * self.sxy).max(0.0) / self.weight * self.effective / (self.effective - 2.0)
+    }
+
+    /// The fitted line; `None` while it remembers fewer than three acts or has no spread in context (the slope and
+    /// its error are then undetermined). The error counts each ACT as one observation: an act's tokens share one
+    /// engine state, never independent draws. Its context is where the acts it remembers lie (their mean, two
+    /// standard deviations either side): measured inside, extrapolated outside.
     fn line(&self) -> Option<Line> {
-        if self.acts < 3 || !(self.sxx > 0.0) {
+        if self.effective < FLOOR.get() as f64 || !(self.sxx > 0.0 && self.weight > 0.0) {
             return None;
         }
         let slope = self.sxy / self.sxx;
-        let residual = (self.syy - slope * self.sxy).max(0.0) / f64::from(self.acts - 2);
+        let residual = self.residual() * self.weight / self.effective;
+        let spread = 2.0 * (self.sxx / self.weight).sqrt();
         Some(Line {
             intercept: self.mean_y - slope * self.mean_x,
             slope,
             slope_se: (residual / self.sxx).sqrt(),
             intercept_se: (residual * (1.0 / self.weight + self.mean_x * self.mean_x / self.sxx)).sqrt(),
             acts: self.acts,
-            context: (self.min_x as u32, self.max_x as u32),
+            context: ((self.mean_x - spread).max(0.0) as u32, (self.mean_x + spread) as u32), // whole tokens: a context is never negative
         })
     }
 }
@@ -129,12 +176,19 @@ pub struct ActTimeFit {
     observed: Moments,
     acts: u32,
     output: f64,
+    /// Its lines forget (`Surprise`). A fit saved before they did cannot say how old its acts are, so it loads as no
+    /// fit and refits from her next acts (Atlas's priced her at 18.7 s an act against 74-155 s, the M5, 2026-12-03).
+    #[serde(default)]
+    forgets: bool,
 }
 
 impl ActTimeFit {
     /// Fold one completed act in. An act with no output measures no decode, one with nothing fresh
     /// no prefill; both still count toward her output per act and her fresh tokens by context.
     pub fn observe(&mut self, act: &ActSample) {
+        if !self.forgets {
+            *self = Self { forgets: true, ..Self::default() };
+        }
         self.acts += 1;
         self.output += f64::from(act.output);
         let input = f64::from(act.input);
@@ -168,6 +222,9 @@ impl ActTimeFit {
     /// marginal seconds at her mean context are within one standard error of none (a few acts'
     /// noise is never a price: it would collapse her on a slope nobody measured).
     pub fn price(&self) -> ContextPrice {
+        if !self.forgets {
+            return ContextPrice::Unmeasured;
+        }
         let (Some(decode), Some(prefill), Some(observed)) = (self.decode.line(), self.prefill.line(), self.observed.line()) else {
             return ContextPrice::Unmeasured;
         };

@@ -30,6 +30,7 @@ mod policy;
 mod record;
 mod replay;
 mod ridge;
+mod surprise;
 mod use_case;
 
 pub use calibration::{Amount, Calibration, CalibrationParams, Fits, Linear, Margin, Rising, Unusable};
@@ -39,6 +40,7 @@ pub use algorithms::{Algorithms, Factory, Unknown};
 pub use linear_ucb::{Estimate, Exploration, Featured, LinearUcb, EXPLORING as LINEAR_UCB_EXPLORING, NAME as LINEAR_UCB};
 pub use selection::{Alias, Selected, Selection, NAME as SELECTION};
 pub use ridge::{Predicted, Ridge};
+pub use surprise::Surprise;
 pub use policy::{Baseline, Choice, Param, Policy, PolicyId, Refused};
 pub use record::{DecisionId, Decided, Decider, Record, Verdict};
 pub use replay::{replay, Replayed};

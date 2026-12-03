@@ -130,3 +130,41 @@ fn a_cold_act_is_no_evidence_that_context_brings_fresh_tokens() {
     assert!((time.fresh.slope - 0.1).abs() < 1e-9, "the warm acts' line, untouched by the cold ones: {time:?}");
     assert!((time.prefill.slope - 1e-7).abs() < 1e-12, "cold acts still measure prefill per token: {time:?}");
 }
+
+// what this catches: a fit that never forgets (Atlas on the M5, 2026-12-03: priced at 18.7 s an act at 207k tokens while
+// her acts there took 74-155 s, every act since her first outweighing the recent ones). After 600 acts at one engine
+// speed the engine becomes four times slower per token; within a handful of acts the fit prices the new speed, and a
+// fit saved before its lines forgot loads as no price.
+#[test]
+fn a_fit_follows_the_engine_when_what_an_act_costs_changes() {
+    let fast_decode = |c: f64| 0.02 + 1e-7 * c;
+    let fast_prefill = |c: f64| 0.001 + 2e-8 * c;
+    let slow_decode = |c: f64| 4.0 * fast_decode(c);
+    let slow_prefill = |c: f64| 4.0 * fast_prefill(c);
+    let contexts = |i: u32| 20_000 + (i * 7_919) % 120_000;
+    let mut fit = ActTimeFit::default();
+    for i in 0..600 {
+        let input = contexts(i);
+        fit.observe(&act(input, 1_000 + input / 50, 200, fast_decode, fast_prefill));
+    }
+    let truth = |input: u32, decode: &dyn Fn(f64) -> f64, prefill: &dyn Fn(f64) -> f64| {
+        let sample = act(input, 1_000 + input / 50, 200, decode, prefill);
+        (sample.decode_ms + sample.prefill_ms) / 1_000.0
+    };
+    let ContextPrice::Measured(before) = fit.price() else { panic!("600 acts over a spread fit") };
+    let fast = truth(100_000, &fast_decode, &fast_prefill);
+    assert!((before.seconds(100_000.0) - fast).abs() < 0.05 * fast, "it prices the speed it measured: {} vs {fast}", before.seconds(100_000.0));
+    for i in 600..612 {
+        let input = contexts(i);
+        fit.observe(&act(input, 1_000 + input / 50, 200, slow_decode, slow_prefill));
+    }
+    let ContextPrice::Measured(after) = fit.price() else { panic!("still measured after the change") };
+    let slow = truth(100_000, &slow_decode, &slow_prefill);
+    assert!((after.seconds(100_000.0) - slow).abs() < 0.25 * slow, "a dozen acts after the change it prices the new speed: {} vs {slow}", after.seconds(100_000.0));
+
+    // A fit saved before its lines forgot (no `forgets`): no price until it refits.
+    let mut saved = serde_json::to_value(fit).expect("test: a fit serializes"); // expect: the test's own precondition
+    saved.as_object_mut().expect("test: a fit is an object").remove("forgets"); // expect: the test's own precondition
+    let old: ActTimeFit = serde_json::from_value(saved).expect("test: an older fit still loads"); // expect: the test's own precondition
+    assert_eq!(old.price(), ContextPrice::Unmeasured, "a fit that never forgot cannot say how old its acts are");
+}
