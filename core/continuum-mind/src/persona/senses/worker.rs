@@ -31,6 +31,11 @@ pub enum Sensed {
     Admit(mpsc::UnboundedSender<Arc<TranscriptEvent>>),
     /// Her standing board when she joins: her cards and the open reviews in her rooms.
     Standing(crate::persona::work_board::board_index::Standing),
+    /// Read her standing board through `citizen` beside her join, off this worker (`Ctx::run`):
+    /// a board read must not hold her stream back (Joel 2026-12-01: "routing is to be done quickly").
+    ReadStanding(Arc<dyn crate::persona::airc_citizen::AircCitizen>),
+    /// What that read ended with.
+    StandingRead(Result<Result<crate::persona::work_board::board_index::Standing, airc_lib::AircError>, continuum_sage::component::Panicked>),
     /// Her turn took in `room` through `cursor`.
     Perceived { room: Uuid, cursor: ActivityCursor },
     /// Her act: what she works on next. Saved to her mind state in `dir`; the outcome is answered.
@@ -110,22 +115,20 @@ impl Component for Senses {
                 crate::cognition::room::feed::attach_rooms(&self.region.activities());
             }
             Sensed::Admit(admission) => self.admission = Some(admission),
-            Sensed::Standing(standing) => {
-                self.region.seed_her_cards(standing.her_cards);
-                self.region.link_reviews(standing.review_links);
-                // What opened while she was away is perceived now, through the one path a live
-                // opening takes, so salience judges it the same way.
-                // One fold per room, never per review: a room's openings arrive as one delta.
-                let mut by_room: std::collections::BTreeMap<Uuid, Vec<_>> = std::collections::BTreeMap::new();
-                for (room, opened) in standing.open_reviews {
-                    by_room.entry(room).or_default().push(opened);
-                }
-                for (room, openings) in by_room {
-                    if self.region.is_in(room) {
-                        self.region.observe_board(room, openings, now);
-                    }
-                }
-            }
+            Sensed::ReadStanding(citizen) => ctx.run(async move { citizen.standing().await }, Sensed::StandingRead),
+            Sensed::StandingRead(Ok(Ok(standing))) => self.take_standing(standing, now),
+            Sensed::StandingRead(Ok(Err(error))) => continuum_base::probe!(
+                class = "mind.feed.her_cards_unread",
+                persona = %self.identity.id,
+                error = %error,
+                "her board did not read at join: her senses learn her cards from what she hears from now"
+            ),
+            Sensed::StandingRead(Err(continuum_sage::component::Panicked)) => continuum_base::probe!(
+                class = "mind.feed.her_cards_unread",
+                persona = %self.identity.id,
+                "her board read panicked at join: her senses learn her cards from what she hears from now"
+            ),
+            Sensed::Standing(standing) => self.take_standing(standing, now),
             Sensed::Perceived { room, cursor } => self.region.perceived(room, &cursor),
             Sensed::Continuation { continuation, dir, saved } => {
                 self.region.set_continuation(continuation);
@@ -155,6 +158,23 @@ impl Component for Senses {
 }
 
 impl Senses {
+    /// Her standing board, taken in: her cards seed, and what opened while she was away is perceived
+    /// now through the one path a live opening takes, so salience judges it the same way. One fold
+    /// per room, never per review: a room's openings arrive as one delta.
+    fn take_standing(&mut self, standing: crate::persona::work_board::board_index::Standing, now: u64) {
+        self.region.seed_her_cards(standing.her_cards);
+        self.region.link_reviews(standing.review_links);
+        let mut by_room: std::collections::BTreeMap<Uuid, Vec<_>> = std::collections::BTreeMap::new();
+        for (room, opened) in standing.open_reviews {
+            by_room.entry(room).or_default().push(opened);
+        }
+        for (room, openings) in by_room {
+            if self.region.is_in(room) {
+                self.region.observe_board(room, openings, now);
+            }
+        }
+    }
+
     /// Whether `speaker` is human, from her own memo of the one directory's answer; asked again once
     /// the directory's human set has changed (`room_directory::humans_revision`).
     fn is_human(&mut self, speaker: Uuid) -> bool {

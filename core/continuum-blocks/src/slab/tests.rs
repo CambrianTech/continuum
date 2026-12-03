@@ -101,26 +101,23 @@ fn a_move_in_progress_stalls_no_reader_and_no_free_space() {
     let (inside, entered) = std::sync::mpsc::channel();
     let (go, gate) = std::sync::mpsc::channel();
     let link = Arc::new(Gated { inside, go: std::sync::Mutex::new(gate) });
-    let mover = {
-        let (slab, link) = (Arc::clone(&slab), Arc::clone(&link));
-        std::thread::spawn(move || slab.start(link.as_ref() as &dyn Link<u32>, Placement::Resident(TierKind::Unified)).is_ok())
-    };
-    assert!(entered.recv().is_ok(), "the move is inside its link");
-    let beside = {
-        let slab = Arc::clone(&slab);
-        std::thread::spawn(move || {
+    // Scoped threads: the move and the reader borrow the slab and are joined before the scope ends.
+    std::thread::scope(|scope| {
+        let mover = scope.spawn(|| slab.start(link.as_ref() as &dyn Link<u32>, Placement::Resident(TierKind::Unified)).is_ok());
+        assert!(entered.recv().is_ok(), "the move is inside its link");
+        let beside = scope.spawn(|| {
             let read = kept.read(<[u8]>::to_vec);
             drop(gone);
             let free = slab.space.lock().take(run, ALIGN).is_some();
             (read, free)
-        })
-    };
-    let (read, free) = match beside.join() {
-        Ok(done) => done,
-        Err(_) => panic!("test: the reader beside the move"),
-    };
-    assert_eq!((read, free), (b"kept".to_vec(), true), "read, given back and taken while the move was held");
-    assert!(go.send(()).is_ok());
-    assert!(matches!(mover.join(), Ok(true)));
+        });
+        let (read, free) = match beside.join() {
+            Ok(done) => done,
+            Err(_) => panic!("test: the reader beside the move"),
+        };
+        assert_eq!((read, free), (b"kept".to_vec(), true), "read, given back and taken while the move was held");
+        assert!(go.send(()).is_ok());
+        assert!(matches!(mover.join(), Ok(true)));
+    });
     assert_eq!(slab.placement(), Placement::Resident(TierKind::Unified));
 }

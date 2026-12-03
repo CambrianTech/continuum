@@ -425,15 +425,13 @@ fn readers_arriving_together_share_one_making_held_under_no_lock() {
     let slow = Encoders { encode: Arc::new(Slow { slow: std::time::Duration::from_millis(50) }), embed };
     let cache: Arc<dyn Watch> = Arc::new(Heard::default());
     let block = made(MemoryBlock::from_bytes(birth(60, Kind::ToolResult, &slow, &cache), b"slow to tokenize"));
-    let readers: Vec<_> = (0..4)
-        .map(|_| {
-            let block = Arc::clone(&block);
-            std::thread::spawn(move || block.tokens(1, <[i32]>::len))
-        })
-        .collect();
-    for reader in readers {
-        assert!(matches!(reader.join(), Ok(Ok(16))));
-    }
+    // Four readers at once, scoped: each borrows the block and is joined before the scope ends.
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..4).map(|_| scope.spawn(|| block.tokens(1, <[i32]>::len))).collect();
+        for reader in readers {
+            assert!(matches!(reader.join(), Ok(Ok(16))));
+        }
+    });
     assert_eq!(block.cost().makes, 1, "made once for all four");
     let started = std::time::Instant::now();
     assert!(matches!(block.tokens(2, <[i32]>::len), Ok(16)));
