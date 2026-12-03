@@ -50,6 +50,8 @@ pub(super) struct Spent {
     pub(super) checkpoint_ms: u64,
     /// Her prefill time when this turn last kept a checkpoint: what a rung on her ladder is spaced by.
     pub(super) kept_at: std::time::Duration,
+    /// A rung this turn tried was refused: it takes no more, so a failing capture is not retried at every step.
+    pub(super) rungs_refused: bool,
     pub(super) first_step: Option<std::time::Duration>,
     pub(super) longest_gap: std::time::Duration,
     pub(super) switch: std::time::Duration,

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::inference::engine_time::Work;
+use super::history::Keep;
 
 impl Driver<'_, '_> {
     /// One frame for `turn`: bind her if another mind is bound, then one step (a prefill chunk, or
@@ -104,62 +105,59 @@ impl Driver<'_, '_> {
         Ok(rewound?)
     }
 
-    /// Checkpoint the active mind at her view's end (`end` tokens held), reusing her checkpoint's
-    /// buffers. A refused take keeps none, so a later act restarts instead of rewinding to a stale one.
-    pub(super) fn keep_checkpoint(&mut self, turn: &mut Turn, kind: Boundary, end: usize) -> Result<(), TurnError> {
+    /// Checkpoint the active mind at `end` tokens held: at a boundary into her checkpoint's buffers, or as a rung on her
+    /// ladder. A refused take keeps none, so a later act restarts instead of rewinding to a stale one; a refused rung
+    /// ends this turn's rungs (Codex on 9d3c458026: an unmeasured take read as due at every chunk, so a failing capture
+    /// would be retried in the serving path at every step). Every attempt's cost is hers, paced or not.
+    pub(super) fn keep_checkpoint(&mut self, turn: &mut Turn, keep: Keep, end: usize) -> Result<(), TurnError> {
         let taking = Instant::now();
         let history = &mut self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts_mut().tokens;
-        let advances = matches!(kind, Boundary::View) && history.view_end().is_none_or(|current| current < end);
-        let Some(mut blocks) = history.capture_buffer(kind, end) else {
-            continuum_base::probe!(class = "persona.engine.checkpoint_allocation_failed", persona = %turn.id.0,
-                expected_end = end as u64, "native checkpoint buffer allocation failed");
-            turn.spent.checkpoint_ms += record::whole_ms(taking.elapsed());
-            return Ok(());
+        let advances = matches!(keep, Keep::At(Boundary::View)) && history.view_end().is_none_or(|current| current < end);
+        let buffer = match keep {
+            Keep::At(kind) => history.capture_buffer(kind, end),
+            Keep::Rung => llama::PersonaCheckpoint::new(),
         };
-        match self.engine.checkpoint_active(&mut blocks) {
-            Ok(pos) if pos as usize + 1 == end => {
-                self.record(|her| her.tokens.save(kind, blocks, end, &turn.basis))?;
-                turn.spent.advanced_view |= advances;
+        let kept = match buffer {
+            None => {
+                continuum_base::probe!(class = "persona.engine.checkpoint_allocation_failed", persona = %turn.id.0,
+                    expected_end = end as u64, "native checkpoint buffer allocation failed");
+                false
             }
-            Ok(pos) => continuum_base::probe!(class = "persona.engine.checkpoint_misaligned", persona = %turn.id.0,
-                expected_end = end as u64, native_position = i64::from(pos), "discarded misaligned native checkpoint"),
-            Err(error) => continuum_base::probe!(class = "persona.engine.checkpoint_failed", persona = %turn.id.0,
-                expected_end = end as u64, error = %error, "native checkpoint capture failed"),
-        }
+            Some(mut blocks) => match self.engine.checkpoint_active(&mut blocks) {
+                Ok(pos) if pos as usize + 1 == end => {
+                    let took = taking.elapsed();
+                    self.record(|her| match keep {
+                        Keep::At(kind) => her.tokens.save(kind, blocks, end, &turn.basis),
+                        Keep::Rung => her.tokens.save_rung(blocks, end, &turn.basis),
+                    })?;
+                    self.record(|her| her.tokens.took_checkpoint(took))?;
+                    turn.spent.advanced_view |= advances;
+                    true
+                }
+                Ok(pos) => {
+                    continuum_base::probe!(class = "persona.engine.checkpoint_misaligned", persona = %turn.id.0,
+                        expected_end = end as u64, native_position = i64::from(pos), "discarded misaligned native checkpoint");
+                    false
+                }
+                Err(error) => {
+                    continuum_base::probe!(class = "persona.engine.checkpoint_failed", persona = %turn.id.0,
+                        expected_end = end as u64, error = %error, "native checkpoint capture failed");
+                    false
+                }
+            },
+        };
+        turn.spent.rungs_refused |= !kept && matches!(keep, Keep::Rung);
         turn.spent.checkpoint_ms += record::whole_ms(taking.elapsed());
         Ok(())
     }
 
     /// Whether a resident's long prefill is due a rung on her ladder at `end`, `since` of prefill past this turn's last
-    /// checkpoint (`history::rungs`). Only a recurrent state needs one: attention rows are cut back anywhere, and a
-    /// one-off is never resumed.
+    /// checkpoint (`history::rungs`). Only a recurrent state needs one: attention rows are cut back anywhere, a one-off
+    /// is never resumed, and a turn whose rung was refused takes no more.
     fn rung_due(&mut self, turn: &Turn, end: usize, since: std::time::Duration) -> bool {
         self.model.has_recurrent_state()
             && !turn.one_off
-            && self.engine.active_mut().is_some_and(|her| her.parts().tokens.rung_due(end, since))
-    }
-
-    /// A rung on the active mind's ladder at `end` (`end` tokens held). A refused take keeps none.
-    fn keep_rung(&mut self, turn: &mut Turn, end: usize) -> Result<(), TurnError> {
-        let taking = Instant::now();
-        let Some(mut blocks) = llama::PersonaCheckpoint::new() else {
-            continuum_base::probe!(class = "persona.engine.checkpoint_allocation_failed", persona = %turn.id.0,
-                expected_end = end as u64, "native checkpoint buffer allocation failed");
-            turn.spent.checkpoint_ms += record::whole_ms(taking.elapsed());
-            return Ok(());
-        };
-        match self.engine.checkpoint_active(&mut blocks) {
-            Ok(pos) if pos as usize + 1 == end => {
-                let took = taking.elapsed();
-                self.record(|her| her.tokens.save_rung(blocks, end, &turn.basis, took))?;
-            }
-            Ok(pos) => continuum_base::probe!(class = "persona.engine.checkpoint_misaligned", persona = %turn.id.0,
-                expected_end = end as u64, native_position = i64::from(pos), "discarded misaligned native checkpoint"),
-            Err(error) => continuum_base::probe!(class = "persona.engine.checkpoint_failed", persona = %turn.id.0,
-                expected_end = end as u64, error = %error, "native checkpoint capture failed"),
-        }
-        turn.spent.checkpoint_ms += record::whole_ms(taking.elapsed());
-        Ok(())
+            && self.engine.active_mut().is_some_and(|her| her.parts().tokens.rung_due(end, since, turn.spent.rungs_refused))
     }
 
     /// One chunk of her prompt from `pos`. The last chunk asks for logits and samples her first
@@ -191,10 +189,10 @@ impl Driver<'_, '_> {
             self.record(|her| her.tokens.append(chunk))?;
             let prefilled = turn.spent.prefill + took;
             if let Some(kind) = turn.boundaries.at(end) {
-                self.keep_checkpoint(turn, kind, end)?;
+                self.keep_checkpoint(turn, Keep::At(kind), end)?;
                 turn.spent.kept_at = prefilled;
             } else if self.rung_due(turn, end, prefilled.saturating_sub(turn.spent.kept_at)) {
-                self.keep_rung(turn, end)?;
+                self.keep_checkpoint(turn, Keep::Rung, end)?;
                 turn.spent.kept_at = prefilled;
             }
             turn.phase = Phase::Prefilling { pos: end };

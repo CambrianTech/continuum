@@ -37,11 +37,13 @@ impl Rungs {
     }
 
     /// A mid-prefill rung is due once this turn has prefilled `since` past its last checkpoint: enough that one take
-    /// costs no more than its share. Before her first take is measured, one is due, which measures it.
-    pub(super) fn due(&self, since: Duration) -> bool {
-        match self.took {
-            Some(took) => since >= took * PREFILL_PER_TAKE,
-            None => true,
+    /// costs no more than its share. Before her first take is measured, one is due, which measures it; a turn whose
+    /// rung was `refused` takes none, so a failing capture is tried once per turn, never at every step.
+    pub(super) fn due(&self, since: Duration, refused: bool) -> bool {
+        match (refused, self.took) {
+            (true, _) => false,
+            (false, Some(took)) => since >= took * PREFILL_PER_TAKE,
+            (false, None) => true,
         }
     }
 

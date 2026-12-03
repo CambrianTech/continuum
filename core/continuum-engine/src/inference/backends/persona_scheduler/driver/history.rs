@@ -124,6 +124,13 @@ pub(super) enum Boundary {
     Learned,
 }
 
+/// What a checkpoint is kept as: at a boundary of her turn, or as a rung on her ladder.
+#[derive(Clone, Copy)]
+pub(super) enum Keep {
+    At(Boundary),
+    Rung,
+}
+
 pub(super) struct Boundaries {
     pub(super) view: Option<usize>,
     pub(super) learned: Option<usize>,
@@ -215,15 +222,19 @@ impl History {
     }
 
     /// Whether a rung is due at her end `end` once this turn has prefilled `since` past its last checkpoint
-    /// (`rungs::Rungs::due`): never where she already keeps one.
-    pub(super) fn rung_due(&self, end: usize, since: std::time::Duration) -> bool {
-        self.checkpoints().all(|kept| kept.end != end) && self.rungs.due(since)
+    /// (`rungs::Rungs::due`): never where she already keeps one, nor once this turn's rung was `refused`.
+    pub(super) fn rung_due(&self, end: usize, since: std::time::Duration, refused: bool) -> bool {
+        self.checkpoints().all(|kept| kept.end != end) && self.rungs.due(since, refused)
     }
 
-    /// Keep a rung taken at `end` under `basis`, and what the take cost; a buffer thinning freed is dropped.
-    pub(super) fn save_rung(&mut self, blocks: llama::PersonaCheckpoint, end: usize, basis: &Basis, took: std::time::Duration) {
-        self.rungs.took(took);
+    /// Keep a rung taken at `end` under `basis`; what thinning drops is freed.
+    pub(super) fn save_rung(&mut self, blocks: llama::PersonaCheckpoint, end: usize, basis: &Basis) {
         self.rungs.put(KeptCheckpoint { blocks, end, basis: basis.clone() }, end);
+    }
+
+    /// What a take of her checkpoint cost, any kind: what her rungs are spaced by.
+    pub(super) fn took_checkpoint(&mut self, took: std::time::Duration) {
+        self.rungs.took(took);
     }
     fn slot(&mut self, kind: Boundary) -> &mut Option<KeptCheckpoint> {
         let [view, _, learned, _] = &mut self.kept;
@@ -350,6 +361,26 @@ mod tests {
         assert_eq!(history.view_end(), Some(80), "an unanswered turn's view end goes; her last answered one is her view end");
         history.cut(70);
         assert_eq!(history.kept.iter().flatten().count(), 0, "a cut below both drops both");
+    }
+
+    // what this catches (Codex on 9d3c458026): a first rung whose capture failed left its cost unmeasured, which read
+    // as due at every later chunk, so a failing native capture was retried in the serving path at every step. A turn
+    // whose rung was refused takes no more; a measured take spaces rungs by its cost; a rung never doubles a checkpoint.
+    #[test]
+    fn a_refused_rung_is_not_retried_at_every_step() {
+        use std::time::Duration;
+        let mut history = History::from(vec![0; 100]);
+        assert!(history.rung_due(100, Duration::ZERO, false), "unmeasured, one is due, which measures it");
+        assert!(!history.rung_due(100, Duration::from_secs(60), true), "refused this turn: none, however long it prefills");
+        history.took_checkpoint(Duration::from_millis(30));
+        assert!(!history.rung_due(100, Duration::from_millis(2_999), false), "under 100 takes of prefill: not yet");
+        assert!(history.rung_due(100, Duration::from_millis(3_000), false), "at 100 takes of prefill: due");
+        let captured = history.capture_buffer(Boundary::View, 100);
+        assert!(captured.is_some(), "a checkpoint buffer for her view end");
+        if let Some(blocks) = captured {
+            history.save(Boundary::View, blocks, 100, &Basis::default());
+        }
+        assert!(!history.rung_due(100, Duration::from_secs(60), false), "never where she already keeps one");
     }
 
     // what this catches (the M5, 2026-12-03 10:18Z): a change older than her last two acts restarting her from zero,
