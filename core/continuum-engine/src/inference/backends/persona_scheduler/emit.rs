@@ -22,6 +22,14 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::TokenEvent;
 
+mod repeats;
+use repeats::{Cycle, Repeats};
+
+/// The longest cycle an answer is watched for, in tokens: a looping paragraph of reasoning fits; one
+/// comparison per period per token (1,024 at ~25 tok/s is microseconds on Emit's worker). It sets
+/// only what is observed, never what ends an answer.
+const WATCHED_PERIOD: usize = 1024;
+
 /// One answer being emitted, by the engine's count of answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct AnswerSeq(pub u64);
@@ -30,7 +38,7 @@ pub(super) struct AnswerSeq(pub u64);
 pub(super) enum Out {
     /// An answer starts: where its pieces go, the sequences that end it, and the flag that tells
     /// the engine to stop decoding for it.
-    Open { answer: AnswerSeq, sink: UnboundedSender<TokenEvent>, stops: Arc<[String]>, cancel: Arc<AtomicBool> },
+    Open { answer: AnswerSeq, persona: uuid::Uuid, sink: UnboundedSender<TokenEvent>, stops: Arc<[String]>, cancel: Arc<AtomicBool> },
     /// The next token the engine decoded for it.
     Token { answer: AnswerSeq, token: i32 },
     /// The answer ended (done or refused), after its last token.
@@ -99,6 +107,8 @@ impl Tail {
 /// An answer being emitted: where it goes, what ends it, its tail, and the buffer each token's
 /// bytes are rendered into (only when a text stop needs them; it grows only to the longest piece).
 struct Open {
+    persona: uuid::Uuid,
+    repeats: Repeats,
     sink: UnboundedSender<TokenEvent>,
     stops: Stops,
     cancel: Arc<AtomicBool>,
@@ -138,15 +148,19 @@ impl Stage for Emit {
 
     async fn handle(&mut self, out: Out) {
         match out {
-            Out::Open { answer, sink, stops, cancel } => {
+            Out::Open { answer, persona, sink, stops, cancel } => {
                 let stops = Stops::of(&stops, |stop| self.control_token(stop));
                 let tail = Tail::with_capacity(stops.longest());
-                self.open.insert(answer, Open { sink, stops, cancel, tail, piece: Vec::new() });
+                let repeats = Repeats::new(WATCHED_PERIOD);
+                self.open.insert(answer, Open { persona, repeats, sink, stops, cancel, tail, piece: Vec::new() });
             }
             Out::Token { answer, token } => {
                 let Some(open) = self.open.get_mut(&answer) else { return };
                 if open.cancel.load(Ordering::Acquire) {
                     return; // stopped: tokens the engine decoded before it saw the flag are not shown
+                }
+                if let Some(cycle) = open.repeats.push(token) {
+                    repeating(&self.model, open, cycle);
                 }
                 // only an answer with a text stop renders its bytes, into its own buffer
                 if !open.stops.texts.is_empty() {
@@ -162,12 +176,53 @@ impl Stage for Emit {
                 }
             }
             Out::End { answer, event } => {
-                let ended = self.open.remove(&answer).map(|open| open.sink.send(event).is_ok());
+                let ended = self.open.remove(&answer).map(|open| {
+                    ended_repeating(&open);
+                    open.sink.send(event).is_ok()
+                });
                 if ended == Some(false) {
                     continuum_base::probe!(class = "persona.engine.caller_gone", "a turn's caller hung up before its end");
                 }
             }
         }
+    }
+}
+
+/// A repeat in her answer doubled: its numbers, and at its first report (three copies) the cycle's
+/// text, so the loop can be read and replayed.
+fn repeating(model: &Model, open: &Open, cycle: Cycle) {
+    let text = match cycle.copies() {
+        3 => match model.pieces_text(&open.repeats.last(cycle.period)) {
+            Ok(pieces) => pieces.text,
+            Err(refused) => format!("<not rendered: {refused}>"),
+        },
+        _ => String::new(),
+    };
+    continuum_base::probe!(
+        class = "persona.engine.answer_repeats",
+        persona = %open.persona,
+        period = cycle.period,
+        copies = cycle.copies(),
+        run = cycle.run,
+        generated = open.repeats.seen() as u64,
+        cycle = %text,
+        "her answer repeats itself: the latest run of tokens each equal to the one a period before"
+    );
+}
+
+/// An answer ended: its longest repeat, the distribution a stop on loops is set from (legitimate
+/// repetition included).
+fn ended_repeating(open: &Open) {
+    if let Some(cycle) = open.repeats.longest() {
+        continuum_base::probe!(
+            class = "persona.engine.answer_repeats_ended",
+            persona = %open.persona,
+            period = cycle.period,
+            copies = cycle.copies(),
+            run = cycle.run,
+            generated = open.repeats.seen() as u64,
+            "an answer ended: its longest repeat"
+        );
     }
 }
 

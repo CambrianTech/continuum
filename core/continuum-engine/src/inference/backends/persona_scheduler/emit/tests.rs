@@ -11,7 +11,7 @@ fn open(stops: &[&str]) -> Open {
     let stops: Vec<String> = stops.iter().map(|stop| stop.to_string()).collect();
     let stops = Stops::of(&stops, control);
     let (sink, _) = tokio::sync::mpsc::unbounded_channel();
-    Open { tail: Tail::with_capacity(stops.longest()), sink, stops, cancel: Arc::new(AtomicBool::new(false)), piece: Vec::new() }
+    Open { persona: uuid::Uuid::nil(), repeats: Repeats::new(WATCHED_PERIOD), tail: Tail::with_capacity(stops.longest()), sink, stops, cancel: Arc::new(AtomicBool::new(false)), piece: Vec::new() }
 }
 
 /// Feed `pieces` (each with its token id); the index of the piece that stopped it, if any.
@@ -66,4 +66,43 @@ fn no_stops_and_empty_stops_hold_no_tail_and_never_stop() {
     let mut answer = open(&["", ""]);
     assert_eq!(answer.tail.bytes.len(), 0);
     assert_eq!(first_stop(&mut answer, &[("anything", 100), ("at all", 101)]), None);
+}
+
+/// Feed `tokens`; every repeat reported, as (period, copies).
+fn reported(repeats: &mut Repeats, tokens: impl IntoIterator<Item = i32>) -> Vec<(u32, u32)> {
+    tokens.into_iter().filter_map(|token| repeats.push(token)).map(|cycle| (cycle.period, cycle.copies())).collect()
+}
+
+// what this catches: a looping answer reported at every multiple of its period (10, 15, ...) or on
+// every token, so an hours-long loop floods the probe stream. A cycle of five tokens repeated is
+// reported at its smallest period only, as its copies double past the first: 3, 5, 9, 17.
+#[test]
+fn a_loop_is_reported_at_its_own_period_as_its_copies_double() {
+    let mut repeats = Repeats::new(64);
+    let cycle = [11, 12, 13, 14, 15];
+    let lines = reported(&mut repeats, cycle.iter().copied().cycle().take(5 * 17));
+    assert_eq!(lines, vec![(5, 3), (5, 5), (5, 9), (5, 17)]);
+    assert_eq!(repeats.longest(), Some(Cycle { period: 5, run: 5 * 16 }));
+    assert_eq!(repeats.last(5), vec![11, 12, 13, 14, 15], "one copy of the cycle, oldest first");
+}
+
+// what this catches: an answer that never repeats read as a loop. Distinct tokens report nothing
+// and leave no longest repeat.
+#[test]
+fn an_answer_that_never_repeats_reports_nothing() {
+    let mut repeats = Repeats::new(64);
+    assert!(reported(&mut repeats, 0..10_000).is_empty());
+    assert_eq!(repeats.longest(), None);
+    assert_eq!(repeats.seen(), 10_000);
+}
+
+// what this catches: a repeat that varies (a counter in each line, the shape of legitimate code)
+// counted as one long loop. Each varying token breaks the run, so only the short exact stretches
+// between them are measured.
+#[test]
+fn a_varying_line_is_not_one_long_loop() {
+    let mut repeats = Repeats::new(64);
+    let lines = (0..200).flat_map(|i| [21, 22, 1_000 + i, 23]);
+    assert!(reported(&mut repeats, lines).is_empty());
+    assert!(repeats.longest().is_none_or(|cycle| cycle.copies() < 3), "{:?}", repeats.longest());
 }

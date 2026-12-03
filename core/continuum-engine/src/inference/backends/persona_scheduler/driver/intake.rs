@@ -155,7 +155,7 @@ impl Driver<'_, '_> {
         self.answers += 1;
         let answer = emit::AnswerSeq(self.answers);
         let cancel = Arc::new(AtomicBool::new(false));
-        self.emit.send(emit::Out::Open { answer, sink: req.response_tx.clone(), stops: req.stop_sequences.clone().into(), cancel: Arc::clone(&cancel) });
+        self.emit.send(emit::Out::Open { answer, persona: id.0, sink: req.response_tx.clone(), stops: req.stop_sequences.clone().into(), cancel: Arc::clone(&cancel) });
         let submitted = Instant::now();
         if one_off { self.live_one_offs.insert(id); }
         // a resident hosted here: her turn is aged from her eligibility, composing included, at her folded need
