@@ -425,6 +425,7 @@ impl LlmDeliberationFaculty {
                         newest_refit_sent = true;
                         rejected_prompt_tokens = Some(estimated_prompt_tokens);
                         rejected_measured_tokens = Some(requested);
+                        request_template = None;
                         view = refit;
                         continue;
                     }
@@ -444,6 +445,7 @@ impl LlmDeliberationFaculty {
                         // the measured price, so her view's own allocation collapses oldest first.
                         Err(_) if !view_rerendered_at_measured_price => {
                             view_rerendered_at_measured_price = true;
+                            request_template = None;
                             self.prompt_view_with_visual_feedback(ws, fit_window, calibration, visual.as_ref())
                         }
                         Err(error) => {
@@ -474,6 +476,7 @@ impl LlmDeliberationFaculty {
                     act_hold = crate::capacity::window_grant::hold_for_act(self.persona_id); // None: none published, priced at the refusal's own count
                     rendered_lease = act_hold.as_ref().map(crate::capacity::window_grant::ActHold::lease);
                     fit_window = rendered_lease.map_or(current, |lease| lease.tokens); // map_or: the refusal's own count when no lease is published
+                    request_template = None;
                     view = self.prompt_view_with_visual_feedback(ws, fit_window, calibration, visual.as_ref());
                 }
                 Err(crate::ai::inference_error::InferenceError::GrantChanged { rendered, current }) => {
@@ -489,6 +492,7 @@ impl LlmDeliberationFaculty {
                         "the engine her request reaches cannot count it: re-priced at its estimate"
                     );
                     calibration = calibration.behind(crate::ai::provenance::PromptAdmission::Estimated);
+                    request_template = None;
                     view = self.prompt_view_with_visual_feedback(ws, fit_window, calibration, visual.as_ref());
                 }
                 Err(crate::ai::inference_error::InferenceError::ContinuationLost(lost)) if following => {
@@ -521,7 +525,7 @@ impl LlmDeliberationFaculty {
                         response.timing.as_ref(),
                         &response.model,
                     );
-                    self.view_served(crate::cognition::context_streams::activity::of_step(ws), &view); // her tail joins her view of this activity as judged: the next prompt extends this one
+                    self.view_served(crate::cognition::context_streams::activity::of_step(ws), &mut view); // her tail joins her view of this activity as judged: the next prompt extends this one
                     self.turn_generated(crate::cognition::context_streams::activity::of_step(ws), written_under, &response); // her turn joins it as she wrote it
                     break (view, response);
                 }

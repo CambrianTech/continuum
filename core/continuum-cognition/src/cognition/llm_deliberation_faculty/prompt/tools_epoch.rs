@@ -236,37 +236,36 @@ impl LlmDeliberationFaculty {
     /// (`head_funded`): then the next head (her changed moves' set, or her levels risen) is adopted
     /// and held. An act with no held set (the first, or one whose levels were re-chosen) holds what
     /// it sends.
-    pub(in super::super) fn retain_tools(&self, choice: ToolsChoice, refused: bool, head_funded: bool) -> (SelectedSurface, BTreeSet<String>) {
+    pub(in super::super) fn prepare_tools(&self, choice: ToolsChoice, refused: bool, head_funded: bool) -> (SelectedSurface, BTreeSet<String>, Option<ToolsEpoch>) {
         let ToolsChoice { sent, levels, kept, moves, menu, next } = choice;
         if refused {
-            return (sent, menu); // a refused turn sent no surface
+            return (sent, menu, None);
         }
         let (sent, levels, menu, moves) = match next {
             Some(next) if head_funded => (next.surface, next.levels, next.menu, moves),
             Some(_) if kept => {
-                // Her set waits for her head's next epoch; the change is said once.
-                let mut epoch = self.tools_epoch.lock();
+                let mut epoch = self.tools_epoch.lock().clone();
                 if let Some(held) = epoch.as_mut() {
-                    held.waiting = moves.clone();
+                    held.waiting = moves;
                     held.levels = levels;
                     held.menu = menu.clone();
                 }
-                self.keep_tools(epoch.clone());
-                return (sent, menu);
+                return (sent, menu, epoch);
             }
             _ => (sent, levels, menu, moves),
         };
-        let epoch = Some(ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu: menu.clone() });
-        *self.tools_epoch.lock() = epoch.clone();
-        self.keep_tools(epoch);
-        (sent, menu)
+        let epoch = ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu: menu.clone() };
+        (sent, menu, Some(epoch))
     }
 
-    /// Her head as her checkpoint keeps it, beside her view.
-    pub(in super::super) fn keep_tools(&self, held: Option<ToolsEpoch>) {
+    /// Publish only after the final fit and budget check accept the prompt. A refused fit
+    /// has no new tool head to resume, even when its allocation proposed cheaper levels.
+    pub(in super::super) fn commit_tools(&self, held: ToolsEpoch) {
+        let mut epoch = self.tools_epoch.lock();
         if let Some(memory) = self.working_memory.as_deref() {
-            memory.keep_tools(held);
+            memory.keep_tools(Some(held.clone()));
         }
+        *epoch = Some(held);
     }
 }
 

@@ -426,16 +426,57 @@ fn tools_within(faculty: &LlmDeliberationFaculty, ws: &Workspace, window: u32) -
     (faculty.granted_tools(ws, offer, &framing, &act, &charge), act)
 }
 
+fn served_tools_view(faculty: &LlmDeliberationFaculty, ws: &Workspace, window: u32) -> DeliberationPromptView {
+    let mut view = faculty.prompt_view_within(ws, window);
+    assert!(view.capacity_error.is_none() && view.budget_fault.is_none());
+    faculty.view_served(view.activity, &mut view);
+    view
+}
+
+#[test]
+fn interrupted_first_offer_preserves_the_wire_schemas_for_the_next_restart() {
+    use crate::cognition::working_memory::WorkingMemory;
+
+    let memory = Arc::new(WorkingMemory::new(8));
+    let first = asha_with_hands().with_working_memory(memory.clone());
+    let workspace = Workspace::new("what changed on the board?");
+    let mut view = first.prompt_view_within(&workspace, 200_000);
+    first.commit_tools(view.pending_tools.take().expect("seed tool epoch"));
+    assert!(view.capacity_error.is_none());
+    let expected = wire(&view.tools);
+    let declared = declaring_one_hand(&first);
+    let fresh = asha_with_hands().prompt_view_within(&declared, 200_000);
+    assert_ne!(wire(&fresh.tools), expected, "a fresh selection must be distinguishable");
+
+    let restart = |prior: &WorkingMemory| {
+        let next = Arc::new(WorkingMemory::new(8));
+        let bytes = serde_json::to_vec(&prior.snapshot()).expect("encode checkpoint");
+        next.restore(serde_json::from_slice(&bytes).expect("decode checkpoint"));
+        next
+    };
+    let interrupted = restart(&memory);
+    let faculty = asha_with_hands().with_working_memory(interrupted.clone());
+    let refused = faculty.prompt_view_within(&declared, 1);
+    assert!(refused.capacity_error.is_some(), "the first act must be refused");
+    assert_eq!(interrupted.held_tools(), memory.held_tools(), "a refused act must preserve the durable tool selection");
+    drop(faculty);
+
+    let resumed = asha_with_hands().with_working_memory(restart(&interrupted));
+    let view = resumed.prompt_view_within(&declared, 200_000);
+    assert!(view.capacity_error.is_none());
+    assert_eq!(wire(&view.tools), expected);
+}
+
 #[test]
 fn an_epoch_keeps_the_tool_level_its_allocation_bought() {
     let faculty = asha_with_hands();
     let ws = Workspace::new("what changed on the board?");
-    let first = faculty.prompt_view_within(&ws, 200_000);
+    let first = served_tools_view(&faculty, &ws, 200_000);
     assert!(first.capacity_error.is_none(), "{:?}", first.capacity_error);
     assert_eq!(first.tools.tokens, first.tools.demand_tokens(), "an ample window shows every verb of her hands whole");
     assert!(first.tools.tokens <= faculty.tool_surface().hands_tokens(), "her on-demand verbs stay out");
     assert!(first.tools_grant >= first.tools.tokens, "the selection stays within its grant");
-    let second = faculty.prompt_view_within(&ws, 200_000);
+    let second = served_tools_view(&faculty, &ws, 200_000);
     assert_eq!(
         serde_json::to_string(&second.tools.specs).expect("schemas"),
         serde_json::to_string(&first.tools.specs).expect("schemas"),
@@ -452,13 +493,13 @@ fn an_epoch_sends_one_tool_set_whatever_its_acts_affordances() {
     let faculty = asha_with_hands();
     let ws = Workspace::new("what changed on the board?");
     let declared = declaring_one_hand(&faculty);
-    let first = faculty.prompt_view_within(&ws, 200_000);
+    let first = served_tools_view(&faculty, &ws, 200_000);
     assert!(first.capacity_error.is_none(), "{:?}", first.capacity_error);
     let epoch = view_epoch(&faculty);
     let alone = faculty.tool_surface().select(&declared.room_affordances, &[]);
     assert_ne!(wire(&alone), wire(&first.tools), "precondition: these affordances alone choose another set");
-    let second = faculty.prompt_view_within(&declared, 200_000);
-    let third = faculty.prompt_view_within(&ws, 200_000);
+    let second = served_tools_view(&faculty, &declared, 200_000);
+    let third = served_tools_view(&faculty, &ws, 200_000);
     assert_eq!(view_epoch(&faculty), epoch, "precondition: no act turned the view over");
     assert_eq!(wire(&second.tools), wire(&first.tools), "an affordance that changes mid-epoch waits for the next start");
     assert_eq!(wire(&third.tools), wire(&first.tools), "the epoch's set holds across every act");
@@ -475,16 +516,17 @@ fn a_view_turnover_keeps_her_tool_set() {
     let faculty = asha_with_hands();
     let ws = Workspace::new("what changed on the board?");
     let declared = declaring_one_hand(&faculty);
-    let first = faculty.prompt_view_within(&ws, 200_000);
+    let first = served_tools_view(&faculty, &ws, 200_000);
     let alone = faculty.tool_surface().select(&declared.room_affordances, &[]);
     assert_ne!(wire(&alone), wire(&first.tools), "precondition: these affordances alone choose another set");
     let (choice, _) = tools_within(&faculty, &declared, 200_000);
     // The fit turns her view over in this act (what `fit_view` does when it outgrows its grant).
     let none: [&dyn Source<crate::cognition::context_streams::ContextMessage>; 0] = [];
     faculty.views.with_any_mut(|view| view.turn_over(&continuum_context::cost::Chars, Vec::new(), &none, |_| Vec::new())).expect("a view").expect("no sources, no grants");
-    let (sent, _) = faculty.retain_tools(choice, false, true);
+    let (sent, _, epoch) = faculty.prepare_tools(choice, false, true);
+    faculty.commit_tools(epoch.expect("admitted tools"));
     assert_eq!(wire(&sent), wire(&first.tools), "the turnover act sends the set she held");
-    let next = faculty.prompt_view_within(&declared, 200_000);
+    let next = served_tools_view(&faculty, &declared, 200_000);
     assert_eq!(wire(&next.tools), wire(&first.tools), "and so does every act after it");
 }
 
@@ -504,14 +546,14 @@ fn a_proposed_gene_set_waits_for_her_view_to_turn_over() {
     };
     let faculty = asha_with_hands();
     faculty.genome.page_in(Arc::new(vec![gene("held")]));
-    let first = faculty.prompt_view_within(&ws_of(120), 200_000);
+    let first = served_tools_view(&faculty, &ws_of(120), 200_000);
     assert!(first.capacity_error.is_none(), "precondition: the first act starts her view");
     let proposal = Composed { proposed: Phenotype { genes: vec![gene("routed")] }, held: Some(Phenotype { genes: vec![gene("held")] }) };
     assert_eq!(faculty.genome.propose(proposal), Proposed::Deferred);
-    faculty.prompt_view_within(&ws_of(121), 200_000);
+    served_tools_view(&faculty, &ws_of(121), 200_000);
     assert_eq!(*faculty.genome.applied(), vec![gene("held")], "an act that appends sends the held set");
     let window = faculty.messages_unfitted(&ws_of(122), None).tokens() as u32 / 2;
-    let turned = faculty.prompt_view_within(&ws_of(122), window);
+    let turned = served_tools_view(&faculty, &ws_of(122), window);
     assert!(turned.capacity_error.is_none(), "precondition: the smaller window turns her view over, it does not refuse");
     assert_eq!(*faculty.genome.applied(), vec![gene("routed")], "the act whose view turned over adopts the proposal");
 }
@@ -527,7 +569,7 @@ fn a_proposed_gene_set_waits_for_her_view_to_turn_over() {
 fn a_window_that_cannot_hold_the_epochs_levels_collapses_them_and_they_rise_again() {
     let faculty = asha_with_hands();
     let ws = Workspace::new("what changed on the board?");
-    let first = faculty.prompt_view_within(&ws, 200_000);
+    let first = served_tools_view(&faculty, &ws, 200_000);
     let names = faculty.tool_surface().names_of(&first.tools);
     let (probe, _) = tools_within(&faculty, &ws, 200_000);
     assert_eq!(probe.sent.tokens, first.tools.tokens, "precondition: an ample window holds her verbs whole");
@@ -542,12 +584,14 @@ fn a_window_that_cannot_hold_the_epochs_levels_collapses_them_and_they_rise_agai
     assert!(act.irreducible_shortfall().is_none(), "nothing refuses: every verb fits at its pointer");
     assert!(small.sent.tokens < first.tools.tokens, "her verbs collapsed: {} of {}", small.sent.tokens, first.tools.tokens);
     assert_eq!(faculty.tool_surface().names_of(&small.sent), names, "every verb is still sent, in its place");
-    let (sent, _) = faculty.retain_tools(small, false, false);
-    let held = faculty.prompt_view_within(&ws, 200_000);
+    let (sent, _, epoch) = faculty.prepare_tools(small, false, false);
+    faculty.commit_tools(epoch.expect("admitted tools"));
+    let held = served_tools_view(&faculty, &ws, 200_000);
     assert_eq!(wire(&held.tools), wire(&sent), "the head holds its collapsed levels mid-epoch");
     let (roomy, _) = tools_within(&faculty, &ws, 200_000);
     assert!(roomy.next.is_some(), "a roomy window reports the rise for her head's next epoch");
-    let (risen, _) = faculty.retain_tools(roomy, false, true);
+    let (risen, _, epoch) = faculty.prepare_tools(roomy, false, true);
+    faculty.commit_tools(epoch.expect("admitted tools"));
     assert_eq!(wire(&risen), wire(&first.tools), "a funded start raises her verbs whole again");
 }
 
@@ -564,7 +608,7 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     let faculty = asha_with_hands();
     // A room that declares one verb: her head is that verb and the discovery pair, smaller than her hands.
     let ws = declaring_one_hand(&faculty);
-    let first = faculty.prompt_view_within(&ws, 200_000);
+    let first = served_tools_view(&faculty, &ws, 200_000);
     assert!(first.capacity_error.is_none(), "{:?}", first.capacity_error);
     let epoch = view_epoch(&faculty);
     let surface = faculty.tool_surface();
@@ -588,7 +632,7 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     let moved = declaring_one_hand(&faculty).held_work(crate::cognition::workspace::HeldWork { holds: vec![held], ..Default::default() });
     let wire_name = surface.retained(&[verb.to_string()], first.tools.reason, 0).specs.expect("test: her surface has tools")[0].name.clone(); // JUSTIFIED: test fixture
 
-    let second = faculty.prompt_view_within(&moved, 200_000);
+    let second = served_tools_view(&faculty, &moved, 200_000);
     assert_eq!(view_epoch(&faculty), epoch, "precondition: no act turned the view over");
     assert_eq!(wire(&second.tools), wire(&first.tools), "her head holds mid-epoch");
     assert!(second.tools.tail.iter().any(|spec| spec.name == wire_name), "the move's verb rides the tail, callable now: {:?}", second.tools.tail);
@@ -597,9 +641,10 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
     let (choice, _) = tools_within(&faculty, &moved, 200_000);
     let none: [&dyn Source<crate::cognition::context_streams::ContextMessage>; 0] = [];
     faculty.views.with_any_mut(|view| view.turn_over(&continuum_context::cost::Chars, Vec::new(), &none, |_| Vec::new())).expect("a view").expect("no sources, no grants");
-    let (adopted, _) = faculty.retain_tools(choice, false, true);
+    let (adopted, _, epoch) = faculty.prepare_tools(choice, false, true);
+    faculty.commit_tools(epoch.expect("admitted tools"));
     assert!(surface.names_of(&adopted).iter().any(|name| name == verb), "the start adopts the set her moves select");
-    let next = faculty.prompt_view_within(&moved, 200_000);
+    let next = served_tools_view(&faculty, &moved, 200_000);
     assert_eq!(wire(&next.tools), wire(&adopted), "and holds it");
 }
 
@@ -611,7 +656,7 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
 fn the_request_and_its_clone_carry_her_head_without_copying_it() {
     let faculty = asha_with_hands();
     let ws = Workspace::new("what changed on the board?");
-    let view = faculty.prompt_view_within(&ws, 200_000);
+    let view = served_tools_view(&faculty, &ws, 200_000);
     assert!(view.capacity_error.is_none(), "{:?}", view.capacity_error);
     let head = view.tools.specs.clone().expect("her hands are a surface"); // JUSTIFIED: test fixture
     let shared = Arc::clone(&head);
