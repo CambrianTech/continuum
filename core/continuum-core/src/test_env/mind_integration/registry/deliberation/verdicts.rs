@@ -207,10 +207,21 @@ async fn provider_context_feedback_bounds_replay_and_scales_next_turn() {
     {
         let seen = adapter.seen.lock().expect("actual requests");
         assert_eq!(seen.len(), 3);
+        // What was sent: her messages and her tool surface. With her messages already at their
+        // floor (history granted nothing), the next tick fits by narrowing her tools, so the
+        // messages alone can stay the same while the prompt shrinks.
+        let sent = |request: &crate::ai::types::TextGenerationRequest| {
+            let tools = match request.tools.as_deref() {
+                Some(specs) => crate::cognition::tool_surface::tool_surface_tokens_of(specs),
+                None => 0,
+            };
+            PromptCalibration::default().estimate_all(&request.messages) + tools
+        };
         assert!(
-            PromptCalibration::default().estimate_all(&seen[2].messages)
-                < PromptCalibration::default().estimate_all(&seen[1].messages),
-            "the previously rejected prompt must not be sent unchanged next tick"
+            sent(&seen[2]) < sent(&seen[1]),
+            "the previously rejected prompt must not be sent unchanged next tick: {} then {}",
+            sent(&seen[1]),
+            sent(&seen[2])
         );
     }
     let small = Workspace::in_room("What changed?", ws.room_id);
