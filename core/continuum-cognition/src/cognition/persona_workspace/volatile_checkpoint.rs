@@ -192,7 +192,8 @@ pub(super) fn load_volatile(persona_id: Uuid) -> std::io::Result<Option<Persiste
         let part: crate::cognition::working_memory::PrivatePart =
             serde_json::from_slice(&plain).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?; // disk boundary: the one-release sidecar's format
         persisted.wm.merge_private(part);
-        superseded_sidecars().lock().insert(persona_id, file);
+        // Merged into memory; delete immediately so a crash before next save does not leave stale reference for cleanup passes.
+        let _ = std::fs::remove_file(&file);
     }
     Ok(Some(persisted))
 }
