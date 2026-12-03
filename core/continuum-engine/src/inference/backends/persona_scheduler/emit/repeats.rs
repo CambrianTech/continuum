@@ -33,13 +33,16 @@ pub(super) struct Repeats {
     run: Box<[u32]>,
     /// The answer's longest repeat of at least two copies, at its smallest period.
     longest: Option<Cycle>,
+    /// The period whose text was last shown: a period's first report shows its cycle, later ones
+    /// only its numbers.
+    shown: Option<u32>,
 }
 
 impl Repeats {
     /// Watching periods up to `span` tokens (at least one).
     pub(super) fn new(span: usize) -> Self {
         let span = span.max(1);
-        Self { ring: vec![0; span].into_boxed_slice(), seen: 0, run: vec![0; span].into_boxed_slice(), longest: None }
+        Self { ring: vec![0; span].into_boxed_slice(), seen: 0, run: vec![0; span].into_boxed_slice(), longest: None, shown: None }
     }
 
     /// Take the next token; a repeat that just doubled, if one did.
@@ -61,7 +64,10 @@ impl Repeats {
                 self.longest = Some(cycle);
             }
             let past_first = cycle.run / cycle.period;
-            if doubled.is_none() && cycle.run % cycle.period == 0 && past_first >= 2 && past_first.is_power_of_two() {
+            // two periods doubling on one token: the longer run is the one reported (a 338-token loop's
+            // first report was lost to a whitespace triple on the same token, the M5 2026-12-03)
+            let longer = doubled.is_none_or(|reported: Cycle| cycle.run > reported.run);
+            if longer && cycle.run % cycle.period == 0 && past_first >= 2 && past_first.is_power_of_two() {
                 doubled = Some(cycle);
             }
         }
@@ -87,6 +93,13 @@ impl Repeats {
     /// Tokens taken so far.
     pub(super) fn seen(&self) -> usize {
         self.seen
+    }
+
+    /// Whether `cycle` is its period's first report: its text is shown then, once.
+    pub(super) fn first_shown(&mut self, cycle: Cycle) -> bool {
+        let first = self.shown != Some(cycle.period);
+        self.shown = Some(cycle.period);
+        first
     }
 
     pub(super) fn longest(&self) -> Option<Cycle> {

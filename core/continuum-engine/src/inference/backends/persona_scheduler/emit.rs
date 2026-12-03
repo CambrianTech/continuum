@@ -160,7 +160,8 @@ impl Stage for Emit {
                     return; // stopped: tokens the engine decoded before it saw the flag are not shown
                 }
                 if let Some(cycle) = open.repeats.push(token) {
-                    repeating(&self.model, open, cycle);
+                    let first = open.repeats.first_shown(cycle);
+                    repeating(&self.model, open, cycle, first);
                 }
                 // only an answer with a text stop renders its bytes, into its own buffer
                 if !open.stops.texts.is_empty() {
@@ -188,15 +189,15 @@ impl Stage for Emit {
     }
 }
 
-/// A repeat in her answer doubled: its numbers, and at its first report (three copies) the cycle's
-/// text, so the loop can be read and replayed.
-fn repeating(model: &Model, open: &Open, cycle: Cycle) {
-    let text = match cycle.copies() {
-        3 => match model.pieces_text(&open.repeats.last(cycle.period)) {
+/// A repeat in her answer doubled: its numbers, and at its period's first report the cycle's text,
+/// so the loop can be read and replayed.
+fn repeating(model: &Model, open: &Open, cycle: Cycle, first: bool) {
+    let text = match first {
+        true => match model.pieces_text(&open.repeats.last(cycle.period)) {
             Ok(pieces) => pieces.text,
             Err(refused) => format!("<not rendered: {refused}>"),
         },
-        _ => String::new(),
+        false => String::new(),
     };
     continuum_base::probe!(
         class = "persona.engine.answer_repeats",

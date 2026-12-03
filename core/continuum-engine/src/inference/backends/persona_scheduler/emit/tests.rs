@@ -106,3 +106,15 @@ fn a_varying_line_is_not_one_long_loop() {
     assert!(reported(&mut repeats, lines).is_empty());
     assert!(repeats.longest().is_none_or(|cycle| cycle.copies() < 3), "{:?}", repeats.longest());
 }
+
+// what this catches (the M5, 2026-12-03): a 338-token loop's first report lost because a whitespace
+// triple doubled on the same token and the shorter period was kept. When two periods double on one
+// token, the longer run is reported.
+#[test]
+fn the_longer_run_is_reported_when_two_periods_double_on_one_token() {
+    let mut repeats = Repeats::new(64);
+    // a cycle of 8 whose last three tokens are the same (period 1 reaches 3 copies at its end)
+    let cycle = [31, 32, 33, 34, 35, 9, 9, 9];
+    let lines = reported(&mut repeats, cycle.iter().copied().cycle().take(8 * 3));
+    assert!(lines.contains(&(8, 3)), "the cycle of 8 reported at three copies: {lines:?}");
+}
