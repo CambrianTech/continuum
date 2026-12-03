@@ -325,7 +325,12 @@ fn record(windows: &[&Window]) -> Recorded {
 /// What a run of the world measured.
 #[derive(Debug, Default)]
 struct Result {
+    /// Turns of minds with a wait bound (her acts), and of background work (dreams): reported apart, so a policy that
+    /// serves dreams in an act's way shows as the acts' time.
     turns: Vec<Duration>,
+    background: Vec<Duration>,
+    /// Prefill steps and tokens of background work (dreams), within `prefill_steps` and `prefill_tokens`.
+    background_prefill: (u64, u64),
     swaps: u64,
     prefill_tokens: u64,
     prefill_steps: u64,
@@ -363,7 +368,8 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
     let mut core = LaneCore::new(decider, sizing);
     // as wide as the widest batch the node recorded (its streams), or one
     core.batch_up_to(std::num::NonZeroU32::new(recorded.batch.keys().copied().max().unwrap_or(1))?); // unwrap_or: no batch recorded is a one-stream Core
-    let minds: Vec<PersonaId> = recorded.turns.keys().copied().collect();
+    // in one order every run: the map's order is per process, and the lane breaks ties by slot, so an unordered offer made runs of one policy differ by 2x
+    let minds: Vec<PersonaId> = { let mut minds: Vec<PersonaId> = recorded.turns.keys().copied().collect(); minds.sort(); minds };
     let mut next_turn: HashMap<PersonaId, usize> = minds.iter().map(|m| (*m, 0)).collect();
     let mut state: HashMap<PersonaId, State> = minds.iter().map(|m| (*m, State::Thinking { until: recorded.turns[m][0].ready_at })).collect();
     let mut active: Option<PersonaId> = None;
@@ -510,6 +516,10 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 at += tokens;
                 out.prefill_tokens += tokens;
                 out.prefill_steps += 1;
+                if turn.urgency.wait_bound().is_none() {
+                    out.background_prefill.0 += 1;
+                    out.background_prefill.1 += tokens;
+                }
                 (tokens, (true, from), took)
             } else {
                 let single = match recorded.decode_steps.get(mind).filter(|v| !v.is_empty()) {
@@ -534,7 +544,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
             core.observe(Observation::Stepped { mind: *mind, took, tokens, at: prefill.1, prefill: prefill.0, switched });
             if prompt_left == 0 && decode_left == 0 {
                 core.observe(Observation::TurnEnded { mind: *mind, decoded: turn.decode });
-                out.turns.push(now + took_total - began);
+                if turn.urgency.wait_bound().is_some() { &mut out.turns } else { &mut out.background }.push(now + took_total - began);
                 let index = next_turn[mind] + 1;
                 next_turn.insert(*mind, index);
                 let next = recorded.turns[mind].get(index).copied();
@@ -561,8 +571,8 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
     }
     // the same cutoff as the record: turns still open count at their age then
     for s in state.values() {
-        if let State::Ready { began, .. } = s {
-            out.turns.push(now.saturating_sub(*began));
+        if let State::Ready { turn, began, .. } = s {
+            if turn.urgency.wait_bound().is_some() { &mut out.turns } else { &mut out.background }.push(now.saturating_sub(*began));
             out.open += 1;
         }
     }
@@ -570,7 +580,12 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
 }
 
 pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
-    let recorded = record(windows);
+    let mut recorded = record(windows);
+    // `--acts-only`: the same world without its background work, the floor a dream policy is judged against
+    if std::env::args().any(|arg| arg == "--acts-only") {
+        recorded.turns.values_mut().for_each(|turns| turns.retain(|turn| turn.urgency.wait_bound().is_some()));
+        recorded.turns.retain(|_, turns| !turns.is_empty());
+    }
     let turns: usize = recorded.turns.values().map(Vec::len).sum();
     println!("world: {} minds, {} recorded turns, {} fitted chunk costs, {} decode costs, batch widths {:?}", recorded.turns.len(), turns, recorded.chunk.len(), recorded.decode.len(), { let mut w: Vec<_> = recorded.batch.iter().map(|(w, d)| (*w, d.as_millis())).collect(); w.sort(); w });
     let drifts: Vec<f64> = recorded.drift.iter().map(|&(_, r)| r).collect();
@@ -590,7 +605,10 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
         println!("  {algorithm} arrival lag vs record: p10 {:.0} s, p50 {:.0} s, p90 {:.0} s, max {:.0} s", lq(0.1), lq(0.5), lq(0.9), lq(1.0));
         println!("  {algorithm}{} by hour {:?}", if whole { " whole" } else { "" }, result.hourly.iter().map(|&(a, n)| format!("{:.1}/{}k", a as f64 / n.max(1) as f64, n / 1000)).collect::<Vec<_>>());
         result.turns.sort();
+        result.background.sort();
         let q = |p: f64| result.turns.get(((result.turns.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no turn finished
+        let bq = |p: f64| result.background.get(((result.background.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no dream finished
+        println!("  {algorithm:>11} dreams: {} turns, p50 {:.1} s, p90 {:.1} s, max {:.1} s; prefill {} steps, {:.0} tokens a step", result.background.len(), bq(0.5), bq(0.9), bq(1.0), result.background_prefill.0, result.background_prefill.1 as f64 / result.background_prefill.0.max(1) as f64);
         println!(
             "  {algorithm:>11}{}{}: {:.2} offered a decision, {} prefill steps, {} decode steps; {} turns ({} open at the cutoff), p50 {:.1} s, p90 {:.1} s; {} swaps; prefill {:.0} tokens a step, {:.0} tok/s of busy; worst bounded wait {:.1} s; busy {:.0} s, decoding {:.0} s ({:.0}%), switch transfers {:.1} s",
             if whole { " whole chunks" } else { "" }, if gaps_busy { " gaps-busy" } else { " gaps-idle" }, result.offered as f64 / result.decisions.max(1) as f64, result.prefill_steps, result.decode_steps, result.turns.len(), result.open, q(0.5), q(0.9), result.swaps,

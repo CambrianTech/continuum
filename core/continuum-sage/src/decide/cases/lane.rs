@@ -245,13 +245,36 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
             return Gate::Forced(Action::Switch(slot as Slot));
         }
         // Background work's guarantee: when its class is owed (served behind arrival, its queue would
-        // grow), it takes this step, the one running it continuing or its longest waiter brought in.
-        if situation.background_owed {
-            if situation.running.as_ref().is_some_and(|running| running.deadline.is_none()) {
-                return Gate::Forced(Action::Continue);
+        // grow), it gets steps, but never in a mind's way (Joel, 2026-12-03: "Dreams aren't supposed to
+        // get in the way and she should still [get] inference time"). Taking every step while owed, a
+        // boot's burst of dreams held the Core for minutes: the M5 on 5ebf95e665, 08:08-08:14Z, 13 dream
+        // turns took 160 s of 201 s decoding and the residents' first turns took 292 s and 393 s (25 s
+        // on a free Core); in the first 15 min of every recorded boot the class was owed on about half
+        // the decisions. With a bounded mind running or ready, a decoding dream rides her step as a batch
+        // (one step, both advance); with none, the dream takes the Core.
+        let bounded = |mind: &Mind<K>| mind.deadline.is_some();
+        // A dream never holds the Core from an act (idle priority): running, it yields at once to a mind
+        // with a bound, riding her step as a batch when both decode. Left to the policy until her bound, a
+        // dream's prefill was cut to the chunk her slack left (replay of session 8b3a9b3c, need-first: 83
+        // tokens a step against 307, residents' p50 38 s against 23).
+        if situation.running.as_ref().is_some_and(|running| !bounded(running)) {
+            if let Some((slot, _)) = ready.iter().enumerate().filter(|(_, mind)| bounded(mind)).min_by_key(|(_, mind)| mind.slack()) {
+                return Gate::Forced(batch_with(situation, slot).map_or(Action::Switch(slot as Slot), Action::Batch));
             }
-            if let Some((slot, _)) = ready.iter().enumerate().filter(|(_, mind)| mind.deadline.is_none()).max_by_key(|(_, mind)| mind.waited) {
-                return Gate::Forced(Action::Switch(slot as Slot));
+        }
+        if situation.background_owed {
+            let dreams = || ready.iter().enumerate().filter(|(_, mind)| !bounded(mind));
+            if situation.running.as_ref().is_some_and(bounded) {
+                if let Some(mask) = dreams().max_by_key(|(_, mind)| mind.waited).and_then(|(slot, _)| batch_with(situation, slot)) {
+                    return Gate::Forced(Action::Batch(mask));
+                }
+            } else if !ready.iter().any(bounded) {
+                if situation.running.is_some() {
+                    return Gate::Forced(Action::Continue);
+                }
+                if let Some((slot, _)) = dreams().max_by_key(|(_, mind)| mind.waited) {
+                    return Gate::Forced(Action::Switch(slot as Slot));
+                }
             }
         }
         // Priority classes, the bound as aging (CLAUDE.md goal 9): a policy chooses only among the most
