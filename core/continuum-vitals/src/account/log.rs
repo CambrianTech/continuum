@@ -29,6 +29,9 @@ const MEMORY: u8 = 5;
 const BEGAN: u8 = 6;
 const UNANSWERED: u8 = 7;
 const LOST: u8 = 8;
+/// A swap with what it copied. A `SWAPPED` record is one written before moves carried their bytes: it reads as a swap
+/// whose copies were not counted, so a window recorded before this layout keeps its swaps and their time.
+const SWAPPED_COPIED: u8 = 9;
 
 /// A turn key in the log: a request's id as its text, or an arrival (a turn the engine named no request for), whose
 /// number is the process's own and is given afresh when read back.
@@ -192,12 +195,17 @@ pub(super) fn encode(record: &Record<TurnKey>) -> Vec<u8> {
                 out.u64(v);
             }
         }
-        Record::Swapped { at, persona, took } => {
-            out.u8(SWAPPED);
+        Record::Swapped { at, persona, took, copied } => {
+            out.u8(if copied.is_some() { SWAPPED_COPIED } else { SWAPPED });
             out.u64(*at);
             out.uuid(*persona);
             out.u64(took.as_secs());
             out.u64(u64::from(took.subsec_nanos()));
+            if let Some(c) = copied {
+                for v in [c.kv_bytes, c.rs_bytes, c.kept_rows, c.waited] {
+                    out.u64(v);
+                }
+            }
         }
         Record::Diverged { at, diverged: d } => {
             out.u8(DIVERGED);
@@ -282,10 +290,15 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
             };
             Record::Finished { at, turn: key, measured }
         }
-        SWAPPED => {
+        SWAPPED | SWAPPED_COPIED => {
             let persona = b.uuid()?;
             let (secs, nanos) = (b.u64()?, b.u64()?);
-            Record::Swapped { at, persona, took: std::time::Duration::new(secs, u32::try_from(nanos).map_err(|_| Malformed)?) }
+            let took = std::time::Duration::new(secs, u32::try_from(nanos).map_err(|_| Malformed)?);
+            let copied = match tag {
+                SWAPPED_COPIED => Some(continuum_engine::inference::engine_swap::Traffic { kv_bytes: b.u64()?, rs_bytes: b.u64()?, kept_rows: b.u64()?, waited: b.u64()? }),
+                _ => None,
+            };
+            Record::Swapped { at, persona, took, copied }
         }
         DIVERGED => Record::Diverged { at, diverged: EngineDiverged { persona: b.uuid()?, held_tokens: b.u64()?, prompt_tokens: b.u64()?, shared_tokens: b.u64()? } },
         SEGMENT => {
@@ -388,7 +401,8 @@ mod tests {
         let her = Uuid::from_u128(0x8044);
         let records: Vec<Record<TurnKey>> = vec![
             Record::Finished { at: 1, turn: TurnKey::Arrival(0), measured: turn(her) },
-            Record::Swapped { at: 2, persona: her, took: Duration::new(3, 24_000) },
+            Record::Swapped { at: 2, persona: her, took: Duration::new(3, 24_000), copied: None },
+            Record::Swapped { at: 2, persona: her, took: Duration::new(0, 105_000_000), copied: Some(continuum_engine::inference::engine_swap::Traffic { kv_bytes: 12_288, rs_bytes: 20_201_472, kept_rows: 24, waited: 1 }) },
             Record::Diverged { at: 3, diverged: EngineDiverged { persona: her, held_tokens: 15_287, prompt_tokens: 127_505, shared_tokens: 9_713 } },
             Record::Segment { at: 4, segment: crate::account::Segment { build: "eda68d6943".into(), pid: 52_885 } },
             Record::Memory { at: 5, free: 44_530_230_886, ours: Some(22_533 * 1_048_576) },

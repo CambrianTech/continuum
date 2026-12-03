@@ -37,7 +37,8 @@ pub enum Record<K> {
     /// The turn ended without an answer: refused, failed, or her caller hung up.
     Unanswered { at: Ms, turn: K, persona: Uuid },
     /// A mind's blocks moved, taking `took`.
-    Swapped { at: Ms, persona: Uuid, took: std::time::Duration },
+    /// `copied`: what the move copied; `None` for a swap recorded before moves carried their bytes (an older log's).
+    Swapped { at: Ms, persona: Uuid, took: std::time::Duration, copied: Option<continuum_engine::inference::engine_swap::Traffic> },
     /// Her prompt diverged inside what she held.
     Diverged { at: Ms, diverged: EngineDiverged },
     /// A process began serving: what built it and which process it is, so a window across a restart knows its pieces.
@@ -163,6 +164,12 @@ pub struct WindowAccount {
     /// Swaps said inside the window, and their time.
     pub swaps: usize,
     pub swap: std::time::Duration,
+    /// Of those swaps, the ones that said what they copied, and what that was: bytes (attention and recurrent),
+    /// attention rows a save kept instead of copying, and device queues a save waited on for the copies before it.
+    pub swaps_counted: usize,
+    pub copied_bytes: u64,
+    pub kept_rows: u64,
+    pub copy_waits: u64,
     /// Divergences inside what she held, the tokens they rewrote, and prompts over twice what she held.
     pub divergences: usize,
     pub rewritten_tokens: u64,
@@ -270,6 +277,10 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
         generated_tokens: 0,
         swaps: 0,
         swap: std::time::Duration::ZERO,
+        swaps_counted: 0,
+        copied_bytes: 0,
+        kept_rows: 0,
+        copy_waits: 0,
         divergences: 0,
         rewritten_tokens: 0,
         inflations: 0,
@@ -311,9 +322,15 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
                 account.fresh_tokens += measured.fresh_tokens();
                 account.generated_tokens += measured.generated;
             }
-            Record::Swapped { took, .. } => {
+            Record::Swapped { took, copied, .. } => {
                 account.swaps += 1;
                 account.swap += *took;
+                if let Some(copied) = copied {
+                    account.swaps_counted += 1;
+                    account.copied_bytes += copied.kv_bytes + copied.rs_bytes;
+                    account.kept_rows += copied.kept_rows;
+                    account.copy_waits += copied.waited;
+                }
             }
             Record::Diverged { diverged, .. } => {
                 account.divergences += 1;
@@ -439,7 +456,7 @@ mod tests {
         let her = Uuid::from_u128(0xa71a5);
         let records = vec![
             Record::Began { at: 10 * MIN, turn: 1u64, persona: her },
-            Record::Swapped { at: 11 * MIN, persona: her, took: std::time::Duration::from_millis(534) },
+            Record::Swapped { at: 11 * MIN, persona: her, took: std::time::Duration::from_millis(534), copied: Some(continuum_engine::inference::engine_swap::Traffic { kv_bytes: 12_288, rs_bytes: 20_201_472, kept_rows: 24, waited: 0 }) },
             Record::Finished { at: 20 * MIN, turn: 1u64, measured: turn(her, 10 * MIN) },
         ];
         let (first, second, union) = (Window::new(0, 15 * MIN), Window::new(15 * MIN, 30 * MIN), Window::new(0, 30 * MIN));
@@ -452,6 +469,7 @@ mod tests {
         assert_eq!(both.completions, a.completions + b.completions, "exactly one completion across the union");
         assert_eq!(both.occupancy_ms, a.occupancy_ms + b.occupancy_ms, "occupancy reconciles to the union");
         assert_eq!(both.swap, a.swap + b.swap);
+        assert_eq!((a.swaps_counted, a.copied_bytes, a.kept_rows), (1, 12_288 + 20_201_472, 24), "a swap's bytes are in its window");
     }
 
     // what this catches: a restart's re-prefill hidden in a total. A divergence that rewrote what she held, and a prompt

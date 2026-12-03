@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use continuum_flow::dataflow::{Emitter, TopicName};
 use continuum_persona_engine::engine::Swapped;
-use continuum_persona_engine::residency::{By, Direction, Traffic};
+use continuum_persona_engine::residency::{By, Direction};
+pub use continuum_persona_engine::residency::Traffic;
 use continuum_sage::component::{node, Taken};
 use parking_lot::Mutex;
 use uuid::Uuid;

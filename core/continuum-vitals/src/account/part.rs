@@ -408,7 +408,7 @@ impl Component for Account {
             Heard::Diverged(event) => store.said(Record::Diverged { at: event.value.said_ms, diverged: event.value.fact }),
             Heard::Swap(event) => {
                 let swap = event.value.fact;
-                store.said(Record::Swapped { at: event.value.said_ms, persona: swap.persona, took: swap.took });
+                store.said(Record::Swapped { at: event.value.said_ms, persona: swap.persona, took: swap.took, copied: Some(swap.traffic) });
             }
             Heard::Memory(event) => {
                 let frame = event.value.fact;
