@@ -16,8 +16,8 @@ use super::*;
 /// her view of the reads she had just made, so every act re-read them (the M5, 2026-10-30,
 /// ONE-BUDGET.md slice 6).
 ///
-/// - floor = min: an act's measured output need as ONE claim, think plus answer
-///   ([`OutputNeed::act_room`], raised by a recent cut), never the answer alone; an unmeasured
+/// - floor = min: an act's LANDED output need as ONE claim, think plus answer
+///   ([`OutputNeed::landed`]; a recent cut raises the max, never the floor), never the answer alone; an unmeasured
 ///   act reserves nothing ([`ActRoom::Unmeasured`], a state, not a number). A pass's floor is the
 ///   engine's one free cell, the least room a reply begins in. The allocation
 ///   caps it so required input always fits; an act whose need is capped is refused as the typed
@@ -25,6 +25,7 @@ use super::*;
 ///   caps of 72-89 tokens and 302 of 414 acts were cut mid-thought).
 ///
 /// [`OutputNeed::act_room`]: super::super::working_set::OutputNeed::act_room
+/// [`OutputNeed::landed`]: super::super::working_set::OutputNeed::landed
 /// [`ActRoom::Unmeasured`]: super::super::working_set::ActRoom::Unmeasured
 /// - max: her measured need (reasoning + answer), or the node's pooled need before her first
 ///   landed turn; on a node where nothing is measured at all, nothing (the request then carries
@@ -53,7 +54,10 @@ pub fn reply_claim(
     time_term: Option<u32>,
 ) -> continuum_context::flex::FlexClaim {
     let floor = match kind {
-        TurnKind::Act => super::super::working_set::ActRoom::of(need).needed().map_or(0, |room| room), // map_or: unmeasured reserves nothing in her name
+        // Her landed need only: a cut's bound is in `wanted` below, at this claim's priority, so it
+        // takes room from history and grounding but never refuses the act it cannot fit
+        // (`OutputNeed::landed`).
+        TurnKind::Act => super::super::working_set::ActRoom::of(need.map(super::super::working_set::OutputNeed::landed)).needed().map_or(0, |room| room), // map_or: unmeasured reserves nothing in her name
         // The least room a reply begins in, the engine's one free cell: her measured need is her
         // want, which the allocation grows toward by priority, so a seat smaller than her answer
         // still serves the part it holds (a floor of her whole answer refused it outright).

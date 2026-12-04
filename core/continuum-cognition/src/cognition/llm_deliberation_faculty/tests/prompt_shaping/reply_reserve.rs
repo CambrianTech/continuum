@@ -837,15 +837,22 @@ fn trailing_proprioception_renders_in_the_tail_not_the_system_prefix() {
     );
 }
 
-// what this catches: a cut answer whose floor is only its bound. The bound is what she wrote
-// before the cap, so a retried write of the same size would be cut at the same token: the act's
-// FLOOR holds the cut answer's median past it (`OutputNeed::answer_room`), with or without a
-// measured rate, and the want adds no second factor on top of it.
+// what this catches: a cut answer's bound as a REFUSAL floor. The bound is what she wrote before
+// the cap, so a retried write of the same size needs more: her reply WANTS the cut answer's median
+// past it (`OutputNeed::answer_room`), with or without a measured rate, and no second factor. Her
+// FLOOR is what her landed turns measured (`OutputNeed::landed`): Benchy's answer cut inside a
+// 338-token loop recorded 154k, its median 309k outgrew his 262k window, and every act after it
+// was refused before it could land the turns that age the bound out (the M5, 2026-12-04 01:07Z,
+// `delib.act.output_shortfall needed=326285 window=262144`).
 #[test]
-fn a_cut_answer_floor_holds_its_median_past_the_bound() {
+fn a_cut_answer_raises_what_her_reply_wants_never_what_refuses_her() {
     let need = crate::cognition::working_set::OutputNeed { reasoning: 400, answer: 200, turns: 16, reasoning_at_least: None, answer_at_least: Some(300) };
     for time_term in [Some(10_000), None] {
         let claim = reply_claim(TurnKind::Act, Some(need), 0, false, false, time_term);
-        assert_eq!((claim.min_tokens, claim.max_tokens), (1_000, 1_000), "her think plus the cut answer's median, once ({time_term:?})");
+        assert_eq!((claim.min_tokens, claim.max_tokens), (600, 1_000), "floor her landed think plus answer, want the cut answer's median once ({time_term:?})");
     }
+    let looped = crate::cognition::working_set::OutputNeed { reasoning: 3_000, answer: 900, turns: 16, reasoning_at_least: None, answer_at_least: Some(154_483) };
+    let claim = reply_claim(TurnKind::Act, Some(looped), 0, false, false, None);
+    assert_eq!(claim.floor_tokens, 3_900, "a bound past any window she has never becomes her floor");
+    assert!(claim.max_tokens > 262_144, "it stays a want, taking room by priority");
 }

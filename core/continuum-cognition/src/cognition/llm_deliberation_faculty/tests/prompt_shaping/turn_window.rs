@@ -626,8 +626,9 @@ fn the_reply_claims_her_measured_need_and_no_cap() {
     assert_eq!(shape(reply_claim(TurnKind::Pass, Some(benchy), 0, false, false, Some(832))).1, 832, "up to the time term");
     assert_eq!(shape(reply_claim(TurnKind::Pass, Some(benchy), 0, false, false, Some(2_000))).1, 917, "to the lower bound under a roomy term");
     assert_eq!(shape(reply_claim(TurnKind::Pass, Some(benchy), 0, false, false, None)).1, 737, "no rate, no upward test");
-    // An act floors at the bound (917) and tests upward at its double, under the same term.
-    assert_eq!(shape(reply_claim(TurnKind::Act, Some(benchy), 0, false, false, Some(2_000))), (917, 1_617, 8), "an act's floor holds the bound, its want doubles it");
+    // An act floors at what landed (737) and wants the bound doubled, under the same term: a bound
+    // is never a refusal floor (`OutputNeed::landed`).
+    assert_eq!(shape(reply_claim(TurnKind::Act, Some(benchy), 0, false, false, Some(2_000))), (737, 1_617, 8), "an act's floor is what landed, its want doubles the bound");
     let uncut = OutputNeed { reasoning_at_least: None, ..benchy };
     assert_eq!(shape(reply_claim(TurnKind::Pass, Some(uncut), 0, false, false, Some(832))).1, 737, "an uncut need is unchanged");
     // A pending cut's measured peak is retained as demand, not doubled again (cf9e's 3,587).
