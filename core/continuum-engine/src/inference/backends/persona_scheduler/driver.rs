@@ -1,5 +1,7 @@
-//! The driver thread: a frame loop over one context (CONTINUUM-ENGINE 4.15). Each frame advances one
-//! turn by one step, so no mind waits behind another's whole prompt; one mind decodes at a time.
+//! The driver thread: a frame loop over one context of one sequence (CONTINUUM-ENGINE 4.15). One mind is
+//! on the Core at a time, with the whole window: each frame advances her generation by one step (a prefill
+//! chunk or a token) until it ends, and only then is the next mind swapped in. Minds' tokens never
+//! alternate, and no step decodes two minds.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -7,7 +9,7 @@ use tokio::sync::mpsc::UnboundedReceiver as Receiver;
 use std::sync::Arc;
 use std::time::Instant;
 
-use continuum_persona_engine::engine::{BatchError, DecodeError, HandoffError, PersonaEngine, RetireError, StageError};
+use continuum_persona_engine::engine::{DecodeError, HandoffError, PersonaEngine, RetireError, StageError};
 use continuum_persona_engine::persona::{Epoch, Footprint, Held, MindId, PersonaId, PersonaParts, PersonaUnit};
 use continuum_persona_engine::residency::TierRefusal;
 use continuum_persona_llama::{Blocks, Genes, KvHome, Step, Tokens, UnifiedTier};
@@ -40,8 +42,6 @@ pub(super) enum TurnError {
     Tier(#[from] TierRefusal),
     #[error(transparent)]
     Retire(#[from] RetireError),
-    #[error(transparent)]
-    Batch(#[from] BatchError),
     #[error("no mind is active after the switch")]
     NoneActive,
     #[error(transparent)]
@@ -115,8 +115,6 @@ mod facts;
 mod switch;
 mod turn;
 mod residents;
-mod batch;
-use step::{Before, Kind, Moved};
 use turn::{Advanced, Phase, Spent, Turn};
 pub(crate) use learning::{Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring};
 
@@ -149,7 +147,7 @@ fn resident(her: &Mind) -> bool {
 struct Driver<'c, 'm> {
     model: &'m Model,
     batch: NonZeroUsize,
-    /// The most one mind's stream holds (the applied `n_ctx_seq`): a prompt it cannot fit is refused at the door.
+    /// The most the Core's one sequence holds (the applied `n_ctx_seq`): a prompt it cannot fit is refused at the door.
     capacity: admission::Capacity,
     engine: PersonaEngine<Mind, UnifiedTier<'c, 'm>>,
     parked: HashMap<PersonaId, Mind>,
@@ -174,7 +172,7 @@ struct Driver<'c, 'm> {
     live: std::path::PathBuf,
     /// The model this engine serves: preserved minds resume only on it.
     model_id: String,
-    /// Which turn takes the next step: the SAGE lane (driver/lane.rs).
+    /// Which mind's generation runs next, once the Core is free: the SAGE lane (driver/lane.rs).
     lane: lane::Lanes,
     /// What the trainer told, worked between her turns.
     learning: learning::Learning,
@@ -305,8 +303,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         }
     };
     let mut lane = lane;
-    lane.resume(store.dir(), &config.model, config.streams);
-    lane.batch_up_to(config.streams);
+    lane.resume(store.dir(), &config.model);
     let live = instance.dir().to_path_buf();
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance });
     let parked = resume(&mut tier, &mut store, &config.model, &log);
@@ -407,41 +404,32 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 driver.acknowledge(stop, &stages_on);
             }
         }
-        let Some(picked) = driver.pick(&mut turns) else { continue };
-        let stepped = match picked {
-            lane::Picked::One(index) => vec![(index, driver.step(&mut turns[index]))],
-            lane::Picked::Batch => driver.step_batch(&mut turns),
-        };
-        // ended turns leave by descending index, so removing one never moves another's
-        let mut ended: Vec<(usize, Ending)> = Vec::new();
-        for (index, advanced) in stepped {
-            match advanced {
-                Ok(Advanced::Continues) => { if let Some(r) = &turns[index].req.request { crate::inference::llama_server::engine_step(crate::inference::llama_server::GenerationKey::of(r.as_str())); } } // completed progress the act deadline reads
-                Ok(Advanced::Done { tokens_generated, end, held }) => ended.push((index, Ending::Answered { tokens_generated, end, held })),
-                Err(refused) => {
-                    log.warn(&format!("turn refused: {refused}"));
-                    ended.push((index, Ending::Refused(refused)));
+        let Some(index) = driver.pick(&turns) else { continue };
+        let ending = match driver.step(&mut turns[index]) {
+            Ok(Advanced::Continues) => {
+                if let Some(r) = &turns[index].req.request {
+                    crate::inference::llama_server::engine_step(crate::inference::llama_server::GenerationKey::of(r.as_str())); // completed progress the act deadline reads
                 }
+                continue;
             }
-        }
-        ended.sort_by_key(|&(index, _)| std::cmp::Reverse(index));
-        for (index, ending) in ended {
-            driver.end(turns.remove(index), ending);
-        }
+            Ok(Advanced::Done { tokens_generated, end, held }) => Ending::Answered { tokens_generated, end, held },
+            Err(refused) => {
+                log.warn(&format!("turn refused: {refused}"));
+                Ending::Refused(refused)
+            }
+        };
+        driver.end(turns.remove(index), ending);
     }
 }
 
-/// The Core's one context: a stream per mind it binds at once (`config.streams`), each the whole window.
+/// The Core's one context: one sequence, the whole window, held by the one mind on the Core.
 fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Context<'m>, StartError> {
-    let streams = config.streams.get();
-    // each stream holds a whole window (a window never shrinks to seat more): the context holds them all
-    let n_ctx = config.n_ctx.checked_mul(streams).ok_or_else(|| StartError::Context("the streams' windows exceed what a context addresses".into()))?;
     model
         .new_context(ContextParams {
-            n_ctx,
+            n_ctx: config.n_ctx,
             n_batch: config.n_batch,
             n_ubatch: config.n_ubatch,
-            n_seq_max: streams,
+            n_seq_max: 1,
             // Required by the copy-out every switch runs: the fork refuses to move a mind out of a
             // transposed V cache (live on the M5: "backend status 3: transposed_v", 191 refused
             // deliberations, build 4aefe5131a, 2026-11-18 22:26Z). Flash attention keeps V

@@ -191,9 +191,11 @@ pub(super) fn encode(record: &Record<TurnKey>) -> Vec<u8> {
             out.maybe(t.boundary);
             out.maybe(t.learned_boundary);
             out.maybe(t.wait_ms);
+            // The three zeros hold the place of the batch counts a turn carried while steps could decode several minds:
+            // the record's layout is unchanged, so the windows already on disk still read.
             for v in [
                 t.prompt_tokens, t.reused_tokens, t.shared_prefix_tokens, t.checkpoint_ms, t.longest_service_gap_ms, t.switches, t.switch_ms,
-                t.prefill_ms, t.decode_ms, t.forward_ms, t.graphs_reused, t.batched, t.batch_offered, t.batch_chosen, t.gpu_ms, t.sample_ms,
+                t.prefill_ms, t.decode_ms, t.forward_ms, t.graphs_reused, 0, 0, 0, t.gpu_ms, t.sample_ms,
                 t.generated, t.total_ms,
             ] {
                 out.u64(v);
@@ -288,7 +290,7 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
             for slot in &mut v {
                 *slot = b.u64()?;
             }
-            let [prompt_tokens, reused_tokens, shared_prefix_tokens, checkpoint_ms, longest_service_gap_ms, switches, switch_ms, prefill_ms, decode_ms, forward_ms, graphs_reused, batched, batch_offered, batch_chosen, gpu_ms, sample_ms, generated, total_ms] = v;
+            let [prompt_tokens, reused_tokens, shared_prefix_tokens, checkpoint_ms, longest_service_gap_ms, switches, switch_ms, prefill_ms, decode_ms, forward_ms, graphs_reused, _, _, _, gpu_ms, sample_ms, generated, total_ms] = v;
             let measured = EngineTurn {
                 request: None,
                 persona,
@@ -308,9 +310,6 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
                 decode_ms,
                 forward_ms,
                 graphs_reused,
-                batched,
-                batch_offered,
-                batch_chosen,
                 gpu_ms,
                 sample_ms,
                 generated,
@@ -435,9 +434,6 @@ mod tests {
             decode_ms: 16_352,
             forward_ms: 3_955,
             graphs_reused: 547,
-            batched: 0,
-            batch_offered: 0,
-            batch_chosen: 0,
             gpu_ms: 11_655,
             sample_ms: 739,
             generated: 550,

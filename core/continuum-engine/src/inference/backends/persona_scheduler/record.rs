@@ -125,7 +125,7 @@ impl Stage for Record {
             }
             Fact::Busy { started, ended, work } => {
                 self.steps += u64::from(matches!(work, crate::inference::engine_time::Work::Decode | crate::inference::engine_time::Work::Prefill));
-                let started = started.max(self.last_end); // spans arrive in order; overlap (a batch's minds) counts once
+                let started = started.max(self.last_end); // spans arrive in order; an overlap counts once
                 self.longest_idle = self.longest_idle.max(started.saturating_duration_since(self.last_end));
                 let took = ended.saturating_duration_since(started);
                 self.busy += took;

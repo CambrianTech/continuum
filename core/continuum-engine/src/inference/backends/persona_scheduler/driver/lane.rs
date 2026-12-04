@@ -1,8 +1,8 @@
 //! The lane on the Core: which mind's generation runs next, decided when the Core is free. One mind is
 //! on the Core at a time and keeps it, with the whole window and the whole budget, until her generation
 //! ends (Joel, 2026-12-04: "The tokens are not divided! Swap doesn't mix." "We don't do them
-//! concurrently! It's one per core so they get whole budget."); `on_core` is that rule. The next mind is
-//! chosen
+//! concurrently! It's one per core so they get whole budget."); `on_core` is that rule. The Core's
+//! context holds one sequence: no step decodes two minds and nobody is bound beside her. The next mind is chosen
 //! by a lane algorithm created by name from `continuum_sage::decide::cases::lane::algorithms` (the
 //! scheduler's configuration names it), over the lane's history, which this driver feeds as the
 //! executor: every switch, step, turn end, reuse and residency it measures. Stepping minds
@@ -29,15 +29,18 @@ use super::{Driver, Phase, Turn};
 /// itself from its first measurements) and learns again.
 pub(super) struct LearnedLane;
 
-/// The facts a learned state holds under: the algorithm that learned it, on which model, at how many streams the Core
-/// binds at once (the stream count decides how a mind moves, by pointer or by copy, and how wide a batch is, so a
-/// switch cost and a policy learned at one count do not hold at another).
+/// The facts a learned state holds under: the algorithm that learned it, on which model. `streams` is the Core's one
+/// sequence, always [`ONE_STREAM`]: the field stays in the saved contract so the lane a node learned at one stream
+/// still matches and resumes, and a state saved at any other count does not.
 #[derive(serde::Serialize)]
 pub(super) struct LaneContract {
     algorithm: &'static str,
     model: String,
     streams: u32,
 }
+
+/// The Core holds one sequence: what every saved lane contract says.
+const ONE_STREAM: u32 = 1;
 
 impl SavedState for LearnedLane {
     const KIND: &'static str = "lane-learned";
@@ -79,11 +82,8 @@ impl LearnedLane {
 /// and the map from what it decided to this driver's turns.
 pub(super) struct Lanes {
     core: LaneCore<PersonaId>,
-    /// Ready slot `i` is turn `slots[i]`; the running mind's turn is `running`.
+    /// Ready slot `i` is turn `slots[i]`.
     slots: Vec<usize>,
-    running: Option<usize>,
-    /// The turns of the batch the lane picked last, the running mind's first: refilled in place, never allocated a pick.
-    pub(super) batch: Vec<usize>,
     /// How many tokens the step just picked may move. Never more than the engine's batch, a `usize`.
     tokens: usize,
     /// The lane's clock: every time it reads is a `Duration` since this.
@@ -112,8 +112,6 @@ impl Lanes {
         Ok(Self {
             core: LaneCore::new(decider, sizing),
             slots: Vec::with_capacity(SLOTS), // cold: built once; refilled in place
-            batch: Vec::with_capacity(SLOTS + 1), // cold: built once; refilled in place
-            running: None,
             tokens: 1,
             origin: Instant::now(),
             learned: None,
@@ -126,10 +124,10 @@ impl Lanes {
     /// Resume what the algorithm learned on this node for `model`, kept in `home`. Nothing saved, or
     /// another algorithm's or model's state, starts unlearned (the store has probed what it
     /// found); bytes the algorithm refuses are probed and it starts there too.
-    pub(super) fn resume(&mut self, home: &Path, model: &str, streams: std::num::NonZeroU32) {
+    pub(super) fn resume(&mut self, home: &Path, model: &str) {
         let store = Store::<LearnedLane>::at(home.join(LearnedLane::KIND)); // cold: once, at start
         let class = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, model.as_bytes());
-        let contract = LaneContract { algorithm: self.algorithm, model: model.to_owned(), streams: streams.get() }; // cold: once, at start
+        let contract = LaneContract { algorithm: self.algorithm, model: model.to_owned(), streams: ONE_STREAM }; // cold: once, at start
         let saved = store.load_rebuildable(&class, &contract);
         if !saved.is_empty() {
             let loaded = self.core.load(&saved);
@@ -162,7 +160,6 @@ impl Lanes {
         self.learned.is_some() && self.core.verdicts() != self.kept_verdicts
     }
 
-    /// How many tokens the step the lane just picked may move.
     /// A learning job may run now (the background class is owed and the queue has room for one).
     pub(super) fn learning_owed(&self) -> bool {
         self.core.learning_owed()
@@ -173,11 +170,7 @@ impl Lanes {
         self.core.learned(took);
     }
 
-    /// A batch is as wide as the streams the Core's context binds at once.
-    pub(super) fn batch_up_to(&mut self, streams: std::num::NonZeroU32) {
-        self.core.batch_up_to(streams);
-    }
-
+    /// How many tokens the step just picked may move.
     pub(super) fn step_tokens(&self) -> usize {
         self.tokens
     }
@@ -226,13 +219,6 @@ fn on_core(active: Option<PersonaId>, turns: impl Iterator<Item = (PersonaId, bo
     turns.enumerate().find(|(_, (mind, _))| *mind == active).and_then(|(index, (_, begun))| begun.then_some(index))
 }
 
-/// What the lane picked to step: one turn, or a batch.
-pub(in crate::inference::backends::persona_scheduler) enum Picked {
-    One(usize),
-    /// The turns in `Lanes::batch`, the running mind's first: a buffer the lane owns and refills.
-    Batch,
-}
-
 impl Driver<'_, '_> {
     /// The turn whose generation is running on the Core, if one is: it takes every step until it ends.
     pub(super) fn generating(&self, turns: &[Turn]) -> Option<usize> {
@@ -241,30 +227,25 @@ impl Driver<'_, '_> {
 
     /// The turn the next step advances, or `None` with no turns. A mind is one serial queue, so only
     /// her oldest turn is offered.
-    pub(super) fn pick(&mut self, turns: &mut [Turn]) -> Option<Picked> {
-        // Her generation is whole: the mind on the Core mid-generation takes the next step, a full chunk, and
-        // nobody is offered beside her. The lane is asked only when the Core is free.
+    pub(super) fn pick(&mut self, turns: &[Turn]) -> Option<usize> {
+        // Her generation is whole: the mind on the Core mid-generation takes the next step, a full chunk.
+        // The lane is asked only when the Core is free, so it is never offered a running mind.
         if let Some(held) = self.generating(turns) {
             self.lane.tokens = self.batch.get();
-            return Some(Picked::One(held));
+            return Some(held);
         }
-        let active = self.engine.active();
         let most = std::num::NonZeroU64::MIN.saturating_add(self.batch.get() as u64 - 1); // the batch is non-zero, so a step moves at least one token
         let learning_waiting = self.learning.waiting_jobs();
         let lanes = &mut self.lane;
         lanes.tokens = self.batch.get();
         lanes.core.begin();
         lanes.slots.clear();
-        lanes.running = None;
         for (index, turn) in turns.iter().enumerate() {
             // her oldest turn only: an earlier turn of hers is the one offered
             if turns[..index].iter().any(|earlier| earlier.id == turn.id) {
                 continue;
             }
-            if active == Some(turn.id) && !matches!(turn.phase, Phase::Waiting) {
-                lanes.core.offer(mind(turn), true);
-                lanes.running = Some(index);
-            } else if lanes.core.offer(mind(turn), false) {
+            if lanes.core.offer(mind(turn), false) {
                 lanes.slots.push(index);
             }
         }
@@ -278,26 +259,15 @@ impl Driver<'_, '_> {
         }
         let step = match closed {
             Closed::Decided(step) => step,
-            Closed::Undecided => return lanes.slots.first().copied().or(lanes.running).map(Picked::One),
+            Closed::Undecided => return lanes.slots.first().copied(),
         };
-        // booked to the running mind's turn: each decision that offered her a batch, and each that chose one, so her
-        // row tells a batch never offered from one offered and not chosen
-        if let Some(turn) = lanes.running.and_then(|running| turns.get_mut(running)) {
-            turn.spent.batch_offered += u64::from(step.batch_offered);
-            turn.spent.batch_chosen += u64::from(matches!(step.action, lane::Action::Batch(_)));
-        }
         lanes.tokens = step.tokens as usize; // lossless: at most `most`, the batch, itself a usize
         match step.action {
-            lane::Action::Continue => lanes.running.map(Picked::One),
-            lane::Action::Switch(slot) => lanes.slots.get(usize::from(slot)).copied().map(Picked::One),
-            // the running mind and the ready minds whose bits are set: one step for all of them
-            lane::Action::Batch(mask) => {
-                lanes.batch.clear();
-                lanes.batch.extend(lanes.running);
-                lanes.batch.extend(lanes.slots.iter().enumerate().filter(|&(bit, _)| (mask >> bit) & 1 == 1).map(|(_, &slot)| slot));
-                Some(Picked::Batch)
-            }
-            lane::Action::Idle => lanes.running.or(lanes.slots.first().copied()).map(Picked::One),
+            lane::Action::Switch(slot) => lanes.slots.get(usize::from(slot)).copied(),
+            // nobody is running when the lane is asked: there is no generation to continue
+            lane::Action::Continue => None,
+            // the Core holds one sequence, so this steps the first ready mind; sage's `Batch` goes with its own deletion
+            lane::Action::Idle | lane::Action::Batch(_) => lanes.slots.first().copied(),
         }
     }
 }
@@ -329,9 +299,9 @@ mod tests {
     #[test]
     fn the_learned_lane_keeps_every_saved_state_outcome() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
-        let live = LaneContract { algorithm: "cost-model", model: "qwen3.6-35b-a3b".to_owned(), streams: 1 };
-        // another stream count: a switch cost and a policy learned by pointer moves do not hold for copies
-        let other = LaneContract { algorithm: "cost-model", model: "qwen3.6-35b-a3b".to_owned(), streams: 2 };
+        let live = LaneContract { algorithm: "cost-model", model: "qwen3.6-35b-a3b".to_owned(), streams: ONE_STREAM };
+        // another algorithm's state: what it learned is not this one's
+        let other = LaneContract { algorithm: "linear-ucb", model: "qwen3.6-35b-a3b".to_owned(), streams: ONE_STREAM };
         continuum_saved_state::round_trip::every_outcome::<LearnedLane>(dir.path(), uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, live.model.as_bytes()), live, Some(other), vec![1, 2, 3]);
     }
 
@@ -345,8 +315,7 @@ mod tests {
         let mut lanes = Lanes::new("cost-model", &capture).expect("test: the algorithm exists"); // expect: the test's own precondition
         let blocked = home.path().join(LearnedLane::KIND);
         std::fs::write(&blocked, b"a file where its directory goes").expect("test: block the store"); // expect: the test's own precondition
-        let streams = std::num::NonZeroU32::MIN;
-        lanes.resume(home.path(), "qwen3.6-35b-a3b", streams);
+        lanes.resume(home.path(), "qwen3.6-35b-a3b");
         lanes.kept_verdicts = 1; // a verdict the saved state does not hold (the lane has reached none: it is 0)
         lanes.retrying = true;
         lanes.save();
@@ -355,7 +324,7 @@ mod tests {
         lanes.observe(Observation::TurnEnded { mind: PersonaId(uuid::Uuid::nil()), decoded: 1 });
         assert!(!lanes.unkept() && !lanes.retrying, "the next turn's end writes it");
         let mut resumed = Lanes::new("cost-model", &capture).expect("test: the algorithm exists"); // expect: the test's own precondition
-        resumed.resume(home.path(), "qwen3.6-35b-a3b", streams);
+        resumed.resume(home.path(), "qwen3.6-35b-a3b");
         let mut state = Vec::new();
         resumed.core.save(&mut state);
         let mut written = Vec::new();

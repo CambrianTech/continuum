@@ -5,8 +5,8 @@ use super::*;
 impl Driver<'_, '_> {
     /// Make `id` the active mind: the occupant moves out to the RAM tier first and is parked (or
     /// forgotten if she was a one-off), then her parked state comes back (or a new mind starts) into
-    /// the stream the occupant emptied. The Core's context is one stream, whole to whoever is in it
-    /// (`SchedulerConfig::streams`), so nobody moves in until the occupant is out.
+    /// the sequence the occupant emptied. The Core's context is one sequence, whole to whoever is in it,
+    /// so nobody moves in until the occupant is out: a switch is the active mind out, the next in.
     ///
     /// A retirement a refused copy-out left behind is finished first, so it is retried rather than
     /// skipped and the retiring mind is never staged while still in custody (Codex on #6140). A
@@ -14,14 +14,10 @@ impl Driver<'_, '_> {
     /// retried at the start of the next turn.
     pub(super) fn switch_to(&mut self, id: PersonaId, one_off: bool) -> Result<(), TurnError> {
         self.retire_previous()?;
-        // a mind bound beside the active one (a batch mate) trades places with her: both stay bound, no transfer
-        if self.engine.beside().any(|beside| beside == id) {
-            return self.engine.swap_active(id).map_err(TurnError::from);
-        }
         if self.engine.active() == Some(id) {
             return Ok(());
         }
-        let mut mind = match self.parked.remove(&id) {
+        let mind = match self.parked.remove(&id) {
             Some(parked) => parked,
             None => {
                 let first = MindId { persona: id, epoch: Epoch(1) };
@@ -31,13 +27,6 @@ impl Driver<'_, '_> {
             }
         };
         if self.engine.active().is_some() {
-            // a stream free beside the occupant: she is bound there and swapped in, and the occupant stays bound (a
-            // later batch or switch back finds her warm, nothing copied out); with none free the tier refuses her bind
-            // and the occupant moves out, as on a one-stream Core
-            match self.engine.bind_beside(mind) {
-                Ok(()) => return self.engine.swap_active(id).map_err(TurnError::from),
-                Err(refused) => mind = refused.returned,
-            }
             // her unit is out of the parked minds now: every refusal below parks her again, so a switch that cannot
             // finish never drops a waiting mind's state (Codex on 8aab69b666)
             match self.engine.retire_active() {
@@ -81,14 +70,6 @@ impl Driver<'_, '_> {
 
     pub(super) fn finish_one_off(&mut self, turn: &Turn) {
         if turn.one_off {
-            // a one-off bound beside gives her stream back: she leaves through the one copy-out, then is forgotten
-            if self.engine.beside().any(|beside| beside == turn.id) {
-                let left = self.engine.unbind_beside(turn.id).map_err(TurnError::from).and_then(|()| self.engine.finish_retirement().map_err(TurnError::from));
-                if let Err(refused) = left {
-                    continuum_base::probe!(class = "persona.engine.beside_kept", persona = %turn.id.0, refused = %refused,
-                        "a finished one-off bound beside could not leave yet: she keeps her stream until a switch frees it");
-                }
-            }
             self.parked.remove(&turn.id);
             self.live_one_offs.remove(&turn.id);
             self.lane.observe(Observation::Left { mind: turn.id });

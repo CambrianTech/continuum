@@ -73,11 +73,6 @@ pub struct EngineTurn {
     pub decode_ms: u64,
     pub forward_ms: u64,
     pub graphs_reused: u64,
-    /// Her tokens decoded in a batch step with other minds.
-    pub batched: u64,
-    /// Lane decisions while she ran that offered her a batch, and that chose one.
-    pub batch_offered: u64,
-    pub batch_chosen: u64,
     pub gpu_ms: u64,
     pub sample_ms: u64,
     pub generated: u64,
@@ -149,9 +144,6 @@ pub fn say_turn(turn: EngineTurn) {
         decode_ms = turn.decode_ms,
         forward_ms = turn.forward_ms,
         graphs_reused = turn.graphs_reused,
-        batched = turn.batched,
-        batch_offered = turn.batch_offered,
-        batch_chosen = turn.batch_chosen,
         gpu_ms = turn.gpu_ms,
         sample_ms = turn.sample_ms,
         generated = turn.generated,
