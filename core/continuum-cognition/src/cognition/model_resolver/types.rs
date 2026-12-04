@@ -68,7 +68,7 @@ pub enum HwCapabilityTier {
     /// on this path (continuum 2026-05-30 evidence: 0.8 tok/s + nil
     /// tensor buffers on MacBookPro15,1 / Radeon Pro 560X). Standard
     /// personas on this tier must downsize to the smallest GGUF that
-    /// fits CPU-only inference until our CambrianTech/llama.cpp fork
+    /// fits CPU-only inference until our CambrianTech/sage fork
     /// patches the Metal-AMD shader path. TargetSilicon for this tier
     /// is `Gpu` (discrete VRAM, not unified) — but in PRACTICE the
     /// resolver should be conservative and prefer CPU lanes until the

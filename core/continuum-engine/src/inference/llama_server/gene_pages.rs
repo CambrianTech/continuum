@@ -1,4 +1,4 @@
-//! Genes paged between the engine's device memory and host RAM (fork CambrianTech/llama.cpp#72):
+//! Genes paged between the engine's device memory and host RAM (fork CambrianTech/sage#72):
 //! the mechanism `genome::gene_residency` drives. Which genes are LOADED at all stays the serving
 //! target's (`converge_genome`); this moves a loaded one between the device and host RAM without
 //! touching its id, so slot adapter lists and the KV computed under it stay valid.
