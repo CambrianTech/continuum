@@ -445,6 +445,26 @@ impl ToolCallFormat for BbcodeCallFormat {
     }
 }
 
+/// `s` cut at each comma that begins the next `key=`: a comma inside a value stays in it.
+fn argument_parts(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (at, _) in s.match_indices(',') {
+        let next = s[at + 1..].trim_start();
+        let key_len = match next.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            Some(end) => end,
+            None => continue, // a key running to the end has no `=` after it
+        };
+        let after = next[key_len..].trim_start();
+        if key_len > 0 && after.starts_with('=') && !after.starts_with("==") {
+            parts.push(&s[start..at]);
+            start = at + 1;
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
 /// `key="value"` / `key=value` pairs (comma-separated) and NOTHING else;
 /// empty input → empty args. Leftover junk → `None` (whole call stays inert).
 pub fn paren_call_args(s: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
@@ -461,7 +481,7 @@ pub fn paren_call_args(s: &str) -> Option<serde_json::Map<String, serde_json::Va
             _ => None,
         };
     }
-    for part in s.split(',') {
+    for part in argument_parts(s) {
         let part = part.trim();
         let eq = part.find('=')?;
         let key = part[..eq].trim();
@@ -475,20 +495,20 @@ pub fn paren_call_args(s: &str) -> Option<serde_json::Map<String, serde_json::Va
             .or_else(|| raw.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')));
         let v = match value {
             Some(quoted) => serde_json::Value::String(quoted.to_string()),
-            None => {
-                if raw.is_empty() || raw.contains(char::is_whitespace) {
-                    return None;
-                }
-                match raw {
-                    "None" | "null" => serde_json::Value::Null,
-                    "true" => serde_json::Value::Bool(true),
-                    "false" => serde_json::Value::Bool(false),
-                    _ => raw
-                        .parse::<i64>()
-                        .map(serde_json::Value::from)
-                        .unwrap_or_else(|_| serde_json::Value::String(raw.to_string())),
-                }
-            }
+            // an unquoted value never crosses a line: two calls on two lines are two calls
+            None if raw.is_empty() || raw.contains('\n') => return None,
+            None => match raw {
+                "None" | "null" => serde_json::Value::Null,
+                "true" => serde_json::Value::Bool(true),
+                "false" => serde_json::Value::Bool(false),
+                // an unquoted value is the whole text up to the next `key=`, spaces and quotes included: Delia
+                // (2026-12-04) wrote `code/shell(cmd=cargo test -p continuum-prompt --lib "not_speech" 2>&1)` every
+                // three minutes for an hour, and each one was refused here and posted as her speech
+                _ => match raw.parse::<i64>() {
+                    Ok(number) => serde_json::Value::from(number),
+                    Err(_) => serde_json::Value::String(raw.to_string()),
+                },
+            },
         };
         map.insert(key.to_string(), v);
     }

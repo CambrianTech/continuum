@@ -427,6 +427,24 @@ use super::*;
         );
     }
 
+    // what this catches (Delia, 2026-12-04): an own-line paren call whose unquoted value has spaces and quotes,
+    // refused whole and posted as her speech every three minutes for an hour. The value runs to the next `key=`; a
+    // comma inside a value stays in it.
+    #[test]
+    pub(super) fn an_unquoted_value_runs_to_the_next_key() {
+        let delia = "**Step 1:** First, let me check what tests are failing\ncode/shell(cmd=cargo test -p continuum-prompt --lib \"not_speech\" 2>&1)";
+        let calls = parse_tool_calls(delia);
+        assert_eq!(calls.len(), 1, "her call lifts");
+        assert_eq!(calls[0].name, "code/shell");
+        assert_eq!(calls[0].input["cmd"], "cargo test -p continuum-prompt --lib \"not_speech\" 2>&1");
+
+        let calls = parse_tool_calls("code/search(query=a, b and c, path=src, limit=3)");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].input["query"], "a, b and c");
+        assert_eq!(calls[0].input["path"], "src");
+        assert_eq!(calls[0].input["limit"], 3);
+    }
+
     // what this catches: Atlas's first post-deploy attempt (2026-07-12) — a
     // fence whose sole content is a bare zero-arg slash-token (`code/list`)
     // lifts as a no-args call, while fenced file citations (dots) and prose
