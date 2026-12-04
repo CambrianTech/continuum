@@ -70,7 +70,7 @@ function Mod-LlamaServer {
     $buildDir    = Join-Path $cacheRoot 'cache\llama-server-build'
 
     # Submodule presence: a fresh clone may not have it checked out. Init from our
-    # fork (github.com/CambrianTech/llama.cpp) rather than failing.
+    # fork (github.com/CambrianTech/sage) rather than failing.
     if (-not (Test-Path $serverCMake)) {
         Module-Start 'llama-server' 'initializing core/vendor/llama.cpp submodule'
         Push-Location $RepoRoot
