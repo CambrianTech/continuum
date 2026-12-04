@@ -135,7 +135,11 @@ that object calls its sub objects method of the same name."
 - **A method on an object calls the same method on each of its parts.** Suspend, resume, footprint, need, rest,
   describe and measure are each one interface from the node down to a single item; the fold is generated from one
   declaration of the parts (`persona_parts!`), so a part that holds state cannot be left out, and no caller has a
-  step to remember.
+  step to remember. The lifecycle case (Joel: "persona->sleep() sleep calls mind sleep which iterates mind parts
+  sleep and so on"): `persona.sleep()` calls `mind.sleep()` and `unit.sleep()`; the mind calls `sleep()` on each
+  of her parts; a part that holds activities calls it on each activity, an activity on its view and stream, a
+  view on its items. Each level does only its own work and returns its own typed result; waking is the same walk.
+  Nothing outside the tree saves or restores a piece of her.
 - **The same objects serve every scale.** A persona on the Core and an activity in her attention are switched by
   the same things: her blocks in the block layer (UNIFIED-PAGING.md), `readiness` preparing the next one ahead, the
   `place` ledger holding the parked ones whole, a `decide` use case naming the next. A switch between her
