@@ -136,7 +136,9 @@ that object calls its sub objects method of the same name."
   describe and measure are each one interface from the node down to a single item; the fold is generated from one
   declaration of the parts (`persona_parts!`), so a part that holds state cannot be left out, and no caller has a
   step to remember. The lifecycle case (Joel: "persona->sleep() sleep calls mind sleep which iterates mind parts
-  sleep and so on"): `persona.sleep()` calls `mind.sleep()` and `unit.sleep()`; the mind calls `sleep()` on each
+  sleep and so on"; "core sleep probably was called from above and it would iterate persona"): the node calls
+  `core.sleep()`, the Core calls it on each persona it holds, `persona.sleep()` calls `mind.sleep()` and her
+  streams' `sleep()`; the mind calls `sleep()` on each
   of her parts; a part that holds activities calls it on each activity, an activity on its view and stream, a
   view on its items. Each level does only its own work and returns its own typed result; waking is the same walk.
   Nothing outside the tree saves or restores a piece of her.

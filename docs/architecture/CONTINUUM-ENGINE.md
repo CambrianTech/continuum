@@ -162,6 +162,27 @@ a `Lifecycle` node whose children are its minds; one owner each for prefill and 
 the driver's leftovers folded into the lane); then the lanes, `kv_page`, served windows and the media bypass
 deleted (serving, grid and governor: Codex; engine planning, persona and spawner: Fable).
 
+**As built, 2026-12-04** (checked against code at f20838d37b by reading constructors and callers; the rule is
+SAGE.md "Parents and parts"). The Core is solid: `PersonaEngine`, `Roles` with one active unit by construction, the
+pointer swap in `UnifiedTier`, `PersonaUnit` as a whole value per stream. What the live path goes around:
+
+| Designed object | In code today | What moving onto it deletes |
+|---|---|---|
+| Persona, one object owning her mind and her streams | none: `PersonaContext`, `PersonaSlot`, `PersonaCognition`, two workspace cycles and her units sit in separate global tables; 68 or more process-wide tables are keyed by persona id | the tables; the mind cycle built beside the live cycle |
+| Activity, the same object as a Positron tab | none: `ActivityId(room)` in the mind, a stream uuid typed `PersonaId` in the engine (`mind_room::stream_of`), `NavTab.id: String` in Positron | `stream_of`; the three keyings |
+| The seam, `protocol::Command`/`Event` | defined, no caller; her prompt crosses as text with a uuid | `HeldViews`, `generated_turn::Turns`, the prompt-prefix statics, re-tokenizing what the engine holds |
+| `Lifecycle` from the node down | `suspend` only, leaf implementations in tests only; stop and resume hand-written in the driver; four writers, four formats, four triggers at restart | `Driver::suspend`/`preserve`/`resume`, `save_volatile`, `mind-state.json` and the demand files as separate writers |
+| Her unit's learning part | the unit type `()`; state in `Driver.learning` and a custody static | the side state |
+| `place`: streams and minds as `Resident` holders | `PlacerCore` live in the kernel ledger; the `Placer` component, `Composite` and every `Resident` implementor are test-only | window grants, lane permits, the planner's lanes (§7) |
+| `readiness` and the lane's horizon | parent and pager leaf start only in tests; `Horizon` is published and nothing reads it; the need registry has no writer | `await_wake`, the own-time wake, rendering her prompt inside her turn |
+| One lane decision | live, beside a second admission (static `LANES`), `slice::Slicer`, `NextPolicy` and a learning gate in the driver | each of those |
+| Model: template, sampling, trained window, token density | three backend fields, nine sampling structs, three config structs, six token estimators in three units | the estimators and copies; `EngineConfig` (§8) is this object's configuration |
+| Her mind's parts as `MindPart`s (MIND-PARTS §3) | seven are (Senses, Thread, Digest, three detectors, Settle in shadow); deliberation, recall, genome slot, working memory, attention, hands, learner and dreams are faculties, registries, node components or a `BrainRegion` | the registries; `BrainRegion`; the second settle |
+
+Speed is the reason for each row (Joel: "speed and throughput are EVERYTHING"): the seam and `Lifecycle` rows are
+what made a restart cost Atlas 126,086 re-prefilled tokens and 506 s; the `readiness` row is her prompt composed
+before her turn instead of inside it; the Model row is no text re-tokenized. The order is §4.1's, with MIND-PARTS §10.
+
 ### 4.1 The resident path is the protocol: each fact has one owner, nothing is encoded twice
 
 **Proposed (Joel, 2026-12-02: "Why would you encode and then decode the same thing? It's like digging a hole and
