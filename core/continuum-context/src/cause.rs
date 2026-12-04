@@ -60,6 +60,11 @@ fn length_prefixed_digest<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> [u8;
 pub struct Fingerprint([u8; 32]);
 
 impl Fingerprint {
+    /// Its 32 bytes, as an identity another owner keys by (SAGE's `ActKey`).
+    pub const fn bytes(self) -> [u8; 32] {
+        self.0
+    }
+
     /// The fingerprint of an act's calls, each `(verb, canonical arguments)`, in the order made.
     pub fn of<'a>(calls: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Self {
         Self(length_prefixed_digest(

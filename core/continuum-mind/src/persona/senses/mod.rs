@@ -141,6 +141,8 @@ pub struct Resident {
     persona: Uuid,
     handle: Handle,
     parts: Mind,
+    /// Her hands, linked so a batch of her calls reaches them; unlinked when she stops.
+    _hands: crate::cognition::mind_parts::LinkedHands,
 }
 
 impl Resident {
@@ -221,6 +223,9 @@ pub fn start(
     parts.start(crate::cognition::mind_parts::Repetition::new(&bus)?)?;
     // her Appraiser of progress: it hears how her calls went on mind/observed and says where she is getting better
     parts.start(crate::cognition::mind_parts::Curiosity::new(&bus)?)?;
+    // her Hands: every committed call of hers runs here as a SAGE call with a handle, said on mind/task
+    let hands = parts.start(continuum_sage::call::Hands::<crate::cognition::mind_parts::CommandCall>::new(&bus)?)?;
+    let hands = crate::cognition::mind_parts::link_hands(persona, hands, Arc::clone(&bus));
     // Settle, in shadow mode: it decides on each act and says its choice; nothing acts on it yet
     parts.start(crate::cognition::mind_parts::SettlePart::new(&bus, &crate::cognition::mind_parts::settle_log(persona))?)?;
     // Her channel digest; absent where no runtime registry exists to page her room from (a test).
@@ -236,7 +241,7 @@ pub fn start(
     let handle = Handle { senses, thread, bus, awareness, calling, profiler: parts.profiler() };
     RESIDENTS.write().insert(persona, handle.clone());
     continuum_base::probe!(class = "mind.feed.registered", persona = %persona, "her senses are on the one feed");
-    Ok(Resident { persona, handle, parts })
+    Ok(Resident { persona, handle, parts, _hands: hands })
 }
 
 /// Every resident's parts' numbers, the longest-waiting part first in each.

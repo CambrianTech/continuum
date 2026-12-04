@@ -34,5 +34,8 @@ impl HerRuns {
     }
 }
 
+mod hands;
+pub use hands::{link as link_hands, of as hands_of, CommandCall, HandsLink, Linked as LinkedHands, MIND_TASK};
+
 mod settle;
 pub use settle::{settle_log, settle_owner, Settle, SettleAction, SettleOutcome, SettlePart, SettleSituation, MIND_SETTLE_ACT};

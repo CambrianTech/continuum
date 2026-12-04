@@ -62,6 +62,7 @@ enum Heard {
     Failed,
     Stalled,
     PastDeadline,
+    Joined(Handle),
 }
 
 /// Hears every call event on the topic, as any part of her would.
@@ -91,6 +92,7 @@ impl Component for Listener {
             CallEvent::Failed(Refused) => Heard::Failed,
             CallEvent::Stalled { .. } => Heard::Stalled,
             CallEvent::PastDeadline => Heard::PastDeadline,
+            CallEvent::Joined { to } => Heard::Joined(*to),
         };
         assert!(self.0.send((event.value.handle, heard)).is_ok(), "the test reads every event until it ends");
     }
@@ -150,7 +152,7 @@ async fn every_call_says_its_lifecycle_and_a_hang_is_said_never_a_frozen_hand() 
     let mut asked = Vec::new();
     for ends in [Ends::Lands, Ends::Fails, Ends::Panics] {
         let (handle, call) = ask(ends);
-        assert!(hands.tell(HandsInput::Ask(Asked { handle, call, deadline: None })).await, "her hands are running");
+        assert!(hands.tell(HandsInput::Ask(Asked { handle, call, deadline: None, act: None })).await, "her hands are running");
         asked.push(handle);
     }
     assert_eq!(heard.until(asked[0], Heard::Landed(2)).await, [Heard::Started, Heard::Progress(1), Heard::Landed(2)]);
@@ -159,11 +161,16 @@ async fn every_call_says_its_lifecycle_and_a_hang_is_said_never_a_frozen_hand() 
     assert!(history().longest_run(&Verb(verb.into())).is_some(), "each call's run is measured into its verb's history");
 
     let (hung, call) = ask(Ends::Never);
-    assert!(hands.tell(HandsInput::Ask(Asked { handle: hung, call, deadline: Some(Duration::from_millis(200)) })).await);
+    assert!(hands.tell(HandsInput::Ask(Asked { handle: hung, call, deadline: Some(Duration::from_millis(200)), act: Some(ActKey([7; 32])) })).await);
     let seen = heard.until(hung, Heard::PastDeadline).await;
     assert_eq!(seen, [Heard::Started, Heard::Progress(1), Heard::Stalled, Heard::PastDeadline], "stalled once, then past her deadline, never ended");
 
+    // the same act asked again while it runs (Delia, 2026-12-04: one intent re-issued every turn) joins it: no second run
+    let (again, call) = ask(Ends::Lands);
+    assert!(hands.tell(HandsInput::Ask(Asked { handle: again, call, deadline: None, act: Some(ActKey([7; 32])) })).await);
+    assert_eq!(heard.until(again, Heard::Joined(hung)).await, [Heard::Joined(hung)], "the pending act's handle, nothing started");
+
     let (after, call) = ask(Ends::Lands);
-    assert!(hands.tell(HandsInput::Ask(Asked { handle: after, call, deadline: None })).await);
+    assert!(hands.tell(HandsInput::Ask(Asked { handle: after, call, deadline: None, act: None })).await);
     assert_eq!(heard.until(after, Heard::Landed(2)).await.last(), Some(&Heard::Landed(2)), "her hands answer while a call hangs");
 }

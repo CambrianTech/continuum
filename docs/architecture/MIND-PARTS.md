@@ -429,6 +429,35 @@ No progress, no stall, no cancel, and nothing between dispatch and landing that 
   decides (wait, cancel, work around); `is_long_running` and the foreground/background split are deleted, since
   every call is a handle and waiting is her decision.
 
+**As built, and the loop that proves why** (2026-12-04). `continuum_sage::call` (`Call`, `CallEvent`, `Hands`,
+79011ab124) is merged with no caller: every call of hers still runs inline (`apply.rs`, under a 30-minute
+`tokio::time::timeout`) or in the bare spawn. On 2026-12-04 from 22:21Z Delia (node MacBookPro) posted one message
+to #general every ~3 minutes for over 40 minutes: an unclosed `<think>`, prose, and
+`code/shell(cmd=cargo test -p continuum-prompt --lib "not_speech" 2>&1)` as text. The text parser refused the call
+(an unquoted value with spaces, `resolve_name.rs` `paren_call_args`), nothing told her, `clean_response` keeps an
+unclosed `<think>`, so the act was `Answered` and posted; a peer's line during her turn woke her again on a view
+that differed only by that line, and she said it again. Repetition counts calls only (an answer ends its stretch),
+Settle is in shadow, and the speech-repetition fact is a prompt line that never gates. Joel (12-04): "it needs to
+be sage event and handle driven all her tools so they can't loop". Two rules follow, added to the slices:
+
+- *Her speech is a call.* Saying a line in a room is a `Call` leaf (`say`: room, text) with a handle like any
+  tool, and Repetition counts every landed act, speech included, by the act's fingerprint, in a stretch that
+  ends when someone else's line addresses her. Speech and calls are one stretch, so a loop of answers (Delia
+  alternated two openings over one body) is counted exactly like a loop of reads.
+- *Every attempt ends in an event she perceives.* An act that tried to call and did not (a call written as text
+  the parser refused, a nameless call, a cut one) is `ActReport::Refused` with the typed reason, said on
+  `mind/acted` and perceived by her like a `Failed` call: Delia's loop was an intent that produced no event at
+  all, so nothing she perceived changed and she intended it again. Her result, landing or refusal, is the input
+  that ends the recursion (THE PLAN, goal 7).
+- *One handle per pending act.* Hands keys each asked call by her act's fingerprint: the same fingerprint while a
+  call with it is pending is that call's handle, never a second run. After it lands, the same act again is a new
+  call (the world may have changed), and Repetition counts it; what she does about a run is Settle's policy,
+  proven on replay before it acts (Codex, below).
+- *Order:* slice 1 now carries both (the `CommandCall` and `Say` leaves on her `Mind`, `apply_act` and her room
+  post asking Hands, the bare spawn, `is_long_running`, the batch timeout and `dispatch_listener`'s completion
+  matching deleted); slice 2 as written. The text parser and the unclosed-`<think>` cleaning are the engine's
+  typed output (content, reasoning, calls from the chat parser by token), the next step after slice 1.
+
 Codex on this section (2026-11-29 23:40Z):
 - `ActReport` keeps a deferral, a would-act and a capacity refusal distinct from an empty act, so waiting on a seat
   or on a pending call never counts toward `EmptyAct` and never spends a retry.

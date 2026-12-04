@@ -22,6 +22,7 @@ use parking_lot::Mutex;
 
 use crate::component::{Bus, Component, Ctx, Inbox, Key, Panicked, Taken, Wiring};
 use crate::decide::{Fraction, Measured, Window};
+use crate::mind::{Family, MindPart, Says};
 
 /// One call, unique on this node for its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -61,7 +62,14 @@ pub enum CallEvent<P, L, E> {
     Stalled { quiet_for: Duration },
     /// Past the deadline she gave it. It keeps running: what to do is hers.
     PastDeadline,
+    /// She asked for an act that is already running as `to`: nothing new runs, and this ask ends with `to`'s end
+    /// (MIND-PARTS §8b: the same call again while one is pending is Repetition's fact, not a second run).
+    Joined { to: Handle },
 }
+
+/// An act's identity, as its asker keys it: the same act asked twice while the first runs is one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ActKey(pub [u8; 32]);
 
 /// One event of one call, as [`Hands`] says it.
 #[derive(Debug, Clone)]
@@ -101,11 +109,12 @@ impl<C: Call> Progress<C> {
     }
 }
 
-/// A call she asks for, with the deadline she gives it, if any.
+/// A call she asks for, with the deadline she gives it, if any, and the act it is, if its asker keys it.
 pub struct Asked<C: Call> {
     pub handle: Handle,
     pub call: C,
     pub deadline: Option<Duration>,
+    pub act: Option<ActKey>,
 }
 
 /// What reaches [`Hands`]: a call she asks for, and each running call's own events.
@@ -124,18 +133,22 @@ struct Running {
     last: Instant,
     /// Whether this quiet stretch has been said as a stall already.
     stalled: bool,
+    /// The act it runs, when its asker keyed it.
+    act: Option<ActKey>,
 }
 
 /// The part that runs her calls of one kind and says their lifecycles.
 pub struct Hands<C: Call> {
     said: Emitter<Called<C>>,
     running: HashMap<Handle, Running>,
+    /// Each keyed act while it runs, and the call running it: removed when that call ends.
+    acts: HashMap<ActKey, Handle>,
 }
 
 impl<C: Call> Hands<C> {
     /// Her hands for `C` on `bus`; refused when another writer holds `C::TOPIC`.
     pub fn new(bus: &Bus) -> Result<Self, Taken> {
-        Ok(Self { said: bus.emitter::<Called<C>>(C::TOPIC)?, running: HashMap::new() })
+        Ok(Self { said: bus.emitter::<Called<C>>(C::TOPIC)?, running: HashMap::new(), acts: HashMap::new() })
     }
 
     fn say(&mut self, handle: Handle, verb: Verb, event: CallEvent<C::Progress, C::Landed, C::Error>) {
@@ -160,8 +173,12 @@ impl<C: Call> Component for Hands<C> {
     async fn handle(&mut self, input: HandsInput<C>, ctx: &mut Ctx<Self>) {
         let now = Instant::now();
         match input {
-            HandsInput::Ask(Asked { handle, call, deadline }) => {
+            HandsInput::Ask(Asked { handle, call, deadline, act }) => {
                 let verb = call.verb();
+                if let Some(&to) = act.as_ref().and_then(|act| self.acts.get(act)) {
+                    self.say(handle, verb, CallEvent::Joined { to });
+                    return;
+                }
                 let Some(hands) = ctx.inbox() else { return };
                 let panicked = verb.clone();
                 ctx.run(call.run(Progress { handle, hands }), move |ran| match ran {
@@ -173,7 +190,10 @@ impl<C: Call> Component for Hands<C> {
                     ctx.after(handle.deadline(), deadline, HandsInput::Deadline(handle));
                 }
                 let said = verb.clone();
-                self.running.insert(handle, Running { verb, started: now, last: now, stalled: false });
+                if let Some(act) = act {
+                    self.acts.insert(act, handle);
+                }
+                self.running.insert(handle, Running { verb, started: now, last: now, stalled: false, act });
                 self.say(handle, said, CallEvent::Started);
             }
             HandsInput::Progressed(handle, progress) => {
@@ -187,10 +207,23 @@ impl<C: Call> Component for Hands<C> {
             }
             HandsInput::Ended(handle, result) => {
                 let Some(running) = self.running.remove(&handle) else { return };
+                if let Some(act) = running.act {
+                    self.acts.remove(&act);
+                }
                 ctx.cancel(handle.quiet());
                 ctx.cancel(handle.deadline());
                 history().quiet(&running.verb, now.duration_since(running.last));
                 history().ran(&running.verb, now.duration_since(running.started));
+                let took = now.duration_since(running.started);
+                continuum_base::probe!(
+                    class = "sage.call.ended",
+                    topic = %C::TOPIC.0,
+                    verb = %running.verb.0,
+                    handle = handle.0,
+                    landed = result.is_ok(),
+                    took_ms = took.as_millis() as u64,
+                    "a call on her hands ended"
+                );
                 let event = match result {
                     Ok(landed) => CallEvent::Landed(landed),
                     Err(error) => CallEvent::Failed(error),
@@ -211,6 +244,12 @@ impl<C: Call> Component for Hands<C> {
             }
         }
     }
+}
+
+/// Her hands are a part of her, an Actor: what they say is the room's the call acts in (MIND-PARTS §7).
+impl<C: Call> MindPart for Hands<C> {
+    const FAMILY: Family = Family::Actor;
+    const SAYS: &'static [Says] = &[Says::room(C::TOPIC)];
 }
 
 /// Each verb's recent durations and quiet stretches on this node (Codex on §8b: one history per node, keyed by verb;
