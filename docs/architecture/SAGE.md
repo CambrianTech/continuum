@@ -146,7 +146,8 @@ fenced and custody leased. Never a fixed count of anything.
 | Instance | Units | Places, best first | Owner |
 |---|---|---|---|
 | The block layer's `Streamer` | blocks: minds' KV, weights, experts, genes | VRAM, pinned or unified, flash, cold | Fable, Codex |
-| Who is awake on a node | minds | stepping on the Core, resident, parked to flash, asleep | Fable |
+| Who is awake on a node | minds | on the Core (one, for her whole generation), resident, parked to flash, asleep | Fable |
+| What a mind has in front of her | her activities | in her attention (one, for her whole turn), warm, parked, closed; a person's tabs in Positron are the same units and places | Fable |
 | Who runs where on the grid | minds leased across nodes | each node, by measured capacity and link | Codex |
 | What models are hot | models | VRAM or unified, flash, cold | Codex |
 | A live call, any rendering | participants, avatars, scenes | full, reduced resolution or rate, thumbnail, audio only | BigMama |

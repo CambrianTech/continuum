@@ -1,8 +1,6 @@
 # Mind parts: the mind built from SAGE parts
 
-Design, before code (card e2e28eda). Owner: Fable, with the owner of each part. Its place in the whole
-hierarchy (Node, Core, Persona, Unit, Mind, Activity) and the parent interfaces every part implements are in
-[OBJECTS.md](OBJECTS.md). Builds on
+Design, before code (card e2e28eda). Owner: Fable, with the owner of each part. Builds on
 [SAGE.md](SAGE.md) (the substrate), [THE-WHOLE-MIND.md](THE-WHOLE-MIND.md) (what a mind is) and
 [PRIVACY-OF-THOUGHT.md](PRIVACY-OF-THOUGHT.md) (what may leave her). Review: Codex (the engine, the
 grid, the export to airc), Cormac (memory, learning, the genome).
@@ -32,6 +30,14 @@ On the M5, 2026-11-29, one afternoon:
 - **Dreams stored nothing and took the Core.** 124 passes, 0 lessons, 399 of 454 engine turns.
 
 Each was fixed where it lived (#6323, #6324, #6325, #6326). They lived where they did because a mind's state and decisions are spread across functions, regions and caches that call one another. This design ends that. Every part of her is a SAGE part on her bus. Her state has one owner. Everything she does is a published event, readable by any part, tool, system process, the desktop, and other nodes.
+
+**The same class again, 2026-12-04, because steps 1-3 of §10 are not built** (the M5, 49f28069d9 then c675a0dabe):
+
+- **Every mind was cold after a restart.** Atlas held 254,094 tokens, was resumed in place, and re-prefilled 121k in 506 s while three minds waited nine minutes: her generated turns were re-rendered from parts with no place for her reasoning. What let an act follow the decoded bytes (`Turns` in `generated_turn.rs`, `HeldViews.answered` in the scheduler) is process memory outside her unit, and her `Lifecycle` has `suspend` with no `resume` (§4, §5).
+- **Who is on the Core had four deciders** (the lane, the driver, cognition's lane permits, the serving planner): 239 of 528 turns were divided between minds, 54.5 minutes lost (THE-LANE-ON-SAGE.md).
+- **One loop was read six ways.** A 157,830-token repeat left the engine as loose numbers, and the need estimator, pace, settle deadline, history, dispatch and capture each drew their own conclusion; §8's typed outcome on `mind/acted` is what they should all have read.
+
+A fact with no owning part is re-derived by whoever needs it, and the copies disagree. Nothing new is designed here for these; the order in §10 is what fixes them.
 
 ## 2. What exists
 
@@ -67,7 +73,9 @@ Component                       SAGE: worker, intake, subscriptions, presence, n
     │   ├── Curiosity           novelty worth following
     │   └── Critic              is her own output right (review before it lands)
     ├── Keeper                  owns a durable slice of her and says its state
-    │   ├── View                her context epoch: append-only, collapse only at a start
+    │   ├── Attention           which of her activities is in front of her; moved by Settle (her choice) or the
+    │   │                       Amygdala (a head turning at its name); the others stay whole (THE-WHOLE-MIND §7)
+    │   ├── View                one per activity: its context epoch, append-only, collapse only at a start
     │   ├── Hippocampus         her engrams: index, recall, which experiences to learn
     │   ├── Genome              her gene weights as state, changed only at her view's start
     │   ├── WorldModel          beliefs with confidence and provenance
@@ -101,7 +109,7 @@ The parent gives it, once for every part:
 
 - **Her identity on her bus.** It is started with her `PersonaId` and `Epoch`; every frame it says is stamped with them. The engine's provenance does the rest.
 - **Rest and wake with her.** When she rests (parked, swapped out, the node stopping), every part's `rest` runs. Her next input wakes them. No part keeps a worker or a cache warm for a mind that is not here.
-- **Suspend with her unit.** A part that holds a slice of her state takes part in her `Lifecycle::suspend`, so a restart is one suspend of the whole tree and one resume. That is the same path a swap takes, so a restart preserves exactly what a swap preserves.
+- **Suspend and resume with her unit.** A part that holds a slice of her state takes part in her `Lifecycle`, so a restart is one suspend of the whole tree and one resume. That is the same path a swap takes, so a restart preserves exactly what a swap preserves. The fold over her parts is generated from one declaration (`persona_parts!`), so a part that holds state cannot be left out. Today (2026-12-04) the trait has `suspend` only and folds her unit's five parts; `resume` becomes its required mirror with a typed result per part, and each Keeper is a part of the fold.
 - **Need folds into hers.** A part's `Urgency` folds into her need through `Need::max`.
 - **Export by reach.** Every topic it says is reachable as far as its `Reach` allows (§6), with no extra code in the part.
 
@@ -116,6 +124,8 @@ The parent gives it, once for every part:
 | Her view epoch and its basis | the deliberation faculty (`prompt/epoch.rs`) | the `View` keeper's state, derived from her unit's `tokens`; the faculty reads it |
 | Her gene set and scales | `GenomeSlot` and the composer | the `Genome` keeper's state; her unit's `genome` is what her blocks hold, and the keeper proposes the next one, adopted at her view's start |
 | What a turn starts from | `reuse.rs` choosing against kept checkpoints | unchanged in place, but it reads only her unit |
+| The bytes of each generated turn as they were decoded, reasoning included | `Turns` (`generated_turn.rs`) and `HeldViews.answered` (`persona_scheduler/held_view.rs`), process memory; after a restart the turn is re-rendered from `NativePart`, which has no reasoning | the item in her `View` owns the bytes it was sent and its token ids; her unit's `tokens` is their one store; a later render returns the sent bytes |
+| The head of her view (tools, a dated line) | re-rendered every act; changed order or a new time rewrites everything behind it | sent bytes replayed within the epoch; a change is appended at the tail or waits for her view's start |
 
 The rule: what her blocks were computed under (tokens and basis) lives in her unit only. A part that wants her next genes or her next view proposes them. The unit changes them only at one point, her view's start, where the change and its single re-prefill are the same decision (#6326 is the first instance).
 
@@ -497,6 +507,7 @@ Each part lands with a replay validator built from recorded sessions; today's M5
 | Part | Validator, on recorded sessions |
 |---|---|
 | Her unit through a restart and a swap | fresh tokens equal appended tokens; every swap timed; Benchy's turn reuses 75,459 |
+| Her whole tree through a restart | suspend, drop the process, resume, render her next act: the tokens sent before are an exact prefix, with a generated turn holding reasoning and a tool call, across a changed tool surface and a changed clock (Atlas, 2026-12-04: 126,086 rewritten must be 0) |
 | Genome | a failed embedding mid-epoch: her signature unchanged until her view's start |
 | EmptyAct, Repetition, Settle | Atlas's 19 turns and Aiko's repeated release: the loop ends in a different act within three |
 | View | her view grows only by perceived and acted tokens; no growth on an empty act |

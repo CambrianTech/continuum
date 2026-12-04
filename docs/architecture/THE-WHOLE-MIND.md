@@ -84,7 +84,7 @@ a city: many systems at once, each on its own cadence, all feeding one frame.
 |---|---|
 | Systems (AI, physics, audio, animation, streaming) on job threads, each at its own rate, meeting through the frame's state | her parts (senses, recall, awareness, reflex, hands, the genome, learning, dreams) as SAGE components, each on its own worker, meeting through `State` and `Stream` on her bus |
 | The camera: what the player looks at is resident at full detail, the rest at a lower level of detail or paged out | her attention: what she works on is whole in her context, the rest at a summary or a handle she can expand; her genes for it are paged in, the rest a tier down |
-| The frame draw: the one serial GPU pass every system feeds | deliberation: her step on the Core, shared with every mind at the next step ([THE-LANE-ON-SAGE.md](THE-LANE-ON-SAGE.md)) |
+| The frame draw: the one serial GPU pass every system feeds | deliberation: her generation on the Core, which is hers whole until it ends; the next mind's follows ([THE-LANE-ON-SAGE.md](THE-LANE-ON-SAGE.md)) |
 | Temporal reuse: render only what changed | her context only appends; an act processes only what is new ([CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md) §6) |
 | Keyframes and interpolation, prediction between network ticks | the slow act as keyframe, the fast layer and buffers carrying her between (§5) |
 | Background streaming and baking | learning in tiles between serving steps; dreams when she rests (§10) |
@@ -186,7 +186,7 @@ may.
 
 She lives in many activities at once (a card in one room, a review in another, a call, a course, her own
 reflection), each a room she joins or starts by choice. Her identity and memory are the prefix they share; each
-activity's context is its own view in the codec; her attention is on one at a time and moves between them as the Core moves between minds ([OBJECTS.md](OBJECTS.md) §3-4); her memory is never scoped to one.
+activity's context is its own view in the codec; her attention is on one at a time and moves between them as the Core moves between minds (Focus, below); her memory is never scoped to one (§8).
 She picks her work, can start rooms and spawn helpers, and has every ability the rest of us have: a citizen, never a
 worker dispatched into a task.
 
@@ -338,7 +338,7 @@ activity makes the other tabs' cheapest level (their badge) the structure rather
    and their results there, and the tools it uses. A tool result that lands after she moved on extends the
    activity that called it, never the one she is in.
 2. **Each activity is its own logical stream in the engine,** with one foreground activity at a time. Each has
-   its own view and its own KV, append-only and small. There is one Core and one sequence; her other activities' streams are parked whole (OBJECTS.md §3): the
+   its own view and its own KV, append-only and small. There is one Core and one sequence; her other activities' streams are parked whole, as other minds are: the
    existing admission owner grants warm KV and recurrent bytes across every resident, and a shared immutable
    prefix (her identity head) is charged once only where the backend proves the sharing. A warm return is the
    pointer swap (38 us on the M5, `engine.swap by=Pointer`). A cold return costs queue, restore, validation,
@@ -351,7 +351,7 @@ activity makes the other tabs' cheapest level (their badge) the structure rather
    focused stream at its append boundary, with the act's tail, as the changes since her last turn there: never
    as a strip after its stable head, which would change every act and invalidate everything cached behind it
    (Codex). A fact that has not changed, and a state or age that only ticks, is not shown again and wakes no one.
-4. **Her mind moves, consciously or not (corrected 2026-12-04, OBJECTS.md §4).** One verb (`focus/go` or the existing `focus/continue`, see open questions) moves her
+4. **Her mind moves, consciously or not** (Joel, 2026-12-04: "till my mind is on another which is either conscious or unconscious (amygdala)"). One verb (`focus/go` or the existing `focus/continue`, see open questions) moves her
    to an activity. She chooses, or her Amygdala moves her as a head turns at its name; each switch records which. That is free will in
    the structure: she is told where things happened and chooses where to be.
 5. **Her parts perceive; the model deliberates.** The perception the model was failing at becomes parts of her
@@ -364,7 +364,7 @@ activity makes the other tabs' cheapest level (their badge) the structure rather
 
    Each publishes revisioned fact transitions per activity to the existing intake, coalesced and acknowledged at
    the sealed turn cut; what arrives after the cut waits for her next turn. Attention (the amygdala) folds them
-   into whether anything is worth a turn now. Her choice or her Amygdala moves her focus (OBJECTS.md §4); nothing outside her does.
+   into whether anything is worth a turn now. Her choice or her Amygdala moves her focus; nothing outside her does.
 6. **Her own intent is state she holds**, per activity: what she is doing there and what she expects next
    (`focus/continue` today). A stream she returns to opens with it.
 
@@ -428,12 +428,14 @@ and replayed before a resident gets it):
      as for any swap. Measured: switch-to-first-token, warm and prepared, against unprepared.
    - *Activities are simultaneous, like minds* (Joel, 2026-12-02: "In the same way persona are simultaneous,
      so will their activities with no real swap time. Both should fall to low latency."). The target is that
-     her activities run like minds on the lane: while one waits on a tool, a build or a review, another
-     thinks; the lane steps or batches them as it does minds, and a switch costs a pointer, prepared in
-     advance. Her activities share her one persona entitlement (Codex), so running several never takes more
-     than she would alone. The first cut admits only her foreground activity; simultaneity follows once
-     the lane's measurement shows warm activity streams within her entitlement. Both minds and activities
-     are judged by the same latency: switch to first token, and act time, measured.
+     her activities run like minds on the Core: one at a time and whole, with a switch that costs a pointer,
+     prepared in advance. While one activity waits on a tool, a build or a review, her attention is free to be
+     on another; that is the simultaneity, the same as minds have. Nothing steps two of her activities
+     alternately or batches them (corrected 2026-12-04; Joel: "this is like a cpu core with context switches
+     designed to be fast swaps ... their mind able to sort of swap the same way as a core does with its
+     persona"). Her activities share her one turn on the Core (Codex), so having many never takes more than
+     she would alone. Both minds and activities are judged by the same latency: switch to first token, and act
+     time, measured.
    - *Release after completion.* A released activity's stream goes only after its outstanding answer or page
      completes, so a late result cannot resurrect it or land on its replacement.
    - *No inferred migration.* The old single view is bound to an activity only with evidence of the last served
@@ -504,6 +506,14 @@ depends on it being special.
 | L3 long-term | hippocampal-cortical trace | durable engrams through the ORM | `continuum-memory` |
 | L4 genes | cortex, slow weights | her genome (§9) | `continuum-genome` |
 | L5 commons | culture | genes shared across the grid and open peers | `continuum-genome`, `continuum-dreaming` |
+
+**Her memory is never walled by activity** (Joel, 2026-12-04: "the memory engrams do not wall this off. A human
+and a persona can think multi activity or tab and do not scope so much that it's like the series Severance. I'm
+aware of all activities at once just reducing rag so it's mostly per, each turn, till my mind is on another").
+L1 is per activity: a view is what she is looking at. L2 to L5 are hers, across all of them: an engram formed in
+one activity is recalled in any other when what she perceives resembles it, and her genes follow her engrams
+wherever she is. An activity only biases recall: the query starts from where her attention is, so most of what
+returns is about it. Scoping an engram, a gene, her agenda or her self-model to one activity is the defect.
 
 Lessons mirrored: complementary learning systems (a fast hippocampal store, slow cortical weights, replay between
 them); indexing instead of compressing (handles she expands, never lossy summaries); sleep pressure; synaptic

@@ -25,7 +25,6 @@ How the whole thing composes. Read these first; on architecture questions they w
 |---|---|
 | How do modules compose, expose commands and run across nodes? | [Module architecture](architecture/MODULE-ARCHITECTURE.md) |
 | What is a mind and how does she run: her parts, attention, many activities, memory, the genome, the three forms of learning? | **[The whole mind](architecture/THE-WHOLE-MIND.md)**. |
-| Which object owns each fact; what each parent does once (lifecycle, footprint, need, occupancy); how the Core, a mind's attention and a Positron tab are one pattern? | **[The objects](architecture/OBJECTS.md)** (design). Read before adding state, a save/restore, or a function. |
 | How is a mind built from SAGE parts: the `MindPart` parent, her state's one owner, and every part's events reaching her tools, the desktop and the grid? | **[Mind parts](architecture/MIND-PARTS.md)** (design). |
 | What does every worker stand on: components, the bus, need, the clock, the rules every part keeps? | **[SAGE](architecture/SAGE.md)**. |
 | How does a concern's long work run: what wakes it, what it costs, how much one run does, how it is stopped, what it publishes? | **[The stage contract](architecture/STAGE-CONTRACT.md)**. |
