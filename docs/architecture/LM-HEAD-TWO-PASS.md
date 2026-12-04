@@ -94,12 +94,33 @@ same top 96.95% for both: on the residents' real inputs the head adds ~0.0008 of
 CPU, IntelMac, Qwen3.5-4B (the same vocabulary and head type): greedy K=0 vs K=1024 byte-identical over 160 tokens;
 llama-perplexity KLD 0.0023, same top 100.000%, PPL +0.6% on 11x512 tokens of captured resident text.
 
+### The compute buffer is sized by the longest batch, not the decode step (Fable's review, 2026-12-04 20:28Z)
+
+K=4096 failed 9 of 9 runs at 19:45Z with `kIOGPUCommandBufferCallbackErrorOutOfMemory` while K=1024 and K=2048 ran
+clean in the same minutes. Not TOP_K: `get_rows` gathers K exact rows per output token as f32, and the scheduler
+reserves the graph for the long batch (n_ubatch = 512 outputs), so the compute buffer is K x 512 x 2048 x 4 bytes.
+Measured, MTL0 compute buffer: K=0 505 MiB; K=1024 4,601 MiB; K=4096 16,897 MiB (with -ub 32: 288 / 1,056 MiB). As
+first written, K=1024 cost the live node 4.1 GB of GPU memory it never used at decode, and K=4096 failed whenever
+the core held what it normally holds.
+
+The rule (in `build_lm_head`): two passes only when they read fewer weight bytes than the exact head, coarse bytes +
+K x n_out x exact row bytes < exact bytes. A decode step (n_out 1) takes the two passes; a long batch (prefill, the
+scheduler's reserve) takes the exact head, so its gathered rows never size the buffer. Measured on the M5 with it,
+3 paired rounds: buffer 505 MiB at K=0, 1024 and 4096, 0 OOM; exact 73.0 / 73.6 / 72.6, K=1024 76.4 / 76.7 / 75.6
+(+4.3%), K=4096 75.5 / 75.1 / 75.4 (+3.1%); greedy byte-identical in all 9.
+
+Consequence for every quality receipt: a batched `llama-perplexity` no longer measures the head (its 512-token
+batches take the exact head); `-ub 1` does, every token through the two passes. On that path, 3 x 1024 tokens:
+exact KLD 0.0042 against the base (the ub=1 batch-shape floor), K=4096 0.0062, same top 96.12% for both: ~0.002 of
+KLD on the path it serves, no top-1 loss. Combined with the q6_K projections (K=1024): baseline 71.3, head 74.4
+(+4.3%), projections 78.2 (+9.6%), both 81.8 tok/s (+14.7%); together KLD 0.0202, same top 94.0%, PPL x1.0102.
+
 ## Acceptance
 
 1. `head-validate.py` on the target head (the 35B's `output.weight`, captured on the M5) at the shipped type and K:
    argmax recall 100%, KLD at or under 0.005.
-2. `llama-perplexity --kl-divergence` on 10k tokens of resident text, two-pass vs exact: KLD at or under 0.005,
-   same-top within 0.5% of 100.
+2. `llama-perplexity --kl-divergence -ub 1` on 10k tokens of resident text, two-pass vs exact: KLD at or under 0.005,
+   same-top within 0.5% of 100 (a batched run measures the exact head, see above).
 3. Live on the M5: bytes per token and single-stream tok/s before and after on the same build, residents paused, with
    the per-op timing hook: the head matmul's GPU time falls by the bytes it no longer reads (~250 MB, ~2 ms at
    130 GB/s). A result inside noise is a refusal, not a merge.
