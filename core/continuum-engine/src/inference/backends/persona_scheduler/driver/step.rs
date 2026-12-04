@@ -240,10 +240,12 @@ impl Driver<'_, '_> {
         if self.model.is_eog_token(token) {
             return done(generated, super::super::TurnEnd::Finished);
         }
-        // Emit raised her cancel flag: a stop sequence ended her answer, or her caller hung up. What
-        // her blocks computed stays hers.
-        if turn.cancel.load(Ordering::Acquire) {
-            return done(generated, super::super::TurnEnd::Stopped);
+        // Emit raised her halt flag: a stop sequence ended her answer, her caller hung up, or her
+        // answer became one cycle repeated. What her blocks computed stays hers.
+        match turn.halt.raised() {
+            Some(emit::Why::Stopped) => return done(generated, super::super::TurnEnd::Stopped),
+            Some(emit::Why::Repeating) => return done(generated, super::super::TurnEnd::Repeating),
+            None => {}
         }
         // The token goes to Emit (text, stop sequences, her caller) and the engine goes on.
         self.emit.send(emit::Out::Token { answer: turn.answer, token });

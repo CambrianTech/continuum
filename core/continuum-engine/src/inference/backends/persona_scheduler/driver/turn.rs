@@ -23,7 +23,7 @@ pub(super) struct Turn {
     pub(super) answer: emit::AnswerSeq,
     /// Raised by Emit when her answer has ended on a stop sequence or her caller hung up; read at
     /// each step without a lock.
-    pub(super) cancel: Arc<AtomicBool>,
+    pub(super) halt: Arc<emit::Halt>,
 }
 
 /// Where a turn stands.

@@ -11,7 +11,7 @@ fn open(stops: &[&str]) -> Open {
     let stops: Vec<String> = stops.iter().map(|stop| stop.to_string()).collect();
     let stops = Stops::of(&stops, control);
     let (sink, _) = tokio::sync::mpsc::unbounded_channel();
-    Open { persona: uuid::Uuid::nil(), repeats: Repeats::new(WATCHED_PERIOD), tail: Tail::with_capacity(stops.longest()), sink, stops, cancel: Arc::new(AtomicBool::new(false)), piece: Vec::new() }
+    Open { persona: uuid::Uuid::nil(), repeats: Repeats::new(WATCHED_PERIOD), tail: Tail::with_capacity(stops.longest()), sink, stops, halt: Arc::new(Halt::default()), piece: Vec::new() }
 }
 
 /// Feed `pieces` (each with its token id); the index of the piece that stopped it, if any.
@@ -117,4 +117,50 @@ fn the_longer_run_is_reported_when_two_periods_double_on_one_token() {
     let cycle = [31, 32, 33, 34, 35, 9, 9, 9];
     let lines = reported(&mut repeats, cycle.iter().copied().cycle().take(8 * 3));
     assert!(lines.contains(&(8, 3)), "the cycle of 8 reported at three copies: {lines:?}");
+}
+
+// what this catches: a looping answer that nothing ends (Benchy on the M5, 2026-12-03 22:40Z,
+// request 1ebae6e4: 3,347 tokens written, then one 338-token cycle for 154,483 more, 2 h 28 min of
+// the Core). The runaway is named at the first token where the repeat outweighs what came before
+// it, checked at every token and not only where a report falls.
+#[test]
+fn a_cycle_repeated_past_everything_before_it_is_a_runaway() {
+    let mut repeats = Repeats::new(WATCHED_PERIOD);
+    let mut generated = 0usize;
+    for token in 0..3_009 {
+        assert_eq!(repeats.push(1_000_000 + token).and(repeats.runaway()), None);
+        generated += 1;
+    }
+    let cycle: Vec<i32> = (0..338).collect();
+    let mut first = None;
+    for token in cycle.iter().cycle().take(20_000) {
+        repeats.push(*token);
+        generated += 1;
+        if let Some(found) = repeats.runaway() {
+            first = Some((found.period, found.run, generated));
+            break;
+        }
+    }
+    // 3,009 + the cycle's first copy (338) = 3,347 written before the repeat: it outweighs them at
+    // 3,348 repeated tokens.
+    assert_eq!(first, Some((338, 3_348, 3_347 + 3_348)));
+}
+
+// what this catches: a stop on legitimate repetition (Codex, 2026-12-03: three whitespace tokens
+// at an answer's start already hold the majority). Opening whitespace, a long indented block, a
+// list and a file of many identical short lines inside a longer answer never run away at any prefix.
+#[test]
+fn legitimate_repetition_is_never_a_runaway_at_any_prefix() {
+    let never = |tokens: Vec<i32>, what: &str| {
+        let mut repeats = Repeats::new(WATCHED_PERIOD);
+        for (at, token) in tokens.into_iter().enumerate() {
+            repeats.push(token);
+            assert_eq!(repeats.runaway(), None, "{what}: token {at}");
+        }
+    };
+    never(vec![9; 600], "600 tokens of one whitespace token from the answer's first token");
+    never((0..2_000).map(|at| [11, 12, 13, 9, 9, 9, 9][at % 7]).take(1_000).collect(), "a short line repeated under the watched span");
+    let mut quoted: Vec<i32> = (0..5_000).map(|at| 2_000_000 + at).collect();
+    quoted.extend((0..4_000).map(|at| [21, 22, 23, 24][at % 4]));
+    never(quoted, "a 4,000-token repeated block after 5,000 tokens of her own");
 }

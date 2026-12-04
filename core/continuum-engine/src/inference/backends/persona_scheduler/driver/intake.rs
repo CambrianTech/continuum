@@ -154,8 +154,8 @@ impl Driver<'_, '_> {
         let boundary = req.view_end;
         self.answers += 1;
         let answer = emit::AnswerSeq(self.answers);
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.emit.send(emit::Out::Open { answer, persona: id.0, sink: req.response_tx.clone(), stops: req.stop_sequences.clone().into(), cancel: Arc::clone(&cancel) });
+        let halt = Arc::new(emit::Halt::default());
+        self.emit.send(emit::Out::Open { answer, persona: id.0, sink: req.response_tx.clone(), stops: req.stop_sequences.clone().into(), halt: Arc::clone(&halt) });
         let submitted = Instant::now();
         if one_off { self.live_one_offs.insert(id); }
         // a resident hosted here: her turn is aged from her eligibility, composing included, at her folded need
@@ -173,7 +173,7 @@ impl Driver<'_, '_> {
             at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
         };
         if let Some(r) = &req.request { crate::inference::llama_server::engine_begin(crate::inference::llama_server::GenerationKey::of(r.as_str())); }
-        turns.push(Turn { req, id, one_off, prompt: prompt.into(), basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: boundary, learned: None }, answer, cancel });
+        turns.push(Turn { req, id, one_off, prompt: prompt.into(), basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: boundary, learned: None }, answer, halt });
         self.record.send(record::Fact::Transition(admitted));
     }
 }

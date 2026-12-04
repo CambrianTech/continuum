@@ -1,7 +1,8 @@
 //! Emit: an answer's tokens are streamed and watched on their own worker, never on the engine thread
 //! (CONTINUUM-ENGINE 4.16). The engine pushes what it decoded and goes straight on to its next step;
 //! this stage streams each token id to the answer's caller (who decodes the whole answer once) and watches for
-//! the answer's stop sequences. A stop it sees (or a caller that hung up) raises the answer's cancel
+//! the answer's stop sequences and for an answer that only repeats itself. A stop it sees, a caller
+//! that hung up or a runaway repeat raises the answer's halt
 //! flag, which the engine reads at its next step without a lock or a wait; tokens decoded after
 //! that are not shown. Everything for one answer arrives in order on one queue, so its end is
 //! always delivered after its last piece.
@@ -13,7 +14,6 @@
 //! turned into token ids: what precedes it changes how it tokenizes, so an id match would miss it.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use continuum_flow::{Qos, Stage};
@@ -22,12 +22,15 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::TokenEvent;
 
+mod halt;
 mod repeats;
+pub(super) use halt::{Halt, Why};
 use repeats::{Cycle, Repeats};
 
 /// The longest cycle an answer is watched for, in tokens: a looping paragraph of reasoning fits; one
-/// comparison per period per token (1,024 at ~25 tok/s is microseconds on Emit's worker). It sets
-/// only what is observed, never what ends an answer.
+/// comparison per period per token (1,024 at ~25 tok/s is microseconds on Emit's worker). It is also
+/// the least exact repetition that ends an answer ([`Repeats::runaway`]): the longest legitimate
+/// repeat measured is 6 tokens (107 ended answers, the M5, 2026-12-03/04).
 const WATCHED_PERIOD: usize = 1024;
 
 /// One answer being emitted, by the engine's count of answers.
@@ -38,7 +41,7 @@ pub(super) struct AnswerSeq(pub u64);
 pub(super) enum Out {
     /// An answer starts: where its pieces go, the sequences that end it, and the flag that tells
     /// the engine to stop decoding for it.
-    Open { answer: AnswerSeq, persona: uuid::Uuid, sink: UnboundedSender<TokenEvent>, stops: Arc<[String]>, cancel: Arc<AtomicBool> },
+    Open { answer: AnswerSeq, persona: uuid::Uuid, sink: UnboundedSender<TokenEvent>, stops: Arc<[String]>, halt: Arc<Halt> },
     /// The next token the engine decoded for it.
     Token { answer: AnswerSeq, token: i32 },
     /// The answer ended (done or refused), after its last token.
@@ -111,7 +114,7 @@ struct Open {
     repeats: Repeats,
     sink: UnboundedSender<TokenEvent>,
     stops: Stops,
-    cancel: Arc<AtomicBool>,
+    halt: Arc<Halt>,
     tail: Tail,
     piece: Vec<u8>,
 }
@@ -148,15 +151,15 @@ impl Stage for Emit {
 
     async fn handle(&mut self, out: Out) {
         match out {
-            Out::Open { answer, persona, sink, stops, cancel } => {
+            Out::Open { answer, persona, sink, stops, halt } => {
                 let stops = Stops::of(&stops, |stop| self.control_token(stop));
                 let tail = Tail::with_capacity(stops.longest());
                 let repeats = Repeats::new(WATCHED_PERIOD);
-                self.open.insert(answer, Open { persona, repeats, sink, stops, cancel, tail, piece: Vec::new() });
+                self.open.insert(answer, Open { persona, repeats, sink, stops, halt, tail, piece: Vec::new() });
             }
             Out::Token { answer, token } => {
                 let Some(open) = self.open.get_mut(&answer) else { return };
-                if open.cancel.load(Ordering::Acquire) {
+                if open.halt.raised().is_some() {
                     return; // stopped: tokens the engine decoded before it saw the flag are not shown
                 }
                 if let Some(cycle) = open.repeats.push(token) {
@@ -172,8 +175,12 @@ impl Stage for Emit {
                     }
                 }
                 let hung_up = open.sink.send(TokenEvent::Token(token)).is_err();
+                if let Some(cycle) = open.repeats.runaway() {
+                    ran_away(open, cycle);
+                    open.halt.raise(Why::Repeating);
+                }
                 if hung_up || open.stopped_by(token) {
-                    open.cancel.store(true, Ordering::Release);
+                    open.halt.raise(Why::Stopped);
                 }
             }
             Out::End { answer, event } => {
@@ -208,6 +215,19 @@ fn repeating(model: &Model, open: &Open, cycle: Cycle, first: bool) {
         generated = open.repeats.seen() as u64,
         cycle = %text,
         "her answer repeats itself: the latest run of tokens each equal to the one a period before"
+    );
+}
+
+/// Her answer is halted as a runaway repeat: the cycle that ended it and where.
+fn ran_away(open: &Open, cycle: Cycle) {
+    continuum_base::probe!(
+        class = "persona.engine.answer_ran_away",
+        persona = %open.persona,
+        period = cycle.period,
+        copies = cycle.copies(),
+        run = cycle.run,
+        generated = open.repeats.seen() as u64,
+        "her answer is one exact cycle repeated past everything she wrote before it: halted, her turn ends interrupted"
     );
 }
 

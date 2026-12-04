@@ -1,6 +1,7 @@
 //! Whether an answer is repeating itself: for every period up to its span, how many of the latest
-//! tokens equal the token one period before them. Observation only: it ends nothing. It is the
-//! receipt a stop on a looping generation is designed from (the M5, 2026-12-03: Benchy and Aiko each
+//! tokens equal the token one period before them. It reports repeats as they double, and names the
+//! one an answer has become ([`Repeats::runaway`]), which Emit halts. Its probes are the
+//! receipt that stop was designed from (the M5, 2026-12-03: Benchy and Aiko each
 //! held one generation for hours under a cap of the whole free window, ~227k tokens, and no token
 //! of it was visible; Codex asked for the captured period, beside legitimately repetitive code,
 //! before any stop).
@@ -36,19 +37,22 @@ pub(super) struct Repeats {
     /// The period whose text was last shown: a period's first report shows its cycle, later ones
     /// only its numbers.
     shown: Option<u32>,
+    /// The longest repeat still running at the latest token, at its smallest period.
+    live: Option<Cycle>,
 }
 
 impl Repeats {
     /// Watching periods up to `span` tokens (at least one).
     pub(super) fn new(span: usize) -> Self {
         let span = span.max(1);
-        Self { ring: vec![0; span].into_boxed_slice(), seen: 0, run: vec![0; span].into_boxed_slice(), longest: None, shown: None }
+        Self { ring: vec![0; span].into_boxed_slice(), seen: 0, run: vec![0; span].into_boxed_slice(), longest: None, shown: None, live: None }
     }
 
     /// Take the next token; a repeat that just doubled, if one did.
     pub(super) fn push(&mut self, token: i32) -> Option<Cycle> {
         let span = self.ring.len();
         let mut doubled = None;
+        self.live = None;
         for period in 1..=span.min(self.seen) {
             let earlier = self.ring[(self.seen - period) % span];
             if earlier != token {
@@ -62,6 +66,9 @@ impl Repeats {
             }
             if self.longest.is_none_or(|longest| cycle.run > longest.run) {
                 self.longest = Some(cycle);
+            }
+            if self.live.is_none_or(|live| cycle.run > live.run) {
+                self.live = Some(cycle);
             }
             let past_first = cycle.run / cycle.period;
             // two periods doubling on one token: the longer run is the one reported (a 338-token loop's
@@ -104,5 +111,23 @@ impl Repeats {
 
     pub(super) fn longest(&self) -> Option<Cycle> {
         self.longest
+    }
+
+    /// The repeat her answer has become, if it has: checked at every token, apart from the reports.
+    /// All three hold of the repeat running at her latest token:
+    /// - at least three exact copies of its cycle;
+    /// - its run is at least the whole watched span, so opening whitespace, indentation and a list's
+    ///   repeated bullets (runs of a few tokens, majority at an answer's start) are never it;
+    /// - its run is longer than everything she wrote before it began, so a long answer that quotes
+    ///   one repeated block is never it.
+    ///
+    /// Benchy's 338-token cycle (the M5, 2026-12-03 22:40Z, request 1ebae6e4: 3,347 tokens written
+    /// first, then 154,483 repeated over 2 h 28 min) is it at 3,348 repeated tokens.
+    pub(super) fn runaway(&self) -> Option<Cycle> {
+        let span = self.ring.len();
+        self.live.filter(|cycle| {
+            let run = cycle.run as usize; // u32 to usize: lossless
+            cycle.copies() >= 3 && run >= span && run > self.seen - run
+        })
     }
 }

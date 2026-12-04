@@ -114,6 +114,11 @@ pub struct TurnFacts {
 pub enum TurnEnd {
     /// The model ended her generation.
     Finished,
+    /// Her answer became one exact cycle repeated past everything she wrote before it: the Core
+    /// stopped decoding it (`persona_scheduler/emit/repeats.rs`, `Repeats::runaway`). A limit cut
+    /// her, so no call of it runs. The emission record still reads it as a cut answer (a bound her
+    /// reply wants, never a floor that refuses her); its own outcome there is the next change.
+    Repeating,
     /// A stop sequence ended it, or her caller stopped reading.
     Stopped,
     /// She wrote the `max_tokens` she asked for.
@@ -128,7 +133,7 @@ impl TurnEnd {
     pub fn generation_end(self) -> continuum_tool_protocol::GenerationEnd {
         match self {
             Self::Finished | Self::Stopped => continuum_tool_protocol::GenerationEnd::Finished,
-            Self::AtCap | Self::CapacityReached => continuum_tool_protocol::GenerationEnd::OutputLimit,
+            Self::AtCap | Self::CapacityReached | Self::Repeating => continuum_tool_protocol::GenerationEnd::OutputLimit,
         }
     }
 }
@@ -466,6 +471,7 @@ mod tests {
         use continuum_tool_protocol::GenerationEnd;
         assert_eq!(TurnEnd::AtCap.generation_end(), GenerationEnd::OutputLimit);
         assert_eq!(TurnEnd::CapacityReached.generation_end(), GenerationEnd::OutputLimit);
+        assert_eq!(TurnEnd::Repeating.generation_end(), GenerationEnd::OutputLimit, "a runaway repeat is a cut: no call of it runs");
         assert_eq!(TurnEnd::Finished.generation_end(), GenerationEnd::Finished);
         assert_eq!(TurnEnd::Stopped.generation_end(), GenerationEnd::Finished);
     }
