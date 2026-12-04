@@ -32,7 +32,7 @@ pub enum Refused {
 pub type Dispatched = (Value, Option<&'static str>);
 
 /// Run `call` through `conn` (her connection, scoped to the room it acts in).
-pub(crate) async fn dispatch(conn: Connection<InProcessTransport>, call: crate::ai::types::ToolCall, persona_name: String) -> Result<Dispatched, Refused> {
+pub(crate) async fn dispatch(conn: &Connection<InProcessTransport>, call: &crate::ai::types::ToolCall, persona_name: &str) -> Result<Dispatched, Refused> {
     // Tool name IS the command name. Map the underscore form some
     // models emit (`code_read`) back to the slash form (`code/read`)
     // — but only ALLOCATE when there's actually an underscore; the
@@ -147,7 +147,7 @@ pub(crate) async fn dispatch_committed(
                 underlying: "her hands stopped while her calls were outstanding; what they did is unknown".to_string(),
             })?
         }
-        None => futures::future::join_all(committed.into_iter().map(|call| dispatch(conn.clone(), call, ctx.persona_name.clone()))).await,
+        None => futures::future::join_all(committed.iter().map(|call| dispatch(conn, call, &ctx.persona_name))).await,
     }
     .into_iter();
     let mut ends = Vec::with_capacity(batch.len());

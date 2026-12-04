@@ -61,7 +61,7 @@ impl Call for CommandCall {
     }
 
     fn run(self, _progress: Progress<Self>) -> impl std::future::Future<Output = Result<Parcel<Dispatched>, Parcel<Refused>>> + Send + 'static {
-        async move { dispatch(self.conn, self.call, self.persona_name).await.map(Parcel::of).map_err(Parcel::of) }
+        async move { dispatch(&self.conn, &self.call, &self.persona_name).await.map(Parcel::of).map_err(Parcel::of) }
     }
 
     fn panicked(verb: &Verb) -> Parcel<Refused> {
