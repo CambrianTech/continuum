@@ -162,6 +162,95 @@ a `Lifecycle` node whose children are its minds; one owner each for prefill and 
 the driver's leftovers folded into the lane); then the lanes, `kv_page`, served windows and the media bypass
 deleted (serving, grid and governor: Codex; engine planning, persona and spawner: Fable).
 
+### 4.0 The tree, top down: every object, its parts and its verbs
+
+Joel, 2026-12-04: "each core has the whole memory and it allocates to its persona, singular ... a cpu core with
+context switches designed to be fast swaps. The activities are another layer for the persona itself ... their
+mind able to sort of swap the same way as a core does with its persona"; "When you centralize its verbs you're
+calling and they make your life easier by consistency making logic straightforward."
+
+Every box is an `Object` (`continuum-sage/src/object.rs`; SAGE.md "Parents and parts"): it names itself and its
+parts, held as fields, and gets `report`, `need`, `suspend`, `resume` and `describe` from the base, each calling
+the same method on every part. A box with a worker is a `Component` as well. An object's own verbs are listed;
+nothing reaches inside it another way.
+
+```
+Node                             the process: its bus, clock and the managers that read the tree (below)
+├── Model                        one served model: weights, tokenizer, chat template, control tokens, sampling
+│                                defaults, trained window, MTP head. Verbs: count(text), encode(text) -> tokens,
+│                                channel_of(token), render(item) at the template's edges
+├── Core                         one per engine (one on the M5). Holds the whole window and memory and gives them
+│   │                            to the one persona on it, for her whole generation. Verbs: seat(persona), step
+│   ├── Roles                    active, next, retiring: exactly one active by construction (exists)
+│   └── Tier                     the native moves for her blocks (exists: UnifiedTier)
+└── Persona (many)               one citizen. Verbs: attend(activity). Her need is her parts' needs folded
+    ├── Mind                     her parts on her own bus (MIND-PARTS.md §3 is this subtree): senses, detectors,
+    │                            appraisers, keepers (attention, memory, genome, agenda), actors, learners.
+    │                            Memory, genes, agenda and self are HERS, never an activity's (THE-WHOLE-MIND §8)
+    └── Activity (many)          one undertaking: a room, the same record as a Positron tab (§5.1). One is in
+        │                        her attention; the rest stay whole. Verbs, the only way to her stream:
+        │                        extend(items), think(ask) -> Generation, mark, rewind(mark), release
+        ├── View                 what she perceives of it: an epoch of items, append-only (§6)
+        │   └── Item (many)      one perceived thing with its forms: text, tokens, span bounds, embedding, the
+        │                        KV block it sits in where shared. Each form made once, read by accessor
+        ├── Stream               her execution state for it: a whole value, moved by pointer (exists: PersonaUnit)
+        │   ├── blocks           her KV and recurrent state in the block layer (UNIFIED-PAGING.md)
+        │   ├── tokens           the one copy of what the engine holds, with every mark and its checkpoint
+        │   ├── genome           the genes her KV was computed under
+        │   ├── learning         her lessons' rows and optimizer state for this stream
+        │   └── decode           her tenure on the Core
+        └── Generation (0..1)    the answer being decoded or just landed: its tokens as spans by channel
+                                 (thinking, answer, call), split by control-token id where sampled; its end,
+                                 typed; its measured times. It lands in the stream as a Generated span: never
+                                 decoded to text for the engine, never encoded again
+```
+
+**The two switches are one mechanism.** The Core seating another persona and a persona attending another activity
+both bind a `Stream` by pointer, both are prepared ahead by `readiness`, and both leave the one switched away from
+whole in the `place` ledger. Only who chooses differs: the lane chooses the next persona; her attention (her own
+choice, or her amygdala) chooses her next activity. A new activity's stream starts as a block copy of her head.
+
+**Thinking is part of her mind, not text to parse** (Joel, 2026-12-04: "think could literally be part of her mind
+itself ... outputted only when needed and unless you need to parse it, it could stay in embedding space
+entirely"). A `Generation` knows its channels from the tokens that open and close them (`Model::channel_of`), so
+her thinking stays in her stream as a span, her answer is decoded only for a reader (a room line, a person's
+screen), and a call's arguments are decoded only for the hand that runs it. Nothing downstream scans text for
+`<think>`, a tool envelope or another peer's voice; `not_speech`, the think-only sentinels and the stop scanners
+on text are deleted as their callers move.
+
+**Managers read the tree and call its verbs; none keeps its own picture.**
+
+| Manager | Reads from the tree | Calls |
+|---|---|---|
+| Memory (`place`) | every row of `report`: where, how much, how it varies, its ways and their measured cost | `shrink`, `grow` on the holder (the next addition to the base) |
+| Lane | each persona's folded `need`, her wait, her readiness | `Core::seat` between generations |
+| Attention (hers) | each activity's salience and what waits in it | `Persona::attend` |
+| Readiness | the lane's horizon and each activity's pending items | `Activity::extend` ahead of her turn; the pager's move |
+| Lifecycle | nothing: it is the walk | `suspend`, `resume` on the node |
+| Measurement | each `Generation`'s times and each switch | nothing |
+
+**A model is one object, so changing it is one object's difference.** Template, control tokens, sampling and
+token density have one owner; a candidate (Inkling 2 Mini's loop and MTP head, Cormac's line) is a second `Model`
+measured on the same replay, and an optimization loop written against `Model`'s verbs runs on any of them.
+
+**The order, by measured loss (the M5, 2026-12-04, 70 minutes at c675a0dabe: 28 rewinds re-prefilled 258,918
+tokens in 231 s; decode 35-46 tok/s with about a third of it off the GPU; the Core idle 42% of the window).**
+Each step moves the live path onto an object above and deletes what the "As built" table names; each is proven on
+a replay of that window before it reaches a resident.
+
+1. The base (`Object`): done, 7fc01d93d3.
+2. `Stream` on the base, entered only by `protocol::Command` for one resident activity; her turn lands as a
+   Generated span (§4.1 steps 1-2). Gate: no act starts as a rewind; tokens prefilled equal tokens appended.
+3. `Persona` and `Activity` as objects owning their mind, views and streams; the lifecycle walk replaces the four
+   restart writers (MIND-PARTS §10 step 2). Gate: zero tokens re-prefilled on the first act after a restart.
+4. `Generation` and `Model`: channels by token id, sampling and counting in one place. Gate: tokenizer calls per
+   act equal items arriving; decode at or above 50 tok/s at each depth, with the CPU share of a step measured.
+5. `shrink` and `grow` in the base; streams and minds are holders in `place` (§7). Deletes window grants, lane
+   permits and the kernel's separate consumer contract. With Codex: serving and the lane are theirs.
+6. `readiness` leaves for her prompt and her next activity (THE-LANE-ON-SAGE.md). Gate: Core busy at or above
+   950 permille while any turn waits.
+7. The rest of her mind as parts (MIND-PARTS §10 steps 3-6); a Positron tab and an `Activity` as one record.
+
 **As built, 2026-12-04** (checked against code at f20838d37b by reading constructors and callers; the rule is
 SAGE.md "Parents and parts"). The Core is solid: `PersonaEngine`, `Roles` with one active unit by construction, the
 pointer swap in `UnifiedTier`, `PersonaUnit` as a whole value per stream. What the live path goes around:

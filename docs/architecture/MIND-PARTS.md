@@ -52,10 +52,11 @@ A fact with no owning part is re-derived by whoever needs it, and the copies dis
 
 ## 3. The tree
 
-Each level declares only what differs from its parent. A parent does its shared work once.
+Each level declares only what differs from its parent. A parent does its shared work once. This is the `Mind` subtree of the whole tree in [CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md) §4.0 (node, Core, persona, activity, stream).
 
 ```
-Component                       SAGE: worker, intake, subscriptions, presence, need, rest
+Object                          SAGE base: names its parts; report, need, suspend, resume, describe walk them
+Component                       an Object with a worker: intake, subscriptions, presence, rest
 └── MindPart                    on her bus as her, rests and wakes with her, suspends with her unit,
     │                           every topic declares its reach (§4, §6)
     ├── Sense                   hears the world outside her, says perceptions
