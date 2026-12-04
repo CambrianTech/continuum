@@ -142,6 +142,15 @@ that object calls its sub objects method of the same name."
   of her parts; a part that holds activities calls it on each activity, an activity on its view and stream, a
   view on its items. Each level does only its own work and returns its own typed result; waking is the same walk.
   Nothing outside the tree saves or restores a piece of her.
+- **One base every object in the tree is, which already implements the core needs** (Joel, 2026-12-04: "some
+  kind of base object which would already abstractly implement lifecycle and other core needs. You see the same
+  thing in Android"). As a `View` gets its lifecycle from the base class and a `ViewGroup` dispatches to its
+  children, the base here provides sleep, wake, footprint, need and describe as methods already written: each
+  does the walk over the object's parts and combines their typed results. An object declares its parts once and
+  overrides only the hook for its own work (a stream writes one block; an item has nothing to do and writes no
+  code). `Component` is that base plus a worker and a bus; a value with no worker (a unit, a stream, a view, an
+  item) is the base alone. Today the base does not exist: `Lifecycle`, `Footprint` and `Need` are three separate
+  traits that most objects in the tree do not implement.
 - **The same objects serve every scale.** A persona on the Core and an activity in her attention are switched by
   the same things: her blocks in the block layer (UNIFIED-PAGING.md), `readiness` preparing the next one ahead, the
   `place` ledger holding the parked ones whole, a `decide` use case naming the next. A switch between her
