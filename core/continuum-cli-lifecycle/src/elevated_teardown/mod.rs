@@ -29,6 +29,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use continuum_host::teardown::TeardownError;
+
 // ---------------------------------------------------------------------------
 // Types and pure decision logic — shared across all platforms
 // ---------------------------------------------------------------------------
@@ -287,15 +289,22 @@ pub(crate) fn digest_file(path: &Path) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// Cross-platform dispatch — delegated to continuum_host::teardown, which uses
-// cfg_attr at module-load time (not inline #[cfg]) so no function body here
-// contains OS branches. The platform-specific logic lives in continuum-host's
-// unix.rs / windows.rs adapters.
-// ---------------------------------------------------------------------------
+/// Cross-platform dispatch — delegated to continuum_host::teardown, which uses
+/// cfg_attr at module-load time (not inline #[cfg]) so no function body here
+/// contains OS branches. The platform-specific logic lives in continuum-host's
+/// unix.rs / windows.rs adapters.
+/// ---------------------------------------------------------------------------
 
-async fn request_elevated_teardown_impl(pid: i32, install_dir: &str) -> Result<(), String> {
-    continuum_host::teardown::request_elevated(pid, install_dir)
+async fn request_elevated_teardown_impl<F, Fut>(
+    pid: i32,
+    install_dir: &str,
+    run_powershell: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    continuum_host::teardown::request_elevated(pid, install_dir, run_powershell)
         .await
         .map_err(|e| e.to_string())
 }
@@ -309,7 +318,13 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = String>,
 {
-    continuum_host::teardown::execute_elevated(plan_path, plan_sha, drain)
+    // Wrap target_is_our_core (which returns String errors) into the TeardownError
+    // type that host::execute_elevated expects. This keeps the decision logic in
+    // cli-lifecycle where it is tested, and only converts the error shape here.
+    let verify = |plan: &TeardownPlan, image: &str| {
+        target_is_our_core(plan, image).map_err(TeardownError::Internal)
+    };
+    continuum_host::teardown::execute_elevated(plan_path, plan_sha, drain, verify)
         .await
         .map_err(|e| e.to_string())
 }
@@ -322,8 +337,16 @@ where
 /// the alternative reading ("the teardown failed") sends the next reader hunting for
 /// damage that does not exist. Every other outcome carries the child's receipt, or says
 /// plainly that there was none.
-pub async fn request_elevated_teardown(pid: i32, install_dir: &str) -> Result<(), String> {
-    request_elevated_teardown_impl(pid, install_dir).await
+pub async fn request_elevated_teardown<F, Fut>(
+    pid: i32,
+    install_dir: &str,
+    run_powershell: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    request_elevated_teardown_impl(pid, install_dir, run_powershell).await
 }
 
 /// The elevated child orchestrates drain + terminate for its one target.

@@ -186,7 +186,7 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
         // terminate itself can still fail and is still reported — a held handle narrows the
         // window, it does not abolish it. When this returns Ok the core is already down and
         // the request below finds nothing listening, which is the correct reading of that.
-        if let Some(pid) = may_drain.borrow_authority_for {
+        if let Some(pid) = may_drain.borrow_author_for {
             let install_dir = installed_core_dir().await?;
             continuum_host::teardown::request_elevated(pid, &install_dir).await
                 .map_err(|e| format!("install: {}", e))?;

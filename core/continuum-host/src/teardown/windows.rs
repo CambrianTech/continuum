@@ -143,7 +143,14 @@ fn digest_file(path: &Path) -> Result<String, TeardownError> {
 // ---------------------------------------------------------------------------
 
 /// Request elevated teardown: escalate via PowerShell RunAs consent.
-pub(crate) async fn request_elevated(pid: i32, install_dir: &str) -> Result<(), TeardownError> {
+pub(crate) async fn request_elevated<F, Fut>(
+    pid: i32,
+    install_dir: &str,
+    run_powershell: F,
+) -> Result<(), TeardownError>
+where
+    F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
+    Fut: std::future::Future<Output = Result<String, String>> {
     // Build the plan that will be consented to.
     let plan = TeardownPlan {
         pid,
@@ -180,11 +187,7 @@ pub(crate) async fn request_elevated(pid: i32, install_dir: &str) -> Result<(), 
     );
 
     // Wait for consent (up to 10 minutes).
-    let elevated = crate::supervisor_install
-        .map_err(|_| TeardownError::Internal("cannot load supervisor_install module".into()))
-        .and_then(|m| {
-            m.powershell(&script, std::time::Duration::from_secs(600))
-        });
+    let elevated = run_powershell(&script, std::time::Duration::from_secs(600));
 
     // Read the receipt left by the elevated child.
     let receipt_text = std::fs::read_to_string(&receipt).unwrap_or_default();
@@ -200,14 +203,16 @@ pub(crate) async fn request_elevated(pid: i32, install_dir: &str) -> Result<(), 
 }
 
 /// Execute the full teardown sequence: read plan, take capability, verify target, drain, terminate.
-pub(crate) async fn execute_elevated<F, Fut>(
+pub(crate) async fn execute_elevated<F, Fut, V>(
     plan_path: &Path,
     plan_sha: &str,
     drain: F,
+    verify_target: V,
 ) -> Result<(), TeardownError>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = String>,
+    V: FnOnce(&TeardownPlan, &str) -> Result<(), TeardownError>,
 {
     let receipt = receipt_path(plan_path);
     let result = async {
@@ -217,9 +222,8 @@ where
         // Take the capability BEFORE reading anything about the target.
         let held = HeldTerminate::take(plan.pid)?;
 
-        // Verify through the handle that this is our core.
-        let image = held.image()?;
-        target_is_our_core(&plan, &image)?;
+        // Verify through the handle that this is our core — caller-provided decision logic.
+        verify_target(&plan, &held.image()?)?;
 
         // Only now may anything be drained — a failure above leaves the core alone.
         let graceful = drain().await;
@@ -228,10 +232,11 @@ where
         held.terminate()?;
 
         // Record what was ended.
-        let sha = digest_file(Path::new(&image)).unwrap_or_else(|e| format!("unreadable ({e})"));
+        let sha = digest_file(Path::new(&held.image()?)).unwrap_or_else(|e| format!("unreadable ({e})"));
         Ok(format!(
-            "elevated teardown: drained ({graceful}) and terminated pid {} running {image} (sha256 {sha})",
-            plan.pid
+            "elevated teardown: drained ({graceful}) and terminated pid {} running {} (sha256 {sha})",
+            plan.pid,
+            held.image().unwrap_or_else(|_| "(error reading image)".to_string())
         ))
     }
     .await;
@@ -247,54 +252,6 @@ where
         // If the error already is a TeardownError, return it; otherwise wrap.
         e
     })
-}
-
-// ---------------------------------------------------------------------------
-// Pure decision logic — shared with elevated_teardown/mod.rs
-// ---------------------------------------------------------------------------
-
-/// Is the process this handle names one of OUR cores?
-pub(crate) fn target_is_our_core(plan: &TeardownPlan, observed_image: &str) -> Result<(), TeardownError> {
-    let norm = |s: &str| s.replace('/', "\\").trim_matches('"').to_ascii_lowercase();
-    let root = norm(&plan.install_dir);
-    let root = root.trim_end_matches('\\').to_string();
-    let image = norm(observed_image);
-    let image_dir = image.rsplit_once('\\').map(|(dir, _)| dir);
-
-    // Accept the other service slot (A/B swap during registration).
-    let other_slot = root.rsplit_once('\\').and_then(|(bin, slot)| {
-        if bin.rsplit('\\').next() != Some("bin") {
-            return None;
-        }
-        match slot {
-            "service-a" => Some(format!("{bin}\\service-b")),
-            "service-b" => Some(format!("{bin}\\service-a")),
-            _ => None,
-        }
-    });
-    let in_other_slot = other_slot.as_deref().is_some_and(|slot| image_dir == Some(slot));
-
-    if image_dir != Some(root.as_str()) && !in_other_slot {
-        return Err(TeardownError::Internal(format!(
-            "pid {} is running {}, not under installation directory {} — pid was recycled",
-            plan.pid, observed_image, plan.install_dir
-        )));
-    }
-
-    let name = image.rsplit('\\').next().unwrap_or(&image);
-    const CORE_IMAGE_NAMES: &[&str] = &[
-        "core.exe",
-        "core.prev.exe",
-        "continuum-core-server.exe",
-        "continuum-core-server.prev.exe",
-    ];
-    if !CORE_IMAGE_NAMES.contains(&name) {
-        return Err(TeardownError::Internal(format!(
-            "pid {} is running {}, which in the installation directory but not a core image ({})",
-            plan.pid, observed_image, CORE_IMAGE_NAMES.join(", ")
-        )));
-    }
-    Ok(())
 }
 
 /// Interpret what an elevation attempt MEANS for the caller.

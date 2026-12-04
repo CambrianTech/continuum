@@ -68,8 +68,16 @@ impl std::error::Error for TeardownError {}
 /// On Windows this escalates via PowerShell RunAs consent (the installer's boundary). On Unix it
 /// returns `NoConsentBoundary` because the platform has no equivalent consent mechanism — the core
 /// runs as another user with its own authority.
-pub async fn request_elevated(pid: i32, install_dir: &str) -> Result<(), TeardownError> {
-    os::request_elevated(pid, install_dir).await
+pub async fn request_elevated<F, Fut>(
+    pid: i32,
+    install_dir: &str,
+    run_powershell: F,
+) -> Result<(), TeardownError>
+where
+    F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    os::request_elevated(pid, install_dir, run_powershell).await
 }
 
 /// Execute the full elevated teardown sequence using a plan file and SHA-256 digest.
@@ -78,16 +86,18 @@ pub async fn request_elevated(pid: i32, install_dir: &str) -> Result<(), Teardow
 /// to exactly those bytes (a same-user process can rewrite %TEMP% but not argv of a RunAs-spawned
 /// process). On Unix this returns `NotElevatedOnThisPlatform` because teardown needs no borrowed
 /// privilege there.
-pub async fn execute_elevated<F, Fut>(
+pub async fn execute_elevated<F, Fut, V>(
     plan_path: &Path,
     plan_sha: &str,
     drain: F,
+    verify_target: V,
 ) -> Result<(), TeardownError>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = String>,
+    V: FnOnce(&TeardownPlan, &str) -> Result<(), TeardownError>,
 {
-    os::execute_elevated(plan_path, plan_sha, drain).await
+    os::execute_elevated(plan_path, plan_sha, drain, verify_target).await
 }
 
 
