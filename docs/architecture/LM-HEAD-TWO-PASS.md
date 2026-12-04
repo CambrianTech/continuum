@@ -87,6 +87,10 @@ sit under it; q2_K/4096 costs 7 MB more head than q2_K/1024, q3_K costs 66. The 
 single-stream at a KLD under the last-bit floor, greedy exact. The library default stays K=0 (the exact head); the
 serving plan passes `--lm-head-candidates 4096`.
 
+Resident text, decode path (Fable, M5 window with the core stopped, 2026-12-04 21:3xZ, merged #183 + line): the
+chosen point q2_K K=4096 scores KLD 0.0064 where the exact head's own last-bit floor on that text is 0.0056, and the
+same top 96.95% for both: on the residents' real inputs the head adds ~0.0008 of KLD over the floor and no top-1 loss.
+
 CPU, IntelMac, Qwen3.5-4B (the same vocabulary and head type): greedy K=0 vs K=1024 byte-identical over 160 tokens;
 llama-perplexity KLD 0.0023, same top 100.000%, PPL +0.6% on 11x512 tokens of captured resident text.
 
