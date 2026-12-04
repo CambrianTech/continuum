@@ -45,19 +45,15 @@ pub(super) fn embed_model(model: &Model, texts: &[String]) -> Result<Vec<Vec<f32
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GenerationAllocation {
     tokens: std::num::NonZeroU32,
-    streams: std::num::NonZeroU32,
 }
 
 impl GenerationAllocation {
-    /// `streams` minds bound at once, each a whole window of `tokens`.
-    pub fn new(streams: std::num::NonZeroU32, tokens: std::num::NonZeroU32) -> Self {
-        Self { tokens, streams }
+    /// The whole window of `tokens`, held by one mind at a time.
+    pub fn new(tokens: std::num::NonZeroU32) -> Self {
+        Self { tokens }
     }
     pub fn tokens(self) -> u32 {
         self.tokens.get()
-    }
-    pub fn streams(self) -> std::num::NonZeroU32 {
-        self.streams
     }
 }
 

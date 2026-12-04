@@ -38,18 +38,16 @@ pub struct Requested {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineGeometry {
     pub incarnation: Incarnation,
-    /// The window the context holds, across every sequence.
+    /// The window the context holds: its one sequence's.
     pub n_ctx: u32,
-    /// The window ONE mind may use: what serving publishes as her usable context.
+    /// The window the mind on the Core may use, all of it: what serving publishes as her usable context.
     pub n_ctx_seq: u32,
-    /// Sequences the context holds: the decoding mind's and the staged ones.
+    /// Sequences the context holds, as it reports them: one, the mind's on the Core.
     pub n_seq_max: u32,
     pub n_batch: u32,
     pub n_ubatch: u32,
     /// Minds that decode at once: always one (one mind decodes at a time).
     pub decoding: u32,
-    /// Sequences held beside the decoding one for the next mind, staged as data, never decoding.
-    pub staging: u32,
     pub requested: Requested,
     /// Each mind's KV is a block over her own host-mapped file that the device views in place (unified
     /// memory): holding a mind's whole window costs her file, not device memory, so every mind may be
@@ -62,16 +60,14 @@ pub struct EngineGeometry {
 impl EngineGeometry {
     /// Read from the created context; only what it cannot report comes from the request.
     pub(super) fn applied(incarnation: Incarnation, ctx: &mut llama::Context<'_>, config: &SchedulerConfig) -> Self {
-        let n_seq_max = ctx.n_seq_max();
         Self {
             incarnation,
             n_ctx: ctx.n_ctx(),
             n_ctx_seq: ctx.n_ctx_seq(),
-            n_seq_max,
+            n_seq_max: ctx.n_seq_max(),
             n_batch: ctx.n_batch(),
             n_ubatch: ctx.n_ubatch(),
             decoding: 1,
-            staging: n_seq_max.saturating_sub(1),
             requested: Requested { type_k: config.type_k, type_v: config.type_v },
             blocks_mapped: llama::PersonaBlocks::storage_bytes(ctx) > 0 && llama::PersonaBlocks::storage_viewable(ctx),
         }
