@@ -1,10 +1,13 @@
-//! The lane on the Core (THE-LANE-ON-SAGE.md): which turn takes the next step, decided at every step
+//! The lane on the Core: which mind's generation runs next, decided when the Core is free. One mind is
+//! on the Core at a time and keeps it, with the whole window and the whole budget, until her generation
+//! ends (Joel, 2026-12-04: "The tokens are not divided! Swap doesn't mix." "We don't do them
+//! concurrently! It's one per core so they get whole budget."); `on_core` is that rule. The next mind is
+//! chosen
 //! by a lane algorithm created by name from `continuum_sage::decide::cases::lane::algorithms` (the
 //! scheduler's configuration names it), over the lane's history, which this driver feeds as the
-//! executor: every switch, step, turn end, reuse and residency it measures. The envelope steps any
-//! mind past her wait bound, whatever the algorithm prefers. It replaces `frame.rs`'s whole-turn rule
-//! (the M5, 2026-11-25 17:02Z: Benchy 38 asked, 0 completed, four minds on one Core).
-//! hot-path: the lane decides at every Core step.
+//! executor: every switch, step, turn end, reuse and residency it measures. Stepping minds
+//! alternately divided every generation (the M5, 2026-12-04 09:33-13:29Z, 49f28069d9: 20-56 swaps a
+//! turn; Aris's 48-token turns were 1.3 s of decode in 43-50 s).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -215,6 +218,14 @@ fn mind(turn: &Turn) -> Mind<PersonaId> {
     }
 }
 
+/// The turn that holds the Core: the oldest turn of the mind on it, once that turn has begun (prefilling
+/// or decoding). `None` when the Core is free: nobody is on it, or the mind on it has only a turn that
+/// has not begun.
+fn on_core(active: Option<PersonaId>, turns: impl Iterator<Item = (PersonaId, bool)>) -> Option<usize> {
+    let active = active?;
+    turns.enumerate().find(|(_, (mind, _))| *mind == active).and_then(|(index, (_, begun))| begun.then_some(index))
+}
+
 /// What the lane picked to step: one turn, or a batch.
 pub(in crate::inference::backends::persona_scheduler) enum Picked {
     One(usize),
@@ -223,9 +234,20 @@ pub(in crate::inference::backends::persona_scheduler) enum Picked {
 }
 
 impl Driver<'_, '_> {
+    /// The turn whose generation is running on the Core, if one is: it takes every step until it ends.
+    pub(super) fn generating(&self, turns: &[Turn]) -> Option<usize> {
+        on_core(self.engine.active(), turns.iter().map(|turn| (turn.id, !matches!(turn.phase, Phase::Waiting))))
+    }
+
     /// The turn the next step advances, or `None` with no turns. A mind is one serial queue, so only
     /// her oldest turn is offered.
     pub(super) fn pick(&mut self, turns: &mut [Turn]) -> Option<Picked> {
+        // Her generation is whole: the mind on the Core mid-generation takes the next step, a full chunk, and
+        // nobody is offered beside her. The lane is asked only when the Core is free.
+        if let Some(held) = self.generating(turns) {
+            self.lane.tokens = self.batch.get();
+            return Some(Picked::One(held));
+        }
         let active = self.engine.active();
         let most = std::num::NonZeroU64::MIN.saturating_add(self.batch.get() as u64 - 1); // the batch is non-zero, so a step moves at least one token
         let learning_waiting = self.learning.waiting_jobs();
@@ -283,6 +305,24 @@ impl Driver<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a generation divided between minds (the M5, 2026-12-04, 49f28069d9: Aris's 48-token
+    // turns took 50 swaps and 43-50 s for 1.3 s of decode, one step of hers between each second of Aiko's).
+    // The mind on the Core mid-generation holds it whoever waits; the Core is free only with nobody on it or
+    // with her turn not begun.
+    #[test]
+    fn the_mind_on_the_core_holds_it_until_her_generation_ends() {
+        let (aiko, aris) = (PersonaId(uuid::Uuid::from_u128(1)), PersonaId(uuid::Uuid::from_u128(2)));
+        // Aris waits, Aiko is mid-generation: Aiko's turn, wherever it sits in the queue
+        assert_eq!(on_core(Some(aiko), [(aris, false), (aiko, true)].into_iter()), Some(1));
+        // her oldest turn only: a later turn of hers is not the one that holds
+        assert_eq!(on_core(Some(aiko), [(aiko, true), (aris, false), (aiko, false)].into_iter()), Some(0));
+        // the mind on the Core has not begun her turn: the Core is free and the lane chooses
+        assert_eq!(on_core(Some(aiko), [(aris, false), (aiko, false)].into_iter()), None);
+        // her generation ended (her turn is gone) or nobody is on the Core: free
+        assert_eq!(on_core(Some(aiko), [(aris, false)].into_iter()), None);
+        assert_eq!(on_core(None, [(aris, false), (aiko, false)].into_iter()), None);
+    }
 
     // what this catches: the lane's learned state not keeping the saved-state contract (absent, matched,
     // another model's state, corrupt), so a restart would resume what was learned on another model.

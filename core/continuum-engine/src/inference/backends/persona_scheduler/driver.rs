@@ -341,8 +341,8 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     };
     driver.on_board.read(driver.engine.tier());
     // The frame loop (CONTINUUM-ENGINE 4.15): submissions are drained without blocking, and each
-    // frame advances ONE turn by ONE step (a prefill chunk or a token), chosen by the SAGE lane
-    // (driver/lane.rs): any mind past her wait bound steps next, an addressed mind takes the next step. What
+    // frame advances ONE turn by ONE step (a prefill chunk or a token): the mind whose generation is running, until
+    // it ends; with the Core free, the mind the SAGE lane chooses (driver/lane.rs). What
     // it decodes goes to Emit (4.16) and the loop goes on. It blocks only when no turn is left, on
     // the queue itself: a wake, never a poll.
     let mut turns: Vec<Turn> = Vec::new();
@@ -353,9 +353,9 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         // while deferred, the thread waits for EITHER a submission (a turn, or the stop's suspend) or
         // the stage's space: a wake on both, never a poll, and a stalled caller never blocks a stop.
         let holding = driver.holding();
-        // Learning between her turns, and when the lane owes the background class a step (her learning
-        // keeps its queue in check, never waiting for an empty Core), asking between chunks whether a turn waits.
-        if !holding && driver.learning.waiting() && (turns.is_empty() || driver.lane.learning_owed()) {
+        // Learning between generations: with no turn, or when the lane owed the background class a step at its last
+        // choice and no generation is running. A running generation is never stepped around.
+        if !holding && driver.learning.waiting() && (turns.is_empty() || (driver.lane.learning_owed() && driver.generating(&turns).is_none())) {
             driver.learn_next(&mut || requests.is_empty());
             continue;
         }
