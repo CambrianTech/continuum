@@ -184,13 +184,6 @@ pub(super) async fn installed_core_dir() -> Result<String, String> {
         .ok_or_else(|| format!("the installed artifact {} has no directory", description.artifact))
 }
 
-
-#[cfg(not(windows))]
-pub(super) async fn installed_core_dir() -> Result<String, String> {
-    Err("elevation is not supported on POSIX platforms".to_string())
-}
-/// Non-Windows stub: elevation is not supported on POSIX platforms.
-
 /// The core pid the pidfile CLAIMS. `None` means no pidfile, or one that names nothing
 /// parseable.
 pub(super) fn core_pid_for_teardown() -> Option<i32> {
@@ -235,17 +228,8 @@ impl MayDrain {
     /// across it — capability, not intent (Astra, 2026-09-22: "operator_present is
     /// intent, not capability"). Only the elevated child can build one of these, and
     /// only while it is holding the handle it will terminate with.
-    #[cfg(windows)]
+    /// Proven by a held capability — the elevated child's own terminate handle.
     pub(super) fn proven_by_held_handle() -> Self {
-        Self { borrow_authority_for: None }
-    }
-
-    /// Non-Windows stub — elevated teardown does not exist on POSIX.
-    #[cfg(not(windows))]
-    pub(super) fn proven_by_held_handle() -> Self {
-        // This is never called at runtime on non-Windows (the elevated path short-circuits
-        // in cli-lifecycle before evaluating the drain closure). The default MayDrain here
-        // just lets stop.rs compile; it would panic if actually used to build a drain.
         Self { borrow_authority_for: None }
     }
 }

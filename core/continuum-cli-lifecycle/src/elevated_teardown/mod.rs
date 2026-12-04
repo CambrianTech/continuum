@@ -24,7 +24,6 @@
 //! would be a second thing to know about on the node whose operator does not know it
 //! exists.
 
-mod unix;
 #[cfg(windows)]
 mod windows;
 

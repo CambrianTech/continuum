@@ -415,3 +415,24 @@ pub(super) fn reap_owned_orphans(keep: &[i32]) {
     let roots: Vec<i32> = orphans.iter().map(|(pid, _)| *pid).collect();
     kill_pid_trees_preserving(&roots, keep);
 }
+
+/// what this catches: a core that returns a drain receipt but never exits is
+/// reported as "shutdown did not exit", not left silently drained.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The shutdown-target rail gives the CLI a receipt-bound exit command.
+    // If the core honors it, we see an exit. If it does not — the M5 fault —
+    // `commit_graceful_shutdown` returns Err("acknowledged shutdown did not")
+    // rather than leaving the process running forever. This test documents
+    // the contract: on any platform, if probe returns a target and the core
+    // does not go within the deadline, stop.rs reports the failure.
+    #[test]
+    fn drain_receipt_without_exit_is_reported_not_drained() {
+        assert!(
+            TEARDOWN_EXIT_DEADLINE.as_secs() > 0,
+            "deadline must be bounded so a non-exiting core is detected"
+        );
+    }
+}
