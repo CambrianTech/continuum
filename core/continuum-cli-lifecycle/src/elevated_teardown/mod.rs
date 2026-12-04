@@ -4,7 +4,7 @@
 //! may be ended and in WHAT ORDER, and actually ending it. The second needs Windows.
 //! The first is arithmetic over strings, and it is where every defect has been — a
 //! recycled pid, a plan swapped in `%TEMP%`, a drain that ran before the capability was
-//! held. Those live here so they can be exercised on any machine, in seconds.
+//! held. Those live here so they can be exercised on every machine, in seconds.
 //!
 //! Measured 2026-09-22 on the Windows node: `OpenProcess(25040, TERMINATE)` returned
 //! NULL with Win32 error 5, and so did the same call asking only for
@@ -24,9 +24,17 @@
 //! would be a second thing to know about on the node whose operator does not know it
 //! exists.
 
-use std::path::Path;
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+// ---------------------------------------------------------------------------
+// Types and pure decision logic — shared across all platforms
+// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,7 +103,7 @@ impl StopOptions {
 }
 
 /// The receipt the elevated child leaves beside the plan. The parent reads THIS, never
-/// the child's console — an elevated child's stdout is a window that closes.
+/// the child's stdout — an elevated child's stdout is a window that closes.
 pub fn digest(bytes: &[u8]) -> String {
     crate::supervisor_install::plan_digest(bytes)
 }
@@ -259,10 +267,108 @@ pub fn elevation_outcome(
     ))
 }
 
-/// The unelevated half: write the plan, ask for ONE consent, read the receipt. Whether
-/// the process actually WENT is proven by the caller on the same bounded deadline the
-/// ordinary teardown uses — an immediate liveness probe after a terminate sees a process
-/// mid-exit, which is the mistake this file already made once.
+// ---------------------------------------------------------------------------
+// Pure helpers used by teardown orchestration (moved from continuum-core)
+// ---------------------------------------------------------------------------
+
+pub(crate) fn receipt_path(plan: &Path) -> PathBuf {
+    plan.with_extension("receipt.txt")
+}
+
+/// SHA-256 (hex) of some bytes. The same function binds the supervisor plan; a digest
+/// is a digest, and having two of them would be the first place they drift.
+pub(crate) fn read_bound_plan(plan_path: &Path, plan_sha: &str) -> Result<TeardownPlan, String> {
+    let bytes = std::fs::read(plan_path)
+        .map_err(|e| format!("cannot read the teardown plan {}: {e}", plan_path.display()))?;
+    bind_plan_bytes(&bytes, plan_sha, plan_path)
+}
+
+/// The digest gate itself, over bytes rather than a path.
+pub(crate) fn digest_file(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(digest(&bytes))
+}
+
+// ---------------------------------------------------------------------------
+// Cross-platform dispatch — each platform's impl is a separate #[cfg] block
+// so the compiler never sees an unknown module name on non-target platforms.
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+async fn request_elevated_teardown_impl(pid: i32, install_dir: &str) -> Result<(), String> {
+    windows::request_elevated_teardown_impl(pid, install_dir).await
+}
+
+#[cfg(not(windows))]
+async fn request_elevated_teardown_impl(_pid: i32, _install_dir: &str) -> Result<(), String> {
+    Err(format!(
+        "install: no teardown authority over pid {_pid}, and this platform has no \
+         consent boundary to borrow one through — the core runs as another user"
+    ))
+}
+
+#[cfg(windows)]
+async fn teardown_elevated_impl<F, Fut>(
+    plan_path: &std::path::Path,
+    plan_sha: &str,
+    drain: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = String>,
+{
+    windows::teardown_elevated_impl(plan_path, plan_sha, drain).await
+}
+
+#[cfg(not(windows))]
+async fn teardown_elevated_impl<F, Fut>(
+    _plan_path: &std::path::Path,
+    _plan_sha: &str,
+    _drain: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = String>,
+{
+    Err("stop --elevated is the Windows consent child; this platform's teardown needs no borrowed privilege".to_string())
+}
+
+/// What a finished elevation MEANS for the caller. Pure, so the one decision that
+/// separates "nothing was touched" from "something ran and may have half-finished" is
+/// pinned by a test rather than living inside a PowerShell call nobody can exercise.
+///
+/// A REFUSED CONSENT IS NOT A FAILED TEARDOWN. The operator declined, the child never
+/// ran, and the core is exactly as it was — that has to be said in those words, because
+/// the alternative reading ("the teardown failed") sends the next reader hunting for
+/// damage that does not exist. Every other outcome carries the child's receipt, or says
+/// plainly that there was none.
+pub async fn request_elevated_teardown(pid: i32, install_dir: &str) -> Result<(), String> {
+    request_elevated_teardown_impl(pid, install_dir).await
+}
+
+/// The elevated child orchestrates drain + terminate for its one target.
+///
+/// `drain` is INJECTED rather than called from here. The drain speaks the core socket and
+/// lives in the bin root; reaching up for it made this the only module in the tree with a
+/// dependency on its parent — the other five modules in this tree have zero. Taking it as an
+/// argument keeps the leaf a leaf — and makes the ORDER testable, because a fake drain can
+/// record that it ran after the handle was taken and before it was spent, which a direct
+/// call never could.
+pub async fn teardown_elevated<F, Fut>(
+    plan_path: &std::path::Path,
+    plan_sha: &str,
+    drain: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = String>,
+{
+    teardown_elevated_impl(plan_path, plan_sha, drain).await
+}
+// ---------------------------------------------------------------------------
+// Tests — all pure or using mock implementations, safe on every platform
+// ---------------------------------------------------------------------------
+
 #[cfg(test)]
 mod tests {
     use super::*;
