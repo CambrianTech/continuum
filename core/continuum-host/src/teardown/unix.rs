@@ -7,8 +7,8 @@
 use super::{TeardownError, Path};
 
 /// Unix implementation of request_elevated: always fails because there is no consent boundary.
-pub async fn request_elevated(_pid: i32, _install_dir: &str) -> Result<(), TeardownError> {
-    Err(TeardownError::NoConsentBoundary(0))
+pub async fn request_elevated(pid: i32, _install_dir: &str) -> Result<(), TeardownError> {
+    Err(TeardownError::NoConsentBoundary(pid))
 }
 
 /// Unix implementation of execute_elevated: always fails because elevation is not needed.

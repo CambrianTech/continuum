@@ -3397,6 +3397,7 @@ dependencies = [
  "landlock",
  "libc",
  "same-file",
+ "serde_json",
  "tempfile",
  "tokio",
  "windows-sys 0.60.2",

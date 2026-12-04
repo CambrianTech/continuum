@@ -13,18 +13,28 @@ pub(super) async fn stop(options: StopOptions) -> Result<(), String> {
             // refusal rather than an unwrap so the invariant fails loud if that changes.
             _ => return Err("stop --elevated: no bound plan".to_string()),
         };
-        return continuum_host::teardown::execute_elevated(
-            Path::new(&plan),
-            &sha,
-            || async {
-                format!(
-                    "{:?}",
-                    request_graceful_stop(&MayDrain::proven_by_held_handle()).await
-                )
-            },
-        )
-        .await
-        .map_err(|e| e.to_string());
+        #[cfg(windows)]
+        {
+            return continuum_host::teardown::execute_elevated(
+                Path::new(&plan),
+                &sha,
+                || async {
+                    format!(
+                        "{:?}",
+                        request_graceful_stop(&MayDrain::proven_by_held_handle()).await
+                    )
+                },
+            )
+            .await
+            .map_err(|e| e.to_string());
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (plan, sha);
+            return Err("stop --elevated is the Windows consent child; this platform's \
+                        teardown needs no borrowed privilege"
+                .to_string());
+        }
     }
     // The operator verb answers with its EXIT CODE. `stop` returning 0 has meant only
     // "the process is gone"; it now means "the process is gone AND every module's state
@@ -189,13 +199,23 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
         // window, it does not abolish it. When this returns Ok the core is already down and
         // the request below finds nothing listening, which is the correct reading of that.
         if let Some(pid) = may_drain.borrow_authority_for {
-            let install_dir = installed_core_dir().await?;
-            continuum_host::teardown::request_elevated(pid, &install_dir)
-                .await
-                .map_err(|e| e.to_string())?;
-            // Gone is proven the same way every other teardown proves it: the bounded
-            // deadline, never a probe on the next line (Astra, 2026-09-22).
-            exited_within(pid, TEARDOWN_EXIT_DEADLINE).await?
+            #[cfg(windows)]
+            {
+                let install_dir = installed_core_dir().await?;
+                continuum_host::teardown::request_elevated(pid, &install_dir)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                // Gone is proven the same way every other teardown proves it: the bounded
+                // deadline, never a probe on the next line (Astra, 2026-09-22).
+                exited_within(pid, TEARDOWN_EXIT_DEADLINE).await?
+            }
+            #[cfg(not(windows))]
+            {
+                return Err(format!(
+                    "install: no teardown authority over pid {pid}, and this platform has no \
+                     consent boundary to borrow one through — the core runs as another user"
+                ));
+            }
         }
         request_graceful_stop(&may_drain).await
     };
