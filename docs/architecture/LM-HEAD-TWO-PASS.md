@@ -1,0 +1,84 @@
+# The two-pass LM head: a coarse copy ranks the vocabulary, exact rows re-score the candidates
+
+Owner: Cormac (IntelMac). Handed by Fable 2026-12-04 as lever (2) of the M5 decode work. Goal 11.
+
+## The fault it answers
+
+On the M5 (Qwen3.6-35B-A3B Q4_K_M, fork 9f2477f49, 2026-12-04, Fable's per-op GPU timing) a decoded token is
+20.4 ms, of which the matmuls are ~22 ms of GPU time at one-token shapes, moving 2.27 GB at ~130 GB/s effective.
+`output.weight` (q6_K, [2048 x 248320]) is 417 MB of those bytes, 18% of the token, read whole every token to produce
+248,320 logits of which the sampler uses a handful. The head is one matmul; no fusion or kernel helps it: only
+reading fewer bytes does.
+
+## The mechanism
+
+Two passes inside the graph, no API change:
+
+1. coarse: `Lc = W_coarse · h` over the whole vocabulary, where `W_coarse` is a low-bit copy of `output.weight`
+   (q2_K: 2.62 bits/weight, 167 MB on the 35B head);
+2. candidates: `ids = top_k(Lc, K)`;
+3. exact: `rows = get_rows(output.weight, ids)` (K rows of q6_K, 1.7 MB at K=1024), `Le = rows · h`, scaled by
+   `output_s` where the model has one;
+4. `logits = set_rows(Lc, Le, ids)`: exact logits on the candidates, coarse logits on the tail.
+
+The sampler receives a dense `n_vocab` vector as before. Every op exists on Metal today (GET_ROWS on every quantized
+type but TQ1_0/F8, TOP_K, SET_ROWS); CUDA and CPU have them too.
+
+## The seam
+
+Every model builds its own head today: `cur = build_lora_mm(model.output, cur, model.output_s)` in qwen3.cpp:61,
+qwen35.cpp:237, qwen35moe.cpp:240, inkling2.cpp:433 and the rest. One `llm_graph_context::build_lm_head(cur)` owns
+the head; the models call it; the duplication goes. `build_lm_head` is the exact head when `cparams.n_lm_head_candidates`
+is 0 (the default until the live receipt) and the two-pass head otherwise.
+
+The coarse copy is built once at load from `output.weight` (dequantize, `ggml_quantize_chunk` to the configured type,
+upload beside the head) and owned by the model as `output_coarse`; a GGUF may also ship it as `output_coarse.weight`
+from llama-quantize, which skips the load-time work. A tied head (`token_embd.weight`) is handled the same way.
+
+Contracts, not fallbacks:
+- a LoRA adapter on `output.weight` makes the two-pass head unavailable: the coarse copy does not carry the delta, so
+  `build_lm_head` refuses K>0 with a typed error at context creation, never silently runs the exact head;
+- `n_lm_head_candidates` is clamped by nothing: K > n_vocab is a configuration error;
+- prefill (n_tokens > 1 with logits requested for several positions) uses the same graph; the coarse matmul is then a
+  GEMM and the candidate gather is per row.
+
+## The validator (exists, runs in minutes on any machine)
+
+`~/.continuum/scratch/inkling-forge`: `head-capture.cpp` captures `result_norm` per token on captured resident text;
+`requant-dump.cpp` quantizes a tensor with `ggml_quantize_chunk` and writes back the dequantized values a kernel
+computes with; `head-validate.py` scores, per coarse type and K: recall@K of the exact argmax, two-pass top-1
+agreement, share of the exact top-0.95 mass among the candidates, KLD of the two-pass distribution against the exact
+head, bytes per token.
+
+Measured 2026-12-04 on the Qwen3.5-4B tied head (q6_K [2560 x 248320], the 35B's vocabulary and type; 2,048 hidden
+states from 6,144 tokens of resident captures):
+
+| coarse copy | bits/w | K | argmax recall | two-pass top-1 | top-0.95 mass in K | KLD mean | KLD p99 | head MB/token |
+|---|---|---|---|---|---|---|---|---|
+| exact q6_K | 6.56 | - | - | - | - | 0 | 0 | 521 |
+| q2_K | 2.62 | 256 | 100.00% | 100.00% | 96.5% | 0.0064 | 0.054 | 209 |
+| q2_K | 2.62 | 1024 | 100.00% | 100.00% | 98.4% | 0.0030 | 0.029 | 210 |
+| q2_K | 2.62 | 4096 | 100.00% | 100.00% | 99.4% | 0.0011 | 0.011 | 217 |
+| iq3_xxs | 3.06 | 1024 | 100.00% | 100.00% | 98.5% | 0.0014 | 0.013 | 245 |
+| q3_K | 3.44 | 1024 | 100.00% | 100.00% | 98.5% | 0.0007 | 0.007 | 276 |
+| q4_K | 4.50 | 1024 | 100.00% | 100.00% | 98.5% | 0.0002 | 0.002 | 360 |
+
+Greedy decoding is exact at every setting (recall 100% even at q2_K K=64). The prune acceptance floor in use is KLD
+0.01-0.02; q2_K at K=1024 is 0.003. The exact top-0.95 set has median size 16 but p90 1,120 and max 12,603; the
+coarse logits carry that tail, which is why the KLD is far below a truncated head's.
+
+## Acceptance
+
+1. `head-validate.py` on the target head (the 35B's `output.weight`, captured on the M5) at the shipped type and K:
+   argmax recall 100%, KLD at or under 0.005.
+2. `llama-perplexity --kl-divergence` on 10k tokens of resident text, two-pass vs exact: KLD at or under 0.005,
+   same-top within 0.5% of 100.
+3. Live on the M5: bytes per token and single-stream tok/s before and after on the same build, residents paused, with
+   the per-op timing hook: the head matmul's GPU time falls by the bytes it no longer reads (~250 MB, ~2 ms at
+   130 GB/s). A result inside noise is a refusal, not a merge.
+
+## Headroom, after the first receipt
+
+Recall is 100% at q2_K and K=64, so the coarse copy has room below 2.6 bits (IQ2_XXS/IQ1 with an imatrix,
+~100-130 MB) and K has room below 1024; each is a validator run, not a design change. Inkling 2 Mini (201k vocabulary,
+n_embd 2304) takes the same head unchanged.
