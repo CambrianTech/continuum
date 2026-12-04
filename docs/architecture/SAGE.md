@@ -121,6 +121,32 @@ policy, and a new policy is tried on recorded history without changing the produ
 Example: `continuum-mind/src/persona/senses/digest.rs` watches her awareness strip, knows the room moment it last
 built from, and builds and publishes her channel digest only when that moment moved.
 
+## Parents and parts: logic once, and a method drills down
+
+Joel, 2026-12-04: "My rule was only ever write logic in one location and thin crates modules and sdks. The parent
+object does the work and the difference is the abstract method. And an object is made up of parts. A method on
+that object calls its sub objects method of the same name."
+
+- **Logic is written once, in the parent.** A leaf declares only what differs, as the parent's abstract methods
+  (`Component`: its stimuli, outputs and `handle`; `Resident`: its rows and ways; a `decide` use case: its situation,
+  actions and outcome). Crates, modules and SDKs stay thin: an adapter holds the lines that differ and nothing else.
+- **An object is made of parts, and it owns them as fields.** A part is never looked up in a process-wide table by
+  id, and its state is never held a second time beside it.
+- **A method on an object calls the same method on each of its parts.** Suspend, resume, footprint, need, rest,
+  describe and measure are each one interface from the node down to a single item; the fold is generated from one
+  declaration of the parts (`persona_parts!`), so a part that holds state cannot be left out, and no caller has a
+  step to remember.
+- **The same objects serve every scale.** A persona on the Core and an activity in her attention are switched by
+  the same things: her blocks in the block layer (UNIFIED-PAGING.md), `readiness` preparing the next one ahead, the
+  `place` ledger holding the parked ones whole, a `decide` use case naming the next. A switch between her
+  activities is not a second mechanism beside a switch between minds.
+
+Measured against this rule on 2026-12-04 (fable/mind-unit, a58da32768): `Lifecycle` had no production caller and
+the production unit's parts did not implement it; 68 or more process-wide tables were keyed by persona id; her
+window had seven deciders and six stored copies, her view four holders, her urgency three deciders and about
+twelve enums; a token count was six functions in three units. Each is a migration onto an owner this chapter or
+[MIND-PARTS.md](MIND-PARTS.md) already names, never a new mechanism.
+
 ## Intermediate parents
 
 Extracted from `Component` at each pattern's second real instance:
