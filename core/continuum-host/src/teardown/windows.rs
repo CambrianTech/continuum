@@ -222,21 +222,24 @@ where
         // Take the capability BEFORE reading anything about the target.
         let held = HeldTerminate::take(plan.pid)?;
 
+        // Read the image ONCE before drain/terminate — `held` is consumed by terminate,
+        // so we must capture it here for verify, digest and receipt.
+        let image = held.image()?;
+
         // Verify through the handle that this is our core — caller-provided decision logic.
-        verify_target(&plan, &held.image()?)?;
+        verify_target(&plan, &image)?;
 
         // Only now may anything be drained — a failure above leaves the core alone.
         let graceful = drain().await;
 
-        // Spend the capability (terminate).
+        // Spend the capability (terminate). Consumes `held`.
         held.terminate()?;
 
-        // Record what was ended.
-        let sha = digest_file(Path::new(&held.image()?)).unwrap_or_else(|e| format!("unreadable ({e})"));
+        // Record what was ended using the captured image.
+        let sha = digest_file(Path::new(&image)).unwrap_or_else(|e| format!("unreadable ({e})"));
         Ok(format!(
             "elevated teardown: drained ({graceful}) and terminated pid {} running {} (sha256 {sha})",
-            plan.pid,
-            held.image().unwrap_or_else(|_| "(error reading image)".to_string())
+            plan.pid, image
         ))
     }
     .await;

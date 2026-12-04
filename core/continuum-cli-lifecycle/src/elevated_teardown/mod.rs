@@ -35,15 +35,7 @@ use continuum_host::teardown::TeardownError;
 // Types and pure decision logic — shared across all platforms
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TeardownPlan {
-    pub pid: i32,
-    /// The directory the installed core lives in, from the `ContinuumCore` descriptor.
-    /// A DIRECTORY and not a file, because the unelevated half cannot see which image
-    /// the process is actually executing — see `target_is_our_core`.
-    pub install_dir: String,
-}
+pub use continuum_host::teardown::TeardownPlan;
 
 /// `stop`'s options.
 ///
@@ -244,27 +236,6 @@ where
     Ok((image, graceful))
 }
 
-pub fn elevation_outcome(
-    pid: i32,
-    consent: Result<String, String>,
-    receipt_text: &str,
-) -> Result<(), String> {
-    let Err(why) = consent else { return Ok(()) };
-    if why.contains("canceled by the user") {
-        return Err(format!(
-            "install: the elevation consent was refused — pid {pid} is untouched and still \
-             serving. Nothing was drained, nothing was terminated"
-        ));
-    }
-    Err(format!(
-        "install: the elevated teardown did not complete: {why}\n  receipt: {}",
-        if receipt_text.trim().is_empty() {
-            "(none — the child never ran, or ran and could not write one)"
-        } else {
-            receipt_text.trim()
-        }
-    ))
-}
 
 // ---------------------------------------------------------------------------
 // Pure helpers used by teardown orchestration (moved from continuum-core)
@@ -696,56 +667,6 @@ mod tests {
         assert!(image.ends_with("core.exe"));
     }
 
-    // what this catches: a REFUSED ELEVATION read as a failed teardown. The operator
-    // declined, the child never ran, and the core is exactly as it was — if that reads
-    // as "the teardown failed" the next person hunts for damage that does not exist.
-    // The other arm is the opposite risk: an elevation that DID run and left no receipt
-    // must never be reported as if nothing happened.
-    #[test]
-    fn a_refused_consent_says_nothing_was_touched_and_a_silent_failure_does_not() {
-        use super::elevation_outcome;
-
-        elevation_outcome(25040, Ok("ok".to_string()), "terminated pid 25040")
-            .expect("a completed elevation is not an error");
-
-        let refused = elevation_outcome(
-            25040,
-            Err("Start-Process: The operation was canceled by the user.".to_string()),
-            "",
-        )
-        .expect_err("a declined consent must not read as success");
-        assert!(refused.contains("untouched and still serving"), "{refused}");
-        assert!(
-            refused.contains("Nothing was drained, nothing was terminated"),
-            "the refusal must say what did NOT happen, in those words: {refused}"
-        );
-
-        let silent = elevation_outcome(25040, Err("exit code 1".to_string()), "   ")
-            .expect_err("a failed elevation is an error");
-        assert!(
-            silent.contains("the child never ran, or ran and could not write one"),
-            "an absent receipt is reported as absent, never as nothing-happened: {silent}"
-        );
-        assert!(
-            !silent.contains("untouched"),
-            "only a DECLINED consent may claim the target is untouched: {silent}"
-        );
-
-        let with_receipt = elevation_outcome(
-            25040,
-            Err("exit code 1".to_string()),
-            "elevated teardown failed: X",
-        )
-        .expect_err("still an error");
-        assert!(
-            with_receipt.contains("elevated teardown failed: X"),
-            "{with_receipt}"
-        );
-    }
-
-    // what this catches: path spelling read as a different file. The scheduler echoes
-    // `Execute` as registered while QueryFullProcessImageName answers with the OS's own
-    // spelling; treating `C:/x/Core.exe` and `c:\x\core.exe` as different targets would
     // refuse every legitimate teardown on some machines and none of the dangerous ones.
     #[test]
     fn windows_path_spelling_is_not_a_different_target() {

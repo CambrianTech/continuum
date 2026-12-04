@@ -186,9 +186,9 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
         // terminate itself can still fail and is still reported — a held handle narrows the
         // window, it does not abolish it. When this returns Ok the core is already down and
         // the request below finds nothing listening, which is the correct reading of that.
-        if let Some(pid) = may_drain.borrow_author_for {
+        if let Some(pid) = may_drain.borrow_authority_for {
             let install_dir = installed_core_dir().await?;
-            continuum_host::teardown::request_elevated(pid, &install_dir).await
+            continuum_cli_lifecycle::elevated_teardown::request_elevated_teardown(pid, &install_dir, supervisor_install::powershell).await
                 .map_err(|e| format!("install: {}", e))?;
             // Gone is proven the same way every other teardown proves it: the bounded
             // deadline, never a probe on the next line (Astra, 2026-09-22).
