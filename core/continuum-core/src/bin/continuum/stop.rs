@@ -187,24 +187,16 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
         // window, it does not abolish it. When this returns Ok the core is already down and
         // the request below finds nothing listening, which is the correct reading of that.
         if let Some(pid) = may_drain.borrow_authority_for {
-            #[cfg(windows)]
-            {
-                let install_dir = installed_core_dir().await?;
-                continuum_cli_lifecycle::elevated_teardown::request_elevated_teardown(pid, &install_dir).await?;
-                // Gone is proven the same way every other teardown proves it: the bounded
-                // deadline, never a probe on the next line (Astra, 2026-09-22).
-                exited_within(pid, TEARDOWN_EXIT_DEADLINE).await?;
-            }
-            #[cfg(not(windows))]
-            {
-                return Err(format!(
-                    "install: no teardown authority over pid {pid}, and this platform has no \
-                     consent boundary to borrow one through — the core runs as another user"
-                ));
-            }
+            let install_dir = installed_core_dir().await?;
+            continuum_host::teardown::request_elevated(pid, &install_dir).await
+                .map_err(|e| format!("install: {}", e))?;
+            // Gone is proven the same way every other teardown proves it: the bounded
+            // deadline, never a probe on the next line (Astra, 2026-09-22).
+            exited_within(pid, TEARDOWN_EXIT_DEADLINE).await?;
         }
         request_graceful_stop(&may_drain).await
     };
+
     // `keep_lanes`: the engine stays for the next core to adopt. Its callers are reboot, the
     // install handoff and a plain `stop`; all three need what the guard checks (a core that
     // can attest its final checkpoint before its engine is handed on), so the one argument

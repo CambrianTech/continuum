@@ -24,8 +24,6 @@
 //! would be a second thing to know about on the node whose operator does not know it
 //! exists.
 
-#[cfg(windows)]
-mod windows;
 
 use std::path::{Path, PathBuf};
 
@@ -289,24 +287,19 @@ pub(crate) fn digest_file(path: &Path) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------------------------
-// Cross-platform dispatch — each platform's impl is a separate #[cfg] block
-// so the compiler never sees an unknown module name on non-target platforms.
+// ---------------------------------------------------------------------------
+// Cross-platform dispatch — delegated to continuum_host::teardown, which uses
+// cfg_attr at module-load time (not inline #[cfg]) so no function body here
+// contains OS branches. The platform-specific logic lives in continuum-host's
+// unix.rs / windows.rs adapters.
 // ---------------------------------------------------------------------------
 
-#[cfg(windows)]
 async fn request_elevated_teardown_impl(pid: i32, install_dir: &str) -> Result<(), String> {
-    windows::request_elevated_teardown_impl(pid, install_dir).await
+    continuum_host::teardown::request_elevated(pid, install_dir)
+        .await
+        .map_err(|e| e.to_string())
 }
 
-#[cfg(not(windows))]
-async fn request_elevated_teardown_impl(_pid: i32, _install_dir: &str) -> Result<(), String> {
-    Err(format!(
-        "install: no teardown authority over pid {_pid}, and this platform has no \
-         consent boundary to borrow one through — the core runs as another user"
-    ))
-}
-
-#[cfg(windows)]
 async fn teardown_elevated_impl<F, Fut>(
     plan_path: &std::path::Path,
     plan_sha: &str,
@@ -316,22 +309,10 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = String>,
 {
-    windows::teardown_elevated_impl(plan_path, plan_sha, drain).await
+    continuum_host::teardown::execute_elevated(plan_path, plan_sha, drain)
+        .await
+        .map_err(|e| e.to_string())
 }
-
-#[cfg(not(windows))]
-async fn teardown_elevated_impl<F, Fut>(
-    _plan_path: &std::path::Path,
-    _plan_sha: &str,
-    _drain: F,
-) -> Result<(), String>
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = String>,
-{
-    Err("stop --elevated is the Windows consent child; this platform's teardown needs no borrowed privilege".to_string())
-}
-
 /// What a finished elevation MEANS for the caller. Pure, so the one decision that
 /// separates "nothing was touched" from "something ran and may have half-finished" is
 /// pinned by a test rather than living inside a PowerShell call nobody can exercise.

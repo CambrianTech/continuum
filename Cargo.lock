@@ -3397,6 +3397,7 @@ dependencies = [
  "landlock",
  "libc",
  "same-file",
+ "sha2",
  "tempfile",
  "tokio",
  "windows-sys 0.60.2",
