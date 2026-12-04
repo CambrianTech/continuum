@@ -13,9 +13,7 @@ pub(super) async fn stop(options: StopOptions) -> Result<(), String> {
             // refusal rather than an unwrap so the invariant fails loud if that changes.
             _ => return Err("stop --elevated: no bound plan".to_string()),
         };
-        #[cfg(windows)]
-        {
-            // The drain is supplied BY THE ROOT, which is where the socket and the
+        // The drain is supplied BY THE ROOT, which is where the socket and the
             // `MayDrain` gate live — the module stays a leaf and the token stays where it
             // can only be built by a preflight or by a held handle.
             return continuum_cli_lifecycle::elevated_teardown::teardown_elevated(Path::new(&plan), &sha, || async {
@@ -25,14 +23,6 @@ pub(super) async fn stop(options: StopOptions) -> Result<(), String> {
                 )
             })
             .await;
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (plan, sha);
-            return Err("stop --elevated is the Windows consent child; this platform's \
-                        teardown needs no borrowed privilege"
-                    .to_string());
-        }
     }
     // The operator verb answers with its EXIT CODE. `stop` returning 0 has meant only
     // "the process is gone"; it now means "the process is gone AND every module's state
