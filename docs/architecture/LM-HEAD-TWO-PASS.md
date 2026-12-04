@@ -67,6 +67,29 @@ Greedy decoding is exact at every setting (recall 100% even at q2_K K=64). The p
 0.01-0.02; q2_K at K=1024 is 0.003. The exact top-0.95 set has median size 16 but p90 1,120 and max 12,603; the
 coarse logits carry that tail, which is why the KLD is far below a truncated head's.
 
+## Measured on the M5 (Fable, 2026-12-04, fork PR #181 at 0a9bf8963, Qwen3.6-35B-A3B Q4_K_M, Metal)
+
+Implementation: `src/llama-lm-head.cpp` builds the coarse copy at context creation; `build_lm_head` in
+`llm_graph_context` owns the head for all 154 model graphs; `--lm-head-candidates K`, `--lm-head-coarse-type`; a
+LoRA on the head is refused at attach while K>0. The head adds 4 kernels a step (MUL_MAT, TOP_K, GET_ROWS, SET_ROWS);
+scheduler splits stay at 2 for every K (the head path never leaves the GPU).
+
+| operating point | tok/s, two quiet paired rounds (513 greedy tokens) | KLD mean | KLD p99 | PPL | same top | greedy |
+|---|---|---|---|---|---|---|
+| exact head (K=0) | 70.8 / 70.4 | 0 (reproduces the pin bit-exactly) | 0 | x1 | 100% | reference |
+| q2_K, K=1024 | 74.6 / 74.4 (+5.5%) | 0.0074 | 0.044 | x1.0094 | 99.951% | byte-identical |
+| q3_K, K=1024 | 73.5 / 73.5 (+4.1%) | 0.0018 | 0.011 | x1.0030 | 99.951% | byte-identical |
+| q2_K, K=4096 | 73.5 / 73.4 (+4.0%) | 0.0021 | 0.015 | x1.0026 | 99.951% | byte-identical |
+
+Quality on 12x1024 tokens of engine design text against the exact logits. The model's last-bit floor (any
+bit-changing variation: upstream fusions off, -fa off) is KLD 0.0024 / same top 97.5%: both q3_K/1024 and q2_K/4096
+sit under it; q2_K/4096 costs 7 MB more head than q2_K/1024, q3_K costs 66. The operating point: **q2_K, K=4096**, +4%
+single-stream at a KLD under the last-bit floor, greedy exact. The library default stays K=0 (the exact head); the
+serving plan passes `--lm-head-candidates 4096`.
+
+CPU, IntelMac, Qwen3.5-4B (the same vocabulary and head type): greedy K=0 vs K=1024 byte-identical over 160 tokens;
+llama-perplexity KLD 0.0023, same top 100.000%, PPL +0.6% on 11x512 tokens of captured resident text.
+
 ## Acceptance
 
 1. `head-validate.py` on the target head (the 35B's `output.weight`, captured on the M5) at the shipped type and K:
