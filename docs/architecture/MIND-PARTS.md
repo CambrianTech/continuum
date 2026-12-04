@@ -1,6 +1,8 @@
 # Mind parts: the mind built from SAGE parts
 
-Design, before code (card e2e28eda). Owner: Fable, with the owner of each part. Builds on
+Design, before code (card e2e28eda). Owner: Fable, with the owner of each part. Its place in the whole
+hierarchy (Node, Core, Persona, Unit, Mind, Activity) and the parent interfaces every part implements are in
+[OBJECTS.md](OBJECTS.md). Builds on
 [SAGE.md](SAGE.md) (the substrate), [THE-WHOLE-MIND.md](THE-WHOLE-MIND.md) (what a mind is) and
 [PRIVACY-OF-THOUGHT.md](PRIVACY-OF-THOUGHT.md) (what may leave her). Review: Codex (the engine, the
 grid, the export to airc), Cormac (memory, learning, the genome).

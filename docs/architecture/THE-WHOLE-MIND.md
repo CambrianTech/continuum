@@ -186,7 +186,7 @@ may.
 
 She lives in many activities at once (a card in one room, a review in another, a call, a course, her own
 reflection), each a room she joins or starts by choice. Her identity and memory are the prefix they share; each
-activity's context is its own view in the codec; the lane serves her in each without making one wait for another.
+activity's context is its own view in the codec; her attention is on one at a time and moves between them as the Core moves between minds ([OBJECTS.md](OBJECTS.md) §3-4); her memory is never scoped to one.
 She picks her work, can start rooms and spawn helpers, and has every ability the rest of us have: a citizen, never a
 worker dispatched into a task.
 
@@ -338,7 +338,7 @@ activity makes the other tabs' cheapest level (their badge) the structure rather
    and their results there, and the tools it uses. A tool result that lands after she moved on extends the
    activity that called it, never the one she is in.
 2. **Each activity is its own logical stream in the engine,** with one foreground activity at a time. Each has
-   its own view and its own KV, append-only and small. Logical streams may outnumber physical slots: the
+   its own view and its own KV, append-only and small. There is one Core and one sequence; her other activities' streams are parked whole (OBJECTS.md §3): the
    existing admission owner grants warm KV and recurrent bytes across every resident, and a shared immutable
    prefix (her identity head) is charged once only where the backend proves the sharing. A warm return is the
    pointer swap (38 us on the M5, `engine.swap by=Pointer`). A cold return costs queue, restore, validation,
@@ -351,8 +351,8 @@ activity makes the other tabs' cheapest level (their badge) the structure rather
    focused stream at its append boundary, with the act's tail, as the changes since her last turn there: never
    as a strip after its stable head, which would change every act and invalidate everything cached behind it
    (Codex). A fact that has not changed, and a state or age that only ticks, is not shown again and wakes no one.
-4. **Moving is her act.** One verb (`focus/go` or the existing `focus/continue`, see open questions) moves her
-   to an activity. Her perception may wake her about another activity; it never moves her. That is free will in
+4. **Her mind moves, consciously or not (corrected 2026-12-04, OBJECTS.md §4).** One verb (`focus/go` or the existing `focus/continue`, see open questions) moves her
+   to an activity. She chooses, or her Amygdala moves her as a head turns at its name; each switch records which. That is free will in
    the structure: she is told where things happened and chooses where to be.
 5. **Her parts perceive; the model deliberates.** The perception the model was failing at becomes parts of her
    mind (MIND-PARTS.md §7), each a SAGE component publishing facts per activity:
@@ -364,7 +364,7 @@ activity makes the other tabs' cheapest level (their badge) the structure rather
 
    Each publishes revisioned fact transitions per activity to the existing intake, coalesced and acknowledged at
    the sealed turn cut; what arrives after the cut waits for her next turn. Attention (the amygdala) folds them
-   into whether anything is worth a turn now. Only she moves her focus.
+   into whether anything is worth a turn now. Her choice or her Amygdala moves her focus (OBJECTS.md §4); nothing outside her does.
 6. **Her own intent is state she holds**, per activity: what she is doing there and what she expects next
    (`focus/continue` today). A stream she returns to opens with it.
 
