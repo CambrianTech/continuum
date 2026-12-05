@@ -420,17 +420,15 @@ enum Weights {
     Allocated,
     /// The graph without weight buffers: a planner that only quotes sizes.
     Unallocated,
-    /// The vocabulary alone (a test reads a vocab file; nothing runs).
-    #[cfg(test)]
-    None,
+    /// The vocabulary and metadata alone: tokenizing and the chat template, nothing runs.
+    Vocabulary,
 }
 
 impl Weights {
     fn vocab_only(self) -> bool {
         match self {
             Self::Allocated | Self::Unallocated => false,
-            #[cfg(test)]
-            Self::None => true,
+            Self::Vocabulary => true,
         }
     }
 }
@@ -466,11 +464,10 @@ impl Model {
     }
 
     /// Load only a GGUF's vocabulary (a vocab file such as the fork's `ggml-vocab-*.gguf`, or any
-    /// model with its weights left on disk): tokenizing and rendering pieces, nothing to run.
-    #[cfg(test)]
-    pub(super) fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
+    /// model with its weights left on disk): tokenizing, rendering pieces and its chat template, nothing to run.
+    pub fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
         let params = ModelParams { n_gpu_layers: 0, use_mmap: true };
-        Self::load_impl(path.as_ref(), params, Weights::None)
+        Self::load_impl(path.as_ref(), params, Weights::Vocabulary)
     }
 
     fn load_impl(path: &Path, params: ModelParams, weights: Weights) -> Result<Self, ModelLoadError> {

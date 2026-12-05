@@ -292,13 +292,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
                 }
                 .and_then(|body| render_body(&body))
             });
-            let turn = rendered.and_then(|render| {
-                let described = super::chat_turn::described(&render)?;
-                let prompt = super::chat_turn::prompt_of(&described)?;
-                Ok((prompt, render, described))
-            });
-            let (prompt, render, described) = turn.map_err(|refused| refused.to_string())?; // a render refusal is Transient, as it was
-            (prompt, Vec::new(), Some((render, described)))
+            let render = rendered.map_err(|refused| refused.to_string())?; // a render refusal is Transient, as it was
+            (render.prompt().to_owned(), Vec::new(), Some(render))
         } else {
             let mut collected_media: Vec<(llama::MediaKind, Vec<u8>)> = Vec::new();
             let mut messages: Vec<llama::ChatMsg> = Vec::new();
@@ -382,7 +377,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let rendered_at = Instant::now();
         // a continuation's tail is no view: it is checkpointed at its seam (`HeldViews::after`), never rendered again
         let stable_prefix = match (&chat_render, dispatched.terms().after) {
-            (Some((_, described)), None) => super::chat_turn::view_text(&request, described, thinking, &render_body).map_err(|refused| refused.to_string())?,
+            (Some(render), None) => super::chat_turn::view_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?,
             _ => None,
         };
         // Where an act's submit time goes before her turn reaches the Core (the M5, 2026-11-26: submit to
@@ -408,7 +403,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             }
         }
         // The template's own extra stops (a tool-call format that ends a turn on a marker).
-        let template_stops: Vec<String> = chat_render.iter().flat_map(|(_, described)| described.additional_stops.iter()).filter(|stop| !stop_owned.contains(stop)).cloned().collect();
+        let template_stops: Vec<String> = chat_render.iter().flat_map(llama::ChatRender::stops).filter(|stop| !stop_owned.iter().any(|owned| owned == stop)).map(str::to_owned).collect();
         stop_owned.extend(template_stops);
 
         let gen_start = Instant::now();
@@ -458,7 +453,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         if chat_render.is_none() {
             crate::ai::adapter::refuse_schema(&request)?;
         }
-        let sampler = backend.turn_sampler(chat_render.as_ref().map(|(render, _)| render), &sampling, think_budget.map(|budget| budget.0))?;
+        let sampler = backend.turn_sampler(chat_render.as_ref(), &sampling, think_budget.map(|budget| budget.0))?;
         let result: Result<crate::inference::backends::llamacpp::Answer, InferenceError> = if collected_media.is_empty() {
             // Pure-text path: scheduler-managed continuous batching.
             // RTOS timing probe: this is the actual LLM forward pass —
@@ -582,8 +577,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // native calls (assembled by the one owner the streamed path uses). A media turn's output
         // is its text.
         let end = facts.end.generation_end();
-        let (text, reasoning, tool_calls) = match &chat_render {
-            Some((render, _)) => match super::chat_turn::parse_turn(render, &written, &ids, end) {
+        let (text, reasoning, tool_calls) = match chat_render {
+            Some(render) => match super::chat_turn::parse_turn(render, llama::Said::new(&written, &ids), end) {
                 Ok(turn) => {
                     let output = super::chat_turn::GeneratedTurn { written: &written, tokens, end, stops: &stop_owned };
                     turn.probe_if_empty(output, &request);
