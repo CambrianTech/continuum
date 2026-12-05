@@ -158,6 +158,21 @@ pub(super) fn named_handles(persisted: &PersistedVolatile) -> std::collections::
     persisted.wm.reachable_handles()
 }
 
+/// MIGRATION, ONE RELEASE: write the handle list beside a checkpoint written before lists existed, from the
+/// checkpoint's own handles, under the lock its saves take. Installed into the result store at boot
+/// (`checkpoint_handles::list_with`), which calls it the first time eviction meets such a checkpoint.
+pub(super) fn list_unlisted_checkpoint(path: &std::path::Path) -> std::io::Result<()> {
+    let _lock = checkpoint_adoption::lock_checkpoint(path, true)?;
+    if handles::listed(path)?.is_some() {
+        return Ok(()); // a save listed it while this waited for the lock
+    }
+    let Some(old) = read_volatile(path)? else { return Ok(()) }; // gone since it was seen: it protects nothing
+    let named = named_handles(&old);
+    handles::write(path, &named)?;
+    continuum_base::probe!(class = "persona.volatile.handles_listed", checkpoint = %path.display(), handles = named.len(), "a checkpoint from before handle lists now has its list");
+    Ok(())
+}
+
 /// Load the previous life's volatile tier under the same owner lock as saves
 /// and adoption. Only an absent checkpoint permits a fresh resident; inability
 /// to read or decode an existing one must reach the registration caller.

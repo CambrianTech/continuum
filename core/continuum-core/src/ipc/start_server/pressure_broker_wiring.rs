@@ -262,6 +262,8 @@ pub(super) fn register_pressure_broker(
         // but bounded so a runaway tool can't fill the disk before the broker acts.
         // Path comes from `spill::spill_root()` — single source, no re-typed string.
         const SPILL_POOL_SOFT_CAP_BYTES: u64 = 1024 * 1024 * 1024;
+        // eviction meets checkpoints from before handle lists; their owner lists each once
+        crate::cognition::persona_workspace::install_checkpoint_lister();
         match crate::cognition::result_store::spill_root() {
             Ok(spill_dir) => {
                 broker.register(Arc::new(
