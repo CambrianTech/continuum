@@ -489,6 +489,12 @@ impl Model {
         } else {
             sys::llama_load_mode_LLAMA_LOAD_MODE_NONE
         };
+        // Use extra buffers (repack) only when ALL layers are on GPU.
+        // When n_gpu_layers < 0 → all layers on device → repack is safe and improves latency.
+        // When some layers are on CPU (n_gpu_layers >= 0) → the in-process engine learns
+        // in-place; repacked weights fail with GGML_ASSERT(*cur_backend_id != -1) during
+        // measure_alloc because CPU_REPACK buffers can't be used by the optimizer.
+        ffi_params.use_extra_bufts = params.n_gpu_layers < 0;
 
         let raw = unsafe { sys::llama_model_load_from_file(c_path.as_ptr(), ffi_params) };
         let ptr = NonNull::new(raw)
