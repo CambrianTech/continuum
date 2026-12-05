@@ -17,7 +17,7 @@
 //! - `process_bytes` → this process's `phys_footprint` (`continuum_host::process_usage::footprint`)
 //!   This process's authoritative footprint, including
 //!   unified-memory GPU buffers mapped into our address space.
-//! - `utilization` → the IOKit registry: the `IOAccelerator` service's
+//! - `utilization` → the IOKit registry: this device's `IOAccelerator` service's
 //!   `PerformanceStatistics` → `Device Utilization %` (`io_accelerator.rs`), the number
 //!   the node is judged by (Joel, 2026-10-31: "Success is completed allocated and active gpu").
 //! - `temperature_c` / `power_watts` → IOReport.framework (Phase 2.0a-IOReport, separate);
@@ -36,12 +36,10 @@
 //!
 //! The fix: detect `MTLDevice.hasUnifiedMemory` at construction time
 //! and branch the sampler. On unified, the existing Mach VM path is
-//! correct. On discrete, use `MTLDevice.currentAllocatedSize` for
-//! this-process GPU usage and derive `free = total - allocated`. The
-//! discrete approximation OVER-reports free (it ignores other
-//! processes' GPU use) but always satisfies `free <= total`, which is
-//! the invariant the pressure-broker relies on. IOReport.framework
-//! (Phase 2.0a) gives system-wide GPU usage and tightens this later.
+//! correct. On discrete, `MTLDevice.currentAllocatedSize` is this
+//! process's GPU usage and free is the card's own `vramFreeBytes`, read
+//! from the accelerator whose registry id is this device's: device-wide,
+//! so the compositor's buffers are out of it (`io_accelerator.rs`).
 //!
 //! Module layout (Joel's modularize-to-simplify principle):
 //!
@@ -186,12 +184,12 @@ impl GpuDeviceProbe for MetalProbe {
     /// `None` pending Phase 2.0a-IOReport (SMC channels). `None` is the correct answer for a
     /// sensor we do not read — the base maps it to "no reading", not to 0.
     async fn sample(&self) -> GpuSample {
-        let (free_bytes, process_bytes) =
-            sample_memory(self.memory_mode, self.total_bytes, &self.device);
+        let accelerator = io_accelerator::Accelerator::of(self.device.registry_id());
+        let (free_bytes, process_bytes) = sample_memory(self.memory_mode, &accelerator, &self.device);
         GpuSample {
             free_bytes,
             process_bytes,
-            utilization: io_accelerator::read_device_utilization(),
+            utilization: accelerator.utilization,
             temperature_c: None,
             power_watts: None,
         }
@@ -208,41 +206,28 @@ impl GpuDeviceProbe for MetalProbe {
 ///   GPU buffers mapped into our address space).
 ///
 /// - **Discrete**: `device.current_allocated_size()` for this
-///   process's GPU footprint; free = `total - allocated`. This
-///   OVER-reports free because it ignores GPU memory consumed by
-///   other processes on the same device — IOReport.framework
-///   (Phase 2.0a) tightens this when wired. Bounded by `total` so
-///   the broker's pressure invariants always hold.
+///   process's GPU footprint; free = the card's own `vramFreeBytes`
+///   from this device's accelerator, device-wide.
 ///
 /// Returns `None` for a term the platform could not report this tick. It does
 /// NOT substitute: a failed `host_statistics64` used to read as `total` — "the
 /// syscall broke, so assume the whole pool is free" — which is the single most
 /// dangerous number this file can hand the governor. The caller keeps its last
 /// MEASURED value instead and the reading simply does not refresh.
-fn sample_memory(
-    mode: MemoryMode,
-    total: u64,
-    device: &metal::Device,
-) -> (Option<u64>, Option<u64>) {
+fn sample_memory(mode: MemoryMode, accelerator: &io_accelerator::Accelerator, device: &metal::Device) -> (Option<u64>, Option<u64>) {
     match mode {
         MemoryMode::Unified => (
             mach_ffi::read_system_free_bytes(),
             continuum_host::process_usage::footprint(std::process::id()),
         ),
-        MemoryMode::Discrete => {
-            // Metal's own property — infallible, so this arm always measures.
-            let allocated = device.current_allocated_size() as u64;
-            (Some(total.saturating_sub(allocated)), Some(allocated))
-        }
+        // The card's own free VRAM, device-wide, as its driver reports it: the compositor and every other
+        // process are already out of it. It was `working set - our allocation`, which never saw them: on the
+        // IntelMac's 4 GB Radeon (2026-12-05 05:09Z) the plan fit the 4B and its window into memory the
+        // compositor held, and the first act's command buffer failed. A driver that publishes no reading
+        // gives none: the ceiling's ladder plans on its last reading or the device prior, never on a guess.
+        MemoryMode::Discrete => (accelerator.vram_free_bytes, Some(device.current_allocated_size() as u64)),
     }
 }
-
-
-// ─── Tests ──────────────────────────────────────────────────────────────
-//
-// FFI-layer tests live in `mach_ffi::tests` — struct-size arithmetic,
-// field offsets, raw Mach call correctness. The tests below test the
-// MONITOR integration: trait wiring, tick task, pressure derivation.
 
 #[cfg(test)]
 mod tests {
@@ -398,39 +383,6 @@ mod tests {
             "MetalMonitor memory_mode must agree with the device's hasUnifiedMemory at construction time"
         );
     }
-
-    /// What this catches: `sample_memory` on Discrete mode returning
-    /// `free > total` for ANY non-pathological allocated value.
-    /// Tests the pure function directly with a constructed device so
-    /// the invariant holds even when there's no Metal device (e.g.
-    /// future cross-compile / mock contexts).
-    ///
-    /// Pure-function coverage of the discrete branch — closes the
-    /// "free can exceed total" class of bug for good. Doctrine:
-    /// [[test-fixtures-are-system-primitives]] — `sample_memory` is
-    /// `pub(super)` exposed for this test (and future ones); not a
-    /// `#[cfg(test)]` helper.
-    #[test]
-    fn sample_memory_discrete_never_exceeds_total() {
-        let Some(device) = metal::Device::system_default() else {
-            return; // No Metal device — test is moot, the new() path bails too
-        };
-        let total = device.recommended_max_working_set_size();
-        let (free, proc) = sample_memory(MemoryMode::Discrete, total, &device);
-        // Discrete reads a Metal property that cannot fail, so this arm must always
-        // MEASURE — `None` here would mean the arm went fallible without saying so.
-        let free = free.expect("discrete free is derived from an infallible Metal property");
-        let proc = proc.expect("discrete allocated is derived from an infallible Metal property");
-        assert!(
-            free <= total,
-            "discrete free ({free}) must not exceed total ({total})"
-        );
-        assert!(
-            proc <= total,
-            "discrete proc ({proc}) must not exceed total ({total})"
-        );
-    }
-
     /// What this catches: the trait's snapshot() default impl producing
     /// inconsistent values vs the individual getters. snapshot is what
     /// the FootprintRegistry sanity check uses to compare; if it drifts
