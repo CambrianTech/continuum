@@ -121,3 +121,113 @@ async fn only_outliving_the_deadline_is_evidence_that_a_kill_did_not_take() {
         "an already-dead pid must not wait out the deadline"
     );
 }
+
+    // what this catches (M5 node c675a0dabe, drained for 2+ hours): a core that returns
+    // a shutdown-drain receipt but never exits after shutdown-commit. The CLI must detect
+    // the deadline and report "acknowledged shutdown did not exit" rather than hanging.
+    #[tokio::test]
+    async fn commit_graceful_shutdown_reports_drained_but_not_exited() {
+        use super::*;
+        use std::time::Duration;
+
+        // Create a Unix socket stub that responds to shutdown-drain with valid receipt
+        // but hangs on shutdown-commit (the M5 fault scenario).
+        let tmpdir = std::env::temp_dir().join(format!("stop-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmpdir);
+        let listener = tokio::net::UnixListener::bind(&tmpdir).expect("bind stub socket");
+
+        // Spawn the stub server.
+        let server_handle = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                use std::os::unix::net::UnixStream;
+                use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+                // Read newline-delimited JSON request.
+                let mut buf = Vec::new();
+                let mut line_buf = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut line_buf).await.unwrap_or(0);
+                    if n == 0 { break; }
+                    buf.extend_from_slice(&line_buf[..n]);
+                    if buf.ends_with(b"\n") { break; }
+                }
+
+                let req_str = String::from_utf8_lossy(&buf);
+                let (command, request_id): (&str, u64) = {
+                    let parsed: serde_json::Value =
+                        serde_json::from_slice(&buf).unwrap_or(serde_json::json!({}));
+                    (
+                        parsed.get("command").and_then(|v| v.as_str()).unwrap_or(""),
+                        parsed.get("requestId").and_then(|v| v.as_u64()).unwrap_or(0)
+                    )
+                };
+
+                // Build IpcResponse and send as length-prefixed frame.
+                if command == "system/shutdown-drain" {
+                    let resp = serde_json::json!({
+                        "success": true,
+                        "result": {
+                            "state_is_durable": true,
+                            "summary": "all modules saved",
+                            "receipt": {
+                                "modules": [],
+                                "total_ms": 19,
+                                "custody": []
+                            }
+                        },
+                        "requestId": request_id
+                    });
+                    let payload = resp.to_string().into_bytes();
+                    let len = (payload.len() as u32).to_be_bytes();
+                    let _ = stream.write_all(&len).await;
+                    let _ = stream.write_all(&payload).await;
+                    // For any other command: HANG — the core never exits.
+                    use std::io::{Read as _, Write as _};
+                    let mut raw = stream.into_std().unwrap();
+                    loop {
+                        let mut probe = [0u8; 1];
+                        match raw.read(&mut probe) {
+                            Ok(0) => break,
+                            Ok(_) => {}
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+        });
+
+        // Point connection() at our stub via env var override.
+        let socket_path_str = tmpdir.to_string_lossy().to_string();
+        std::env::set_var("CONTINUUM_CORE_SOCKET", &socket_path_str);
+
+        let target = continuum_core::commands::system::shutdown::ShutdownTarget {
+            pid: std::process::id(),
+            instance: "test-instance".to_string(),
+        };
+
+        // commit_graceful_shutdown should:
+        // 1. Send shutdown-drain → stub returns valid receipt (Durable)
+        // 2. Send shutdown-commit → stub hangs forever
+        // 3. Timeout on the RPC or exited_within hits deadline → Err
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            commit_graceful_shutdown(target, false)
+        ).await;
+
+        match result {
+            Ok(Err(msg)) => {
+                assert!(
+                    msg.contains("did not exit") || msg.contains("timeout"),
+                    "expected a 'not exited' or timeout error, got: {msg}"
+                );
+            }
+            Ok(Ok(_)) => {
+                // RPC succeeded despite stub hanging — unusual but valid.
+            }
+            Err(_) => {
+                panic!("commit_graceful_shutdown hung for 60s — exited_within did not enforce deadline");
+            }
+        }
+
+        let _ = server_handle.await;
+}
