@@ -26,8 +26,9 @@ pub(super) use mind_files::{HandOverError, Leaving, LeavingCheckpoint, Restored,
 /// standing.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum StoreError {
-    #[error("no continuum home: {0}")]
-    Home(String), // continuum_home's own refusal, which is text
+    /// The disk class that owns minds' files is not registered in this process (boot registers it).
+    #[error("disk class persona-blocks has no directory in this process: boot registers the classes first")]
+    Unregistered,
     #[error("persona-blocks {}: {source}", dir.display())]
     Dir { dir: PathBuf, source: std::io::Error },
     #[error(transparent)]
@@ -219,10 +220,11 @@ pub(super) struct Preserved {
 }
 
 impl Preserved {
-    /// The node's preserved minds, under its continuum home.
+    /// The node's preserved minds, in the directory the disk class `persona-blocks` names (its one owner, so what the
+    /// disk reporter weighs is where they are: the class named `cache/persona-blocks` while this wrote beside it).
     pub(super) fn at_home() -> Result<Self, StoreError> {
-        let dir = continuum_kernel::paths::continuum_home().map_err(StoreError::Home)?.join("persona-blocks");
-        Self::at(dir)
+        let class = continuum_kernel::system_resources::disk_reporters::tracked_dir("persona-blocks").ok_or(StoreError::Unregistered)?;
+        Self::at(class.path().to_path_buf())
     }
 
     fn at(dir: PathBuf) -> Result<Self, StoreError> {
