@@ -519,8 +519,15 @@ graph, arena, lease, measure or admission. Each concern keeps its one owner:
    go. A discrete GPU with no host-pointer buffer refuses the provider by name until pinned staging lands (Codex).
    Validator: demote between two labelled steps, promote, step again: no fault, the same moments, the same step.
 4. *The gradient.* It accumulates in her genome object's optimizer across the steps her lesson rows ride, and commits
-   at the lesson's end. Exact for attention (the context is her KV); the recurrent layers carry state forward and
-   their gradient stops at a step boundary, which the validator bounds.
+   at the lesson's end. A gradient stopped at each step's boundary is NOT the lesson's gradient, attention included:
+   measured (fork 87331fd65, `test-walk-exact` `lesson_rows_decode`, Qwen3.5-0.8B hybrid, 2026-12-05 23:21Z) against
+   the whole reply in one graph, three windows of 40/40/16 rows take a step of cosine 0.907 and norm 0.80, six of 16
+   rows cosine 0.849 and norm 0.76. So a lesson longer than one window (a reviewed correction) walks exactly: its
+   windows forward with recurrent checkpoints, then backward last to first, each window's gradient carried into the
+   earlier windows' K/V and state, one commit (the exact walk, chunking-invariant by `test-walk-exact` case 2). Each
+   window is a lane grant (`LessonGrant {mind, rows, phase: Forward | Reverse}`, agreed with Codex); the engine
+   reports context, forward and trained rows and the window's cost per grant, and never sizes or refuses a lesson.
+   Her live newest rows (one window, her own step) keep the per-step stop.
 5. *Which lessons.* Her reviewed turns (the credit the trainer stages) are her genome's queue of labelled rows; the
    lane reads it like any mind's pending rows. When she learns is the queue kept in check (the learning-cadence rule),
    never a refusal, a seat or a cut to her context.
