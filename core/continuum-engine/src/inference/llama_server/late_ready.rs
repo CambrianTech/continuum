@@ -436,6 +436,12 @@ mod tests {
         let (child, held) = stand_in_engine(test);
         let pid = child.id();
         let endpoint = crate::inference::slots::directory().endpoint(root);
+        // A sibling test that ended earlier may have left this root's generation unobserved, if the OS handed us back its ephemeral port — same binary, one process-global directory. That engine was killed with its own test (release(), or kill_on_drop on drop), so only the observation of its exit is missing, and no one will ever make it: establish that fact before starting our own generation (card 2bfa3fc9).
+        if let Some(predecessor) = endpoint.incumbent() {
+            if !predecessor.has_exited() {
+                predecessor.observed_exit();
+            }
+        }
         let transition = endpoint.transition().await;
         let generation = transition.start_generation().expect("the engine's generation");
         process.install_child(child, generation.clone(), None, None);
