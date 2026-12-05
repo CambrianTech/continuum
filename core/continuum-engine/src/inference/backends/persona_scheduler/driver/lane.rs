@@ -228,13 +228,13 @@ impl Driver<'_, '_> {
     /// The turn the next step advances, or `None` with no turns. A mind is one serial queue, so only
     /// her oldest turn is offered.
     pub(super) fn pick(&mut self, turns: &[Turn]) -> Option<usize> {
-        // Her generation is whole: the mind on the Core mid-generation takes the next step, a full chunk.
-        // The lane is asked only when the Core is free, so it is never offered a running mind.
+        let most = std::num::NonZeroU64::MIN.saturating_add(self.batch.get() as u64 - 1); // the batch is non-zero, so a step moves at least one token
+        // Her generation is whole: the mind on the Core mid-generation takes the next step, sized by the lane within the
+        // act bound. The lane is asked to choose only when the Core is free, so it is never offered a running mind.
         if let Some(held) = self.generating(turns) {
-            self.lane.tokens = self.batch.get();
+            self.lane.tokens = self.lane.core.held_tokens(mind(&turns[held]), most) as usize; // lossless: at most `most`, the batch, itself a usize
             return Some(held);
         }
-        let most = std::num::NonZeroU64::MIN.saturating_add(self.batch.get() as u64 - 1); // the batch is non-zero, so a step moves at least one token
         let learning_waiting = self.learning.waiting_jobs();
         let lanes = &mut self.lane;
         lanes.tokens = self.batch.get();

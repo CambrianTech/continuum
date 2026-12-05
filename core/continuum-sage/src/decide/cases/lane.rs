@@ -173,8 +173,11 @@ fn worthwhile_step<K>(mind: &Mind<K>) -> Duration {
 /// How many tokens one step of `stepped` may move, at most `most` (the engine's batch). A step cannot
 /// be preempted, so the bound every other mind is promised is kept only if the step ends inside the
 /// queue's room (`room`: every waiter's slack less the turns ahead of her) at the
-/// stepped mind's measured time a token. With no one else ready, or her time a token not yet measured
-/// (her first step, which measures it), the whole batch. At least one token, so she always advances.
+/// stepped mind's measured time a token, and never past the act bound (`Urgency::act_bound`): a step cannot be
+/// preempted, so a mind arriving mid-step waits it out, and one decode call is one device command buffer (IntelMac's
+/// Radeon, 2026-12-05: a 2048-token step was `Caused GPU Timeout Error`, 256 ran clean). Her time a token not yet
+/// measured (the Core's first step; her history gives her the Core's rate until hers is measured): one token, which
+/// measures it. At least one token, so she always advances.
 /// The M5, 2026-11-25 19:40 to 19:50Z: prefill chunks a whole batch long left other minds 7 to 9 s
 /// without a step under a 1 s bound.
 /// Her chunk is priced as her own measured cost taken at `margin`, the lane's calibrated error (`Margin::None` sizes to
@@ -182,8 +185,17 @@ fn worthwhile_step<K>(mind: &Mind<K>) -> Duration {
 /// adds (`Rising`). The most tokens whose cost at the margin stays inside the room. When not one token fits beside the
 /// fixed part, one token: a step always advances her (the lane's minimum quantum).
 pub fn step_tokens<K: PartialEq>(situation: &Situation<K>, stepped: &Mind<K>, most: std::num::NonZeroU64, margin: super::super::calibration::Margin) -> u64 {
+    let room = match room(situation, Some(&stepped.mind)) {
+        Some(room) => room.min(Urgency::act_bound()),
+        None => Urgency::act_bound(),
+    };
+    within(stepped, room, most, margin)
+}
+
+/// The most tokens of `stepped`'s prefill whose cost at `margin` stays inside `room` (at least one, at most `most`).
+pub fn within<K>(stepped: &Mind<K>, room: Duration, most: std::num::NonZeroU64, margin: super::super::calibration::Margin) -> u64 {
     use super::super::calibration::{Fits, Rising};
-    let (Some(room), Some(per_unit)) = (room(situation, Some(&stepped.mind)), stepped.step.value()) else { return most.get() };
+    let Some(per_unit) = stepped.step.value() else { return 1 };
     let fixed = stepped.overhead.value().unwrap_or(Duration::ZERO); // unwrap_or: an unmeasured fixed part is a cost not yet seen
     let depth = stepped.depth.value().unwrap_or(0.0); // unwrap_or: an unmeasured depth part is a cost not yet seen
     match (Rising { fixed, per_unit, depth }).within(room, margin.factor(), most) {

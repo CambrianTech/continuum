@@ -180,6 +180,14 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         true
     }
 
+    /// How many tokens the mind already on the Core may move in her next step: her measured costs (her history fills
+    /// them) within the act bound. She holds the Core to her generation's end, so no one else's room bounds her step;
+    /// the act bound does, since a mind arriving mid-step waits it out.
+    pub fn held_tokens(&self, mut mind: Mind<K>, most: std::num::NonZeroU64) -> u64 {
+        self.history.fill(&mut mind, Fraction::HALF);
+        lane::within(&mind, crate::component::Urgency::act_bound(), most, Margin::None)
+    }
+
     /// Close the last decision with what it measured, keep the background account, decide the next step, and size a
     /// prefill step of it: at `now`, a step moving at most `most` tokens, with `learning_waiting` learning jobs queued.
     pub fn decide(&mut self, now: Duration, most: std::num::NonZeroU64, learning_waiting: usize) -> Closed {
@@ -235,8 +243,8 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
             Action::Switch(slot) => self.situation.ready.get(usize::from(slot)),
             Action::Batch(_) | Action::Idle => None,
         };
-        // her chunk is sized by the race when her costs are measured and others wait on her; otherwise the whole batch
-        // with no one waiting, or her first step that measures her
+        // her chunk is sized by the race when her costs are measured and others wait on her; otherwise within the act
+        // bound at her measured cost (`lane::step_tokens`), or one token when nothing is measured yet, which measures her
         let mut sized = None;
         let mut tokens = most.get();
         if let Some(mind) = stepped {

@@ -167,9 +167,8 @@ impl Driver<'_, '_> {
     pub(super) fn prefill_chunk(&mut self, turn: &mut Turn, pos: usize) -> Result<(), TurnError> {
         // A chunk never runs past her view's end, so she can be checkpointed exactly there.
         let limit = turn.boundaries.next_end(pos, turn.prompt.len());
-        // As many tokens as the lane allows (`lane::step_tokens`): within every other mind's slack, and within the act
-        // bound at this engine's measured time a row (`step_ceiling`), so no one step runs long on a slow device.
-        let end = pos.saturating_add(self.lane.step_tokens().min(self.ceiling.tokens().get())).min(limit);
+        // As many tokens as the lane allows (`lane::step_tokens`): within every other mind's slack and the act bound.
+        let end = pos.saturating_add(self.lane.step_tokens()).min(limit);
         let chunk = &turn.prompt[pos..end];
         let last = end == turn.prompt.len();
         let from = Pos::try_from(pos).map_err(|_| TurnError::TooLong)?;
@@ -182,9 +181,6 @@ impl Driver<'_, '_> {
         if !last {
             self.engine.settle()?;
             let took = stepping.elapsed();
-            if let Some(rows) = std::num::NonZeroUsize::new(len) {
-                self.ceiling.stepped(rows, took);
-            }
             match labelled {
                 Some(newest) => {
                     self.learning.pace().learned(len, newest.min(u32::try_from(len).map_err(|_| TurnError::TooLong)?), took);
