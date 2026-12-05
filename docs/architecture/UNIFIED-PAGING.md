@@ -144,6 +144,47 @@ keyed by the gene) is an ordinary block, streamed to the device ahead of the ste
 while one reads it, and demoted when none is due, exactly as her KV is (MIND-PARTS §8c; Joel, 2026-11-30: "streamed
 in not reserved").
 
+### Every block carries its life (Joel, 2026-12-05)
+
+"The memory blocks themselves must encapsulate info such as usage history, paging history, encoding/decoding and
+pointers etc so nothing can ever be done twice or thrown away when it's needed." A context block already does
+(`continuum-context` `MemoryBlock`: its forms, reads, history and worth, CONTINUUM-ENGINE §6); the floor `Block` did
+not, so the engine's own memory (her KV storage, its device view, a graph slot, a recorded command stream, the compute
+workspace) was made, moved and freed by code that knew nothing of its past. The life moves down into this crate, once,
+and every block has it:
+
+```rust
+pub trait Form: Copy + Eq + Hash + Debug + Send + Sync + 'static { const ALL: &'static [Self]; fn slot(self) -> usize; }
+pub struct Life<F: Form> { reads: Reads<F>, history: History<F> }   // on every Block<K, F>
+// history entries: Born, Read(F), Expected(F), Made(F) { took, bytes }, Moved { from, to, bytes, took, link }, Let(F), Died
+```
+
+- **Forms are the consumer's enum, never the floor's.** Context: bytes, tokens, embedding. Her KV: her rows (the mapped
+  file) and the device's view of them (the wrapper a backend builds over the mapping). A gene: adapter, optimizer
+  moments. A recorded step: its encoded command stream. Each form's making is measured into its block's history.
+- **Nothing is done twice.** A form, once made, is reached through its block; remaking it is a lookup that finds it.
+  A consumer never makes a form outside its block and never frees one: it lets go of its hold, and the block keeps
+  the form until the controller lets it go.
+- **Nothing needed is thrown away.** Only the controller lets a form go or moves a block, ranking by the worth each
+  block computes from its own life (remake cost over bytes, discounted by its next read); demotion goes one tier
+  down, and only the bottom tier deletes.
+- **Thrash is a measured fact.** Every move lands in its block's history with its bytes, time and link, so a block
+  moved out and back with no read between is a counted thrash. The policy's price for evicting it includes the
+  return it will cost, so hysteresis comes from history, never from a constant.
+- **One controller, not serial.** Blocks tell their watcher each change (`Watch`); the controller reads the latest
+  state from the blocks on its own worker. Its decision is a `decide` use case. Moves run in parallel on the movers.
+  Only the tier ledger's accounting is one owner's serial work (SHARED-RESOURCES.md, "One authority"). The engine
+  thread reads a published table and never waits for a decision.
+- **A consumer writes only its difference:** its key, its forms, how each form is made from the one it was born in,
+  and optionally its parent in the tree. Reads, history, worth, paging, pins, persistence (the durable lifecycle
+  below) and moving with her when she swaps come with the block.
+
+Order: (1) the life moves from `continuum-context` into this crate, generic over `Form`, the context block a consumer
+of it, test counts unchanged; (2) `Block` carries it and every placement change records `Moved`; (3) her KV storage
+becomes a block whose device view is a form, so binding, unbinding and stopping never rebuild or free it outside the
+controller; (4) graph slots and recorded encode streams become forms of the step's block, kept per mind across a
+switch.
+
 ## Links and transfers
 
 ```rust

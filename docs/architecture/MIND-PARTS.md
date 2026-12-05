@@ -114,6 +114,13 @@ The parent gives it, once for every part:
 - **Need folds into hers.** A part's `Urgency` folds into her need through `Need::max`.
 - **Export by reach.** Every topic it says is reachable as far as its `Reach` allows (§6), with no extra code in the part.
 
+**A part's state is blocks** (Joel, 2026-12-05: "You write new mind parts in a second and they're optimized,
+paused/resumed, swapped, cached, rag integrated and so on for basically free"). What a part keeps (its window,
+its cache, its slice of her unit) is held as blocks ([UNIFIED-PAGING.md](UNIFIED-PAGING.md), "Every block carries its
+life"), so it is cached, paged, persisted, swapped and priced by the same controller as her KV, with no code in the
+part. A new part is `MindPart` plus its topics, its handler and its forms; anything more is a missing piece of the
+parent.
+
 **Parts run in parallel and never hold her back.** Each part keeps its own sliding window or cache of the state it needs, built from what it hears (`Known`), and works on its own worker at its own cadence. No part calls another or waits for one: her act reads the newest frame each part has published, and a part that is slow is only behind, never in the way. This is why a part is cheap to add and why a slow one (a recall, an embed, a dream) cannot stall the Core.
 
 ## 5. Her state has one owner
