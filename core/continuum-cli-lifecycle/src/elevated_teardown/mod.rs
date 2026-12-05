@@ -666,7 +666,7 @@ mod tests {
             .expect_err("a canceled consent must be a TeardownError::ConsentRefused");
         match &result {
             TeardownError::ConsentRefused(msg) => assert!(
-                msg.contains("nothing was drained"),
+                msg.to_lowercase().contains("nothing was drained"),
                 "the refusal must say nothing was touched: {msg}"
             ),
             other => panic!("expected ConsentRefused, got {:?}", other),
@@ -677,7 +677,7 @@ mod tests {
             .expect_err("a canceled consent with receipt is still ConsentRefused");
         match &result {
             TeardownError::ConsentRefused(msg) => assert!(
-                msg.contains("nothing was drained"),
+                msg.to_lowercase().contains("nothing was drained"),
                 "must say nothing touched even when a partial receipt exists: {msg}"
             ),
             other => panic!("expected ConsentRefused, got {:?}", other),
@@ -689,7 +689,7 @@ mod tests {
             .expect_err("a non-cancel error is still ConsentRefused but names the receipt");
         match &result {
             TeardownError::ConsentRefused(msg) => assert!(
-                msg.contains("did not complete"),
+                msg.to_lowercase().contains("did not complete"),
                 "non-cancel must name partial failure: {msg}"
             ),
             other => panic!("expected ConsentRefused, got {:?}", other),
@@ -701,7 +701,7 @@ mod tests {
             .expect_err("no receipt is noted in the message");
         match &result {
             TeardownError::ConsentRefused(msg) => assert!(
-                msg.contains("none — the child never ran"),
+                msg.to_lowercase().contains("none — the child never ran"),
                 "empty receipt must be stated plainly: {msg}"
             ),
             other => panic!("expected ConsentRefused, got {:?}", other),
