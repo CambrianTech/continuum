@@ -3,6 +3,7 @@
 //! - [`TierKind`]: what kind of memory a region is in, detected per node, never listed.
 //! - [`Region`]: a run of memory a tier gave out, RAII: its memory is returned when it drops.
 //! - [`Block`]: what a consumer holds: its own key, its region, where its bytes are now, and pins.
+//! - [`life`]: what a block holds, how each form is read, what making each cost, and what keeping it fast is worth.
 //! - [`link`]: how a block's bytes move between tiers: a pointer, the OS's paging, one DMA of one block.
 //! - [`pager`]: the readiness part that brings each mind's blocks to her consumer's tier, the most pressed first.
 //!
@@ -12,6 +13,7 @@ mod block;
 mod instances;
 mod region;
 mod tier;
+pub mod life; // a block's forms, reads, history and worth (UNIFIED-PAGING "Every block carries its life")
 pub mod link;
 pub mod pager;
 pub mod slab; // many small forms in one region, moved together (UNIFIED-PAGING "Small forms share slabs")

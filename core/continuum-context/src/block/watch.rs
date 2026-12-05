@@ -9,19 +9,7 @@ use std::sync::Weak;
 use super::{FormKind, MemoryBlock};
 
 /// What changed in a block.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Change {
-    /// The block was born: the cache now holds it.
-    Born,
-    /// A form was read in a frame.
-    Read(FormKind),
-    /// Something now expects to read a form (its earliest expected frame is in the block's usage).
-    Expected(FormKind),
-    /// A form was made (its first read, or the first read after its encoder changed).
-    Made(FormKind),
-    /// Its last holder let it go: the handle no longer upgrades, and the cache drops it (matched by `Weak::ptr_eq`).
-    Died,
-}
+pub type Change = continuum_blocks::life::Change<FormKind>;
 
 /// The cache a block is bound to.
 pub trait Watch: Send + Sync {

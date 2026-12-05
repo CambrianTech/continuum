@@ -166,7 +166,7 @@ impl MemoryBlock {
             bytes: Form::empty(),
             tokens: Form::empty(),
             embedding: Form::empty(),
-            reads: Reads::new(),
+            reads: Reads::default(),
             encoders,
             regions,
             home,
