@@ -527,25 +527,40 @@ is a context `Source`. The contract:
 the one allocator `flex_allocate` (`flex.rs`) and the act's one allocation
 (`allocation.rs`).
 
-**When a start happens and how deep it goes is one decision, a SAGE `decide` use case (proposed, 2026-12-05).**
-Today two owners decide it with two trades over the same measurements: the time price releases her view past one
-step of its measured contexts (`allocation/priced.rs`, `turnover_is_cheaper`), and the depth chooser picks what a start
-keeps (`depth.rs`, misses per act against expected re-reads). The release was a wall until 2026-12-05, and Aiko
-re-prefilled 59,525 tokens 902 short of the step (the M5, 02:05:52Z); nine turnovers re-prefilled 320k tokens in 25
-minutes. The one owner is `continuum_sage::decide::cases::start`, beside lane, residency and placement:
-- **Situation** (built by the epoch from owner-published state, never copied): what her view has sent and holds
-  resident, her growth per act, the room the window leaves, her act-time lines and their measured range, and each
-  collapsible run (`depth::Collapsible`: whole, saves, age, hazard).
-- **Actions:** `Hold` (append, nothing re-sent) or `Start(depth)` (an index into the depths the envelope lists).
-- **Envelope:** a hold that cannot fit her newest whole beside every hard limit is not admissible (codec invariant 2);
-  a start never collapses her newest or her work in hand.
-- **Policy, one smooth cost over the acts a choice buys:** a start pays one re-prefill of what it keeps and buys smaller
-  acts until her growth refills the gap; it also pays her expected re-reads of what it collapsed. The release trade
-  and the depth trade are its two terms. Plugged in by name, so a learned policy replaces it on recorded history.
-- **Outcome:** tokens re-prefilled and seconds per act until the next start, measured, the record a policy learns from.
+**The view decides its own advance; the price only prices (proposed, 2026-12-05).** Whether her view keeps
+appending, admits an arrival smaller, or starts over and how deep, is the view's decision about its own epoch, and today
+four owners make it from three pictures of the view:
+- the time price releases her view past its measured contexts (`allocation/priced.rs`, the release branch);
+- the act's allocation protects a held basis it is handed as each view claim's `min` (`prompt/epoch.rs` `view_claims`);
+- the faculty compares a second estimate of the rendered view against the grant (`prompt/epoch.rs` `fit_view`,
+  `turnover_due`, `admit_view`, `view_would_restore`, `turn_over_view_with`) and sizes the start (`start_grants`,
+  `depth_grant`);
+- the depth chooser picks what a start keeps (`depth.rs`).
 
-It deletes the release branch's private trade and `depth::choose` as a second decider; the replay
-(`replay --allocate`, card 88f4b2c1 for the binary captures) runs any policy on her recorded acts.
+Receipts, the M5 2026-12-05: nine turnovers re-prefilled 320k tokens in 25 minutes (01:42-02:07Z); after the price's
+release wall was removed (eb1f5066e1), seven more in 15 minutes under a priced hold, Aiko's window 31,044 held with her
+view at 32,507 and `view/actions` granted 9,927 of 28,950 (02:48:44Z). The pieces disagree because none owns the view.
+
+The owners:
+- **`View` owns its advance.** It measures itself in one unit, its own cost estimate, for what it holds (`held`), what
+  this act appends, and what it claims, so "view against grant" never compares two estimates. Given the act's grant it
+  answers one typed `Advance { Keep, Admit, Start(depth) }` and carries it out. The decision is a SAGE `decide` use case,
+  `continuum_sage::decide::cases::start`, beside lane, residency and placement:
+  - situation: what the view holds resident, its growth per act, the grant and the room, her act-time lines and their
+    measured range, each collapsible run (`depth::Collapsible`);
+  - envelope: never collapses her newest or her work in hand (codec invariant 2); `Keep` is admissible only when this
+    act's appends fit;
+  - policy (by name, replayable): one smooth cost over the acts a choice buys, a start's one re-prefill and its expected
+    re-reads against the smaller acts it buys until her growth refills the gap;
+  - outcome: tokens re-prefilled and seconds per act until the next start.
+- **The price prices, never releases.** Her view's held basis is resident in every plan it chooses; whether to give
+  that basis up is the view's `Start`, priced by the same act-time lines.
+- **The faculty supplies and renders.** It hands the view its sources and the act's plan and renders what the view
+  answers; `turnover_due`, `start_grants`, `depth_grant`, `admit_view` and the restore check leave `prompt/epoch.rs`.
+
+Order: the probe of each claim's grant, min and max (7d3641969e) names where the held basis was lost; the `Advance`
+object and `cases::start` land in `continuum-context` with the faculty moved onto them and the four sites deleted;
+validated on the replay (card 88f4b2c1) and then a live window against 01:42-02:07Z.
 
 #### Levels from shape
 
