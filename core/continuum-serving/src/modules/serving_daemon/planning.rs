@@ -108,7 +108,10 @@ impl ServingDaemonModule {
             // Check whether the retained plan still fits on live capacity.
             // If it does, keep standing; if not, clear it so a new plan can be planned
             // from scratch (card 47deeddb: never report retained intent as live capacity).
-            let retained = previous.plan.as_ref().unwrap();
+            let Some(retained) = previous.plan.as_ref() else {
+                self.publish_plan_snapshot(intent_revision, None);
+                return false;
+            };
             let fits = candidates.iter().find_map(|c| {
                 (c.model_id == retained.base_model.model_id)
                     .then(|| c.window_within(retained.lanes, usable_bytes))
