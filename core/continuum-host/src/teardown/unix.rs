@@ -4,14 +4,14 @@
 //! runs as another user with its own authority. All elevated requests are refused with a
 //! typed error so callers can distinguish this from other failure modes.
 
-use super::{TeardownError, Path};
+use super::{RawElevationData, TeardownError, Path};
 
 /// Unix implementation of request_elevated: always fails because there is no consent boundary.
 pub async fn request_elevated<F, Fut>(
     pid: i32,
     _install_dir: &str,
     _run_powershell: F,
-) -> Result<(), TeardownError>
+) -> Result<RawElevationData, TeardownError>
 where
     F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
     Fut: std::future::Future<Output = Result<String, String>>,

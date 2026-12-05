@@ -102,7 +102,6 @@ use desktop::*;
 #[path = "continuum/dispatch.rs"]
 mod dispatch;
 use dispatch::*;
-#[path = "continuum/graceful_stop.rs"]
 mod graceful_stop;
 use graceful_stop::*;
 #[path = "continuum/help.rs"]

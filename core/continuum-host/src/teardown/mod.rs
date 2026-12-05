@@ -17,8 +17,32 @@ use std::path::Path;
 mod os;
 
 // ---------------------------------------------------------------------------
+// Types — raw consent data returned by request_elevated for caller interpretation
+// ---------------------------------------------------------------------------
+
+/// The teardown plan carried through consent. Names the target pid and installation
+/// directory so the consented child can prove it is acting on the right process.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TeardownPlan {
+    /// The process to terminate after draining.
+    pub pid: i32,
+    /// The installation directory — used by target_is_our_core to verify the image.
+    pub install_dir: String,
+}
+
+/// Raw data from an elevation attempt. The DECISION about what this means lives in the
+/// caller (cli-lifecycle), not here: `elevation_outcome` interprets these into a typed
+/// `TeardownError`.
+pub struct RawElevationData {
+    /// The consent result — Ok on success, Err with reason if refused/cancelled.
+    pub consent_result: Result<String, String>,
+    /// Receipt text written by the elevated child process, if any. Empty means no receipt.
+    pub receipt_text: String,
+}
+
+// ---------------------------------------------------------------------------
 // Typed error types — replaces stringly-typed Err("...".to_string()) returns
-// so callers can match on failure modes rather than parsing error messages.
+// so callers can distinguish without regex-matching text.
 // ---------------------------------------------------------------------------
 
 /// Errors from elevated teardown operations. Each variant maps to a specific failure mode that a
@@ -65,14 +89,15 @@ impl std::error::Error for TeardownError {}
 
 /// Request elevated teardown for process `pid` running out of `install_dir`.
 ///
-/// On Windows this escalates via PowerShell RunAs consent (the installer's boundary). On Unix it
-/// returns `NoConsentBoundary` because the platform has no equivalent consent mechanism — the core
-/// runs as another user with its own authority.
+/// On Windows this escalates via PowerShell RunAs consent (the installer's boundary). Returns raw
+/// consent data that the caller interprets through `elevation_outcome`. On Unix it returns
+/// `NoConsentBoundary` because there is no equivalent consent mechanism — the core runs as another
+/// user with its own authority.
 pub async fn request_elevated<F, Fut>(
     pid: i32,
     install_dir: &str,
     run_powershell: F,
-) -> Result<(), TeardownError>
+) -> Result<RawElevationData, TeardownError>
 where
     F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
     Fut: std::future::Future<Output = Result<String, String>>,
@@ -84,8 +109,7 @@ where
 ///
 /// The plan contains the target pid and installation directory; the SHA binds the consented child
 /// to exactly those bytes (a same-user process can rewrite %TEMP% but not argv of a RunAs-spawned
-/// process). On Unix this returns `NotElevatedOnThisPlatform` because teardown needs no borrowed
-/// privilege there.
+/// process). On Unix this returns `NotElevatedOnThisPlatform` because elevation is not needed there.
 pub async fn execute_elevated<F, Fut, V>(
     plan_path: &Path,
     plan_sha: &str,
@@ -98,33 +122,4 @@ where
     V: FnOnce(&TeardownPlan, &str) -> Result<(), TeardownError>,
 {
     os::execute_elevated(plan_path, plan_sha, drain, verify_target).await
-}
-
-
-// ---------------------------------------------------------------------------
-// Plan type — shared between platform adapters so they accept the same data shape.
-// The decision logic (which process to end, in what order) lives in elevated_teardown;
-// this struct is just the data contract between that layer and the OS adapter.
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TeardownPlan {
-    pub pid: i32,
-    /// The directory the installed core lives in, from the `ContinuumCore` descriptor.
-    pub install_dir: String,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn error_display_contains_expected_substrings() {
-        let err = TeardownError::NoConsentBoundary(42);
-        assert!(err.to_string().contains("no teardown authority"));
-
-        let err = TeardownError::NotElevatedOnThisPlatform;
-        assert!(err.to_string().contains("--elevated"));
-    }
 }

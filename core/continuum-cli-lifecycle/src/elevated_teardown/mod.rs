@@ -275,9 +275,11 @@ where
     F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
     Fut: std::future::Future<Output = Result<String, String>>,
 {
-    continuum_host::teardown::request_elevated(pid, install_dir, run_powershell)
-        .await
-        .map_err(|e| e.to_string())
+    match continuum_host::teardown::request_elevated(pid, install_dir, run_powershell).await {
+        Ok(raw) => elevation_outcome(&raw)
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 async fn teardown_elevated_impl<F, Fut>(
@@ -673,5 +675,64 @@ mod tests {
         let p = plan();
         target_is_our_core(&p, "c:/Users/a/.continuum/BIN/CONTINUUM-CORE-SERVER.EXE")
             .expect("case and separator spelling name the same place on Windows");
+    }
+}
+/// What a finished elevation MEANS for the caller. Pure, so the one decision that
+/// separates "nothing was touched" from "something ran and may have half-finished" is
+/// pinned by a test rather than living inside a PowerShell call nobody can exercise.
+///
+/// A REFUSED CONSENT IS NOT A FAILED TEARDOWN. The operator declined, the child never
+/// ran, and the core is exactly as it was — that has to be said in those words, because
+/// the alternative reading ("the teardown failed") sends the next reader hunting for
+/// damage that does not exist. Every other outcome carries the child's receipt, or says
+/// plainly that there was none.
+pub(crate) fn elevation_outcome(raw: &continuum_host::teardown::RawElevationData) -> Result<(), TeardownError> {
+    let Err(ref why) = raw.consent_result else { return Ok(()) };
+
+    if why.contains("canceled by the user") {
+        return Err(TeardownError::ConsentRefused(format!(
+            "pid is untouched and still serving. Nothing was drained, nothing was terminated"
+        )));
+    }
+
+    let receipt_info = if raw.receipt_text.trim().is_empty() {
+        "(none — the child never ran, or ran and could not write one)"
+    } else {
+        raw.receipt_text.trim()
+    };
+
+    Err(TeardownError::ConsentRefused(format!(
+        "the elevated teardown did not complete: {why}\n  receipt: {receipt_info}"
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_consent_says_nothing_was_touched_and_a_silent_failure_does_not() {
+        // User canceled: the core is untouched.
+        let raw = continuum_host::teardown::RawElevationData {
+            consent_result: Err("canceled by the user".to_string()),
+            receipt_text: String::new(),
+        };
+        let err = elevation_outcome(&raw).unwrap_err();
+        assert!(matches!(err, TeardownError::ConsentRefused(ref msg) if msg.contains("untouched") && msg.contains("Nothing was drained")));
+
+        // Silent failure (timeout/crash): carries receipt info.
+        let raw = continuum_host::teardown::RawElevationData {
+            consent_result: Err("the operation timed out".to_string()),
+            receipt_text: "elevated teardown failed: deadline exceeded".to_string(),
+        };
+        let err = elevation_outcome(&raw).unwrap_err();
+        assert!(matches!(err, TeardownError::ConsentRefused(ref msg) if msg.contains("timed out") && msg.contains("receipt:")));
+
+        // Successful consent: no error.
+        let raw = continuum_host::teardown::RawElevationData {
+            consent_result: Ok("success".to_string()),
+            receipt_text: String::new(),
+        };
+        assert!(elevation_outcome(&raw).is_ok());
     }
 }

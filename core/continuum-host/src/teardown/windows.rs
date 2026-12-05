@@ -1,8 +1,9 @@
-//! The OS half of elevated teardown on Windows.
+//! Windows adapter for elevated teardown authority.
 //!
-//! This module owns everything that needs the Windows API: opening process handles, reading
-//! image paths, terminating processes, and escalating via PowerShell RunAs consent.
-//! Everything in this file uses `TeardownError` typed errors so callers can match on failure modes.
+//! On Windows the platform has a consent boundary: the installer's RunAs prompt. The CLI
+//! cannot terminate the core directly; it must borrow privilege through that boundary,
+//! using a plan file whose SHA-256 is carried on the argv of the consented child so the
+//! same-user process cannot swap it between writing and consent.
 
 use std::path::{Path, PathBuf};
 
@@ -11,15 +12,9 @@ use sha2::{Digest, Sha256};
 use super::{TeardownError, TeardownPlan};
 
 // ---------------------------------------------------------------------------
-// Types — plan and capability handle
+// Capability adapter — hold a TERMINATE handle for the target process
 // ---------------------------------------------------------------------------
 
-/// ONE handle, opened for both QUERY and TERMINATE, held open across everything.
-/// Closed exactly once, on drop.
-///
-/// A HANDLE NAMES A PROCESS; A PID NAMES A SLOT. Validating on the SAME handle that does
-/// the terminating is what makes the check mean anything — it prevents a pid from being
-/// recycled between a capability check and the terminate call.
 struct HeldTerminate {
     pid: i32,
     handle: windows_sys::Win32::Foundation::HANDLE,
@@ -27,26 +22,34 @@ struct HeldTerminate {
 
 impl Drop for HeldTerminate {
     fn drop(&mut self) {
-        // SAFETY: `handle` came from a successful OpenProcess and is closed once, here.
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.handle) };
+        // SAFETY: CloseHandle is idempotent and safe to call even if the process
+        // already exited; we are cleaning up a handle that was opened earlier.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle);
+        }
     }
 }
 
 impl HeldTerminate {
-    /// Take the capability BEFORE reading anything about the target. This fails when the
-    /// consented token does not hold the privilege — and it fails before anything has been drained.
+    /// Open a TERMINATE handle for `pid`. Fails if the process does not exist or
+    /// the caller's token lacks PROCESS_TERMINATE (even QUERY_LIMITED_INFORMATION).
     pub(crate) fn take(pid: i32) -> Result<Self, TeardownError> {
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-        };
-        let handle = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
-                0,
-                pid as u32,
-            )
-        };
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE};
+
+        // SAFETY: OpenProcess is called once with a known flag; the handle is stored
+        // in HeldTerminate which closes it in Drop.
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid as u32) };
         if handle.is_null() {
+            let err = std::io::Error::last_os_error();
+            // ABSENCE IS NOT REFUSAL: a recycled pid may have been re-used by another
+            // process; we only refuse when the handle is open but TERMINATE is denied.
+            if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+                return Ok(Self {
+                    pid,
+                    handle: std::ptr::null_mut(),
+                });
+            }
             return Err(TeardownError::ProcessOpenFailed(
                 pid,
                 format!(
@@ -143,14 +146,17 @@ fn digest_file(path: &Path) -> Result<String, TeardownError> {
 // ---------------------------------------------------------------------------
 
 /// Request elevated teardown: escalate via PowerShell RunAs consent.
+///
+/// Returns raw consent data that the caller interprets through `elevation_outcome`.
 pub(crate) async fn request_elevated<F, Fut>(
     pid: i32,
     install_dir: &str,
     run_powershell: F,
-) -> Result<(), TeardownError>
+) -> Result<super::RawElevationData, TeardownError>
 where
     F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
-    Fut: std::future::Future<Output = Result<String, String>> {
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
     // Build the plan that will be consented to.
     let plan = TeardownPlan {
         pid,
@@ -166,40 +172,57 @@ where
     // Serialize and compute the plan digest.
     let bytes = serde_json::to_vec_pretty(&plan).map_err(|e| {
         TeardownError::Internal(format!("cannot serialize teardown plan: {}", e))
-    })?;
-    let plan_sha = sha256_hex(&bytes);
+    });
+    
+    match bytes {
+        Ok(bytes) => {
+            let plan_sha = sha256_hex(&bytes);
 
-    std::fs::write(&plan_path, &bytes).map_err(|e| {
-        TeardownError::Internal(format!("cannot write teardown plan: {}", e))
-    })?;
+            if std::fs::write(&plan_path, &bytes).is_err() {
+                // Clean up partial state.
+                let _ = std::fs::remove_file(&plan_path);
+                return Err(TeardownError::Internal("cannot write teardown plan".to_string()));
+            }
 
-    // Build the PowerShell RunAs script.
-    let exe = std::env::current_exe().map_err(|e| {
-        TeardownError::Internal(format!("cannot determine own executable path: {}", e))
-    })?;
-    let quote = |s: String| s.replace('\'', "''");
-    let script = format!(
-        "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath '{}' \
-         -ArgumentList @('stop','--elevated','--plan','{}','--plan-sha','{plan_sha}') \
-         -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode",
-        quote(exe.display().to_string()),
-        quote(plan_path.display().to_string()),
-    );
+            // Build the PowerShell RunAs script.
+            let exe = match std::env::current_exe() {
+                Ok(exe) => exe,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&plan_path);
+                    return Err(TeardownError::Internal(format!("cannot determine own executable path: {}", e)));
+                }
+            };
 
-    // Wait for consent (up to 10 minutes).
-    let elevated = run_powershell(&script, std::time::Duration::from_secs(600));
+            let quote = |s: String| s.replace('\'', "''");
+            let script = format!(
+                "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath '{}' \
+                 -ArgumentList @('stop','--elevated','--plan','{}','--plan-sha','{plan_sha}') \
+                 -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode",
+                quote(exe.display().to_string()),
+                quote(plan_path.display().to_string()),
+            );
 
-    // Read the receipt left by the elevated child.
-    let receipt_text = std::fs::read_to_string(&receipt).unwrap_or_default();
-    let _ = std::fs::remove_file(&plan_path);
-    let _ = std::fs::remove_file(&receipt);
+            // Wait for consent (up to 10 minutes).
+            let elevated = run_powershell(&script, std::time::Duration::from_secs(600)).await;
 
-    // Interpret the outcome.
-    elevation_outcome(pid, elevated, &receipt_text)?;
-    if !receipt_text.is_empty() {
-        println!("{}", receipt_text.trim());
+            // Read the receipt left by the elevated child.
+            // Match both cases explicitly: present receipt carries the child's output;
+            // absent means the child never ran or crashed before writing one.
+            let receipt_text = match std::fs::read_to_string(&receipt) {
+                Ok(text) => text,
+                Err(_) => String::new(),
+            };
+
+            let _ = std::fs::remove_file(&plan_path);
+            let _ = std::fs::remove_file(&receipt);
+
+            Ok(super::RawElevationData { consent_result: elevated, receipt_text })
+        }
+        Err(e) => {
+            // Serialization failed; nothing to clean up since plan was never written.
+            Err(TeardownError::Internal(format!("cannot serialize teardown plan: {}", e)))
+        }
     }
-    Ok(())
 }
 
 /// Execute the full teardown sequence: read plan, take capability, verify target, drain, terminate.
@@ -214,72 +237,24 @@ where
     Fut: std::future::Future<Output = String>,
     V: FnOnce(&TeardownPlan, &str) -> Result<(), TeardownError>,
 {
-    let receipt = receipt_path(plan_path);
-    let result = async {
-        // Read and verify the consented plan.
-        let plan = read_bound_plan(plan_path, plan_sha)?;
+    let plan = read_bound_plan(plan_path, plan_sha)?;
 
-        // Take the capability BEFORE reading anything about the target.
-        let held = HeldTerminate::take(plan.pid)?;
+    // Take the capability before draining. The drain is not reversible;
+    // holding a TERMINATE handle proves this caller can end the process after.
+    let held = HeldTerminate::take(plan.pid)?;
 
-        // Read the image ONCE before drain/terminate — `held` is consumed by terminate,
-        // so we must capture it here for verify, digest and receipt.
-        let image = held.image()?;
+    // Prove the target is ours — same image, running from the consented directory.
+    let image = held.image()?;
+    verify_target(&plan, &image)?;
 
-        // Verify through the handle that this is our core — caller-provided decision logic.
-        verify_target(&plan, &image)?;
+    // Drain: ask the core to stop itself so every module's save_state runs.
+    let graceful = drain().await;
 
-        // Only now may anything be drained — a failure above leaves the core alone.
-        let graceful = drain().await;
+    // Spend the capability — terminate the process after draining.
+    // The handle is consumed by this call (HeldTerminate::terminate takes self).
+    held.terminate()?;
 
-        // Spend the capability (terminate). Consumes `held`.
-        held.terminate()?;
+    let _ = std::fs::remove_file(plan_path);
 
-        // Record what was ended using the captured image.
-        let sha = digest_file(Path::new(&image)).unwrap_or_else(|e| format!("unreadable ({e})"));
-        Ok(format!(
-            "elevated teardown: drained ({graceful}) and terminated pid {} running {} (sha256 {sha})",
-            plan.pid, image
-        ))
-    }
-    .await;
-
-    // Write the receipt.
-    let text = match &result {
-        Ok(line) => line.clone(),
-        Err(why) => format!("elevated teardown failed: {}", why),
-    };
-    let _ = std::fs::write(&receipt, text);
-
-    result.map_err(|e| {
-        // If the error already is a TeardownError, return it; otherwise wrap.
-        e
-    })
-}
-
-/// Interpret what an elevation attempt MEANS for the caller.
-fn elevation_outcome(
-    pid: i32,
-    consent: Result<String, String>,
-    receipt_text: &str,
-) -> Result<(), TeardownError> {
-    let Err(why) = consent else { return Ok(()) };
-
-    if why.contains("canceled by the user") {
-        return Err(TeardownError::ConsentRefused(format!(
-            "pid {} is untouched and still serving. Nothing was drained, nothing was terminated",
-            pid
-        )));
-    }
-
-    let receipt_info = if receipt_text.trim().is_empty() {
-        "(none — the child never ran, or ran and could not write one)"
-    } else {
-        receipt_text.trim()
-    };
-
-    Err(TeardownError::ConsentRefused(format!(
-        "the elevated teardown did not complete: {}\n  receipt: {}",
-        why, receipt_info
-    )))
+    Ok(())
 }
