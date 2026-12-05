@@ -1,0 +1,57 @@
+# Genome routing experiments, December 2026
+
+**Decision.** Use aligned cosine retrieval for candidate discovery. Keep outcome verification and abstention in the decision to activate or adopt. The tested learned mixture changed weights across cases but did not beat the strongest simple baseline on intact inputs. The proposed next test uses real compatible LoRAs and measures behavioral lift. [Architecture and trial design](../architecture/LEARNED-GENOME-ROUTING.md) · [Replay programs and raw aggregate results](genome-routing-replay/)
+
+## What was measured
+
+| Experiment | Inputs and control | Result |
+| --- | --- | --- |
+| Cross-model alignment | Last-token outputs from frozen Qwen3.5-0.8B Q8_0 and Qwen2.5-0.5B-Instruct Q4_K_M on 132 identical commit titles. Fit PCA per model and orthogonal Procrustes on 90 pairs. Retrieve among 42 held-out target vectors by cosine. | Top-one matches at 8, 16 and 32 dimensions were 22, 33 and 38. Shuffled fit pairs yielded 1, 0 and 0. At 32 dimensions, excluding the identical title gave just 4/42 nearest neighbors in the same crate, versus 8/42 with the projected target model alone. Identity matching transferred more readily than task relevance. |
+| Transformer-free routing | TF-IDF nearest centroid on 396 single-crate commit titles. Train/validation/test sizes 257/59/80. Predict the crate. | 19/80 correct versus 12/80 for the majority crate. No validation threshold reached 80% precision at ten accepts. |
+| Distinct views | Pair a commit description with identifiers from added Rust lines. Of 3,500 non-merge commits inspected, 465 qualified. File-disjoint train/validation/test of 355/31/79. Search 79 held-out changes. | BM25 got 55/79 top-one and 72/79 top-five. A trained word-to-identifier table got 20/79 versus 1/79 with permuted training pairs. Removing each change’s own title terms from its indexed identifiers yielded 3/79 for the learned table, 0/79 for BM25. |
+| Confidence and cost | Choose a lexical margin threshold on validation. Test before and after adding distractors. | The gate accepted 52/79 and got 49 right. With 465 candidates it accepted 44 and got 40 right. Warm indexed scoring was about 10 microseconds per pretokenized query at 79 candidates. No energy, ingestion, fallback or model-extraction cost was measured. |
+| Prior experience only | Predict the touched file from a change description using earlier changes ordered by commit timestamp. Validate on 70 queries, test on 140. | Correct file first on 20/140, in top five on 32/140; most recent file got 10/140. Only 53 test files had a prior example. The retrospective gate accepted 43 and got 11 right; recalibration could not reach 90% precision at ten accepts. Local branch visibility was unverified. Touched file is a proxy for useful experience. |
+| Novelty and retention | Predict nearest prior crate using native Qwen embeddings. Start with 48 examples, hold out 12 early retention probes, calibrate distance on 30 and replay 42 later cases. Admit examples only after their label is available. | Distance-gated storage got 4/42 on the 0.5B representation and 3/42 on 0.8B, within the range of 300 matched-count random schedules. The 0.5B gate reduced old correct cases from 5/12 to 3/12. Storing verified mistakes yielded 6/42 on both models; retention fell on both. This small proxy study gives no basis for promoting either update policy. |
+| Direct behavioral witness | Extract and compile the effective CPU weight-repacking assignments from PR 6359 before and after correction. Six fixed cases exercise serving and learning with CPU, partial and full offload. | Parent c6ca0c27e passed 4/6. Candidate a2d19f421 passed 6/6. Two serving-only cases recovered; the other four decisions held. This verifies a specific code change, independent of perplexity. It does not establish learned or end-to-end model improvement. |
+
+## Can the mixer learn patterns?
+
+Two score channels act as proxy experts: lexical retrieval and a translation table trained on paired views. Each candidate score is a weighted sum of their normalized outputs. The target is the exact matching implementation. The two conditions use the same held-out files and queries. The masked condition deliberately removes shared words and is a stress test.
+
+| Policy | Intact top-one / 79 | Masked top-one / 79 | Intact / masked mean reciprocal rank |
+| --- | ---: | ---: | --- |
+| Lexical only | 55 | 0 | .786 / .022 |
+| Learned translation only | 20 | 3 | .375 / .105 |
+| Fixed equal mixture | 49 | 0 | .714 / .040 |
+| Choose one expert using a validation-selected lexical margin | 45 | 0 | .629 / .056 |
+| Learn contribution weights from outcome features | 55 | 0 | .781 / .037 |
+| Same learner with shuffled training outcomes | 55 | 0 | .777 / .028 |
+
+The **learned** router is trained to predict the reciprocal rank obtained by each of five scalar choices (second expert weight 0, .25, .5, .75, 1). Its inputs are available at ranking time: the experts’ margins, agreement, scores assigned to one another’s first choice, lexical coverage and query length. Seven file-disjoint folds produced out-of-fold expert scores on 355 training changes in both conditions. These are 710 routing observations, with two correlated observations per change. Ridge regularization was selected on validation. Test-time selection uses predicted utility and sees no answer label.
+
+On intact inputs it chose the five weights 33, 21, 9, 2 and 14 times respectively. It learned a variable policy and recovered the lexical baseline’s top-one count, but shuffling outcome labels matched that count. On masked inputs it missed all top-one matches, including the three the translation expert could retrieve alone. This is an exploratory extension of an already inspected test set. Both channel scores were computed for this experiment. A zero contribution therefore demonstrates no compute savings. None of these arms applies adapters to a transformer.
+
+## How these results inform the mind and mesh
+
+The observed serving bottleneck gives routing churn a concrete price. In a 900-second 5090 window, 3,178 native state moves copied 7.76 TB; inbound movement took about 745 seconds. Another window had zero resident completions, eleven one-off completions and only 0.306 seconds switching. These workloads show why both cache movement and completed resident work belong in an evaluation. They provide no evidence that geometric rotation compresses KV or that a new mixer would solve either window.
+
+Kimi’s signed review and persisted staged-credit snapshot were separate receipts. Neither demonstrated an optimizer update or adopted phenotype. For a genome trial, require a trace from the lived episode through training, paired evaluation, adoption, restart and a new correct act. Federation adds an independently reproduced result on another opt-in node.
+
+## Research basis
+
+Stanford’s factual-recall experiment mapped a hidden representation from one frozen model into another with a rotation and a global scale. Selecting layers by functional transfer substantially outperformed selecting by geometric similarity. Their reduced-dimension result concerns factual keys. [Plato’s Key](https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key)
+
+The JEPA theorem depends on positive pairs being suitable observations of the same latent scene. This motivates pairing distinct descriptions of the same verified failure. A shared topic alone is a weaker training signal. [Proving and Improving the Platonic Representation Hypothesis with JEPAs](https://arxiv.org/abs/2610.39302)
+
+Learned within-model rotations for quantization and on-policy distillation with low-precision experts provide separate precedents for the compression and teacher-free student experiments. A cross-model hidden-state map is insufficient evidence for direct weight editing or adapter compatibility. [SpinQuant](https://arxiv.org/abs/2405.16406) · [Inkling 2 Mini](https://thinkingmachines.ai/news/inkling-2-mini/)
+
+## Reproduce
+
+Use an isolated scratch directory as the working directory. Copy the adjacent replay programs there. The recorded runs used Node, ml-matrix 6.12.1, Git and the Windows Rust compiler for the isolated behavioral witness. Preserve the committed result files for comparison; scripts emit local results into their working directory.
+
+1. From the Continuum checkout at f425fb6119, export three UTF-8 inputs into scratch. For history-input.txt run `git log f425fb6119 --no-merges -n 900 --format='@@%H %s' --name-only -- 'core/*/src/*.rs'`. For rust-changes.diff run `git log f425fb6119 --no-merges -n 3500 --format='@@COMMIT %H %s' --no-renames --no-ext-diff --no-color -U0 -p -- 'core/*/src/*.rs'`. For commit-times.txt run `git log f425fb6119 -n 15000 --format='%H %ct'`.
+2. Run router.cjs to produce examples.json. Set LLAMA_SERVER to the local native binary. Run embed.cjs with model path, unused loopback port and output file (qwen05.json or qwen08.json) for each model. Use the Q4_K_M Qwen2.5 snapshot 9217f5db79a29953eb74d5343926648285ec7e67 and Q8_0 Qwen3.5 snapshot 6ab461498e2023f6e3c1baea90a8f0fe38ab64d0. The collector uses CPU, last-token pooling and three threads. Run align.cjs and novelty.cjs.
+3. Run cross-view.cjs, prior-only.cjs, mix.cjs and learned-mix.cjs with Node. The first script exports the shared extractor and scoring functions. Repeated timing runs vary with host load.
+4. Set CONTINUUM_REPO to a checkout containing both reviewed revisions and run behavioral-witness.cjs. The harness compiles extracted effective assignments into a temporary executable. It does not build the entire engine.
+
+No production inference change, M5 deployment, learned gene adoption, global marketplace transaction or energy advantage is claimed by this record.

@@ -1,0 +1,96 @@
+[
+  {
+    "sha": "c6ca0c27e495c17001c709d9c41b4b16f05785a6",
+    "checks": [
+      {
+        "gpuLayers": 0,
+        "mode": "ServesOnly",
+        "expected": true,
+        "actual": false,
+        "pass": false
+      },
+      {
+        "gpuLayers": 0,
+        "mode": "Learns",
+        "expected": false,
+        "actual": false,
+        "pass": true
+      },
+      {
+        "gpuLayers": 12,
+        "mode": "ServesOnly",
+        "expected": true,
+        "actual": false,
+        "pass": false
+      },
+      {
+        "gpuLayers": 12,
+        "mode": "Learns",
+        "expected": false,
+        "actual": false,
+        "pass": true
+      },
+      {
+        "gpuLayers": -1,
+        "mode": "ServesOnly",
+        "expected": true,
+        "actual": true,
+        "pass": true
+      },
+      {
+        "gpuLayers": -1,
+        "mode": "Learns",
+        "expected": true,
+        "actual": true,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "sha": "a2d19f4210f2706f89e8b8f7f75b116400f8b80d",
+    "checks": [
+      {
+        "gpuLayers": 0,
+        "mode": "ServesOnly",
+        "expected": true,
+        "actual": true,
+        "pass": true
+      },
+      {
+        "gpuLayers": 0,
+        "mode": "Learns",
+        "expected": false,
+        "actual": false,
+        "pass": true
+      },
+      {
+        "gpuLayers": 12,
+        "mode": "ServesOnly",
+        "expected": true,
+        "actual": true,
+        "pass": true
+      },
+      {
+        "gpuLayers": 12,
+        "mode": "Learns",
+        "expected": false,
+        "actual": false,
+        "pass": true
+      },
+      {
+        "gpuLayers": -1,
+        "mode": "ServesOnly",
+        "expected": true,
+        "actual": true,
+        "pass": true
+      },
+      {
+        "gpuLayers": -1,
+        "mode": "Learns",
+        "expected": true,
+        "actual": true,
+        "pass": true
+      }
+    ]
+  }
+]

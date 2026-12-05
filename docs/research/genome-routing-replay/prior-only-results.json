@@ -1,0 +1,19 @@
+{
+  "cases": 465,
+  "validation": 70,
+  "test": 140,
+  "seen": 53,
+  "top1": 20,
+  "top5": 32,
+  "recency": 10,
+  "oldGate": {
+    "accepted": 43,
+    "right": 11
+  },
+  "threshold": null,
+  "recalibrated": {
+    "accepted": 0,
+    "right": 0
+  },
+  "meanScoreMs": 0.3647085714285668
+}

@@ -1,0 +1,17 @@
+{
+  "n": 396,
+  "train": 257,
+  "validation": 59,
+  "test": 80,
+  "labels": 25,
+  "majority": "continuum-engine",
+  "majorityCorrect": 12,
+  "top1Correct": 19,
+  "threshold": null,
+  "validationAccepted": 0,
+  "validationCorrect": 0,
+  "testAccepted": 0,
+  "testAcceptedCorrect": 0,
+  "elapsedMs": 1.5770999999999944,
+  "centroidEntries": 2395
+}
