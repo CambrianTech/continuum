@@ -33,6 +33,19 @@ On intact inputs it chose the five weights 33, 21, 9, 2 and 14 times respectivel
 
 A retrospective check measures the headroom available to the router. On intact queries, choosing the better individual expert with the answer in hand gives 56/79. Choosing the best of the five mixtures per query gives 58/79. Two cases require an intermediate weight to rank the target first. On masked queries, both ceilings are 3/79. These are upper bounds for this candidate set. The learner has yet to identify those two cases prospectively.
 
+## Native two-adapter smoke test
+
+Two distinct Kimi code_owner GGUF adapters were loaded into an isolated CPU process serving Qwen3.8-27B Q4_K_M, snapshot 0669b98607d47046c7c2b3f801011d54a08cfccf. The engine reported revision 7d72fbae7. We read the contribution scalars back before each pair of requests. Greedy decoding used three CPU threads, a fresh prefill and the same prompts in each arm. Two bitwise expressions have reproducible answers, 3 and 6 respectively. The initial newline-stop probe returned empty strings in all eight trials. A second run constrained output to one decimal digit.
+
+| Adapter A, B | First output | Second output | Correct |
+| --- | ---: | ---: | ---: |
+| 0, 0 | 4 | 5 | 0/2 |
+| 1, 0 | 4 | 5 | 0/2 |
+| 0, 1 | 5 | 3 | 0/2 |
+| 0.5, 0.5 | 5 | 3 | 0/2 |
+
+The eight constrained requests took 7.70–8.13 seconds each. Fixed run order and two prompts preclude a speed comparison. These prompts test the native weighting and scoring path. They do not evaluate code ownership skills. The next outcome trial needs representative tasks with complementary successes from the two genes before training a router.
+
 ## How these results inform the mind and mesh
 
 The observed serving bottleneck gives routing churn a concrete price. In a 900-second 5090 window, 3,178 native state moves copied 7.76 TB; inbound movement took about 745 seconds. Another window had zero resident completions, eleven one-off completions and only 0.306 seconds switching. These workloads show why both cache movement and completed resident work belong in an evaluation. They provide no evidence that geometric rotation compresses KV or that a new mixer would solve either window.
