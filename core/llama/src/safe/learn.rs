@@ -474,21 +474,6 @@ impl LearnRun<'_, '_, '_> {
         }
     }
 
-    /// One indivisible graph node: the finest quantum, for a turn that cannot wait a whole chunk.
-    pub fn graph_step(&mut self) -> Result<Progress, LearnRefusal> {
-        if let Some(ended) = self.state.ended() {
-            return ended;
-        }
-        let status = unsafe { sys::llama_opt_learn_graph_step(self.learner.ctx.as_ptr()) };
-        self.reconciled();
-        self.observe(status, "learn_graph_step")
-    }
-
-    /// Whether a further gradient chunk remains (restoration needs no new grant).
-    pub fn needs_gradient(&mut self) -> bool {
-        unsafe { sys::llama_opt_learn_needs_gradient(self.learner.ctx.as_ptr()) }
-    }
-
     /// Stop admitting gradient chunks; later steps only restore the served tail. Steps already
     /// committed stay committed. Call between steps; a repeat is harmless.
     pub fn drain(&mut self) {
