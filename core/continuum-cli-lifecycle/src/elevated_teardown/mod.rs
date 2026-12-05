@@ -330,6 +330,7 @@ where
 // Tests — all pure or using mock implementations, safe on every platform
 // ---------------------------------------------------------------------------
 
+use continuum_host::teardown::elevation_outcome;
 #[cfg(test)]
 mod tests {
     use super::*;

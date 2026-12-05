@@ -171,9 +171,11 @@ pub(super) async fn request_graceful_stop(_authority_preflighted: &MayDrain) -> 
     say_turns_may_settle();
     match tokio::time::timeout(GRACEFUL_STOP_BUDGET, req).await {
         Ok(Ok(value)) => {
+// unwrap_or: the core always includes "state_is_durable" in its reply; false means not durable, which is a valid reading.
             let durable = value.get("state_is_durable").and_then(Value::as_bool).unwrap_or(false);
             let summary = value.get("summary")
                 .and_then(Value::as_str)
+// unwrap_or: the core always includes "summary" in its reply; absent means it could not produce one.
                 .unwrap_or("the core answered without a summary")
                 .to_string();
             if durable { GracefulStop::Durable(summary) } else { GracefulStop::Incomplete(summary) }

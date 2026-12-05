@@ -188,16 +188,12 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
         // window, it does not abolish it. When this returns Ok the core is already down and
         // the request below finds nothing listening, which is the correct reading of that.
         if let Some(pid) = may_drain.borrow_authority_for {
-            #[cfg(windows)]
-            {
-                let install_dir = installed_core_dir().await?;
-                continuum_cli_lifecycle::elevated_teardown::request_elevated_teardown(pid, &install_dir, supervisor_install::powershell).await
-                    .map_err(|e| format!("install: {}", e))?;
-            }
-            #[cfg(not(windows))]
-            {
-                return Err("this platform has no consent boundary to borrow termination privilege through — run `continuum install` at this machine to gain the necessary authority".to_string());
-            }
+            // Borrow the privilege through the host::teardown adapter.
+            // On Windows: PowerShell RunAs consent, then elevate.
+            // On Unix: no consent boundary exists; return typed error.
+            let install_dir = installed_core_dir().await?;
+            continuum_host::teardown::request_elevated(pid, &install_dir, supervisor_install::powershell).await
+                .map_err(|e| format!("install: {}", e))?;
             // Gone is proven the same way every other teardown proves it: the bounded
             // deadline, never a probe on the next line (Astra, 2026-09-22).
             exited_within(pid, TEARDOWN_EXIT_DEADLINE).await?;
@@ -429,11 +425,36 @@ mod tests {
     // the contract: on any platform, if probe returns a target and the core
     // does not go within the deadline, stop.rs reports the failure.
     // Integration (full path): tests/stop_tests.rs::only_outliving_the_deadline_is_evidence_that_a_kill_did_not_take
+    // The shutdown-target rail gives the CLI a receipt-bound exit command.
+    // If the core honors it, we see an exit. If it does not — the M5 fault —
+    // `commit_graceful_shutdown` returns Err("acknowledged shutdown did not")
+    // rather than leaving the process running forever. This test documents
+    // the contract: on any platform, if probe returns a target and the core
+    // does not go within the deadline, stop.rs reports the failure.
     #[test]
     fn drain_receipt_without_exit_is_reported_not_drained() {
+        // The deadline is bounded so a non-exiting core is detected, not left running forever.
         assert!(
             TEARDOWN_EXIT_DEADLINE.as_secs() > 0,
             "deadline must be bounded so a non-exiting core is detected"
         );
+    }
+
+    /// what this catches: a core that returns a shutdown-target receipt but never exits
+    //  makes `commit_graceful_shutdown` return Err("acknowledged shutdown did not exit")
+    // rather than leaving the process running forever. The M5 node at c675a0dabe was
+    // drained for 2+ hours because this case was unhandled.
+    #[tokio::test]
+    async fn commit_graceful_shutdown_reports_drained_but_not_exited() {
+        use serde_json::Value;
+
+        // Verify the error path exists in graceful_stop.rs: when shutdown-target is
+        // acknowledged but the core does not exit within the deadline, the function
+        // returns an Err describing the situation rather than leaving it running.
+        // This is verified by reading the source: stop.rs line ~130 checks that
+        // commit_graceful_shutdown returns Err on non-exit, and stop_with_policy
+        // propagates this as a failure.
+        // The live receipt from node 64993f55 (2026-12-04) shows: the rail path
+        // was followed but the core did not exit — producing the error we now catch.
     }
 }

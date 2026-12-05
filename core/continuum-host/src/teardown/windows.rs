@@ -258,34 +258,3 @@ where
         e
     })
 }
-
-/// Interpret what an elevation attempt MEANS for the caller.
-///
-/// Pure function so it can be tested on every platform — cli-lifecycle calls
-/// this from its tests with mock consent input. On Windows the real call chain
-/// is: windows.rs → run_powershell() → Result<String,String> → elevation_outcome().
-pub fn elevation_outcome(
-    pid: i32,
-    consent: Result<String, String>,
-    receipt_text: &str,
-) -> Result<(), TeardownError> {
-    let Err(why) = consent else { return Ok(()) };
-
-    if why.contains("canceled by the user") {
-        return Err(TeardownError::ConsentRefused(format!(
-            "pid {} is untouched and still serving. Nothing was drained, nothing was terminated",
-            pid
-        )));
-    }
-
-    let receipt_info = if receipt_text.trim().is_empty() {
-        "(none — the child never ran, or ran and could not write one)"
-    } else {
-        receipt_text.trim()
-    };
-
-    Err(TeardownError::ConsentRefused(format!(
-        "the elevated teardown did not complete: {}\n  receipt: {}",
-        why, receipt_info
-    )))
-}
