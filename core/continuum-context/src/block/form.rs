@@ -3,7 +3,6 @@
 //! is made: a brief lock claims the making, the maker makes outside it and publishes, and a reader that arrives
 //! meanwhile waits on that one making's completion (a page fault on in-flight I/O), never on a lock.
 
-use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -56,15 +55,6 @@ pub(crate) enum Fresh {
 pub(crate) enum Unmade<X> {
     Maker(X),
     Place(PlaceRefused),
-}
-
-impl Unmade<Infallible> {
-    pub(crate) fn place(self) -> PlaceRefused {
-        match self {
-            Unmade::Maker(never) => match never {},
-            Unmade::Place(refused) => refused,
-        }
-    }
 }
 
 /// A making in flight: its revision and the cell its maker publishes into (`None`: it was refused).

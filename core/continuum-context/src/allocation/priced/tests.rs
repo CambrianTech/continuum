@@ -369,3 +369,24 @@ fn her_own_growth_past_the_measured_top_is_held_not_turned_over() {
     let granted = plan.granted(&format!("{}conversation", id::VIEW));
     assert!(granted >= view_held, "her view is granted what it sent, so it appends instead of turning over: {granted} < {view_held}");
 }
+
+// what this catches (Aiko on the M5, 2026-12-05 02:05:52Z: measured 29,077..66,018, her view 59,525 sent, a 4,114-token
+// result arrived): a release past one step of the measured top regardless of cost, so a view 902 tokens past the step
+// was granted 58,623 and re-prefilled everything it had sent. Held, her view keeps what it sent and has room for one
+// act of her growth; a view far past what was measured still turns over (the 2026-11-11 test above).
+#[test]
+fn a_view_just_past_one_step_is_held_when_the_turnover_costs_more() {
+    let measured = (29_077, 66_018);
+    let mut claims = act(Newest::Pageable { whole: 4_114, least: 600 }, ContextPrice::Measured(m5_over(measured)));
+    let sent = 59_525;
+    let view = &mut claims.view[1].claim;
+    view.min_tokens = view.floor_tokens + sent;
+    view.max_tokens = view.max_tokens.max(view.min_tokens);
+    let view_held = claims.view[1].claim.min_tokens;
+    let floor = least(&choosable(&claims), NewestShown::Whole);
+    let plan = allocate(262_144, claims);
+    assert!(matches!(plan.priced, Priced::OutsideMeasured { measured: m } if m == measured), "held outside, never released: {:?}", plan.priced);
+    let granted = plan.granted(&format!("{}conversation", id::VIEW));
+    assert!(granted >= view_held, "her view keeps what it sent: {granted} < {view_held}");
+    assert!(held(&plan) > floor, "room above what she must hold for her next append: {} <= {floor}", held(&plan));
+}

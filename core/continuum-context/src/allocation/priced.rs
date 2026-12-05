@@ -144,6 +144,19 @@ fn view_sent(claims: &ActClaims) -> u32 {
         .fold(0u32, u32::saturating_add)
 }
 
+/// Whether turning her view over to `released` tokens costs her less than holding `held`, over the acts the turnover
+/// buys: it shrinks her acts only until her `growth` per act refills the gap, `k` acts, so it pays one whole re-prefill
+/// and `k - 1` smaller acts against `k` acts held whole and warm.
+fn turnover_is_cheaper(time: &ActTime, held: u32, released: u32, growth: u32) -> bool {
+    let gap = held.saturating_sub(released);
+    if gap == 0 {
+        return false;
+    }
+    let acts = f64::from(gap.div_ceil(growth.max(1)));
+    let (held, released) = (f64::from(held), f64::from(released));
+    time.seconds_prefilling(released, released) + (acts - 1.0) * time.seconds(released) < acts * time.seconds(held)
+}
+
 /// The context `plan` holds: its window less her reply's grant.
 fn held_context(plan: &ActPlan) -> u32 {
     plan.window.saturating_sub(plan.granted(id::REPLY))
@@ -216,8 +229,10 @@ pub(super) fn hold(window: u32, claims: ActClaims) -> ActPlan {
     // spread of everything measured was a step that could jump to the whole window (Benchy, the M5,
     // 2026-11-26 01:48Z: measured 9,952..159,015, a trial of 262,144).
     let grows = time.fresh.at(f64::from(measured.1)).max(0.0) as u32;
-    let step = measured.1.saturating_add(grows.max(claims.reply.max_tokens));
-    let outside = ActPlan { priced: Priced::OutsideMeasured { measured }, ..plan_at(window.min(step.max(floor)), claims.clone()) };
+    let growth = grows.max(claims.reply.max_tokens);
+    let step = measured.1.saturating_add(growth);
+    // Held outside: at least one act of her growth above what she must hold, so her next append fits without a turnover.
+    let outside = ActPlan { priced: Priced::OutsideMeasured { measured }, ..plan_at(window.min(step.max(floor.saturating_add(growth))), claims.clone()) };
     if lo > hi {
         // What she must hold lies past every context measured. Within one step of the top it is her
         // own growth, the step an upward trial takes: held, her next act measures it. Releasing it
@@ -228,11 +243,14 @@ pub(super) fn hold(window: u32, claims: ActClaims) -> ActPlan {
         if floor <= step {
             return outside;
         }
-        // Past a step: holding it cannot be priced, and serving the whole window let it grow to the
-        // ceiling (the M5, 2026-11-11). Her view's held basis is flex, never a floor: release it, and
-        // the act is priced inside the measured contexts; her view turns over into it, oldest first.
+        // Past a step her view is released only when the turnover is the cheaper of the two: holding past the
+        // measured top was a wall here, so a view 902 tokens past one step re-prefilled all 59,525 it had sent (Aiko,
+        // the M5, 2026-12-05 02:05:52Z, measured 29,077..66,018). Serving the whole window let her grow to the ceiling
+        // (the M5, 2026-11-11), so a hold is her floor plus one act of her growth, never the window, and the trade
+        // turns to a release as she grows past what the turnover saves.
         let released = released(&claims);
-        if least(&choosable(&released), served.newest_shown()) < floor {
+        let released_floor = least(&choosable(&released), served.newest_shown());
+        if released_floor < floor && turnover_is_cheaper(&time, floor.saturating_add(growth), step.max(released_floor), growth) {
             return hold(window, released);
         }
         return outside;
