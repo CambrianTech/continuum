@@ -334,6 +334,25 @@ matched window; the 5090 verifies CUDA once a candidate lands (Codex, 12-02).
    read from the tree, stealing between workers, never preempting a running handler), `sage::component`,
    `sage::frame_no`, in our own files; unit tests of ordering, coalescing and rest under contention; no upstream
    function edited.
+   **Every serial edge needs a reason (Joel, 2026-12-05: "have a REASON to not run something in parallel").** Today
+   `driver::run` (`persona_scheduler/driver.rs:356`) runs every stage of a step on the engine thread in sequence:
+   drain, pick, encode, block in `settle`, sample on the CPU, record, checkpoint. Measured on the M5 (33c927645b and
+   before, 2026-12-05): the engine thread waits on the GPU 69% of the time and encodes 27% while the GPU idles, so
+   neither is ever busy while the other works. Each edge, and what removes it:
+
+   | Edge | Real dependency | Removed by |
+   |---|---|---|
+   | encode N+1 after N lands | only a decode of the same mind (N+1's input is N's token) | the sampled token written into N+1's input on the device queue (step 4); prefill chunks and other minds never depended on N |
+   | the engine thread blocks in `settle` | none: only CPU readers of N's outputs need it landed | the completion as an event on the ring (`landing`), read on a worker |
+   | sampling on the CPU | none outside an active grammar | the device sampler; grammar-active rows on a worker |
+   | the lane's pick for N+1 | its measured costs and the waiting set, never N's result | the lane component publishing its choice as state |
+   | record, emit, stop detection | N's token, not the engine thread | the existing stages, fed by `landing` |
+   | a checkpoint at a boundary | N's rows written | the fence on her rows alone (`fences`), read on a worker |
+   | an ending (EOG, a stop) | known only after N lands | speculation: N+1 is already encoded; if N ended, its one row is rewound, never waited for |
+
+   The one serial edge left is the device's in-order queue. Gate: the engine thread never blocks on the device
+   while a step is ready, and `busy_permille >= 950` while turns wait.
+
 3. **The frame as components (F1).** `composer`, `encoder`, `landing` over the double-buffered `frame` and
    `graph_cache`; the engine thread stops waiting; the completion is an event on the ring. Validator: a replay of
    captured decode at fixed depths against stock `llama-bench`. Live: `busy_permille >= 950` while turns wait.
