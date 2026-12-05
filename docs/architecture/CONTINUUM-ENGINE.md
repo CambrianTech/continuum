@@ -562,6 +562,56 @@ Order: the probe of each claim's grant, min and max (7d3641969e) names where the
 object and `cases::start` land in `continuum-context` with the faculty moved onto them and the four sites deleted;
 validated on the replay (card 88f4b2c1) and then a live window against 01:42-02:07Z.
 
+#### The object map of a mind's context (2026-12-05)
+
+`continuum-context` holds about 130 public types in 40 files. Charted by purpose and data, they fall into eight
+families, and inside most families the same fields and decisions repeat under different names. Each repeat is a fact
+with two owners; the M5's turnovers on 2026-12-05 came from two of them (a held basis counted by a key's prefix while
+identity was the element; a release decided by the price while the depth was decided by the view). The map, then the
+moves:
+
+```text
+Mind's context
+├── Identity ........ ElementId, ContentHash, Activity, SubjectId, Fingerprint, SourceId(String), Item.key(String)
+├── Content ......... Item {full, summary, pointer, stored}   nav::Entry, nav::Unit {full, summary, pointer}
+│                     MemoryBlock {bytes, tokens, embedding forms}   Rungs (each level's size), Level, Shape
+├── Lists ........... Source (trait, 10 direct leaves)   Collection (parent) + Family {Timeline, Standing, Ranked}
+│                     + Collected (adapter, 1 leaf: recall)   Perceived {Arrival, Entry, Sealed}
+├── The view ........ View, Epoch, Event, Sighting, Motion, Rereads, log, tail, held, advance
+├── Claims on room .. Span {floor, min, want}   FlexClaim {floor, min, max, priority, required}
+│                     view::Claim {floor, full, held, newest}   StartSource {floor, grant, newest, required, priority}
+│                     ViewClaim {claim, consumer, arrived}   Head {leveled, held, consumer}   Leveled   Group {options}
+├── Decisions ....... ActPlan, Priced, ActNeed, NewestShown, Searched, Depth/Chosen, Turnover, StartGrants/StartDepth
+├── Measurements .... ActTimeFit/Line/ActTime (forgetting fits)   Rereads/Tally/Hazard (decayed counts)
+│                     Motion/Measured   block Reads/Usage/Worth/NextRead/Cost
+└── Receipts and refusals
+                      Advance, SourceAdvance, Start, Receipt/Rendered, Placed, Judged
+                      Overflow == IrreducibleShortfall (same four fields, one copied into the other)
+                      StartRefused, GrantMismatch, FormRefused, PlaceRefused, EncodeRefused, EmbedRefused, Corrupt
+```
+
+The hierarchies of similarity, and what each compresses to:
+
+| Family | What repeats | The one form | Removes |
+|---|---|---|---|
+| Identity | a source's ownership spelled into `SourceId("source/key")`, parsed back by prefix | `SourceId { source, key }` typed; ownership by `ElementId` | the held-basis class of defect (3 turnovers in 15 min) |
+| Claims on room | floor/min/max/priority/required in seven structs, `SourceAllocation` echoing them as `requested_*` | one `Part` parent: id, priority, `Rungs` levels, held (resident basis), required, consumer; leaves declare only their difference (head parts re-prefill on change, view sources grow by append, act parts are this act's) | per-struct conversions in `view_claims`, `start_grants`, `choosable` |
+| Content | full/summary/pointer in `Item`, `nav::Entry`, `nav::Unit`; forms in `MemoryBlock` | an item's levels are each a `MemoryBlock` (born in one form, the rest made once on read); `Rungs` read their sizes | the text-only item; her own turn encoded again (step 2) |
+| Lists | `name/priority/items/fold` in ten direct `Source` leaves | every list a `Collection` of its `Family` (actions, conversation, thoughts: `Timeline`; board, held work, notices, facts, open views, blocks, tasks: `Standing`; recall: `Ranked`); `Source` stays the codec's side, reached through `Collected` | ten hand-written sources |
+| Decisions | keep/restore/turn over/how deep in four sites; the release in the price | `View::advance` through `cases::start` (above); every decider a SAGE `decide` case | the second deciders |
+| Measurements | decayed counts and forgetting lines, written per measure | SAGE's `decide::measured` (`Measured`, `Ewma`, `Window`) and `Surprise` as the parent of every running measure | four private decay schemes |
+| Refusals | `Overflow` and `IrreducibleShortfall` identical | one `Overflow` | a copy |
+| Receipts | per-operation report structs | kept: each reports a different operation; they stay typed | nothing |
+
+Order, each a pure move or a migration that deletes what it replaces, proven by the crate's tests and the replay:
+1. `Overflow` is the one refusal (`IrreducibleShortfall` deleted).
+2. `SourceId { source, key }` typed; every prefix test becomes a field read.
+3. `View::advance` and `cases::start`; the price's release branch and the faculty's turnover orchestration deleted.
+4. The `Part` parent for claims; `view_claims`, `start_grants` and `choosable` read it.
+5. The ten sources onto `Collection` families.
+6. Item levels as `MemoryBlock`s (step 2 of §4.0: her turn lands as a generated span).
+7. Running measures onto `decide::measured`.
+
 #### Levels from shape
 
 Levels are generated, not hand-written per source. `levels::summarize(full, Shape::…)`
