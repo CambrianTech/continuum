@@ -79,7 +79,8 @@ one owner:
 
 | Fact | Owner | Rule |
 |---|---|---|
-| The window | the model, at load | its own window, set once; bounded only by the weights and one mind's K/V fitting memory; never divided by a count |
+| The window | the model, at load | its own window, set once, on every node: a mind's window is her address space, as a process's is on a CPU core; memory never sizes it and no count divides it |
+| Where her K/V lives | the block layer (UNIFIED-PAGING) on the memory authority's continuous reading | her pages, allocated on touch, placed in VRAM, RAM or flash by the live reading; a mind at 40k holds 40k of K/V, never her whole window reserved |
 | Who is on the Core | the lane (`decide` case `lane`) | one mind at a time; every other mind's state stays in her own storage, a switch is a pointer |
 | How many minds stay resident | MindMemory and the block layer (UNIFIED-PAGING.md) | what their saved state fits across the tiers; never a planner lane count |
 | How long a step runs | the lane's chunk sizing (`decide` case `chunk`) | measured, within the act bound; an unmeasured mind's first step measures her, never the whole batch (IntelMac's Radeon, 2026-12-05: one 2048-token step was `Caused GPU Timeout Error`, 256 ran clean) |
