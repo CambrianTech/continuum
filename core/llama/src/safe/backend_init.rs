@@ -353,6 +353,8 @@ pub struct ModelParams {
     pub n_gpu_layers: i32,
     /// How the weights reach the device.
     pub load: WeightLoad,
+    /// Whether a LoRA's learn graph runs over these weights (decides how CPU weights are laid out).
+    pub learning: Learning,
 }
 
 /// How a model's weights reach the device. The fork decides `ByDevice` once from the device
@@ -367,7 +369,7 @@ pub enum WeightLoad {
 
 impl Default for ModelParams {
     fn default() -> Self {
-        Self { n_gpu_layers: -1, load: WeightLoad::ByDevice }
+        Self { n_gpu_layers: -1, load: WeightLoad::ByDevice, learning: Learning::ServesOnly }
     }
 }
 
@@ -442,7 +444,7 @@ impl Weights {
 
 impl PooledContextPlanner {
     pub fn open(path: &Path, n_gpu_layers: i32) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers, load: WeightLoad::Read };
+        let params = ModelParams { n_gpu_layers, load: WeightLoad::Read, learning: Learning::ServesOnly };
         Model::load_impl(path, params, Weights::Unallocated).map(Self)
     }
 
@@ -473,7 +475,7 @@ impl Model {
     /// Load only a GGUF's vocabulary (a vocab file such as the fork's `ggml-vocab-*.gguf`, or any
     /// model with its weights left on disk): tokenizing, rendering pieces and its chat template, nothing to run.
     pub fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice };
+        let params = ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice, learning: Learning::ServesOnly };
         Self::load_impl(path.as_ref(), params, Weights::Vocabulary)
     }
 
@@ -484,6 +486,7 @@ impl Model {
 
         let mut ffi_params = unsafe { sys::llama_model_default_params() };
         ffi_params.n_gpu_layers = params.n_gpu_layers;
+        ffi_params.use_extra_bufts = params.repacks_cpu_weights();
         ffi_params.no_alloc = weights == Weights::Unallocated;
         ffi_params.vocab_only = weights.vocab_only();
         ffi_params.load_mode = match params.load {

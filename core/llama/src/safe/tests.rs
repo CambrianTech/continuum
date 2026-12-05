@@ -88,3 +88,18 @@
         assert_eq!(PiecesText::try_from(cut), Ok(PiecesText { text: "ok ".into(), cut_bytes: 2 }));
         assert_eq!(PiecesText::try_from(vec![b'a', 0xFF, b'b']), Err(TextRefused::NotUtf8 { at: 1 }));
     }
+
+    /// what this catches: the repack decision llama gets (use_extra_bufts). A model that learns with weights on
+    /// the CPU must load unrepacked or its learn measure aborts the core (IntelMac canary 2026-12-05,
+    /// GGML_ASSERT(*cur_backend_id != -1) after "cannot use buft 'CPU_REPACK'"); one that only serves on the CPU
+    /// keeps the repacked layout; weights all on the device repack either way. #6359's first head assigned the
+    /// field twice and the second assignment won (Codex's review): this pins the effective value per case.
+    #[test]
+    fn only_a_model_that_learns_with_cpu_weights_loads_unrepacked() {
+        let params = |n_gpu_layers, learning| ModelParams { n_gpu_layers, load: WeightLoad::ByDevice, learning };
+        assert!(!params(0, Learning::Learns).repacks_cpu_weights(), "CPU weights that learn load unrepacked");
+        assert!(!params(12, Learning::Learns).repacks_cpu_weights(), "a partial offload still learns over CPU weights");
+        assert!(params(0, Learning::ServesOnly).repacks_cpu_weights(), "an embedding model on the CPU keeps the repack");
+        assert!(params(-1, Learning::Learns).repacks_cpu_weights(), "every layer on the device: nothing on the CPU to protect");
+        assert!(params(-1, Learning::ServesOnly).repacks_cpu_weights());
+    }

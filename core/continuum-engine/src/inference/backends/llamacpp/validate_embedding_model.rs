@@ -12,6 +12,7 @@ pub fn validate_embedding_model(
         ModelParams {
             n_gpu_layers: 0,
             load: llama::WeightLoad::ByDevice,
+            learning: llama::Learning::ServesOnly,
         },
     )?;
     let load_ms = started.elapsed().as_millis() as u64;
@@ -101,6 +102,9 @@ pub struct LlamaCppConfig {
     pub lane_capture: LaneCapture,
     /// What every mind's shadow grows with (MIND-PARTS §8c); `None`: minds serve without learning.
     pub in_work: Option<crate::inference::learning::InWorkPolicy>,
+    /// Whether this model trains in place (the engine) or only serves (embeddings, tools): decides whether CPU
+    /// weights are repacked (llama::Learning).
+    pub learning: llama::Learning,
 }
 
 impl Default for LlamaCppConfig {
@@ -120,6 +124,7 @@ impl Default for LlamaCppConfig {
             type_k: KvCacheType::F16,
             type_v: KvCacheType::F16,
             mmproj_path: None,
+            learning: llama::Learning::ServesOnly,
             lane_algorithm: continuum_sage::decide::cases::lane::SERVING,
             lane_capture: LaneCapture::none(),
             in_work: None,

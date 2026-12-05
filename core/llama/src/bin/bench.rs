@@ -23,6 +23,7 @@ fn main() {
         ModelParams {
             n_gpu_layers: -1,
             load: WeightLoad::ByDevice,
+            learning: llama::Learning::ServesOnly,
         },
     )
     .expect("load");

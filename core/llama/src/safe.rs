@@ -10,9 +10,11 @@ use std::sync::Once;
 use crate::sys;
 
 mod backend_init;
+mod weight_layout;
 mod native_log;
 pub use native_log::{set_native_log_sink, NativeLog, NativeLogSink};
 pub use backend_init::*;
+pub use weight_layout::Learning;
 mod expert_eval_cb;
 pub use expert_eval_cb::*;
 mod chat;
