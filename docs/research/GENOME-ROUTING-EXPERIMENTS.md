@@ -69,6 +69,20 @@ The observed serving bottleneck gives routing churn a concrete price. In a 900-s
 
 Kimi’s signed review and persisted staged-credit snapshot were separate receipts. Neither demonstrated an optimizer update or adopted phenotype. For a genome trial, require a trace from the lived episode through training, paired evaluation, adoption, restart and a new correct act. Federation adds an independently reproduced result on another opt-in node.
 
+## Anticipating CI from project history
+
+We froze 300 pull-request runs of Continuum Rust Tests (GitHub workflow 295951066). Keeping first attempts with a success or failure and one observation per head SHA left 168 heads. We evaluated the latest 68 by creation time, including 43 failures. For each prediction we admitted earlier results only after their recorded update time preceded the new run. All arms were teacher-free. Branch identity and title are GitHub snapshot values. The replay does not verify that a resident had seen them, that titles never changed, or that the current run was known in advance to finish without cancellation.
+
+| Signal | Correct / answered | Abstentions | Failures predicted to pass |
+| --- | ---: | ---: | ---: |
+| Historical majority | 43/68 | 0 | 0 |
+| Most recently completed run | 42/68 | 0 | 12 |
+| Most recently completed run on this branch | 52/56 | 12 | 3 |
+| Earlier run with most similar title | 56/68 | 0 | 3 |
+| Same title retrieval, prior labels cyclically shifted | 43/68 | 0 | 1 |
+
+The same-branch lookup made one false alarm. On the 12 cases without a previous result for that branch, title retrieval was correct on four, versus three for majority. Revisions of the same PR can share a branch, title and failing check. The observed signal supports looking at the preceding run to prioritize inspection. Exact-head CI still supplies the verdict. Independent projects and first-time failures remain untested. The initial 68 predictions took about 4 ms total after input parsing and tokenization, excluding data collection. [Replay](genome-routing-replay/ci-history.cjs) · [Frozen inputs](genome-routing-replay/ci-history-input.json)
+
 ## Research basis
 
 Stanford’s factual-recall experiment mapped a hidden representation from one frozen model into another with a rotation and a global scale. Selecting layers by functional transfer substantially outperformed selecting by geometric similarity. Their reduced-dimension result concerns factual keys. [Plato’s Key](https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key)
