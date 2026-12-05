@@ -246,12 +246,16 @@ impl LlmDeliberationFaculty {
             continuum_base::probe!(class = "genome.select.adopted_at_start", persona = %self.persona_name,
                 genes = genes.len() as u64, "her view started: the gene set the composer proposed rides this start's prefill");
         }
+        // The act's whole allocation as it decided her view's room: each claim's grant against its
+        // max, so a turnover with window to spare names the claim that took it.
+        let allocations = act.plan.allocations.iter().map(|a| format!("{}:{}/{}", a.source_id, a.allocated_tokens, a.requested_max)).collect::<Vec<_>>().join(",");
         continuum_base::probe!(
             class = "delib.view.sized",
             persona = %self.persona_name,
             view_tokens,
             granted,
             room,
+            allocations = %allocations,
             appended_per_act = appended_per_act.unwrap_or(0), // unwrap_or: no act yet in the epoch it replaced
             restart = view.started,
             shed_sources = shed.len(),
