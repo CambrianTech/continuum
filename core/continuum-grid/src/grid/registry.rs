@@ -42,7 +42,7 @@ pub struct FleetTransition {
     pub commits_behind: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FleetChange {
     WentStale,
     BackFresh,
@@ -132,6 +132,8 @@ impl NodeRegistry {
                 residents: 0,
                 resident_alarms: Vec::new(),
                 silent_secs: 0,
+                stale: false,
+                commits_behind: 0,
             });
     }
 
