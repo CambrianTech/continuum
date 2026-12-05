@@ -108,16 +108,29 @@ impl AircPersonaConversation {
                 Polled::Event(ev) => {
                     match ev {
                         None => {
+                            // Stream ended — airc-lib's subscribe channel closed.
+                            // This can happen when the daemon restarts and airc-lib's
+                            // internal reconnect fails silently. Instead of treating this
+                            // as terminal (which permanently silences the persona), attempt
+                            // re-subscription with gap replay, just like on membership change.
+                            self.stream_death_count += 1;
+                            if self.stream_death_count > crate::cognition::conversation::MAX_STREAM_DEATH {
+                                continuum_base::probe!(
+                                    class = "persona.inbound.stream_ended", persona = %self.own_peer_id,
+                                    "subscribe stream ended unrecoverably after {} retries — airc-lib wire fault"
+                                , self.stream_death_count);
+                                return Ok(None);
+                            }
                             continuum_base::probe!(
-                            class = "persona.inbound.stream_ended",
-                                        persona = %self.own_peer_id,
-                                        "airc subscribe stream ended unrecoverably — airc-lib dropped \
-                                         the subscription (likely wire-schema drift between continuum \
-                                         and airc builds, or the EventStream was released). NOT \
-                                         auto-resubscribing: airc-lib owns transient reconnection, so \
-                                         a terminal end here is a real fault to fix, not a hiccup to heal."
-                                    );
-                            return Ok(None);
+                                class = "persona.inbound.stream_ended", persona = %self.own_peer_id,
+                                "subscribe stream ended — attempting re-subscription (attempt {}/{})",
+                                self.stream_death_count, crate::cognition::conversation::MAX_STREAM_DEATH
+                            );
+                            // Trigger the same re-subscription path used on membership change.
+                            // refresh_membership() aborts the old pump, creates a fresh inbox,
+                            // pages subscribed rooms for gap replay, and queues missed events.
+                            self.refresh_pending = true;
+                            "subscribe stream ended — triggering re-subscription via refresh"
                         }
                         Some(Err(lag)) => {
                             return Err(format!("live stream lag: {lag}"));
@@ -136,9 +149,34 @@ impl AircPersonaConversation {
                 }
             };
             {
-                if !self.refresh_membership().await? {
-                    self.refresh_pending = false;
-                    continue;
+                // Recover from stream death with retries; propagate errors for
+                // membership changes (an explicit join that failed is a real fault).
+                let recovering_from_stream_death = reason.starts_with("subscribe stream");
+                match self.refresh_membership().await {
+                    Ok(false) => {
+                        self.refresh_pending = false;
+                        continue;
+                    }
+                    Ok(true) => {
+                        // Successful reconnection — reset the death counter.
+                        self.stream_death_count = 0;
+                    }
+                    Err(refresh_err) if recovering_from_stream_death => {
+                        // Re-subscription failed during stream-death recovery.
+                        // Sleep briefly and retry (daemon may still be starting up).
+                        continuum_base::probe!(
+                            class = "persona.inbound.stream_ended", persona = %self.own_peer_id,
+                            reason = reason, refresh_error = %refresh_err,
+                            "re-subscription failed during stream-death recovery — retrying"
+                        );
+                        self.refresh_pending = false;
+                        tokio::time::sleep(std::time::Duration::from_secs(1 << (self.stream_death_count.min(4) as u32))).await;
+                        continue;
+                    }
+                    Err(refresh_err) => {
+                        // Membership change failed — this is a real fault, propagate.
+                        return Err(format!("refresh_membership failed: {refresh_err}"));
+                    }
                 }
                 // The attach set itself: which channels this persona's live stream now
                 // carries. Without it, "she never hears another peer in her project room"

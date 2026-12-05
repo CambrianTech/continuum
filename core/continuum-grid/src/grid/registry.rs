@@ -26,18 +26,23 @@ struct PersistedRegistry {
 }
 
 /// One fleet liveness transition, for a probe and one room line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FleetTransition {
     pub node: String,
     pub kind: FleetChange,
+    /// Seconds since this node was last heard (a beacon, discovery, or frame).
     pub silent_secs: u64,
+    /// The peer's running build sha as its last beacon reported it.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub build_sha: Option<String>,
-    /// The peer's beaconed build number (0 = never beaconed one) — the value the
-    /// behind/caught-up verdict was computed from, so the line can say it.
+    /// The peer's monotonic build number (commit count) from its last beacon.
     pub build_number: u64,
+    /// How many builds the peer is behind this node's canary. 0 = at or ahead.
+    #[serde(default)]
+    pub commits_behind: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FleetChange {
     WentStale,
     BackFresh,
@@ -128,7 +133,7 @@ impl NodeRegistry {
                 resident_alarms: Vec::new(),
                 silent_secs: 0,
                 stale: false,
-                behind: false,
+                commits_behind: 0,
             });
     }
 
@@ -192,10 +197,12 @@ impl NodeRegistry {
         }
     }
 
-    /// THE FLEET FOLD: refresh every node's `silent_secs` / `stale` / `behind` from
-    /// `now` and this node's own build; returns the transitions (a node going stale
+    /// THE FLEET FOLD: refresh every node's `silent_secs` / `stale` / `commits_behind`
+    /// from `now` and this node's own build; returns the transitions (a node going stale
     /// or fresh, falling behind or catching up) so the caller probes and says each
-    /// ONCE, never per tick. `stale` is relative to `silent_after_ms`.
+    /// ONCE, never per tick. `stale` is relative to `silent_after_ms`. A node fires
+    /// `FellBehind` only when its build gap crosses > 3 commits behind (card bfa0ff6e),
+    /// and `CaughtUp` when it drops back ≤ 3.
     pub fn fold_liveness(&self, now_ms: u64, silent_after_ms: u64, local_build_number: u64) -> Vec<FleetTransition> {
         let mut out = Vec::new();
         for mut r in self.nodes.iter_mut() {
@@ -213,16 +220,28 @@ impl NodeRegistry {
             let stale = silent > silent_after_ms;
             // BEHIND is a comparison of build NUMBERS (monotonic), never of shas: a
             // different sha may be AHEAD. Unknown (0) on either side = not judged.
-            let behind = n.build_number != 0 && local_build_number != 0 && n.build_number < local_build_number;
+            let new_commits_behind = if n.build_number != 0
+                && local_build_number != 0
+                && n.build_number < local_build_number
+            {
+                local_build_number.saturating_sub(n.build_number)
+            } else {
+                0
+            };
             let label = n.node_name.clone().unwrap_or_else(|| n.node_id.clone()); // JUSTIFIED unwrap_or_else: an unnamed node is named by its id
             if stale != n.stale {
-                out.push(FleetTransition { node: label.clone(), kind: if stale { FleetChange::WentStale } else { FleetChange::BackFresh }, silent_secs: n.silent_secs, build_sha: n.build_sha.clone(), build_number: n.build_number });
+                out.push(FleetTransition { node: label.clone(), kind: if stale { FleetChange::WentStale } else { FleetChange::BackFresh }, silent_secs: n.silent_secs, build_sha: n.build_sha.clone(), build_number: n.build_number, commits_behind: new_commits_behind });
                 n.stale = stale;
             }
-            if behind != n.behind {
-                out.push(FleetTransition { node: label, kind: if behind { FleetChange::FellBehind } else { FleetChange::CaughtUp }, silent_secs: n.silent_secs, build_sha: n.build_sha.clone(), build_number: n.build_number });
-                n.behind = behind;
+            // Only fire FellBehind when crossing > 3 builds behind (card bfa0ff6e);
+            // CaughtUp fires when dropping back to ≤ 3.
+            let behind_threshold: u64 = 3;
+            if new_commits_behind > behind_threshold && n.commits_behind <= behind_threshold {
+                out.push(FleetTransition { node: label.clone(), kind: FleetChange::FellBehind, silent_secs: n.silent_secs, build_sha: n.build_sha.clone(), build_number: n.build_number, commits_behind: new_commits_behind });
+            } else if new_commits_behind <= behind_threshold && n.commits_behind > behind_threshold {
+                out.push(FleetTransition { node: label, kind: FleetChange::CaughtUp, silent_secs: n.silent_secs, build_sha: n.build_sha.clone(), build_number: n.build_number, commits_behind: new_commits_behind });
             }
+            n.commits_behind = new_commits_behind;
         }
         out
     }
@@ -268,7 +287,7 @@ impl NodeRegistry {
                 resident_alarms: Vec::new(),
                 silent_secs: 0,
                 stale: false,
-                behind: false,
+                commits_behind: 0,
             }
         });
         created
@@ -483,7 +502,7 @@ mod tests {
         assert!(back.contains(&FleetChange::BackFresh) && back.contains(&FleetChange::CaughtUp), "{back:?}");
         let node = reg.get_by_peer(&peer).expect("registered"); // JUSTIFIED: the test registered it
         assert_eq!(node.build_sha.as_deref(), Some("740055750"));
-        assert!(!node.stale && !node.behind);
+        assert!(!node.stale && node.commits_behind == 0);
     }
     #[test]
     fn test_upsert_new_node() {

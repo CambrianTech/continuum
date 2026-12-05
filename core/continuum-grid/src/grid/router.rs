@@ -409,7 +409,7 @@ mod tests {
             resident_alarms: Vec::new(),
             silent_secs: 0,
             stale: false,
-            behind: false,
+            commits_behind: 0,
         };
         registry.register_node(node);
         (registry, dir.to_string_lossy().into())
@@ -449,7 +449,7 @@ mod tests {
                 resident_alarms: Vec::new(),
                 silent_secs: 0,
                 stale: false,
-                behind: false,
+                commits_behind: 0,
             }
         }
 

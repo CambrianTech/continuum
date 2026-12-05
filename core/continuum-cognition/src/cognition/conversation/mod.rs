@@ -31,6 +31,14 @@ pub const INBOX_CAPACITY: usize = 8_192;
 /// Events paged per room per catch-up tick.
 pub const CATCH_UP_PAGE: usize = 32;
 
+/// Maximum consecutive stream-death events before treating the ending as terminal.
+/// When airc-lib's subscribe stream ends, we attempt re-subscription (with gap replay)
+/// up to this many times with backoff. Beyond it, we assume a real fault (wire-schema
+/// drift, daemon protocol incompatibility) and surface Ok(None) so the supervisor can
+/// respawn the persona rather than spinning on an unrecoverable error.
+pub const MAX_STREAM_DEATH: u32 = 3;
+
+
 /// A substrate-friendly slice of one airc event: just what the
 /// service loop needs to decide whether to respond. Strips away the
 /// full `TranscriptEvent` surface so the conversation abstraction
