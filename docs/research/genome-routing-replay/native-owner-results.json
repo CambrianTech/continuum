@@ -1,0 +1,500 @@
+{
+  "adapterSha256": [
+    "127ad475ae404ad5add29af9855db626f914d7aa113b74045169668f16a00103",
+    "1d315d56ce9a828d743ea61fd229112b21df6320990a9732646b156ee64bbc62"
+  ],
+  "source": "f425fb6119551d9af5d54aab579eb44e8a6e205c",
+  "trials": [
+    {
+      "a": 0,
+      "b": 0,
+      "symbol": "RecallMetadata",
+      "options": [
+        "continuum-engram",
+        "continuum-genome"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 6162.330400000001
+    },
+    {
+      "a": 0,
+      "b": 0,
+      "symbol": "RecallMetadata",
+      "options": [
+        "continuum-genome",
+        "continuum-engram"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 6239.591999999997
+    },
+    {
+      "a": 0,
+      "b": 0,
+      "symbol": "CorpusRef",
+      "options": [
+        "continuum-engram",
+        "continuum-genome"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 6309.0713
+    },
+    {
+      "a": 0,
+      "b": 0,
+      "symbol": "CorpusRef",
+      "options": [
+        "continuum-genome",
+        "continuum-engram"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 6150.725999999995
+    },
+    {
+      "a": 0,
+      "b": 0,
+      "symbol": "CoreSplit",
+      "options": [
+        "continuum-vitals",
+        "continuum-cognition"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 6134.421800000004
+    },
+    {
+      "a": 0,
+      "b": 0,
+      "symbol": "CoreSplit",
+      "options": [
+        "continuum-cognition",
+        "continuum-vitals"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 6416.437299999998
+    },
+    {
+      "a": 0,
+      "b": 0,
+      "symbol": "ActReport",
+      "options": [
+        "continuum-vitals",
+        "continuum-cognition"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 6509.198600000003
+    },
+    {
+      "a": 0,
+      "b": 0,
+      "symbol": "ActReport",
+      "options": [
+        "continuum-cognition",
+        "continuum-vitals"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 6796.941899999998
+    },
+    {
+      "a": 1,
+      "b": 0,
+      "symbol": "RecallMetadata",
+      "options": [
+        "continuum-engram",
+        "continuum-genome"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 6610.271700000012
+    },
+    {
+      "a": 1,
+      "b": 0,
+      "symbol": "RecallMetadata",
+      "options": [
+        "continuum-genome",
+        "continuum-engram"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 6428.849199999997
+    },
+    {
+      "a": 1,
+      "b": 0,
+      "symbol": "CorpusRef",
+      "options": [
+        "continuum-engram",
+        "continuum-genome"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 6570.141100000008
+    },
+    {
+      "a": 1,
+      "b": 0,
+      "symbol": "CorpusRef",
+      "options": [
+        "continuum-genome",
+        "continuum-engram"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 4637.406699999992
+    },
+    {
+      "a": 1,
+      "b": 0,
+      "symbol": "CoreSplit",
+      "options": [
+        "continuum-vitals",
+        "continuum-cognition"
+      ],
+      "correct": true,
+      "output": "A",
+      "elapsedMs": 4679.104200000002
+    },
+    {
+      "a": 1,
+      "b": 0,
+      "symbol": "CoreSplit",
+      "options": [
+        "continuum-cognition",
+        "continuum-vitals"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 4695.957200000004
+    },
+    {
+      "a": 1,
+      "b": 0,
+      "symbol": "ActReport",
+      "options": [
+        "continuum-vitals",
+        "continuum-cognition"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 4720.915999999997
+    },
+    {
+      "a": 1,
+      "b": 0,
+      "symbol": "ActReport",
+      "options": [
+        "continuum-cognition",
+        "continuum-vitals"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 4982.8361
+    },
+    {
+      "a": 0,
+      "b": 1,
+      "symbol": "RecallMetadata",
+      "options": [
+        "continuum-engram",
+        "continuum-genome"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 6898.085300000006
+    },
+    {
+      "a": 0,
+      "b": 1,
+      "symbol": "RecallMetadata",
+      "options": [
+        "continuum-genome",
+        "continuum-engram"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 6648.013100000011
+    },
+    {
+      "a": 0,
+      "b": 1,
+      "symbol": "CorpusRef",
+      "options": [
+        "continuum-engram",
+        "continuum-genome"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 6696.690600000002
+    },
+    {
+      "a": 0,
+      "b": 1,
+      "symbol": "CorpusRef",
+      "options": [
+        "continuum-genome",
+        "continuum-engram"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 6808.123100000012
+    },
+    {
+      "a": 0,
+      "b": 1,
+      "symbol": "CoreSplit",
+      "options": [
+        "continuum-vitals",
+        "continuum-cognition"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 6705.252699999983
+    },
+    {
+      "a": 0,
+      "b": 1,
+      "symbol": "CoreSplit",
+      "options": [
+        "continuum-cognition",
+        "continuum-vitals"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 6491.911400000012
+    },
+    {
+      "a": 0,
+      "b": 1,
+      "symbol": "ActReport",
+      "options": [
+        "continuum-vitals",
+        "continuum-cognition"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 6626.950599999982
+    },
+    {
+      "a": 0,
+      "b": 1,
+      "symbol": "ActReport",
+      "options": [
+        "continuum-cognition",
+        "continuum-vitals"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 5336.863700000016
+    },
+    {
+      "a": 0.5,
+      "b": 0.5,
+      "symbol": "RecallMetadata",
+      "options": [
+        "continuum-engram",
+        "continuum-genome"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 4688.841799999995
+    },
+    {
+      "a": 0.5,
+      "b": 0.5,
+      "symbol": "RecallMetadata",
+      "options": [
+        "continuum-genome",
+        "continuum-engram"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 4686.88930000001
+    },
+    {
+      "a": 0.5,
+      "b": 0.5,
+      "symbol": "CorpusRef",
+      "options": [
+        "continuum-engram",
+        "continuum-genome"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 4719.530800000008
+    },
+    {
+      "a": 0.5,
+      "b": 0.5,
+      "symbol": "CorpusRef",
+      "options": [
+        "continuum-genome",
+        "continuum-engram"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 4671.340700000001
+    },
+    {
+      "a": 0.5,
+      "b": 0.5,
+      "symbol": "CoreSplit",
+      "options": [
+        "continuum-vitals",
+        "continuum-cognition"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 4708.351900000009
+    },
+    {
+      "a": 0.5,
+      "b": 0.5,
+      "symbol": "CoreSplit",
+      "options": [
+        "continuum-cognition",
+        "continuum-vitals"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 4684.386500000022
+    },
+    {
+      "a": 0.5,
+      "b": 0.5,
+      "symbol": "ActReport",
+      "options": [
+        "continuum-vitals",
+        "continuum-cognition"
+      ],
+      "correct": true,
+      "output": "B",
+      "elapsedMs": 4716.377500000002
+    },
+    {
+      "a": 0.5,
+      "b": 0.5,
+      "symbol": "ActReport",
+      "options": [
+        "continuum-cognition",
+        "continuum-vitals"
+      ],
+      "correct": false,
+      "output": "B",
+      "elapsedMs": 4653.567999999999
+    }
+  ],
+  "identity": {
+    "peLinkUtc": "2026-12-03T02:10:20Z",
+    "checkout": "7d72fbae765c3fc2c060ee4beb4c119dd79aeafb",
+    "source": "7d72fbae765c3fc2c060ee4beb4c119dd79aeafb",
+    "parentBranch": "codex/5090-rung-comparison",
+    "snapshot": "0669b98607d47046c7c2b3f801011d54a08cfccf",
+    "sourceState": "## HEAD (no branch)",
+    "engineSha256": "19229E05393CFCC0EC1ECB0D8E3B0F7D087C44AAC120ED4513E75414133D35D5"
+  },
+  "sourceLookup": {
+    "sha": "f425fb6119551d9af5d54aab579eb44e8a6e205c",
+    "names": 4639,
+    "buildMs": 288.20439999999996,
+    "lookupMs": 0.1442000000000121,
+    "answers": [
+      {
+        "symbol": "RecallMetadata",
+        "status": "found",
+        "owner": "continuum-engram",
+        "declarations": [
+          {
+            "owner": "continuum-engram",
+            "path": "core/continuum-engram/src/recall_metadata.rs",
+            "line": 86
+          }
+        ]
+      },
+      {
+        "symbol": "CorpusRef",
+        "status": "found",
+        "owner": "continuum-genome",
+        "declarations": [
+          {
+            "owner": "continuum-genome",
+            "path": "core/continuum-genome/src/genome/corpus_ref.rs",
+            "line": 22
+          }
+        ]
+      },
+      {
+        "symbol": "CoreSplit",
+        "status": "found",
+        "owner": "continuum-vitals",
+        "declarations": [
+          {
+            "owner": "continuum-vitals",
+            "path": "core/continuum-vitals/src/account.rs",
+            "line": 201
+          }
+        ]
+      },
+      {
+        "symbol": "ActReport",
+        "status": "found",
+        "owner": "continuum-cognition",
+        "declarations": [
+          {
+            "owner": "continuum-cognition",
+            "path": "core/continuum-cognition/src/cognition/act_observe/act_report.rs",
+            "line": 21
+          }
+        ]
+      },
+      {
+        "symbol": "Event",
+        "status": "ambiguous",
+        "owners": [
+          "continuum-context",
+          "continuum-flow",
+          "continuum-persona-engine",
+          "continuum-sage",
+          "tool-working-set"
+        ],
+        "declarations": [
+          {
+            "owner": "continuum-context",
+            "path": "core/continuum-context/src/epoch.rs",
+            "line": 35
+          },
+          {
+            "owner": "continuum-flow",
+            "path": "core/continuum-flow/src/dataflow/stream.rs",
+            "line": 30
+          },
+          {
+            "owner": "continuum-persona-engine",
+            "path": "core/continuum-persona-engine/src/protocol.rs",
+            "line": 139
+          },
+          {
+            "owner": "continuum-sage",
+            "path": "core/continuum-sage/src/slice/trace.rs",
+            "line": 20
+          },
+          {
+            "owner": "tool-working-set",
+            "path": "core/tool-working-set/src/evaluate.rs",
+            "line": 49
+          }
+        ]
+      },
+      {
+        "symbol": "NonexistentReplayControl",
+        "status": "missing"
+      }
+    ]
+  }
+}

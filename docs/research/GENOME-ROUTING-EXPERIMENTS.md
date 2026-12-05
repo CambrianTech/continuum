@@ -46,6 +46,23 @@ Two distinct Kimi code_owner GGUF adapters were loaded into an isolated CPU proc
 
 The eight constrained requests took 7.70–8.13 seconds each. Fixed run order and two prompts preclude a speed comparison. These prompts test the native weighting and scoring path. They do not evaluate code ownership skills. The next outcome trial needs representative tasks with complementary successes from the two genes before training a router.
 
+## Which crate owns this declaration?
+
+We pinned the checkout at f425fb6119 and selected four public Rust types from different core crates. For each type, Git identified the crate containing its declaration. The isolated 27B model saw the symbol and two crate names. We swapped their positions and required one letter, giving eight prompts per configuration. A success on both presentations requires choosing the same owner after it moves. Neither local adapter request file contained a literal match for the four symbol names. Broader training exposure is unknown.
+
+| Native adapter weights | Correct presentations / 8 | Correct in both orders / 4 |
+| --- | ---: | ---: |
+| Base (0, 0) | 4 | 0 |
+| A only (1, 0) | 5 | 1 |
+| B only (0, 1) | 4 | 0 |
+| Equal mixture (0.5, 0.5) | 4 | 0 |
+
+A alone located CoreSplit in continuum-vitals in both orders. All other arms always chose the second option. The benchmark comprises four distinct questions, with fixed arm order, greedy generation, fresh prefills and no opportunity for the model to abstain. This establishes one behavior change under the specified prompts. Generalization, learning during this replay and a policy for selecting A remain open.
+
+A teacher-free lookup indexed 4,639 distinct public struct and enum names in 288 ms. Six queries together took 0.14 ms after indexing. It returned the correct crate and declaration line on all four questions. It abstained on Event (five declaring crates) and on an absent control name. We checked the returned lines against the pinned tree. This path requires source access and exact names. It covers declarations matching the replay grammar, excluding aliases, re-exports and generated definitions. The native arms had no source tool. Each model request took several seconds on CPU; the single run supports no speed ranking among adapters. Energy was unmeasured.
+
+Run source-owner.cjs with a checkout, revision and symbol names. For the native replay, start a dedicated local llama-server with the same base and two adapters, in digest order from the results. Use CPU, three threads, a 512-token context, one slot and adapters initially inactive. Pass native-owner.cjs the checkout, revision, dedicated loopback port and the two exact adapter paths. It checks identity, reads back every scale change and restores starting scales on exit. [Replay and per-prompt results](genome-routing-replay/native-owner-results.json)
+
 ## How these results inform the mind and mesh
 
 The observed serving bottleneck gives routing churn a concrete price. In a 900-second 5090 window, 3,178 native state moves copied 7.76 TB; inbound movement took about 745 seconds. Another window had zero resident completions, eleven one-off completions and only 0.306 seconds switching. These workloads show why both cache movement and completed resident work belong in an evaluation. They provide no evidence that geometric rotation compresses KV or that a new mixer would solve either window.
