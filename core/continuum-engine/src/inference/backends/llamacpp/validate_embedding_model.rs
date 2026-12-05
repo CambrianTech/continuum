@@ -11,6 +11,7 @@ pub fn validate_embedding_model(
         ModelParams {
             n_gpu_layers: 0,
             use_mmap: true,
+            learning: llama::Learning::ServesOnly,
         },
     )?;
     let load_ms = started.elapsed().as_millis() as u64;
@@ -87,6 +88,9 @@ pub struct LlamaCppConfig {
     /// Which lane algorithm decides the Core's next step, by its registered name
     /// (`continuum_sage::decide::cases::lane::algorithms`): configuration, never a type in code.
     pub lane_algorithm: &'static str,
+    /// Whether this model trains in place (the engine) or only serves (embeddings, tools): decides whether CPU
+    /// weights are repacked (llama::Learning).
+    pub learning: llama::Learning,
 }
 
 impl Default for LlamaCppConfig {
@@ -106,6 +110,7 @@ impl Default for LlamaCppConfig {
             type_k: KvCacheType::F16,
             type_v: KvCacheType::F16,
             mmproj_path: None,
+            learning: llama::Learning::ServesOnly,
             lane_algorithm: continuum_sage::decide::cases::lane::SERVING,
         }
     }

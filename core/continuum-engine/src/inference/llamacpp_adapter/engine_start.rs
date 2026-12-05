@@ -98,6 +98,8 @@ impl EngineLaunch {
             type_k: self.kv.k,
             type_v: self.kv.v,
             mmproj_path,
+            // the node's one engine learns in place: a LoRA over these weights on every node
+            learning: llama::Learning::Learns,
             lane_algorithm: continuum_sage::decide::cases::lane::SERVING,
         }
     }

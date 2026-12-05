@@ -47,6 +47,7 @@ impl LlamaCppBackend {
             ModelParams {
                 n_gpu_layers: config.n_gpu_layers,
                 use_mmap: true,
+                learning: config.learning,
             },
         )?;
         let weights = model.weight_allocation();
