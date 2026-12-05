@@ -249,6 +249,7 @@ fn qwen35_4b_spec_dec_throughput() {
         ModelParams {
             n_gpu_layers: -1,
             use_mmap: true,
+            learning: llama::Learning::ServesOnly,
         },
     )
     .expect("target load failed");
@@ -257,6 +258,7 @@ fn qwen35_4b_spec_dec_throughput() {
         ModelParams {
             n_gpu_layers: -1,
             use_mmap: true,
+            learning: llama::Learning::ServesOnly,
         },
     )
     .expect("draft load failed");

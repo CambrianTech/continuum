@@ -353,6 +353,31 @@ pub struct ModelParams {
     pub n_gpu_layers: i32,
     /// mmap the file (faster load, usually safe)
     pub use_mmap: bool,
+    /// Whether a LoRA's learn graph runs over these weights (decides how CPU weights are laid out)
+    pub learning: Learning,
+}
+
+/// Whether the loaded model trains in place. llama repacks quantized CPU weights into a layout only its own matmul
+/// reads (CPU_REPACK); a learn graph over such a weight has no backend that runs it, so a model that learns with
+/// weights on the CPU loads them unrepacked, and one that only serves (an embedding model) keeps the faster layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Learning {
+    /// The engine: every node learns in place, a LoRA over these weights.
+    Learns,
+    /// Serves only: embeddings, tools, tests.
+    ServesOnly,
+}
+
+impl ModelParams {
+    /// Whether llama may repack this model's quantized CPU weights (use_extra_bufts). A model that learns with any
+    /// weight on the CPU loads unrepacked: the learn measure over a repacked weight aborted the core (IntelMac canary,
+    /// 2026-12-05 13:56Z and 16:22Z: "lora for blk.N.attn_q.weight cannot use buft 'CPU_REPACK'", then
+    /// GGML_ASSERT(*cur_backend_id != -1)); a model that only serves keeps the faster layout. The llama-server lane
+    /// applies the same rule when it trains (lane_args.rs no_repack_when_training_on_cpu, measured there: CPU prompt
+    /// 3-8% slower). n_gpu_layers < 0 is every layer on the device.
+    pub fn repacks_cpu_weights(&self) -> bool {
+        !(self.learning == Learning::Learns && self.n_gpu_layers >= 0)
+    }
 }
 
 impl Default for ModelParams {
@@ -360,6 +385,7 @@ impl Default for ModelParams {
         Self {
             n_gpu_layers: -1,
             use_mmap: true,
+            learning: Learning::ServesOnly,
         }
     }
 }
@@ -437,7 +463,7 @@ impl Weights {
 
 impl PooledContextPlanner {
     pub fn open(path: &Path, n_gpu_layers: i32) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers, use_mmap: false };
+        let params = ModelParams { n_gpu_layers, use_mmap: false, learning: Learning::ServesOnly };
         Model::load_impl(path, params, Weights::Unallocated).map(Self)
     }
 
@@ -469,7 +495,7 @@ impl Model {
     /// model with its weights left on disk): tokenizing and rendering pieces, nothing to run.
     #[cfg(test)]
     pub(super) fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers: 0, use_mmap: true };
+        let params = ModelParams { n_gpu_layers: 0, use_mmap: true, learning: Learning::ServesOnly };
         Self::load_impl(path.as_ref(), params, Weights::None)
     }
 
@@ -480,6 +506,7 @@ impl Model {
 
         let mut ffi_params = unsafe { sys::llama_model_default_params() };
         ffi_params.n_gpu_layers = params.n_gpu_layers;
+        ffi_params.use_extra_bufts = params.repacks_cpu_weights();
         ffi_params.no_alloc = weights == Weights::Unallocated;
         ffi_params.vocab_only = weights.vocab_only();
         // Upstream 2026-07 replaced `use_mmap: bool` with the load_mode enum

@@ -23,6 +23,7 @@ fn main() {
         ModelParams {
             n_gpu_layers: -1,
             use_mmap: true,
+            learning: llama::Learning::ServesOnly,
         },
     )
     .expect("load");
