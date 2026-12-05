@@ -107,9 +107,10 @@ impl Transfer {
         if let Some(tier) = self.retier {
             block.region_mut().set_tier(tier);
         }
-        block.set_placement(self.to);
+        let took = now.saturating_duration_since(self.started);
+        block.landed(self.to, self.bytes, took);
         block.region().claim_moved(self.to);
-        Ok(Moved { bytes: self.bytes, took: now.saturating_duration_since(self.started) })
+        Ok(Moved { bytes: self.bytes, took })
     }
 }
 
@@ -221,6 +222,27 @@ mod tests {
         assert!(block.region().as_slice().iter().enumerate().all(|(i, &b)| b == pattern(i)), "byte-identical after flash");
         let gbps = |m: Moved| m.bytes as f64 / m.took.as_secs_f64().max(1e-9) / 1e9;
         eprintln!("mapping: 64 MiB demote {:.2} ms ({:.2} GB/s), promote {:.2} ms", down.took.as_secs_f64() * 1e3, gbps(down), up.took.as_secs_f64() * 1e3);
+    }
+
+    // what this catches (UNIFIED-PAGING "Every block carries its life"): a block paged out and straight back with no
+    // read between, counted as a thrash in its own history, and the same round trip with a read between, which is not.
+    #[test]
+    fn a_block_moved_out_and_back_unread_records_a_thrash() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let region = Region::mapped(TierKind::Unified, &dir.path().join("m.kv"), 64 * 1024).expect("test: a region");
+        let mut block = Block::new(1u32, region);
+        let resident = Placement::Resident(TierKind::Unified);
+        let mut go = |block: &mut Block<u32>, to| {
+            Mapping.start(block, to).expect("test: a move").land(block, Instant::now()).ok().expect("test: the OS paging lands when it returns");
+        };
+        go(&mut block, Placement::Paged);
+        go(&mut block, resident);
+        assert_eq!((block.paged().moves, block.paged().unread, block.paged().thrashes), (2, 1, 1), "back unread: a thrash");
+        drop(block.pin()); // device work read it
+        go(&mut block, Placement::Paged);
+        assert_eq!(block.paged().thrashes, 1, "moved after a read: no new thrash");
+        let last = *block.moves().last().expect("test: its moves are kept");
+        assert_eq!((last.from, last.to, last.reads_before), (resident, Placement::Paged, 1));
     }
 
     // what this catches: a pinned block moved while device work reads it.

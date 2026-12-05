@@ -13,6 +13,10 @@ pub fn placements() -> u64 {
     PLACEMENTS.load(Ordering::Acquire)
 }
 
+mod paging;
+
+pub use paging::{Move, Paged};
+
 use crate::{Region, TierKind};
 
 /// Where a block's bytes are right now.
@@ -24,19 +28,20 @@ pub enum Placement {
     Paged,
 }
 
-/// A consumer's block: its key, its region, and how many pins hold it in place.
+/// A consumer's block: its key, its region, how many pins hold it in place, and its paging history.
 pub struct Block<K> {
     key: K,
     region: Region,
     placement: Placement,
     pins: AtomicU32,
+    paging: paging::Paging,
 }
 
 impl<K> Block<K> {
     /// A block for `key` in `region`, resident on the region's tier.
     pub fn new(key: K, region: Region) -> Self {
         let placement = Placement::Resident(region.tier());
-        Self { key, region, placement, pins: AtomicU32::new(0) }
+        Self { key, region, placement, pins: AtomicU32::new(0), paging: paging::Paging::default() }
     }
 
     pub fn key(&self) -> &K {
@@ -55,20 +60,45 @@ impl<K> Block<K> {
         self.placement
     }
 
-    pub(crate) fn set_placement(&mut self, placement: Placement) {
+    fn place(&mut self, placement: Placement) {
         if self.placement != placement {
             PLACEMENTS.fetch_add(1, Ordering::AcqRel);
         }
         self.placement = placement;
     }
 
-    /// Trade regions (and so placements) with `other`: each holds the other's memory.
+    /// A move landed: it is at `to` now, having moved `bytes` in `took`, and its paging history says so.
+    pub(crate) fn landed(&mut self, to: Placement, bytes: usize, took: std::time::Duration) {
+        let from = self.placement;
+        self.place(to);
+        if from != to {
+            self.paging.moved(from, to, bytes, took);
+        }
+    }
+
+    /// Put it at `placement` without a move (a test's starting state).
+    #[cfg(test)]
+    pub(crate) fn set_placement(&mut self, placement: Placement) {
+        self.place(placement);
+    }
+
+    /// Trade regions (and so placements) with `other`: each holds the other's memory, no byte moved, and each
+    /// records the move it made.
     pub(crate) fn swap_region(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.region, &mut other.region);
-        if self.placement != other.placement {
-            PLACEMENTS.fetch_add(1, Ordering::AcqRel);
-        }
-        std::mem::swap(&mut self.placement, &mut other.placement);
+        let (mine, theirs) = (self.placement, other.placement);
+        self.landed(theirs, 0, std::time::Duration::ZERO);
+        other.landed(mine, 0, std::time::Duration::ZERO);
+    }
+
+    /// Its recent moves, oldest first.
+    pub fn moves(&self) -> Vec<Move> {
+        self.paging.recent()
+    }
+
+    /// What its moves have cost over its life, with the unread moves and thrashes among them.
+    pub fn paged(&self) -> Paged {
+        self.paging.total()
     }
 
     /// Device work that outlives a borrow (an `InFlight` read) holds the count directly.
@@ -80,6 +110,7 @@ impl<K> Block<K> {
     /// Hold the block in place: while the pin lives, no link moves it.
     pub fn pin(&self) -> Pin<'_, K> {
         self.pins.fetch_add(1, Ordering::AcqRel);
+        self.paging.read();
         Pin { block: self }
     }
 

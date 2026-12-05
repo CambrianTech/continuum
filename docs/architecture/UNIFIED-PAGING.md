@@ -156,7 +156,7 @@ and every block has it:
 ```rust
 pub trait Form: Copy + Eq + Hash + Debug + Send + Sync + 'static { const ALL: &'static [Self]; fn slot(self) -> usize; }
 pub struct Life<F: Form> { reads: Reads<F>, history: History<F> }   // on every Block<K, F>
-// history entries: Born, Read(F), Expected(F), Made(F) { took, bytes }, Moved { from, to, bytes, took, link }, Let(F), Died
+// history entries: Born, Read(F), Expected(F), Made(F) { took, bytes }, Moved { from, to, bytes, took }, Let(F), Died
 ```
 
 - **Forms are the consumer's enum, never the floor's.** Context: bytes, tokens, embedding. Her KV: her rows (the mapped
@@ -169,7 +169,7 @@ pub struct Life<F: Form> { reads: Reads<F>, history: History<F> }   // on every 
   block computes from its own life (remake cost over bytes, discounted by its next read); demotion goes one tier
   down, and only the bottom tier deletes.
 - **Thrash is a measured fact.** Every move lands in its block's history with its bytes, time and link, so a block
-  moved out and back with no read between is a counted thrash. The policy's price for evicting it includes the
+  moved out and back with no read between is a counted thrash (`Block::paged`, `Block::moves`). The policy's price for evicting it includes the
   return it will cost, so hysteresis comes from history, never from a constant.
 - **One controller, not serial.** Blocks tell their watcher each change (`Watch`); the controller reads the latest
   state from the blocks on its own worker. Its decision is a `decide` use case. Moves run in parallel on the movers.
