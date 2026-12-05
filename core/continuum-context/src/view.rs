@@ -279,27 +279,6 @@ pub fn claims<T: Block>(cost: &dyn Estimate<T>, sources: &[&dyn Source<T>]) -> V
 }
 
 impl<T: Block> View<T> {
-    /// What each source would claim at a start, priced by `cost`, with HER measured re-read rate
-    /// on each collapsible item (`Claim::collapsible`); [`claims`] has no view and so no measured
-    /// re-read.
-    pub fn claims(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>]) -> Vec<Claim> {
-        sources
-            .iter()
-            .map(|source| Claim { held: self.held(cost, source.name()), ..claim(cost, *source, &source.items(), self.motion.rereads()) })
-            .collect()
-    }
-
-    /// What the engine holds of `source` from this epoch: its events the last sent prompt carried,
-    /// every superseded version included, priced by `cost`. An unsent epoch holds nothing.
-    fn held(&self, cost: &dyn Estimate<T>, source: &str) -> usize {
-        let prefix = format!("{source}/");
-        self.epoch.events()[..self.sent_events.min(self.epoch.events().len())]
-            .iter()
-            .filter(|event| event.source.0.starts_with(&prefix))
-            .map(|event| cost.block(&event.text))
-            .sum()
-    }
-
     /// The first epoch. `allocate` answers each claim with a grant in `cost`, the caller's price
     /// of a block (the one it charges the final prompt with): the start keeps within each grant
     /// as `cost` prices what it renders, never through a converted unit.

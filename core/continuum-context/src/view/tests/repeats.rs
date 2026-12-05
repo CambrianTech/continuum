@@ -271,6 +271,23 @@ fn tail_item(acts: &Acts, seq: usize) -> Item<String> {
     item
 }
 
+// what this catches (the M5, 2026-12-05 03:02:13Z, Aiko: view/actions held 125 tokens of the 6,160 her epoch sent, so
+// the price gave the rest away and her view turned over with window to spare): a source's held counted only events keyed
+// under its own name, while her act loop joins the epoch through her tail under `tail/…` with her actions' element. What
+// the tail sent of an act is that act's source's held, whichever key carried it.
+#[test]
+fn what_her_tail_sent_of_an_act_is_held_by_her_actions() {
+    let mut acts = Acts(Vec::new());
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
+    acts.push("code/read", r#"{"path":"a.rs"}"#, ToolEffect::Observes, &body("a.rs"));
+    let judged = view.judge_tail(&Tail(vec![tail_item(&acts, 1)]), &Acts(Vec::new()), |_| Level::Full);
+    let sent: usize = judged.iter().map(|judged| crate::epoch::Block::chars(&judged.text)).sum();
+    view.append_tail(judged);
+    view.sent();
+    let held = view.claims(&crate::cost::Chars, &[&acts])[0].held;
+    assert!(held >= sent, "her actions hold what her tail sent of act 1: held {held} < sent {sent}");
+}
+
 // what this catches: her act shown twice, once as her tail showed it and again as her actions offer
 // it next act (`#k`), the duplicate `covers` used to prevent: one element, one occurrence.
 #[test]
