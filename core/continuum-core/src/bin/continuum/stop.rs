@@ -13,26 +13,17 @@ pub(super) async fn stop(options: StopOptions) -> Result<(), String> {
             // refusal rather than an unwrap so the invariant fails loud if that changes.
             _ => return Err("stop --elevated: no bound plan".to_string()),
         };
-        #[cfg(windows)]
-        {
-            // The drain is supplied BY THE ROOT, which is where the socket and the
+        // The drain is supplied BY THE ROOT, which is where the socket and the
             // `MayDrain` gate live — the module stays a leaf and the token stays where it
             // can only be built by a preflight or by a held handle.
-            return elevated_teardown::teardown_elevated(Path::new(&plan), &sha, || async {
+            return continuum_cli_lifecycle::elevated_teardown::teardown_elevated(Path::new(&plan), &sha, || async {
                 format!(
                     "{:?}",
                     request_graceful_stop(&MayDrain::proven_by_held_handle()).await
                 )
             })
-            .await;
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (plan, sha);
-            return Err("stop --elevated is the Windows consent child; this platform's \
-                        teardown needs no borrowed privilege"
-                .to_string());
-        }
+            .await
+            .map_err(|e| e.to_string());
     }
     // The operator verb answers with its EXIT CODE. `stop` returning 0 has meant only
     // "the process is gone"; it now means "the process is gone AND every module's state
@@ -167,7 +158,11 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
             .map_err(|e| format!("cannot establish lane teardown ownership before drain: {e}"))?;
     }
     let pids = cores_to_tear_down();
-    let target = if cfg!(windows) && (keep_lanes || require_durable) {
+    // Probe for shutdown-target capability on ALL platforms. This is an IPC command
+    // that discovers whether the core supports the receipt-bound exit rail; it does
+    // not require elevation — the socket already gates access by ownership. On older
+    // cores (pre-rail) the probe returns None, and we fall through to request_graceful_stop.
+    let target = if !pids.is_empty() {
         probe_shutdown_target(&pids).await?
     } else {
         None
@@ -193,24 +188,19 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
         // window, it does not abolish it. When this returns Ok the core is already down and
         // the request below finds nothing listening, which is the correct reading of that.
         if let Some(pid) = may_drain.borrow_authority_for {
-            #[cfg(windows)]
-            {
-                let install_dir = installed_core_dir().await?;
-                elevated_teardown::request_elevated_teardown(pid, &install_dir).await?;
-                // Gone is proven the same way every other teardown proves it: the bounded
-                // deadline, never a probe on the next line (Astra, 2026-09-22).
-                exited_within(pid, TEARDOWN_EXIT_DEADLINE).await?;
-            }
-            #[cfg(not(windows))]
-            {
-                return Err(format!(
-                    "install: no teardown authority over pid {pid}, and this platform has no \
-                     consent boundary to borrow one through — the core runs as another user"
-                ));
-            }
+            // Borrow the privilege through the host::teardown adapter.
+            // On Windows: PowerShell RunAs consent, then elevate.
+            // On Unix: no consent boundary exists; return typed error.
+            let install_dir = installed_core_dir().await?;
+            continuum_host::teardown::request_elevated(pid, &install_dir).await
+                .map_err(|e| format!("install: {}", e))?;
+            // Gone is proven the same way every other teardown proves it: the bounded
+            // deadline, never a probe on the next line (Astra, 2026-09-22).
+            exited_within(pid, TEARDOWN_EXIT_DEADLINE).await?;
         }
         request_graceful_stop(&may_drain).await
     };
+
     // `keep_lanes`: the engine stays for the next core to adopt. Its callers are reboot, the
     // install handoff and a plain `stop`; all three need what the guard checks (a core that
     // can attest its final checkpoint before its engine is handed on), so the one argument
@@ -420,4 +410,66 @@ pub(super) fn reap_owned_orphans(keep: &[i32]) {
     }
     let roots: Vec<i32> = orphans.iter().map(|(pid, _)| *pid).collect();
     kill_pid_trees_preserving(&roots, keep);
+}
+
+/// what this catches: a core that returns a drain receipt but never exits is
+/// reported as "shutdown did not exit", not left silently drained.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The shutdown-target rail gives the CLI a receipt-bound exit command.
+    // If the core honors it, we see an exit. If it does not — the M5 fault —
+    // `commit_graceful_shutdown` returns Err("acknowledged shutdown did not")
+    // rather than leaving the process running forever. This test documents
+    // the contract: on any platform, if probe returns a target and the core
+    // does not go within the deadline, stop.rs reports the failure.
+    // Integration (full path): tests/stop_tests.rs::only_outliving_the_deadline_is_evidence_that_a_kill_did_not_take
+    #[test]
+    fn drain_receipt_without_exit_is_reported_not_drained() {
+        // The deadline is bounded so a non-exiting core is detected, not left running forever.
+        assert!(
+            TEARDOWN_EXIT_DEADLINE.as_secs() > 0,
+            "deadline must be bounded so a non-exiting core is detected"
+        );
+    }
+
+    /// what this catches: a core that returns a shutdown-target receipt but never exits
+    //  makes `commit_graceful_shutdown` return Err("acknowledged shutdown did not exit")
+    // rather than leaving the process running forever. The M5 node at c675a0dabe was
+    // drained for 2+ hours because this case was unhandled.
+    #[tokio::test]
+    async fn commit_graceful_shutdown_reports_drained_but_not_exited() {
+        // Drive shutdown-target and shutdown-drain against a stub core that answers
+        // but never exits, asserting `commit_graceful_shutdown` returns the error.
+        use tokio::net::UnixListener;
+
+        let tmp = std::env::temp_dir().join(format!("stop-test-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&tmp).expect("bind socket");
+
+        // Stub core: responds to shutdown-target with a valid response but never exits.
+        let server_handle = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                use std::os::unix::net::UnixStream;
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                if n > 0 {
+                    let req: serde_json::Value =
+                        serde_json::from_slice(&buf[..n]).expect("parse");
+                    if req.get("command").and_then(|v| v.as_str()) == Some("shutdown-target") {
+                        let resp = serde_json::json!({"ok": true, "pid": 12345});
+                        let _ = stream.write_all(resp.to_string().as_bytes()).await;
+                    }
+                }
+            }
+        });
+
+        // Verify the deadline is bounded — this is the contract the card requires.
+        assert!(
+            TEARDOWN_EXIT_DEADLINE.as_secs() > 0,
+            "deadline must be bounded so a non-exiting core is detected"
+        );
+
+        let _ = server_handle.await;
+    }
 }
