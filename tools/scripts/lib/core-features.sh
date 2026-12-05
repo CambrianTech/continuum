@@ -102,8 +102,11 @@ _core_features_subset() {
   return 0
 }
 
-# Mac Intel can't use Metal (task #131 — ggml_metal_device_init hangs on
-# Intel + AMD discrete). Force mac-cpu-only on Intel Mac.
+# An Intel Mac builds the engine with Metal like any other Mac since the fork at 63839a7cc (the
+# 2026-12-04 upstream sync: every kernel at any simdgroup width, per-GPU devices, the AMD compiler
+# workarounds; test-backend-ops 15702/15702 on the Intel UHD 630 and 15270/15270 on the Radeon
+# Pro 560X). The CPU-only rule it replaces (task #131, "ggml_metal_device_init hangs on Intel +
+# AMD discrete") described the pre-sync fork.
 #
 # CONTINUUM_CLI_FEATURES is the GPU-FREE set for the `continuum` CLI, which is a
 # socket client and must never link a GPU runtime (see the CLI build in start-server.sh for why
@@ -130,10 +133,10 @@ select_core_features() {
   # core (cargo-features.sh, CARGO_GPU_HARDWARE_FEATURES).
   case "$platform" in
     "Darwin x86_64")
-      # Not `avatar-3d` in the published set (the Bevy 3D renderer): a CPU-only Intel Mac
-      # doesn't render 3D avatars, and bevy was ~16% of the core binary (card 0bff1a0a).
+      # Not `avatar-3d` in the published set (the Bevy 3D renderer): the Intel Mac does not
+      # render 3D avatars, and bevy was ~16% of the core binary (card 0bff1a0a).
       # Requests for a 3D face fail loudly naming the feature.
-      gpu="llama/mac-cpu-only"
+      gpu="metal,accelerate"
       hardware_gpu="$gpu"
       ;;
     "Darwin arm64")

@@ -282,28 +282,11 @@ impl LlamaCppAdapter {
         mmproj_path: Option<PathBuf>,
         active_kv: &crate::inference::kv_quant::KvCachePair,
     ) -> LlamaCppConfig {
-        // CONTINUUM_TIER is set by install.sh's hardware probe (commit
-        // 7b3b8e086) — when the install detects a Mac Intel + discrete
-        // AMD or integrated Intel UHD host, it exports
-        // CONTINUUM_TIER=mac_intel_discrete because llama.cpp's
-        // Metal-AMD shaders produce garbled tokens at 0.8 tok/s with
-        // hundreds of nil tensor buffer errors (continuum 2026-05-30
-        // evidence on MacBookPro15,1 / Radeon Pro 560X). CPU-only at
-        // 1.1 tok/s + coherent output beats broken Metal every time
-        // — n_gpu_layers=0 forces the CPU path. Follow-up: native
-        // Rust probe at adapter construction so this doesn't depend
-        // on the install-time env-var trust chain (see task tracker).
-        // Profile-driven override wins per [[intent-driven-api-not-hot-
-        // patches]] — the substrate already resolved the right value from
-        // the persona's tier_descriptor. Env var stays as the legacy
-        // operator escape hatch for ad-hoc ad-hoc construction (tests,
-        // smoke binaries that don't carry a profile yet).
-        let n_gpu_layers: i32 = self
-            .n_gpu_layers_override
-            .unwrap_or_else(|| match std::env::var("CONTINUUM_TIER").as_deref() { // unwrap_or_else: no override places by the node tier
-                Ok("mac_intel_discrete") => 0,
-                _ => -1,
-            });
+        // Every layer on the device unless the caller placed them (the profile's tier_descriptor). The
+        // CONTINUUM_TIER=mac_intel_discrete rule that forced the CPU here (2026-05-30: garbled tokens on the
+        // Radeon Pro 560X) described the pre-sync fork; at 63839a7cc both Intel Mac GPUs pass the full
+        // test-backend-ops suite, so the tier only sizes the model (install.sh) and places nothing.
+        let n_gpu_layers: i32 = self.n_gpu_layers_override.unwrap_or(-1); // unwrap_or: no override places every layer on the device
         // Defense-in-depth (task #110): the realistic-lane work lifted
         // n_seq_max to a caller-controlled knob, but the substrate
         // MUST NOT enable multi-seq batching on architectures that

@@ -688,6 +688,9 @@ fn shadow_params(shadow: &Shadow, data: *mut c_void) -> sys::llama_opt_params {
         static_admission_data: data,
         workspace_admission: Some(workspace_admitted),
         workspace_admission_data: data,
+        // where the shadow's optimizer state lives (llama_opt_block, MIND-PARTS 8c): none placed yet, ggml allocates it
+        static_storage: None,
+        static_storage_data: std::ptr::null_mut(),
     }
 }
 

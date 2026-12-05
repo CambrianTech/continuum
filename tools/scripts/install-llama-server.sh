@@ -77,29 +77,14 @@ BACKEND="cpu"
 EXE=""          # binary suffix — ".exe" on Windows, load-bearing for every path below
 WIN_CUDA=0      # Windows+CUDA needs a distinct build path (MSVC env + Ninja)
 declare -a BACKEND_DEFS=()
-if [ "$OS" = "Darwin" ] && [ "$ARCH" = "arm64" ]; then
+if [ "$OS" = "Darwin" ]; then
+  # Every Mac, Intel included, builds Metal. The Intel arm used to force Metal OFF after a
+  # 2026-09-05 hang in Metal init on this dual-GPU Intel Mac (card cd8f0bc7): that hang was
+  # the discrete Radeon's device open while the GPU slept under automatic graphics
+  # switching, bounded in the engine since sage #187, and both Intel Mac GPUs pass the full
+  # test-backend-ops suite at 2b4fa37b0 (2026-12-04). The placement recorded below follows.
   BACKEND="metal"
   BACKEND_DEFS=(-DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON)
-elif [ "$OS" = "Darwin" ]; then
-  # INTEL MAC: Metal must be turned OFF **explicitly**. Not setting it is not the same
-  # as setting it off — llama.cpp's ggml/CMakeLists.txt does
-  #     if (APPLE) set(GGML_METAL_DEFAULT ON)
-  # and APPLE is true for every macOS, Intel included. So the arm64 branch above reads
-  # as "Metal only on Apple Silicon" while an Intel Mac silently inherited a METAL BUILD
-  # from upstream's default.
-  #
-  # Measured 2026-09-05 (card cd8f0bc7): on this dual-GPU Intel Mac — UHD 630 + Radeon
-  # Pro 560X — that binary HANGS inside Metal init and never returns. `--version` prints
-  # nothing, the process sits in uninterruptible wait, and SIGKILL does not reap it.
-  # DYLD_PRINT_LIBRARIES showed every llama dylib loading fine and then stopping dead on
-  # libggml-metal → AppleIntelKBLGraphicsMTLDriver → AMDMTLBronzeDriver. It cost this
-  # node fifty minutes of downtime, an entire evening of zero hosted citizens, and five
-  # falsified hypotheses before anyone looked at what the process actually LOADS.
-  #
-  # The Rust side already knew: this tier builds with `--features llama/mac-cpu-only`.
-  # Only the llama install was guessing, and it guessed by omission.
-  BACKEND="cpu"
-  BACKEND_DEFS=(-DGGML_METAL=OFF -DGGML_BLAS=ON -DGGML_BLAS_VENDOR=Apple)
 elif [ "$OS" = "Linux" ] && command -v nvcc >/dev/null 2>&1; then
   BACKEND="cuda"
   BACKEND_DEFS=(-DGGML_CUDA=ON)
@@ -132,8 +117,8 @@ INSTALL_BIN="${INSTALL_BIN}${EXE}"
 # CONTINUUM_SERVING_PLACEMENT from ~/.continuum/config.env (#3740): "cpu" pins every lane
 # to the CPU and the backend receipt accepts a GPU-less server BY PLAN; anything else is
 # the GPU and the receipt refuses a server that loads no GPU backend. The decision is
-# made HERE, once, next to the build that implements it — an Intel Mac (Metal OFF, #3729)
-# is the case: BigMama's review of #3740 — "a fix that needs a human to edit a file is
+# made HERE, once, next to the build that implements it (an Intel Mac was the cpu case
+# until the 2026-12 sync): BigMama's review of #3740 — "a fix that needs a human to edit a file is
 # not a fix"; IntelMac had written the key by hand an hour earlier and could not see it.
 # Replace-or-append so re-running install is idempotent and other keys survive.
 config_env_upsert() {
