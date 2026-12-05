@@ -4,6 +4,7 @@
 // update parses with it directly (Codex on #6142: no re-serialized render per partial). Exceptions
 // terminate on this side of the Rust FFI boundary.
 #include "chat.h"
+#include "common.h"
 #include "sampling.h"
 
 #include <cstdio>
@@ -16,6 +17,9 @@
 
 struct continuum_chat {
     common_chat_templates_ptr templates;
+    // The model's vocabulary: a template's parser matches its markers (`<tool_call>`, `<think>`) by token id
+    // (upstream 1014775c8, token-aware parsing), so a render parses her ids, never her text alone.
+    const llama_vocab *vocab;
 };
 
 // What every call hands back: its result (a handle or an owned string) or the native error text.
@@ -28,6 +32,9 @@ struct continuum_chat_reply {
 struct continuum_chat_utterance {
     const char *text;
     size_t length;
+    // The ids she wrote, whose pieces spell `text` and may run past it (a trimmed stop, a character cut at her cap).
+    const int32_t *ids;
+    size_t n_ids;
     int partial;
 };
 
@@ -35,6 +42,8 @@ struct continuum_chat_utterance {
 struct continuum_chat_render {
     common_chat_params params;
     common_chat_parser_params parser;
+    // Null only for the content-only render a boundary test builds, which has no markers to match.
+    const llama_vocab *vocab;
 };
 
 static void report(continuum_chat_reply *reply, const char *what) noexcept {
@@ -80,7 +89,7 @@ extern "C" int continuum_chat_init(const llama_model *model, const char *overrid
         continuum_chat_reply *reply) noexcept {
     return guarded([&] {
         auto templates = common_chat_templates_init(model, override_template ? override_template : "");
-        reply->out = new continuum_chat{std::move(templates)};
+        reply->out = new continuum_chat{std::move(templates), llama_model_get_vocab(model)};
     }, reply);
 }
 
@@ -126,6 +135,10 @@ extern "C" int continuum_chat_render_new(const continuum_chat *chat, const char 
         // template's own PEG parser (reasoning and tool calls are the template's, set in `inputs`).
         render->parser = common_chat_parser_params(render->params);
         render->parser.parser = render->params.parser;
+        // Tokenized as common_chat_session tokenizes it: the parser reads the generation prompt ahead of her ids, so
+        // its `<think>` is matched by id like every marker she writes.
+        render->parser.generation_prompt = common_chat_input_tokenize(chat->vocab, render->params.generation_prompt);
+        render->vocab = chat->vocab;
         reply->out = render.release();
     }, reply);
 }
@@ -149,12 +162,32 @@ extern "C" int continuum_chat_render_describe(const continuum_chat_render *rende
     }, reply);
 }
 
-// Parse what the model has written so far (`length` bytes of `text`) with the render's own parser:
-// the assistant message in the OpenAI shape (content, reasoning_content, tool_calls).
+// What she said as the parser reads it: each id with its piece (the bytes the engine decoded her text from,
+// `llama_token_to_piece` without specials, as Model::piece_into renders them), cut where her text ends. Her text
+// that her ids do not spell is refused: the engine handed the parse two different answers.
+static common_chat_input said_input(const continuum_chat_render *render, const continuum_chat_utterance *said) {
+    const std::string text(said->text, said->length);
+    if (render->vocab == nullptr) {
+        return common_chat_input(text);
+    }
+    common_chat_input input;
+    for (size_t at = 0; at < said->n_ids; ++at) {
+        input.append(common_token_to_piece(render->vocab, said->ids[at], false), said->ids[at]);
+    }
+    if (input.text.size() < text.size() || input.text.compare(0, text.size(), text) != 0) {
+        throw std::invalid_argument("her text is not what her " + std::to_string(said->n_ids) + " ids spell (" +
+            std::to_string(text.size()) + " text bytes, " + std::to_string(input.text.size()) + " piece bytes)");
+    }
+    input.truncate(text.size());
+    return input;
+}
+
+// Parse what the model has written so far with the render's own parser: the assistant message in the OpenAI shape
+// (content, reasoning_content, tool_calls).
 extern "C" int continuum_chat_render_parse(const continuum_chat_render *render, const continuum_chat_utterance *said,
         continuum_chat_reply *reply) noexcept {
     return guarded([&] {
-        const auto message = common_chat_parse(common_chat_input(std::string(said->text, said->length)), said->partial != 0, render->parser);
+        const auto message = common_chat_parse(said_input(render, said), said->partial != 0, render->parser);
         reply->out = owned(message.to_json_oaicompat().dump());
     }, reply);
 }
@@ -166,6 +199,7 @@ extern "C" int continuum_chat_render_content_only(continuum_chat_reply *reply) n
         auto render = std::make_unique<continuum_chat_render>();
         render->params.format = COMMON_CHAT_FORMAT_CONTENT_ONLY;
         render->parser = common_chat_parser_params(render->params);
+        render->vocab = nullptr;
         reply->out = render.release();
     }, reply);
 }

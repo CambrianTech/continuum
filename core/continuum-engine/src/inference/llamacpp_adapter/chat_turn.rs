@@ -246,8 +246,8 @@ impl ParsedTurn {
 
 /// Parse the finished output with the render that produced its prompt. `end` is why the generation
 /// stopped, so a call the output limit cut is typed as cut, never as bad JSON.
-pub(super) fn parse_turn(render: &llama::ChatRender, written: &str, end: GenerationEnd) -> Result<ParsedTurn, ChatTurnError> {
-    let message: ParsedMessage = serde_json::from_str(&render.parse(written, false)?)?;
+pub(super) fn parse_turn(render: &llama::ChatRender, written: &str, ids: &[i32], end: GenerationEnd) -> Result<ParsedTurn, ChatTurnError> {
+    let message: ParsedMessage = serde_json::from_str(&render.parse(written, ids, false)?)?;
     let written_text = |text: Option<String>| text.filter(|text| !text.is_empty());
     let raw = message.tool_calls.into_iter().flatten().map(|call| StreamToolAccum {
         // A template that names no call id (Qwen's) gets one minted here, as llama-server minted one

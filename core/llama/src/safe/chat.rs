@@ -61,11 +61,14 @@ impl Reply {
     }
 }
 
-/// What the model has written so far, by length, and whether the stream continues.
+/// What the model has written so far: its text by length, the ids whose pieces spell it, and whether the
+/// stream continues.
 #[repr(C)]
 struct Utterance {
     text: *const c_char,
     length: usize,
+    ids: *const i32,
+    n_ids: usize,
     partial: c_int,
 }
 
@@ -154,9 +157,17 @@ impl ChatRender {
     }
 
     /// Parse what the model has written so far into the assistant message in the OpenAI shape
-    /// (`content`, `reasoning_content`, `tool_calls`). `partial` parses an unfinished stream.
-    pub fn parse(&self, text: &str, partial: bool) -> Result<String, ChatRefusal> {
-        let said = Utterance { text: text.as_ptr().cast(), length: text.len(), partial: c_int::from(partial) };
+    /// (`content`, `reasoning_content`, `tool_calls`). `partial` parses an unfinished stream. The parser
+    /// matches a template's markers by token id, so it reads `ids` (whose pieces spell `text`, and may run
+    /// past it where her text was cut): her text alone reads every call as content.
+    pub fn parse(&self, text: &str, ids: &[i32], partial: bool) -> Result<String, ChatRefusal> {
+        let said = Utterance {
+            text: text.as_ptr().cast(),
+            length: text.len(),
+            ids: ids.as_ptr(),
+            n_ids: ids.len(),
+            partial: c_int::from(partial),
+        };
         returned("parse", |reply| unsafe { continuum_chat_render_parse(self.ptr.as_ptr(), &said, reply) })
     }
 

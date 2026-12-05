@@ -576,14 +576,14 @@ impl AIProviderAdapter for LlamaCppAdapter {
             )
             .map_err(|e| format!("generate_with_media task panicked: {e}"))?
         };
-        let crate::inference::backends::llamacpp::Answer { text: written, facts } = result?;
+        let crate::inference::backends::llamacpp::Answer { text: written, ids, facts } = result?;
         let tokens = facts.generated;
         // What she wrote, read by the render that produced her prompt: content, reasoning and her
         // native calls (assembled by the one owner the streamed path uses). A media turn's output
         // is its text.
         let end = facts.end.generation_end();
         let (text, reasoning, tool_calls) = match &chat_render {
-            Some((render, _)) => match super::chat_turn::parse_turn(render, &written, end) {
+            Some((render, _)) => match super::chat_turn::parse_turn(render, &written, &ids, end) {
                 Ok(turn) => {
                     let output = super::chat_turn::GeneratedTurn { written: &written, tokens, end, stops: &stop_owned };
                     turn.probe_if_empty(output, &request);

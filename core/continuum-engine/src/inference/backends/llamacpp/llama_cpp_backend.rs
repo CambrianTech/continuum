@@ -351,6 +351,7 @@ impl LlamaCppBackend {
         // Sample-until-done loop, single-seq, no scheduler, with the sampler the provider built for
         // her turn. EOG / max_tokens / stop-sequence are the three exit conditions.
         let mut output = String::new();
+        let mut ids: Vec<i32> = Vec::with_capacity(max_tokens);
         let mut pos = n_past;
         let mut tokens_generated = 0usize;
         // Sample at -1 = "last logits in last batch" — same convention
@@ -367,6 +368,7 @@ impl LlamaCppBackend {
             }
             let piece = self.model.token_to_piece(token);
             output.push_str(&piece);
+            ids.push(token);
             tokens_generated += 1;
             // Stop sequence early-exit — same end-of-output trim shape
             // as the scheduler path.
@@ -406,7 +408,7 @@ impl LlamaCppBackend {
             elapsed,
             end,
         };
-        Ok(Answer { text: output, facts })
+        Ok(Answer { text: output, ids, facts })
     }
 
     pub fn model_id(&self) -> &str {
@@ -671,6 +673,9 @@ fn answer_text(ids: &[i32], decode: &Decode, stops: &[String]) -> Result<String,
 #[derive(Debug, Clone)]
 pub struct Answer {
     pub text: String,
+    /// The ids she wrote, whose pieces spell `text` (and may run past it: a trimmed stop, a character cut at her
+    /// cap). Her render's parser matches a template's markers by id, so it reads these, never `text` alone.
+    pub ids: Vec<i32>,
     pub facts: TurnFacts,
 }
 
@@ -705,7 +710,7 @@ impl TurnAnswer {
                         views.answered(*act, &ids, facts.held);
                     }
                     let text = answer_text(&ids, &self.decode, &self.stops).map_err(|refused| InferenceError::Protocol(refused.to_string()))?;
-                    return Ok(Answer { text, facts });
+                    return Ok(Answer { text, ids, facts });
                 }
                 Some(TokenEvent::Exceeded(exceeded)) => {
                     // The Core's own numbers outrank any window cached from a plan: her caller
