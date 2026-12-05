@@ -31,6 +31,8 @@ The **learned** router is trained to predict the reciprocal rank obtained by eac
 
 On intact inputs it chose the five weights 33, 21, 9, 2 and 14 times respectively. It learned a variable policy and recovered the lexical baseline’s top-one count, but shuffling outcome labels matched that count. On masked inputs it missed all top-one matches, including the three the translation expert could retrieve alone. This is an exploratory extension of an already inspected test set. Both channel scores were computed for this experiment. A zero contribution therefore demonstrates no compute savings. None of these arms applies adapters to a transformer.
 
+A retrospective check measures the headroom available to the router. On intact queries, choosing the better individual expert with the answer in hand gives 56/79. Choosing the best of the five mixtures per query gives 58/79. Two cases require an intermediate weight to rank the target first. On masked queries, both ceilings are 3/79. These are upper bounds for this candidate set. The learner has yet to identify those two cases prospectively.
+
 ## How these results inform the mind and mesh
 
 The observed serving bottleneck gives routing churn a concrete price. In a 900-second 5090 window, 3,178 native state moves copied 7.76 TB; inbound movement took about 745 seconds. Another window had zero resident completions, eleven one-off completions and only 0.306 seconds switching. These workloads show why both cache movement and completed resident work belong in an evaluation. They provide no evidence that geometric rotation compresses KV or that a new mixer would solve either window.
