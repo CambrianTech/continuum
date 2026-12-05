@@ -220,6 +220,32 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
   `DeviceRoom` and `CoreRoom` deleted), so her rows move through the stream's own memory by the existing copy path.
   Step 2, proposed: that copy made pinned, asynchronous and fenced as above.
 
+**Proposed (Joel, 2026-12-05): the stream's K/V is address space, committed on touch.** A mind's window is her address
+space, the model's whole window on every node, exactly as a process's is on a CPU core (THE-LANE-ON-SAGE, the table's
+first two rows): memory never sizes it, it decides which of her pages are resident. Today the context allocates the
+stream's own K/V for the whole window up front, one physical buffer per layer: idle on unified memory while a mind's
+mapped storage is bound (her file is sparse, so the OS already commits it on touch), and on a discrete device the
+whole window in VRAM whether she holds 4k or 200k (IntelMac's 4B: 262,144 x 32,768 B = 8 GiB on a 4 GiB Radeon, so
+it could not hold its window at all). The fix is the OS's own:
+- **Reserve, then commit.** Each layer's K and V for the stream are a reserved virtual range of the whole window;
+  physical pages are committed only for rows written. Attention already reads only the used cells (`n_kv`), so a
+  reserved, uncommitted tail is never touched by a kernel.
+- **Who commits:** the cache's slot search knows the row a step will write; committing the next chunk ahead of that
+  row is the pager's work between steps (as `llama_persona_grow_tokens` grows her history ahead of need), never on the
+  decode path. Committed bytes are the engine's holding on the authority; a parked mind's committed pages are what
+  demotes under pressure, coldest first.
+- **Per memory, one adapter each, never a branch in the cache:**
+  - unified (Apple): the stream's own K/V wraps an anonymous reserve-only mapping (`mmap` with no backing commit,
+    viewed by the device without a copy), so its idle buffer costs no memory; her storage stays her sparse file;
+  - CUDA: `cuMemAddressReserve` for the window, `cuMemCreate` + `cuMemMap` per granule as rows are written, unmapped
+    when she parks (her used rows already move to her pinned host block); ggml-cuda's VMM pool is the existing owner
+    of this mechanism, extended rather than copied;
+  - Metal on a discrete GPU (IntelMac's AMD): no device virtual memory. Open: the measured choice between device
+    buffers grown in granules (a growth is one block transfer, fenced, between steps) and the cold prefix of her rows
+    in host-visible memory the device reads over the bus. Both are measured on the Radeon before either is built.
+- **Validator:** a 262,144-window context on the 4B at 0, 4k and 64k used rows reports committed bytes equal to the
+  used rows' K/V within one granule, on the M5 and the 5090; decode tokens equal to the fully-allocated control.
+
 **Proposed: the compute workspace is a block.** A backend's shared compute buffer (serving's graphs and a learner's
 graph run in it) is a block keyed by its allocator generation and backing allocation, its size its region's size.
 Its growth is consumed from a prepared claim at the scheduler's admission callback, never asked on the engine thread
