@@ -638,6 +638,8 @@ pub(super) async fn install_supervisor_macos(check: bool, user: bool) -> Result<
         return Ok(ArmReport::read_only(before.len()));
     }
 
+    // before anything stops: an install run whole under sudo would register the core to run as root (2026-12-05)
+    live::refuse_root()?;
     let artifact = resolve_core_artifact()?;
     let payload = continuum_core::paths::payload_root(&continuum_core::paths::continuum_home()?)?;
     let slot = payload.join("bin").join("continuum-core-server");
