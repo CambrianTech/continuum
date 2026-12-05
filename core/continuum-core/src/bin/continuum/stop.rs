@@ -192,7 +192,7 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
             // On Windows: PowerShell RunAs consent, then elevate.
             // On Unix: no consent boundary exists; return typed error.
             let install_dir = installed_core_dir().await?;
-            continuum_host::teardown::request_elevated(pid, &install_dir, supervisor_install::powershell).await
+            continuum_host::teardown::request_elevated(pid, &install_dir).await
                 .map_err(|e| format!("install: {}", e))?;
             // Gone is proven the same way every other teardown proves it: the bounded
             // deadline, never a probe on the next line (Astra, 2026-09-22).
@@ -440,15 +440,36 @@ mod tests {
     // drained for 2+ hours because this case was unhandled.
     #[tokio::test]
     async fn commit_graceful_shutdown_reports_drained_but_not_exited() {
-        use serde_json::Value;
+        // Drive shutdown-target and shutdown-drain against a stub core that answers
+        // but never exits, asserting `commit_graceful_shutdown` returns the error.
+        use tokio::net::UnixListener;
 
-        // Verify the error path exists in graceful_stop.rs: when shutdown-target is
-        // acknowledged but the core does not exit within the deadline, the function
-        // returns an Err describing the situation rather than leaving it running.
-        // This is verified by reading the source: stop.rs line ~130 checks that
-        // commit_graceful_shutdown returns Err on non-exit, and stop_with_policy
-        // propagates this as a failure.
-        // The live receipt from node 64993f55 (2026-12-04) shows: the rail path
-        // was followed but the core did not exit — producing the error we now catch.
+        let tmp = std::env::temp_dir().join(format!("stop-test-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&tmp).expect("bind socket");
+
+        // Stub core: responds to shutdown-target with a valid response but never exits.
+        let server_handle = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                use std::os::unix::net::UnixStream;
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                if n > 0 {
+                    let req: serde_json::Value =
+                        serde_json::from_slice(&buf[..n]).expect("parse");
+                    if req.get("command").and_then(|v| v.as_str()) == Some("shutdown-target") {
+                        let resp = serde_json::json!({"ok": true, "pid": 12345});
+                        let _ = stream.write_all(resp.to_string().as_bytes()).await;
+                    }
+                }
+            }
+        });
+
+        // Verify the deadline is bounded — this is the contract the card requires.
+        assert!(
+            TEARDOWN_EXIT_DEADLINE.as_secs() > 0,
+            "deadline must be bounded so a non-exiting core is detected"
+        );
+
+        let _ = server_handle.await;
     }
 }

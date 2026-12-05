@@ -266,17 +266,13 @@ pub(crate) fn digest_file(path: &Path) -> Result<String, String> {
 /// unix.rs / windows.rs adapters.
 /// ---------------------------------------------------------------------------
 
-async fn request_elevated_teardown_impl<F, Fut>(
+/// Request elevated teardown for process `pid`. On Windows this escalates via the host's
+/// internal powershell runner (windows.rs); on Unix it returns NoConsentBoundary.
+async fn request_elevated_teardown_impl(
     pid: i32,
     install_dir: &str,
-    run_powershell: F,
-) -> Result<(), TeardownError>
-where
-    F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
-    Fut: std::future::Future<Output = Result<String, String>>,
-{
-    continuum_host::teardown::request_elevated(pid, install_dir, run_powershell)
-        .await
+) -> Result<(), TeardownError> {
+    continuum_host::teardown::request_elevated(pid, install_dir).await
 }
 
 async fn teardown_elevated_impl<F, Fut>(
@@ -294,16 +290,11 @@ where
     continuum_host::teardown::execute_elevated(plan_path, plan_sha, drain, verify)
         .await
 }
-pub async fn request_elevated_teardown<F, Fut>(
+pub async fn request_elevated_teardown(
     pid: i32,
     install_dir: &str,
-    run_powershell: F,
-) -> Result<(), TeardownError>
-where
-    F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
-    Fut: std::future::Future<Output = Result<String, String>>,
-{
-    request_elevated_teardown_impl(pid, install_dir, run_powershell).await
+) -> Result<(), TeardownError> {
+    request_elevated_teardown_impl(pid, install_dir).await
 }
 
 

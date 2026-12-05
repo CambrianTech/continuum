@@ -3,12 +3,8 @@
 //! The DECISION — which process may be ended, in what order, and what a refusal means — lives in
 //! `continuum-cli-lifecycle::elevated_teardown`, where it is exercised on every machine in seconds.
 //! What differs by OS is whether the privilege to terminate can be borrowed through an installer's
-//! consent boundary (Windows has one; Unix does not), so the capability adapter and the escalation
-//! path are platform-specific while the shared logic stays here once.
-//!
-//! Callers invoke a single method per operation (`request_elevated`, `execute_elevated`); cfg_attr
-//! at module load time dispatches to the correct platform implementation, so no function body ever
-//! contains inline #[cfg] or cfg!(windows) branches for teardown logic.
+//! consent boundary (Windows has one; Unix does not), so all platform-specific logic lives in this
+//! module and nowhere else — no other file in the tree contains cfg_attr or #[cfg] for teardown.
 
 use std::path::Path;
 
@@ -17,8 +13,7 @@ use std::path::Path;
 mod os;
 
 // ---------------------------------------------------------------------------
-// Typed error types — replaces stringly-typed Err("...".to_string()) returns
-// so callers can match on failure modes rather than parsing error messages.
+// Typed error types
 // ---------------------------------------------------------------------------
 
 /// Errors from elevated teardown operations. Each variant maps to a specific failure mode that a
@@ -63,29 +58,24 @@ impl std::fmt::Display for TeardownError {
 
 impl std::error::Error for TeardownError {}
 
+// ---------------------------------------------------------------------------
+// Public API — all platform-specific logic is inside this module; callers pass no OS-shaped args.
+// ---------------------------------------------------------------------------
+
 /// Request elevated teardown for process `pid` running out of `install_dir`.
 ///
-/// On Windows this escalates via PowerShell RunAs consent (the installer's boundary). On Unix it
-/// returns `NoConsentBoundary` because the platform has no equivalent consent mechanism — the core
-/// runs as another user with its own authority.
-pub async fn request_elevated<F, Fut>(
+/// On Windows: escalates via PowerShell RunAs consent (the installer's boundary). The powershell
+/// runner lives here in windows.rs so stop.rs never references a platform-specific function.
+/// On Unix: returns `NoConsentBoundary` because the platform has no equivalent consent mechanism —
+/// the core runs as another user with its own authority.
+pub async fn request_elevated(
     pid: i32,
     install_dir: &str,
-    run_powershell: F,
-) -> Result<(), TeardownError>
-where
-    F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
-    Fut: std::future::Future<Output = Result<String, String>>,
-{
-    os::request_elevated(pid, install_dir, run_powershell).await
+) -> Result<(), TeardownError> {
+    os::request_elevated(pid, install_dir).await
 }
 
 /// Execute the full elevated teardown sequence using a plan file and SHA-256 digest.
-///
-/// The plan contains the target pid and installation directory; the SHA binds the consented child
-/// to exactly those bytes (a same-user process can rewrite %TEMP% but not argv of a RunAs-spawned
-/// process). On Unix this returns `NotElevatedOnThisPlatform` because teardown needs no borrowed
-/// privilege there.
 pub async fn execute_elevated<F, Fut, V>(
     plan_path: &Path,
     plan_sha: &str,
@@ -100,11 +90,22 @@ where
     os::execute_elevated(plan_path, plan_sha, drain, verify_target).await
 }
 
-/// Interpret what an elevation attempt MEANS for the caller.
-///
-/// Pure function so it can be tested on every platform — cli-lifecycle calls
-/// this from its tests with mock consent input. On Windows the real call chain
-/// is: host::teardown → os adapter → run_powershell() → Result<String,String> → elevation_outcome().
+/// Is the current user able to terminate `pid`? Probed BEFORE any drain. Reports only what the OS answered.
+/// On Windows: opens a query handle and closes it immediately; returns Err if the process doesn't exist or can't be opened (except ESRCH which means no authority).
+/// On Unix: always returns NoConsentBoundary because teardown needs borrowed privilege through installer consent, which doesn't exist on Unix.
+pub fn has_teardown_authority(pid: i32) -> Result<(), String> {
+    os::has_teardown_authority(pid)
+}
+
+/// What installation directory the supervisor registered for this core? On Windows, reads from Task Scheduler; on Unix returns an error because there is no installer consent boundary.
+pub async fn installed_core_dir() -> Result<String, TeardownError> {
+    os::installed_core_dir().await
+}
+
+// ---------------------------------------------------------------------------
+// Pure function: interpret elevation outcome (portable across platforms).
+/// Called by cli-lifecycle tests with mock consent input. On Windows the real call chain is:
+/// host/teardown → os adapter → powershell → Result<String,String> → elevation_outcome().
 pub fn elevation_outcome(
     pid: i32,
     consent: Result<String, String>,
@@ -130,7 +131,6 @@ pub fn elevation_outcome(
         why, receipt_info
     )))
 }
-
 
 
 // ---------------------------------------------------------------------------
