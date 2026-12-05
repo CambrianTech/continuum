@@ -204,9 +204,6 @@ pub fn capture(program: &str, args: &[&str], timeout: Duration) -> Captured {
     // services and the deploy consumer), stdin closed.
     let mut command = continuum_cli_lifecycle::process::quiet_command(program);
     command.args(args);
-    // A probe or a maintenance job (`airc work cleanup`'s `git gc`) never competes with the engine's step: on
-    // the M5, 2026-12-05, two cleanups at the core's priority took a step's encode from 6 ms to 30-60 ms.
-    continuum_host::process_class::below_the_foreground(&mut command);
     match (out.stdio(), err.stdio()) {
         (Ok(o), Ok(e)) => {
             command.stdout(o).stderr(e);
@@ -222,6 +219,9 @@ pub fn capture(program: &str, args: &[&str], timeout: Duration) -> Captured {
         Ok(c) => c,
         Err(e) => return Captured::Unstartable { error: e.to_string() },
     };
+    // A probe or a maintenance job (`airc work cleanup`'s `git gc`) never competes with the engine's step: on
+    // the M5, 2026-12-05, two cleanups at the core's priority took a step's encode from 6 ms to 30-60 ms.
+    super::child_class::lower(Some(child.id()), "bounded_command");
     let waited = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(Some(status)),
