@@ -619,3 +619,103 @@ pub(crate) fn cards_to_settle(
     }
     (Vec::new(), cards.iter().map(|(c, _)| *c).collect())
 }
+
+/// RECONCILER: find review-state cards that have no submission and reopen them.
+///
+/// A card in `Review` with zero submissions is unresolvable — nobody can claim it
+/// because there is nothing to review. This happens when `open_room_review_card`
+/// is called with `submission = None` (e.g., the parent had no submission when
+/// `work/state review` was invoked). The reconciler repairs such cards by moving
+/// them back to `Open` so a holder can submit work and re-enter the normal flow.
+///
+/// Idempotent: only moves cards that still have zero submissions at the time of
+/// inspection. Does not touch benchmark SWE review cards (those are handled by
+/// verdict_board::reconcile_verdicted).
+pub async fn reconcile_review_cards_without_submissions() -> u64 {
+    let Some(airc) = crate::persona::operator_peer::operator_airc() else {
+        continuum_base::probe!(
+            class = "activity.reconciler.review_no_submission.airc_missing",
+            "no operator handle to reconcile review cards without submissions"
+        );
+        return 0;
+    };
+
+    let board = match airc.work_board_complete(airc_lib::WORK_BOARD_PROJECTION_PAGE_SIZE).await {
+        Ok(b) => b,
+        Err(e) => {
+            continuum_base::probe!(
+                class = "activity.reconciler.review_no_submission.board_read_failed",
+                error = %e.to_string(),
+                "could not read work board for reconciliation"
+            );
+            return 0;
+        }
+    };
+
+    let snap = board.snapshot();
+    let mut count = 0u64;
+
+    for card in &snap.cards {
+        // Skip non-review cards.
+        if !matches!(card.state, airc_lib::CardState::Review) {
+            continue;
+        }
+
+        // Skip benchmark SWE review cards — those are handled by reconcile_verdicted.
+        if card.title.starts_with("[bench") || card.title.starts_with("review: [bench") {
+            continue;
+        }
+
+        // Check for submissions on this card.
+        let has_submission = !card.submissions.is_empty();
+        if has_submission {
+            continue;  // This review card has a submission — it's fine.
+        }
+
+        // Found one: reopen it.
+        let card_id = card.card_id.clone();
+        let parent_id = card.reviews.map(|p| p.as_uuid());
+        let short = card.card_id.as_uuid().to_string().chars().take(8).collect::<String>();
+
+        continuum_base::probe!(
+            class = "activity.reconciler.review_no_submission.found",
+            card = %short,
+            parent = ?parent_id.map(|p| p.to_string()),
+            "found a review-state card with no submission — reopening to open"
+        );
+
+        // Move the card back to Open.
+        if let Err(e) = crate::persona::work_board::advance::advance_card_state(
+            &airc,
+            card_id,
+            airc_lib::CardState::Open,
+            "activity_reconciler_no_submission",
+            None,
+        ).await {
+            continuum_base::probe!(
+                class = "activity.reconciler.review_no_submission.reopen_failed",
+                card = %short,
+                error = %e,
+                "failed to reopen review card without submission"
+            );
+        } else {
+            count += 1;
+            continuum_base::probe!(
+                class = "activity.reconciler.review_no_submission.reopened",
+                card = %short,
+                parent = ?parent_id.map(|p| p.to_string()),
+                "successfully reopened review card without submission to open"
+            );
+        }
+    }
+
+    if count > 0 {
+        continuum_base::probe!(
+            class = "activity.reconciler.review_no_submission.summary",
+            reopened = count,
+            "review-state cards without submissions were reconciled back to open"
+        );
+    }
+
+    count
+}
