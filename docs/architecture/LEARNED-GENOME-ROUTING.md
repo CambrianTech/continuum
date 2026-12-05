@@ -16,6 +16,14 @@ The mind owns its perception and the task it is trying to complete. Engram recal
 
 The examiner can already compare a phenotype with a copy that omits one gene. Fitness accounts for measured lift, harm, demand, cost and redundancy. Those are the natural owners of evaluation and adoption. A learned policy should supply an alternative set of proposed scales inside the composer. It should use the existing application boundary, native adapter descriptors, compatibility checks and outcome records. [Fitness](../../core/continuum-genome/src/genome/fitness.rs) · [Reuse, fork and mint](GENE-REUSE-FORK-MINT.md)
 
+## Recall and the genome as parts of one resident
+
+Proposed integration for the existing SAGE object tree. Her perception publishes once on her bus. Her recall worker embeds that perception in its existing cache and ranks eligible engrams through RecallRanker. When retrieval-augmented generation (RAG) needs evidence, the context builder reads the selected engrams. When the genome needs experience relevant to a lesson, it reads the same authorized selection by handle. Each consumer applies its own purpose and access rules. Recall scores express relevance. The examiner supplies evidence that a layer helped.
+
+The genome exposes its layer instances through the parent's parts visitor. Each instance names the catalog revision it wears and its contribution in her phenotype. The catalog owns the shared adapter bytes. The instance owns its scalar and, while learning, its mutable shadow. The resident reports shared bytes once at their physical owner. The SAGE worker proposes a mix from the current perception and recall, and the composer compares it with the mix actually worn. Applying a change at the existing engine fence preserves in-flight reads. A late worker result belongs to the perception, embedding space and catalog revisions that produced it.
+
+For the first end-to-end test, reuse one perception for recall and a proposed mix. Count actual embedding computations and physical bytes with two consumers. Change one layer's contribution while a frame is in flight. Verify the old frame sees its original mix, the next eligible frame sees the accepted mix, and a second persona sharing the layer keeps its own scalar. After a restart, measure held-out behavior and the generation actually applied. Compare against the existing composer and a shuffled-outcome control under the same resident ceiling.
+
 ## A learning signal that identifies a useful change
 
 A lived episode can expose two kinds of novelty. A perception far from known gene signatures suggests unfamiliar input. A perception close to a known signature followed by an unexpected refusal or failed test suggests that the existing skill missed an important distinction. Both nominate cases to examine. Only a verified outcome can label a behavioral gain. An unknown outcome stays unknown.
