@@ -60,10 +60,10 @@ impl GracefulStop {
 
 /// Can this caller terminate `pid`? Probed BEFORE any drain. Reports only what the OS answered.
 pub(super) fn teardown_authority(pid: i32) -> Result<(), String> {
-    super::os_teardown_authority(pid)
+    os::teardown_authority(pid)
 }
 
-/// The DIRECTORY the supervisor was told to run the core out of.
+#[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 mod os;
 

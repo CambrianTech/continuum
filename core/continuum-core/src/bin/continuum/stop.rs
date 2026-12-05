@@ -22,7 +22,8 @@ pub(super) async fn stop(options: StopOptions) -> Result<(), String> {
                     request_graceful_stop(&MayDrain::proven_by_held_handle()).await
                 )
             })
-            .await;
+            .await
+            .map_err(|e| e.to_string());
     }
     // The operator verb answers with its EXIT CODE. `stop` returning 0 has meant only
     // "the process is gone"; it now means "the process is gone AND every module's state
@@ -420,6 +421,7 @@ mod tests {
     // rather than leaving the process running forever. This test documents
     // the contract: on any platform, if probe returns a target and the core
     // does not go within the deadline, stop.rs reports the failure.
+    // Integration (full path): tests/stop_tests.rs::only_outliving_the_deadline_is_evidence_that_a_kill_did_not_take
     #[test]
     fn drain_receipt_without_exit_is_reported_not_drained() {
         assert!(

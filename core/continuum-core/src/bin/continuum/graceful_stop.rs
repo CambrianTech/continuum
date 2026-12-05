@@ -125,65 +125,6 @@ pub(super) fn may_begin_shutdown(authority: Result<(), String>) -> Result<(), St
     })
 }
 
-/// Can this caller terminate `pid`? Probed BEFORE any drain. Reports only what the
-/// OS answered.
-#[cfg(windows)]
-pub(super) fn teardown_authority(pid: i32) -> Result<(), String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER};
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE};
-    // SAFETY: OpenProcess is a read-only capability query here; the handle is closed
-    // immediately and nothing is terminated by this call.
-    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid as u32) };
-    if handle.is_null() {
-        let err = std::io::Error::last_os_error();
-        // ABSENCE IS NOT REFUSAL, and Windows spells absence differently from unix: a
-        // pid that is not in the table answers ERROR_INVALID_PARAMETER here where unix
-        // answers ESRCH. Reading it as "no authority" would abandon every stop whose
-        // pidfile is merely stale — which is most of them (Astra, 2026-09-22).
-        if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
-            return Ok(());
-        }
-        return Err(format!("OpenProcess(pid {pid}, PROCESS_TERMINATE) failed: {err}"));
-    }
-    // SAFETY: handle came from a successful OpenProcess above and is closed once.
-    unsafe { CloseHandle(handle) };
-    Ok(())
-}
-
-#[cfg(unix)]
-pub(super) fn teardown_authority(pid: i32) -> Result<(), String> {
-    // SAFETY: signal 0 performs the permission and existence check WITHOUT delivering
-    // a signal — the standard capability probe.
-    if unsafe { libc::kill(pid, 0) } == 0 {
-        return Ok(());
-    }
-    let err = std::io::Error::last_os_error();
-    match err.raw_os_error() {
-        Some(libc::EPERM) => Err(format!("signal 0 to pid {pid} refused: {err}")),
-        // ESRCH = already gone: nothing to tear down, so nothing to refuse.
-        _ => Ok(()),
-    }
-}
-
-/// The DIRECTORY the supervisor was told to run the core out of — the parent of the
-/// `artifact` field in the `ContinuumCore` descriptor.
-///
-/// A directory and not the file, because a caller that cannot open the process cannot
-/// ask the OS which image it is executing (that is the whole reason it is escalating),
-/// and the descriptor's file name is routinely NOT that image: after a staging swap the
-/// descriptor names the new slot while the surviving core runs from the renamed
-/// predecessor beside it. The child proves the rest through its own handle.
-#[cfg(windows)]
-pub(super) async fn installed_core_dir() -> Result<String, String> {
-    let task = PreparedCoreService::query().await?;
-    let description: CoreServiceDescription = serde_json::from_str(&task.description)
-        .map_err(|e| format!("the {} task's descriptor is unreadable ({e}); rerun the installer before escalating", supervisor_install::CORE_TASK))?;
-    Path::new(&description.artifact)
-        .parent()
-        .map(|d| d.display().to_string())
-        .ok_or_else(|| format!("the installed artifact {} has no directory", description.artifact))
-}
-
 /// The core pid the pidfile CLAIMS. `None` means no pidfile, or one that names nothing
 /// parseable.
 pub(super) fn core_pid_for_teardown() -> Option<i32> {

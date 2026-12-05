@@ -270,55 +270,42 @@ async fn request_elevated_teardown_impl<F, Fut>(
     pid: i32,
     install_dir: &str,
     run_powershell: F,
-) -> Result<(), String>
+) -> Result<(), TeardownError>
 where
     F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
     Fut: std::future::Future<Output = Result<String, String>>,
 {
     continuum_host::teardown::request_elevated(pid, install_dir, run_powershell)
         .await
-        .map_err(|e| e.to_string())
 }
 
 async fn teardown_elevated_impl<F, Fut>(
     plan_path: &std::path::Path,
     plan_sha: &str,
     drain: F,
-) -> Result<(), String>
+) -> Result<(), TeardownError>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = String>,
 {
-    // Wrap target_is_our_core (which returns String errors) into the TeardownError
-    // type that host::execute_elevated expects. This keeps the decision logic in
-    // cli-lifecycle where it is tested, and only converts the error shape here.
     let verify = |plan: &TeardownPlan, image: &str| {
         target_is_our_core(plan, image).map_err(TeardownError::Internal)
     };
     continuum_host::teardown::execute_elevated(plan_path, plan_sha, drain, verify)
         .await
-        .map_err(|e| e.to_string())
 }
-/// What a finished elevation MEANS for the caller. Pure, so the one decision that
-/// separates "nothing was touched" from "something ran and may have half-finished" is
-/// pinned by a test rather than living inside a PowerShell call nobody can exercise.
-///
-/// A REFUSED CONSENT IS NOT A FAILED TEARDOWN. The operator declined, the child never
-/// ran, and the core is exactly as it was — that has to be said in those words, because
-/// the alternative reading ("the teardown failed") sends the next reader hunting for
-/// damage that does not exist. Every other outcome carries the child's receipt, or says
-/// plainly that there was none.
 pub async fn request_elevated_teardown<F, Fut>(
     pid: i32,
     install_dir: &str,
     run_powershell: F,
-) -> Result<(), String>
+) -> Result<(), TeardownError>
 where
     F: FnOnce(&str, std::time::Duration) -> Fut + Send + Sync,
     Fut: std::future::Future<Output = Result<String, String>>,
 {
     request_elevated_teardown_impl(pid, install_dir, run_powershell).await
 }
+
 
 /// The elevated child orchestrates drain + terminate for its one target.
 ///
@@ -332,7 +319,7 @@ pub async fn teardown_elevated<F, Fut>(
     plan_path: &std::path::Path,
     plan_sha: &str,
     drain: F,
-) -> Result<(), String>
+) -> Result<(), TeardownError>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = String>,
@@ -673,5 +660,63 @@ mod tests {
         let p = plan();
         target_is_our_core(&p, "c:/Users/a/.continuum/BIN/CONTINUUM-CORE-SERVER.EXE")
             .expect("case and separator spelling name the same place on Windows");
+    }
+
+    // what this catches: a consent refusal that says nothing was touched must be
+    // distinguished from one where something ran and may have half-finished. The
+    // operator declining RunAs is the common case, and it has to say "nothing was
+    // drained" verbatim so nobody panics about data loss.
+    #[test]
+    fn a_refused_consent_says_nothing_was_touched_and_a_silent_failure_does_not() {
+        // Canceled by user: nothing touched at all.
+        let consent = Err("Access is denied. \r\nThe operation was canceled by the user.".to_string());
+        let result = elevation_outcome(25040, consent.clone(), "")
+            .expect_err("a canceled consent must be a TeardownError::ConsentRefused");
+        match &result {
+            TeardownError::ConsentRefused(msg) => assert!(
+                msg.contains("nothing was drained"),
+                "the refusal must say nothing was touched: {msg}"
+            ),
+            other => panic!("expected ConsentRefused, got {:?}", other),
+        }
+
+        // Canceled by user with a receipt present.
+        let result = elevation_outcome(25040, consent.clone(), "elevated teardown: drained (durable) and terminated pid 25040")
+            .expect_err("a canceled consent with receipt is still ConsentRefused");
+        match &result {
+            TeardownError::ConsentRefused(msg) => assert!(
+                msg.contains("nothing was drained"),
+                "must say nothing touched even when a partial receipt exists: {msg}"
+            ),
+            other => panic!("expected ConsentRefused, got {:?}", other),
+        }
+
+        // Not canceled — some other failure (timeout, elevation error). The receipt is included.
+        let consent = Err("The system cannot find the file specified.".to_string());
+        let result = elevation_outcome(25040, consent, "elevated teardown: drained (durable) and terminated pid 25040")
+            .expect_err("a non-cancel error is still ConsentRefused but names the receipt");
+        match &result {
+            TeardownError::ConsentRefused(msg) => assert!(
+                msg.contains("did not complete"),
+                "non-cancel must name partial failure: {msg}"
+            ),
+            other => panic!("expected ConsentRefused, got {:?}", other),
+        }
+
+        // No receipt at all.
+        let consent = Err("unknown PowerShell error".to_string());
+        let result = elevation_outcome(25040, consent, "")
+            .expect_err("no receipt is noted in the message");
+        match &result {
+            TeardownError::ConsentRefused(msg) => assert!(
+                msg.contains("none — the child never ran"),
+                "empty receipt must be stated plainly: {msg}"
+            ),
+            other => panic!("expected ConsentRefused, got {:?}", other),
+        }
+
+        // Successful consent (Ok): nothing to report.
+        elevation_outcome(25040, Ok("exit code 0".to_string()), "")
+            .expect("a successful consent is always Ok");
     }
 }

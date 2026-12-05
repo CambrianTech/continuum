@@ -190,6 +190,7 @@ where
     let elevated = run_powershell(&script, std::time::Duration::from_secs(600));
 
     // Read the receipt left by the elevated child.
+    // JUSTIFIED: a missing receipt means the consent child never ran, which elevation_outcome treats as (none)
     let receipt_text = std::fs::read_to_string(&receipt).unwrap_or_default();
     let _ = std::fs::remove_file(&plan_path);
     let _ = std::fs::remove_file(&receipt);
@@ -236,6 +237,7 @@ where
         held.terminate()?;
 
         // Record what was ended using the captured image.
+        // JUSTIFIED: an unreadable image is a degraded output, not a failure — the receipt still records the pid and name
         let sha = digest_file(Path::new(&image)).unwrap_or_else(|e| format!("unreadable ({e})"));
         Ok(format!(
             "elevated teardown: drained ({graceful}) and terminated pid {} running {} (sha256 {sha})",
@@ -258,7 +260,11 @@ where
 }
 
 /// Interpret what an elevation attempt MEANS for the caller.
-fn elevation_outcome(
+///
+/// Pure function so it can be tested on every platform — cli-lifecycle calls
+/// this from its tests with mock consent input. On Windows the real call chain
+/// is: windows.rs → run_powershell() → Result<String,String> → elevation_outcome().
+pub fn elevation_outcome(
     pid: i32,
     consent: Result<String, String>,
     receipt_text: &str,
