@@ -194,6 +194,20 @@ captured failure replays faithfully and one thing can be varied at a time.
 Residency (Resident, Transient, Pageable) is SHARED-RESOURCES.md's "Residency over time"; it is not yet a field of a
 `Resident` row, and slice 3 adds it there, once, for every holder.
 
+## Rooms within her memory budget
+
+The persona persists as she moves from work to a course, a dream, and back. A room identifies the activity, its participants, what each can perceive, and where effects belong. Joining one acquires no GPU memory by itself. Her private mind room is where she chooses her focus. Its sealed deliberations stay outside training captures. Her components communicate on her bus. See [The whole mind, §7](THE-WHOLE-MIND.md) and [the academy room design](ACADEMY-EXAM-ROOM-POSITRONIC-SURFACE.md).
+
+| Activity | What the participants do | What the learner retains |
+|---|---|---|
+| Course | A teacher persona demonstrates in the shared room and the student attempts the task. Each acts with its own identity and sequence. On the same base their turns use the same resident weights. | The student's capture references the demonstration she perceived, her attempt, and its provenance. Practice and exam tasks keep distinct identities. |
+| Dream | Her hippocampus recalls eligible engrams and varies an experience. She can try a different act inside the dream. | The dream carries its source engram handles and its own outcome. An imagined result cannot establish that a real tool succeeded. |
+| Return to work | She resumes her work activity under her stable genes. | An unseen task with a verifiable outcome tests whether the candidate helped. A dream or course completion alone cannot establish transfer. |
+
+The **memory ceiling is the one already serving the residents**. Each active sequence has a cost. The placer decides which pages stay warm, including the teacher's when the teacher takes a turn. The student's genome holds the shadow, optimizer pages and walk cursor by handle. The next tile borrows scratch from the serving arena for its frame. Her lived routing, K/V and recurrent state identify the computation the tile must reproduce. A switch back to work yields at a tile boundary and preserves her progress. When the smallest exact tile cannot fit alongside higher-priority serving pages, the lesson stays pending.
+
+To verify the design, run the same resident workload under the same configured ceiling with learning idle and active. Record the resident base and context identities, peak device bytes, tile scratch, resident genome pages, paging traffic and wait times. Interrupt a multi-tile lesson with a real work turn, checkpoint, and resume after restart. Check the work turn's state and output, one committed update for the lesson, and its agreement with the uninterrupted update. Report the measured minimum tile size and bytes on each backend. These are implementation gates.
+
 ## Where lessons come from
 
 One mechanism and three forms (THE-WHOLE-MIND §10), and each form is a part of her that offers spans of her own rows.
