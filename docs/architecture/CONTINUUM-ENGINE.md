@@ -230,6 +230,10 @@ Where each fact of a `Generation` has its one owner (2026-12-05):
 - **A call's arguments are its command's.** The command's params schema builds the grammar that constrains her
   arguments in the call channel and is the same schema the dispatch check accepts, so arguments are valid by
   construction and decoded once, for the hand that runs them (MIND-PARTS §8b, Hands).
+- **A span nobody reads is never decoded; what the engine holds is never encoded again** (Joel, 2026-12-05: "skip
+  over sections that don't need encoding or decoding"). Her thinking stays ids unless a reader (the glass box) asks;
+  her generated span enters her stream as ids. During generation the same holds: Emit decodes every sampled id to
+  piece bytes today only to watch text stops, and with channels and stops by id that per-token decode goes away.
 - **A malformed call is not an outcome to describe in text.** Under the schema's grammar it cannot be sampled; a
   call cut by the output limit is the `Generation`'s typed end, never a sentinel note.
 
