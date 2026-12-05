@@ -12,7 +12,6 @@ pub(in super) use epoch::SHORT_GRANTS;
 mod budget;
 mod required_tail;
 pub(super) use self::budget::BudgetLedger;
-#[cfg(test)]
 pub(super) mod fit;
 pub(super) use self::fit::*;
 mod segments;
