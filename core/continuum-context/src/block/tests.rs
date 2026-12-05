@@ -15,13 +15,13 @@ impl Encode for Bytewise {
     fn revision(&self) -> Revision {
         Revision(self.revision.load(Ordering::Relaxed))
     }
-    fn encode(&self, bytes: &[u8]) -> Arc<[i32]> {
+    fn encode(&self, bytes: &[u8]) -> Result<Arc<[i32]>, EncodeRefused> {
         self.encodes.fetch_add(1, Ordering::Relaxed);
-        bytes.iter().map(|b| i32::from(*b)).collect()
+        Ok(bytes.iter().map(|b| i32::from(*b)).collect())
     }
-    fn decode(&self, tokens: &[i32]) -> Arc<[u8]> {
+    fn decode(&self, tokens: &[i32]) -> Result<Arc<[u8]>, EncodeRefused> {
         self.decodes.fetch_add(1, Ordering::Relaxed);
-        tokens.iter().filter_map(|t| u8::try_from(*t).ok()).collect()
+        Ok(tokens.iter().filter_map(|t| u8::try_from(*t).ok()).collect())
     }
 }
 
@@ -236,12 +236,12 @@ impl Encode for Slow {
     fn revision(&self) -> Revision {
         Revision(1)
     }
-    fn encode(&self, bytes: &[u8]) -> Arc<[i32]> {
+    fn encode(&self, bytes: &[u8]) -> Result<Arc<[i32]>, EncodeRefused> {
         std::thread::sleep(self.slow);
-        bytes.iter().map(|b| i32::from(*b)).collect()
+        Ok(bytes.iter().map(|b| i32::from(*b)).collect())
     }
-    fn decode(&self, tokens: &[i32]) -> Arc<[u8]> {
-        tokens.iter().filter_map(|t| u8::try_from(*t).ok()).collect()
+    fn decode(&self, tokens: &[i32]) -> Result<Arc<[u8]>, EncodeRefused> {
+        Ok(tokens.iter().filter_map(|t| u8::try_from(*t).ok()).collect())
     }
 }
 

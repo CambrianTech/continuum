@@ -6,7 +6,6 @@
 //! same accessor called earlier, or the block told when it will be read ([`MemoryBlock::foresee`]). Holders share a
 //! block by `Arc`; nothing outside it keeps a table about it.
 
-use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Weak};
 
@@ -21,7 +20,7 @@ mod tree;
 mod watch;
 mod worth;
 
-pub use encoders::{Embed, EmbedRefused, Encode, Revision};
+pub use encoders::{Embed, EmbedRefused, Encode, EncodeRefused, Revision};
 pub use form::Made;
 pub use continuum_blocks::Regions;
 pub use home::PlaceRefused;
@@ -58,8 +57,19 @@ pub struct Stale {
 #[derive(Clone, Debug)]
 pub enum FormRefused {
     Stale(Stale),
+    /// The tokenizer refused to make it.
+    Encoder(EncodeRefused),
     /// It found no place to live.
     Place(PlaceRefused),
+}
+
+impl FormRefused {
+    fn unmade(unmade: Unmade<EncodeRefused>) -> Self {
+        match unmade {
+            Unmade::Maker(refused) => Self::Encoder(refused),
+            Unmade::Place(refused) => Self::Place(refused),
+        }
+    }
 }
 
 /// Why a block's embedding was not made.
@@ -262,8 +272,8 @@ impl MemoryBlock {
             Born::Tokens(made) => return Err(FormRefused::Stale(Stale { born: made.revision, now })),
             Born::Bytes(bytes) => self
                 .tokens
-                .get_or_make(now, || Ok::<_, Infallible>(bytes.read(|bytes| self.encoders.encode.encode(bytes))), |ids| self.place(ids))
-                .map_err(|unmade| FormRefused::Place(unmade.place()))?,
+                .get_or_make(now, || bytes.read(|bytes| self.encoders.encode.encode(bytes)), |ids| self.place(ids))
+                .map_err(FormRefused::unmade)?,
         };
         self.read(FormKind::Tokens, frame, fresh, made.bytes());
         Ok(made.read(read))
@@ -287,8 +297,8 @@ impl MemoryBlock {
                     return Err(FormRefused::Stale(Stale { born: made.revision, now }));
                 }
                 self.bytes
-                    .get_or_make(now, || Ok::<_, Infallible>(made.read(|ids| self.encoders.encode.decode(ids))), |bytes| self.place(bytes))
-                    .map_err(|unmade| FormRefused::Place(unmade.place()))
+                    .get_or_make(now, || made.read(|ids| self.encoders.encode.decode(ids)), |bytes| self.place(bytes))
+                    .map_err(FormRefused::unmade)
             }
         }
     }
