@@ -47,49 +47,6 @@ async fn paged_in_gene_rides_into_the_generation_request() {
     assert_eq!(paged[0].scale, 0.8, "the analog influence dial rides along");
 }
 
-// what this catches: a model that ignores the native tool channel and instead
-// emits a tool call as JSON in its prose (small models do this) still becomes a
-// `Decision::Act` — strictly better than broadcasting the raw envelope into the
-// room (the observed-live failure). Only fires when tools are authorized.
-#[tokio::test]
-async fn text_emitted_tool_call_becomes_an_act_verdict() {
-    let persona = Uuid::new_v4();
-    // FinishReason::Stop (not ToolUse) but the prose IS a tool-call envelope.
-    let envelope = json!({ "tool_call": { "name": "ping", "arguments": {} } }).to_string();
-    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(
-        FinishReason::Stop,
-        &envelope,
-        None,
-    )]));
-    let ping_spec = NativeToolSpec {
-        name: "ping".to_string(),
-        description: "Health check".to_string(),
-        input_schema: ToolInputSchema {
-            schema_type: "object".to_string(),
-            properties: json!({}),
-            required: None,
-            definitions: None,
-        },
-    };
-    // Real window (see tool_use_response_becomes_an_act_verdict — same
-    // starved-default story).
-    let faculty = LlmDeliberationFaculty::new(persona, "Asha", "You are Asha.", adapter)
-        .with_tools(vec![ping_spec])
-        .with_context_window(32_768);
-
-    let c = faculty
-        .contribute(&Workspace::new("is the core alive?"))
-        .await
-        .expect("verdict");
-    match c.decision {
-        Some(Decision::Act { calls, .. }) => {
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0].name, "ping");
-        }
-        other => panic!("expected Act from a text-emitted tool call, got {other:?}"),
-    }
-}
-
 // what this catches: the reasoning-intent-no-lift class (#181 sibling,
 // deepseek4 eval battery 2026-08-03) — a thinking model commits its tool
 // call inside `reasoning_content` and leaves `content` empty; the verdict
@@ -321,47 +278,6 @@ async fn think_only_turn_routes_the_teacher_sentinel_not_empty_speak() {
             );
         }
         other => panic!("expected the think-only sentinel Act, got {other:?}"),
-    }
-}
-
-// what this catches: #293 starvation at the VERDICT BRANCH — four resident
-// personas (Asha/Atlas/Anwen/Benchy) on a NativeFunctionCalling lane looped
-// for HOURS: the model emitted its call as a ```json TEXT fence with
-// SIBLING args ({"function": "code/list", "path": "."} — args top-level
-// beside the name, finish=Stop, tool_calls=None) and nothing lifted it, so
-// every turn fell through to Speak. The verdict branch must lift the text
-// call into an Act regardless of the lane's declared protocol.
-#[tokio::test]
-async fn native_lane_text_fence_with_sibling_args_still_becomes_an_act() {
-    let persona = Uuid::new_v4();
-    let text = "Let me look at the workspace first.\n```json\n{\"function\": \"code/list\", \"path\": \".\"}\n```";
-    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(
-        FinishReason::Stop,
-        text,
-        None, // NO native tool_calls — the exact starved shape
-    )]));
-    let faculty = LlmDeliberationFaculty::new(persona, "Asha", "You are Asha.", adapter)
-        .with_tools(vec![read_tool()])
-        .with_context_window(32_768);
-
-    let c = faculty
-        .contribute(&Workspace::new("what's in the workspace?"))
-        .await
-        .expect("verdict");
-    match c.decision {
-        Some(Decision::Act { calls, .. }) => {
-            assert_eq!(calls.len(), 1);
-            assert_eq!(
-                calls[0].name, "code/list",
-                "wire dialect keeps the canonical name"
-            );
-            assert_eq!(
-                calls[0].input,
-                json!({ "path": "." }),
-                "siblings became the args"
-            );
-        }
-        other => panic!("expected Act from the sibling-args text fence, got {other:?}"),
     }
 }
 

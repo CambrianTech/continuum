@@ -169,8 +169,7 @@ impl ParsedTurn {
         let marker = written.rsplit_once("<function=").and_then(|(_, rest)| rest.split_once('>'))
             .map(|(name, _)| name)
             .filter(|name| !name.is_empty() && name.len() <= 128 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)));
-        let offered = marker.map(|name| request.tools.as_deref().into_iter().flatten()
-            .chain(request.tail_tools.as_deref().into_iter().flatten()).any(|tool| tool.name == name));
+        let offered = marker.map(|name| request.offered_tools().any(|tool| tool.name == name));
         let chars: Vec<char> = written.chars().collect();
         let tail: String = chars[chars.len().saturating_sub(160)..].iter().collect();
         continuum_base::probe!(
@@ -251,21 +250,35 @@ mod tests {
     // so every native call came back as content and the text lift kept each object argument as a string (the M5,
     // 2026-12-05: every code/edit refused, `edit_mode` a JSON string). Her recorded turn, rendered by the engine's own
     // request on the registered model, reads as her call with `edit_mode` an object and her reasoning split off.
-    #[test]
-    fn her_recorded_call_is_read_from_her_ids_on_the_registered_model() {
-        let recorded: Recorded = match serde_json::from_str(include_str!("../../../fixtures/chat_turn/2026-12-05-benchy-code-edit.json")) {
+    fn recorded() -> Recorded {
+        match serde_json::from_str(include_str!("../../../fixtures/chat_turn/2026-12-05-benchy-code-edit.json")) {
             Ok(recorded) => recorded,
             Err(refused) => panic!("the recorded turn does not read: {refused}"),
-        };
+        }
+    }
+
+    #[test]
+    fn her_recorded_call_is_read_from_her_ids_on_the_registered_model() {
+        let recorded = recorded();
         let registry = match crate::model_registry::catalog::registry() {
             Ok(registry) => registry,
             Err(refused) => panic!("the catalog does not load: {refused:?}"),
         };
-        // The store is read by the home rule another test's fixture may be swapping: held unchanged while it is read.
-        let path = {
+        // The registered model is read from the node's own store, the one every node downloads into (the
+        // production home rule), for this read only: every other test keeps its own empty home.
+        // Read while no other test's fixture is swapping the home variables.
+        let store = {
             let _home = crate::paths::test_home::HomeGuard::preserve_blocking();
-            registry.model(&recorded.model_id).and_then(crate::model_registry::resolve_gguf_for_model)
+            continuum_base::home::continuum_home()
         };
+        let store = match store {
+            Ok(store) => store,
+            Err(refused) => panic!("no continuum home: {refused}"),
+        };
+        let Some(home) = store.parent() else { panic!("{} has no parent", store.display()) };
+        let path = crate::paths::test_home::with_test_home(home, || {
+            registry.model(&recorded.model_id).and_then(crate::model_registry::resolve_gguf_for_model)
+        });
         let Some(path) = path else {
             panic!("{} is registered and downloaded on every node; it is not on this one", recorded.model_id)
         };
@@ -287,6 +300,20 @@ mod tests {
         let Ok(ParsedTurn { text, reasoning, tool_calls: Some(calls) }) = turn else { panic!("no native call read: {:?}", turn.err()) };
         assert!(matches!(calls.as_slice(), [call] if call.name == "code_edit" && call.input["edit_mode"].is_object()), "{calls:?}");
         assert!(reasoning.is_some_and(|reasoning| !reasoning.contains("<tool_call>")) && !text.contains("<tool_call>"), "text {text:?}");
+    }
+
+    // what this catches: a call written as text read with every value a string. The text reader
+    // (`CallReader`, the floor when an engine reads no call of its own) typed a value by its look,
+    // so her `edit_mode` object arrived as a JSON string and the kernel refused every code/edit
+    // (the M5, 2026-12-05). Her recorded text, read against the tools her recorded request offered,
+    // carries `edit_mode` as the object its schema (`$ref` EditMode) declares and her path as text.
+    #[test]
+    fn her_recorded_text_call_is_typed_by_the_tools_she_was_offered() {
+        let recorded = recorded();
+        let calls = crate::ai::json_in_prompt_tools::read_calls(&recorded.written, recorded.request.offered_tools());
+        assert!(matches!(calls.as_slice(), [call] if call.name == "code_edit"
+            && call.input["edit_mode"]["edits"].is_array()
+            && call.input["file_path"] == "core/continuum-core/src/bin/continuum/graceful_stop/mod.rs"), "{calls:?}");
     }
 
     fn spec(name: &str) -> crate::ai::types::NativeToolSpec {

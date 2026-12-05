@@ -5,10 +5,10 @@
 //! act line; left in her words it reaches every roommate as a callable template (the IntelMac,
 //! 2026-11-22: a 1.5B resident copied a peer's posted `tool/output` call verbatim, with the peer's
 //! output id, which was not hers, and was refused). The syntax is this crate's, so the stripping is
-//! too: a fenced block or a balanced object is removed only when [`parse_tool_calls`] reads a call in
+//! too: a fenced block or a balanced object is removed only when [`spells_a_call`] reads a call in
 //! it, never on its look.
 
-use super::{parse_tool_calls, ResolveName};
+use super::{spells_a_call, ResolveName};
 
 /// `text` without the spans that hold a tool call: each fenced block, then each balanced `{..}`
 /// outside the fences, that parses as one or more calls. Everything else is kept as written, then
@@ -38,7 +38,7 @@ fn strip(text: &str, spans: Vec<(usize, usize)>, resolve_name: ResolveName) -> S
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for (start, end) in spans {
-        if parse_tool_calls(&text[start..end], resolve_name).is_empty() {
+        if !spells_a_call(&text[start..end], resolve_name) {
             continue;
         }
         out.push_str(&text[at..start]);

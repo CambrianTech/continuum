@@ -348,6 +348,13 @@ pub struct TextGenerationRequest {
     pub turn_bound: Option<std::time::Duration>,
 }
 
+impl TextGenerationRequest {
+    /// Every tool she was offered: the head's surface, then the verbs she loaded into the tail.
+    pub fn offered_tools(&self) -> impl Iterator<Item = &NativeToolSpec> {
+        self.tools.as_deref().into_iter().flatten().chain(self.tail_tools.as_deref().into_iter().flatten())
+    }
+}
+
 /// How a prompt's price is admitted: whether a price below its estimate is backed by the engine's
 /// exact count of the finalized body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

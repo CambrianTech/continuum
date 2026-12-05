@@ -400,12 +400,9 @@ pub fn device_fit_cache_dir(model_id: &str) -> Option<PathBuf> {
 }
 
 fn local_model_roots() -> Vec<PathBuf> {
-    // The home's model dir, then the configured storage tier's when it is elsewhere. Downloaded models are a
-    // registered dependency every reader shares, as cargo's registry is: the store resolves by the production home
-    // rule (`$CONTINUUM_HOME`, else `~/.continuum`), never a test build's per-process state home, which holds no
-    // downloads. A test that needs an empty store names its home (`with_test_home` sets `$CONTINUUM_HOME`).
+    // The home's model dir, then the configured storage tier's when it is elsewhere.
     let layouts = [
-        continuum_base::home::continuum_home().ok().map(crate::paths::ContinuumLayout::at),
+        crate::paths::ContinuumLayout::home().ok(),
         crate::paths::configured_storage_root().map(crate::paths::ContinuumLayout::at),
     ];
     let mut out: Vec<PathBuf> = Vec::new();

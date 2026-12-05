@@ -26,7 +26,7 @@ pub(super) async fn finish_spoken_turn(
     // un-acted call the model emitted as its "answer"); broadcasting it spams
     // peers with JSON (observed live). Treat it as silence — the deliberation
     // already executes real calls internally; only prose is a contribution.
-    if crate::ai::json_in_prompt_tools::parse_tool_call(&response_text).is_some() {
+    if crate::ai::json_in_prompt_tools::spells_a_call(&response_text) {
         continuum_base::probe!(
             class = "persona.turn.raw_envelope_withheld",
             persona = %ctx.identity.agent_name,

@@ -147,7 +147,7 @@ async fn qwen35_4b_metal_throughput_via_bundled_llamacpp() {
     // Real measurement: 100 tokens, longer output, isolated decode rate.
     eprintln!("[smoke] measurement generation (100 tokens)...");
     let gen_start = Instant::now();
-    let continuum_core::inference::backends::llamacpp::Answer { text, facts } = backend
+    let continuum_core::inference::backends::llamacpp::Answer { text, facts, .. } = backend
         .submit_for_persona(
             GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation")),
             None,

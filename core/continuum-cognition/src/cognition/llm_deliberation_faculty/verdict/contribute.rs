@@ -804,10 +804,9 @@ impl LlmDeliberationFaculty {
             )));
         }
 
-        // Did she choose to act? Two shapes, both → `Decision::Act`:
-        //  (a) the adapter returned a native tool-use turn (FinishReason::ToolUse);
-        //  (b) the model emitted a tool call as JSON in its prose (small models that
-        //      ignore the native tool channel) — strictly better than dropping it.
+        // Did she choose to act? Her calls arrive on the response, read once by the provider
+        // (`inference::native_tool_calls::settle`): the engine's own, or the ones she wrote in her
+        // text, typed by the tools she was offered. Nothing here parses her text to find a call.
         if !self.tools.is_empty() {
             // A ToolUse finish with no calls carries none to run: it falls to the prose path below.
             if let (FinishReason::ToolUse, Some(mut calls)) = (&resp.finish_reason, resp.tool_calls.clone()) {
@@ -823,19 +822,6 @@ impl LlmDeliberationFaculty {
                 if !calls.is_empty() {
                     return Some(self.act_verdict(calls, &resp, ws.activity_room_id));
                 }
-            }
-            if let Some(mut call) = crate::ai::json_in_prompt_tools::parse_tool_call(&resp.text) {
-                if let Some(v) = self.yield_verdict(std::slice::from_ref(&call)) {
-                    return Some(v);
-                }
-                // Same wire-dialect mapping as the native path above (#159): a model
-                // that narrates `write_file(…)` / `list_files(…)` — its trained
-                // OpenHands vocabulary — must resolve to `code/write` / `code/list`,
-                // not silently no-op as an unknown name. The text-lift path skipped
-                // this, so narrated snake_case verbs died while the SAME name in a
-                // native tool_call worked. One mapping, both paths.
-                crate::ai::tool_dialect::normalize_call(&mut call);
-                return Some(self.act_verdict(vec![call], &resp, ws.activity_room_id));
             }
             // #159 fail-loud: she emitted the native `[TOOL_CALLS]` marker but named no
             // valid tool — `[recall]`/`[action]` are receipt vocabulary she MIMICS as a
@@ -917,7 +903,7 @@ impl LlmDeliberationFaculty {
                 }
                 if let Some(reasoning) = resp.reasoning.as_deref() {
                     if let Some(mut call) =
-                        crate::ai::json_in_prompt_tools::parse_tool_calls(reasoning)
+                        crate::ai::json_in_prompt_tools::read_calls(reasoning, self.tools.iter())
                             .into_iter()
                             .last()
                     {

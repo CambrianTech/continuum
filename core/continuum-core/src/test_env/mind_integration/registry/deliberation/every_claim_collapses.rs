@@ -90,6 +90,7 @@ fn as_canary_priced(view: &DeliberationPromptView) -> ActClaims {
         last_move: whole(id::LAST_MOVE),
         history: Span { floor: 0, min: 0, want: want(id::HISTORY) },
         reply: continuum_context::flex::FlexClaim { source_id: id::REPLY.into(), priority: reply.priority, floor_tokens: reply.floor, min_tokens: reply.floor, max_tokens: reply.want, required: true },
+        view_held: receipt.claims.iter().filter(|c| c.source.starts_with(id::VIEW)).map(|c| c.floor).fold(0u32, u32::saturating_add), // what each view claim held at its floor
         view: view_claims,
         price: continuum_context::price::ContextPrice::Unmeasured,
         trained: continuum_context::allocation::TrainedContext::Unreported,

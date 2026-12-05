@@ -588,6 +588,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             },
             None => (written, None, None),
         };
+        let tool_calls = crate::inference::native_tool_calls::settle(tool_calls, &text, &request);
         let content = crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());
         let finish_reason = super::chat_turn::finish_reason(end, tool_calls.is_some());
 

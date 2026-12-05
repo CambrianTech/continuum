@@ -516,7 +516,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
             // Never broadcast a raw tool-call envelope to the room (same guard the
             // message path has). A decision whose text is just {"tool_call":…} is an
             // un-acted call, not a contribution — stay silent.
-            if crate::ai::json_in_prompt_tools::parse_tool_call(&text).is_some() {
+            if crate::ai::json_in_prompt_tools::spells_a_call(&text) {
                 return momentum;
             }
             // A self-cycle answers no one — the audience is the room the tick

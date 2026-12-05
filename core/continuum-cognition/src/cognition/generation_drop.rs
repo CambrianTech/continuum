@@ -29,7 +29,7 @@
 //! throw away. When the future is torn down the adapter's own future (holding the sender)
 //! drops first; this witness drops next, drains what the model had already produced, and
 //! says it: answer chars, reasoning chars, prefill progress, and the tool calls ALREADY
-//! PARSEABLE in the partial text ([`crate::ai::json_in_prompt_tools::parse_tool_calls`]).
+//! PARSEABLE in the partial text ([`crate::ai::json_in_prompt_tools::spelled_names`]).
 //!
 //! THE COST, STATED: the chunks now sit in the unbounded channel for the life of the
 //! generation instead of being discarded on send (the receiver used to be dropped
@@ -85,10 +85,7 @@ pub(crate) fn partial_from_chunks(
     out.answer_chars = answer.chars().count();
     // Only COMPLETE calls parse — a half-emitted envelope yields nothing, which is the
     // honest answer ("she was still writing it"), not a fabricated partial call.
-    out.tool_calls = crate::ai::json_in_prompt_tools::parse_tool_calls(&answer)
-        .into_iter()
-        .map(|call| call.name)
-        .collect();
+    out.tool_calls = crate::ai::json_in_prompt_tools::spelled_names(&answer);
     out
 }
 
