@@ -83,6 +83,12 @@ We froze 300 pull-request runs of Continuum Rust Tests (GitHub workflow 29595106
 
 The same-branch lookup made one false alarm. On the 12 cases without a previous result for that branch, title retrieval was correct on four, versus three for majority. Revisions of the same PR can share a branch, title and failing check. The observed signal supports looking at the preceding run to prioritize inspection. Exact-head CI still supplies the verdict. Independent projects and first-time failures remain untested. The initial 68 predictions took about 4 ms total after input parsing and tokenization, excluding data collection. [Replay](genome-routing-replay/ci-history.cjs) · [Frozen inputs](genome-routing-replay/ci-history-input.json)
 
+## Measuring the incremental cost of learning on SAGE
+
+The 5090 receipt for Kimi's code/owner lesson measured the legacy training seat. For 33,158 labelled reply rows it requested 119,388,648,320 bytes of shared compute workspace, reported 2,963,366,144 bytes of workspace already held and measured 36,176,000 device bytes in the optimizer role. The request was refused. The first figure is a graph-sizing request; it does not measure allocated VRAM or the extra space needed by in-process learning. The legacy driver floors its graph at the full reply length. Even when it cannot fit, it cannot measure a smaller tile of that reply.
+
+The target is the existing SAGE frame with labelled rows, her resident state, and paged shadow and gradient blocks. Measure a serving-only baseline and the paired peak with learning active, using the same base, residents, context and frame budget. Vary total labelled reply length at fixed maximum tile size. Record peak incremental device bytes by role, host and disk growth, labelled rows consumed, steps, serving latency and completed turns. Check the accumulated update against a small reference and verify one durable commit and reload. The resulting measurements can distinguish extra frames for a longer lesson from extra device residency. The current seat receipt cannot establish that incremental peak. [In-process learning design](../architecture/IN-PROCESS-LEARNING.md)
+
 ## Research basis
 
 Stanford’s factual-recall experiment mapped a hidden representation from one frozen model into another with a rotation and a global scale. Selecting layers by functional transfer substantially outperformed selecting by geometric similarity. Their reduced-dimension result concerns factual keys. [Plato’s Key](https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key)
