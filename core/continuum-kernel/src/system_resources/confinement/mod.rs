@@ -416,11 +416,11 @@ pub fn command_for(
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
-        continuum_host::process_class::below_the_foreground(&mut cmd);
+        continuum_host::process_class::below_the_foreground(cmd.as_std_mut());
         return cmd;
     };
     let (mut cmd, receipt) = confined_command(confinement, program, args, cwd, cargo_grant);
-    continuum_host::process_class::below_the_foreground(&mut cmd);
+    continuum_host::process_class::below_the_foreground(cmd.as_std_mut());
     match &receipt {
         Enforcement::Enforced { mechanism } => continuum_base::probe!(
             class = "shell.confinement",

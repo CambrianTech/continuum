@@ -402,6 +402,11 @@ impl Scheduler {
         std::thread::Builder::new()
             .name("persona-scheduler".to_string())
             .spawn(move || {
+                // This thread encodes every step while the GPU waits for it: it runs above every ordinary process.
+                match continuum_host::process_class::feed_the_device() {
+                    Ok(()) => continuum_base::probe!(class = "persona.engine.thread_class", raised = true, "the engine thread feeds the device above ordinary work"),
+                    Err(refusal) => continuum_base::probe!(class = "persona.engine.thread_class", raised = false, why = %refusal, "the engine thread runs at the ordinary class; the core's children run below it"),
+                }
                 driver::run(&model, &config, driver::Start { incarnation, state: state_tx, requests: request_rx, wake, emit, record, stages_on: runtime.clone() });
                 // No stop: the stages end once their last producer is gone and they have drained, so
                 // answer ends a closing driver handed to its drain owner still reach their callers.

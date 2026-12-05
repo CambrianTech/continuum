@@ -1,4 +1,5 @@
-pub(super) fn below_the_foreground(cmd: &mut tokio::process::Command) {
+pub(super) fn below_the_foreground(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
     // SAFETY: setpriority is async-signal-safe and touches only the forked child, before exec.
     unsafe {
         cmd.pre_exec(|| {
