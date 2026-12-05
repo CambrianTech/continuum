@@ -1,33 +1,43 @@
 use super::*;
 
-/// The ggml eval callback. Called twice per graph node: `ask=true` BEFORE compute (return
-/// true to be re-called after), `ask=false` AFTER compute (data resident). We read only on
-/// `ask=false`. Always returns `true` to keep the graph running — observation never
-/// perturbs inference (`prediction is a HINT, never a gate`).
+/// The ggml eval callback. Called twice per observed graph node: `ask=true` BEFORE compute,
+/// where the answer means "I want this node's data" — the scheduler then computes the graph
+/// up to that node alone and SYNCHRONIZES the backend (ggml-backend.cpp compute_splits) — and
+/// `ask=false` AFTER compute (data resident), where `true` keeps the graph running.
+///
+/// `ask` is answered truthfully: only the `ffn_moe_topk-<il>` nodes this reads. Answering
+/// `true` for every node turned each decode step into one submission and one GPU sync per
+/// node: on the IntelMac's discrete Radeon, 2026-12-05, a 4B decoded at 1.7 tok/s through
+/// the core (forward 473 ms a token, gpu 105) against 8.2 tok/s in llama-bench, 85% of the
+/// scheduler thread's samples waiting in ggml_metal_buffer_get_tensor / synchronize. A dense
+/// model has no such node, so the graph runs whole. Observation never perturbs inference
+/// (`prediction is a HINT, never a gate`).
 pub(super) unsafe extern "C" fn expert_eval_cb(
     t: *mut sys::ggml_tensor,
     ask: bool,
     user_data: *mut std::os::raw::c_void,
 ) -> bool {
-    if ask || t.is_null() || user_data.is_null() {
-        return true;
+    if t.is_null() || user_data.is_null() {
+        return !ask;
     }
-    // SAFETY: user_data is the &ExpertObserverBridge set in new_context; it outlives every
-    // callback (freed in Context::drop, after llama_free).
-    let bridge = &*(user_data as *const ExpertObserverBridge);
-
     // Cheap name filter — only ffn_moe_topk-<il> nodes carry expert selections.
     let name_ptr = sys::ggml_get_name(t);
     if name_ptr.is_null() {
-        return true;
+        return !ask;
     }
     let Some(layer) = std::ffi::CStr::from_ptr(name_ptr)
         .to_str()
         .ok()
         .and_then(parse_moe_topk_layer)
     else {
-        return true;
+        return !ask;
     };
+    if ask {
+        return true;
+    }
+    // SAFETY: user_data is the &ExpertObserverBridge set in new_context; it outlives every
+    // callback (freed in Context::drop, after llama_free).
+    let bridge = &*(user_data as *const ExpertObserverBridge);
 
     // selected_experts is I32 `[n_expert_used, n_tokens]`. Guard the type defensively —
     // never read a non-I32 tensor as i32.
