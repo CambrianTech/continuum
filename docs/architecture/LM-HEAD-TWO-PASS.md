@@ -91,8 +91,12 @@ Resident text, decode path (Fable, M5 window with the core stopped, 2026-12-04 2
 chosen point q2_K K=4096 scores KLD 0.0064 where the exact head's own last-bit floor on that text is 0.0056, and the
 same top 96.95% for both: on the residents' real inputs the head adds ~0.0008 of KLD over the floor and no top-1 loss.
 
-CPU, IntelMac, Qwen3.5-4B (the same vocabulary and head type): greedy K=0 vs K=1024 byte-identical over 160 tokens;
-llama-perplexity KLD 0.0023, same top 100.000%, PPL +0.6% on 11x512 tokens of captured resident text.
+CPU, IntelMac, Qwen3.5-0.8B Q4_K_M, the branch rebased onto the upstream sync (fork fc6565243, 2026-12-05 00:52-01:04Z),
+3.4k tokens of held-out resident text, `llama-perplexity -c 512 -ub 1` so every token takes the two passes: K=4096 vs
+K=0 mean KLD 0.0017 (p99 0.019, max 0.048), same top 96.16%, PPL x1.0047. Yardstick on the same base, the exact head at
+`-ub 2` vs `-ub 1` (a kernel-shape change and nothing else): KLD 0.0022, same top 92.2%, PPL x1.0026; the head sits
+under that floor. (An earlier CPU receipt here, "4B KLD 0.0023, same top 100.000%", was a batched run and so measured
+the exact head; withdrawn.) Greedy K=0 vs K=1024 vs K=4096 byte-identical over 48 tokens on the pre-rebase branch.
 
 ### The compute buffer is sized by the longest batch, not the decode step (Fable's review, 2026-12-04 20:28Z)
 
