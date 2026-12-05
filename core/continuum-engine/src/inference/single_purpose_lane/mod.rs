@@ -8,7 +8,7 @@
 
 mod memory;
 mod placement;
-mod window;
+pub(crate) mod window;
 
 pub use memory::*;
 pub use placement::*;

@@ -30,6 +30,8 @@ use crate::inference::weight_residency::ContextGeometry;
 pub enum InProcessRefusal {
     #[error("the in-process engine for {model}: serving planned a zero window")]
     ZeroWindow { model: String },
+    #[error("{model}: no window fits: the memory authority has no reading, or the weights and compute buffer leave no room for K/V")]
+    NoFit { model: String },
     #[error("the in-process engine for {model}: the model's catalog ceiling allows no micro-batch")]
     NoMicroBatch { model: String },
     #[error("the in-process engine for {model}: serving's KV plan names `{cache_type}`, which this engine cannot hold")]
@@ -148,13 +150,13 @@ impl InProcessEngine {
             .ok_or_else(|| LlamaServerError::ModelNotFound(model()))?;
         // Said to the hot tier, which copies a model on a slower drive up for the next launch; never waits.
         crate::model_registry::artifacts::hot_tier::serve(&gguf_path);
-        // The Core's window is the model's own, bounded by the weights and ONE stream's K/V fitting the device: every mind
-        // is swapped in with the whole of it, never the planner's window divided by a lane count (THE-LANE-ON-SAGE,
-        // "Delete": 245,864 and 236,867 of 262,144 on the M5, 2026-12-05). The plan fitted `window x lanes` of K/V to the
-        // device, so one stream holds all of it: the model's window on the M5, ~16-25k for the 4B on IntelMac's 4 GiB
-        // Radeon, where its 262k (8 GiB of K/V) does not fit (Cormac, 2026-12-05 12:46Z). The planner's own one-stream fit
-        // replaces this product when its lanes go (cut 3).
-        let fitted = target.context_window.saturating_mul(target.lanes.max(1)).min(target.model.context_window);
+        // The Core's window: the model's own, or the largest one stream's K/V fits beside the weights and the compute
+        // buffer in the memory the authority reads now (`lane_fit_window`, the one fit). There is one lane: a mind is
+        // swapped in whole, so nothing here divides by a count. IntelMac's 4B: 262,144 at 32,768 B a token is 8 GiB of
+        // K/V on a 4 GiB Radeon (Cormac, 2026-12-05 12:46Z); the M5's 35B fits its whole window.
+        let fit = crate::inference::single_purpose_lane::window::lane_fit_window(&target.model)
+            .ok_or_else(|| InProcessRefusal::NoFit { model: model() })?;
+        let fitted = fit.min(target.model.context_window);
         let context = NonZeroU32::new(fitted).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
         // The micro-batch the launched server's `--ubatch-size` applies, lowered (never raised) by the
         // model's own catalog ceiling; a ceiling of zero allows no batch, and is refused.

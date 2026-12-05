@@ -617,7 +617,7 @@ fn the_stock_linear_learner_learns_the_lane_and_keeps_the_bound() {
 
 // what this catches (the M5, 2026-11-25 19:40 to 19:50Z: other minds 7 to 9 s without a step under a
 // 1 s bound): a step that cannot be preempted sized to the engine's batch instead of every other
-// mind's slack; and (IntelMac, 2026-12-05) an unmeasured or slow Core given the whole batch with no one waiting.
+// mind's slack; and (IntelMac, 2026-12-05) an unmeasured Core given the whole batch for its first step.
 #[test]
 fn a_step_is_no_longer_than_the_tightest_other_minds_slack() {
     let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000, at: 0 }, step: Measured::Value(Duration::from_micros(200)), ..mind(1, 0) };
@@ -626,11 +626,6 @@ fn a_step_is_no_longer_than_the_tightest_other_minds_slack() {
     assert_eq!(lane::step_tokens(&contended, &prefilling, BATCH, super::Margin::None), 499, "her slack at 0.2 ms a token");
     let alone = lane::Situation { running: Some(prefilling), ready: vec![], batch_width: 1, background_owed: false };
     assert_eq!(lane::step_tokens(&alone, &prefilling, BATCH, super::Margin::None), 4_096, "no one else waits: the whole batch, inside the act bound");
-    // IntelMac's Radeon (2026-12-05): ~85 ms a token for the 4B; a whole-batch step was one command buffer of minutes,
-    // killed by the display GPU's watchdog. Alone on the Core, the act bound still caps her step.
-    let slow = Mind { step: Measured::Value(Duration::from_millis(85)), ..prefilling };
-    let slow_alone = lane::Situation { running: Some(slow), ready: vec![], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&slow_alone, &slow, BATCH, super::Margin::None), 11, "alone, a slow device's step fits the act bound");
     let overdue = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 1_500)], batch_width: 1, background_owed: false };
     assert_eq!(lane::step_tokens(&overdue, &prefilling, BATCH, super::Margin::None), 1, "no slack left: one token, so she still advances");
     let unmeasured = Mind { step: Measured::Unmeasured, ..prefilling };

@@ -173,11 +173,12 @@ fn worthwhile_step<K>(mind: &Mind<K>) -> Duration {
 /// How many tokens one step of `stepped` may move, at most `most` (the engine's batch). A step cannot
 /// be preempted, so the bound every other mind is promised is kept only if the step ends inside the
 /// queue's room (`room`: every waiter's slack less the turns ahead of her) at the
-/// stepped mind's measured time a token, and never past the act bound (`Urgency::act_bound`): a step cannot be
-/// preempted, so a mind arriving mid-step waits it out, and one decode call is one device command buffer (IntelMac's
-/// Radeon, 2026-12-05: a 2048-token step was `Caused GPU Timeout Error`, 256 ran clean). Her time a token not yet
-/// measured (the Core's first step; her history gives her the Core's rate until hers is measured): one token, which
-/// measures it. At least one token, so she always advances.
+/// stepped mind's measured time a token. With no one else waiting, the whole batch ([`alone`]): capping a lone step
+/// at the act bound cut the M5's prefill chunks to a few hundred tokens at depth and its prefill from 850 to 600
+/// tok/s (2026-12-05, 0867eafacc), each step paying its fixed cost again. Her time a token not yet measured (the
+/// Core's first step; her history gives her the Core's rate until hers is measured): one token, which measures it.
+/// At least one token, so she always advances. How long one step may run on a device (a display GPU's watchdog) is
+/// the engine's micro-batch, a device fact, never the lane's.
 /// The M5, 2026-11-25 19:40 to 19:50Z: prefill chunks a whole batch long left other minds 7 to 9 s
 /// without a step under a 1 s bound.
 /// Her chunk is priced as her own measured cost taken at `margin`, the lane's calibrated error (`Margin::None` sizes to
@@ -185,11 +186,16 @@ fn worthwhile_step<K>(mind: &Mind<K>) -> Duration {
 /// adds (`Rising`). The most tokens whose cost at the margin stays inside the room. When not one token fits beside the
 /// fixed part, one token: a step always advances her (the lane's minimum quantum).
 pub fn step_tokens<K: PartialEq>(situation: &Situation<K>, stepped: &Mind<K>, most: std::num::NonZeroU64, margin: super::super::calibration::Margin) -> u64 {
-    let room = match room(situation, Some(&stepped.mind)) {
-        Some(room) => room.min(Urgency::act_bound()),
-        None => Urgency::act_bound(),
-    };
+    let Some(room) = room(situation, Some(&stepped.mind)) else { return alone(stepped, most) };
     within(stepped, room, most, margin)
+}
+
+/// A step with no one else waiting: the whole batch once the Core is measured, else one token, which measures it.
+pub fn alone<K>(stepped: &Mind<K>, most: std::num::NonZeroU64) -> u64 {
+    match stepped.step.value() {
+        Some(_) => most.get(),
+        None => 1,
+    }
 }
 
 /// The most tokens of `stepped`'s prefill whose cost at `margin` stays inside `room` (at least one, at most `most`).
