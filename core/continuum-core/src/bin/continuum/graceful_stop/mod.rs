@@ -66,7 +66,6 @@ pub(super) fn teardown_authority(pid: i32) -> Result<(), String> {
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 mod os;
-
 use os::*;
 
 pub(super) fn core_pid_for_teardown() -> Option<i32> {
