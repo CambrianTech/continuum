@@ -527,6 +527,26 @@ is a context `Source`. The contract:
 the one allocator `flex_allocate` (`flex.rs`) and the act's one allocation
 (`allocation.rs`).
 
+**When a start happens and how deep it goes is one decision, a SAGE `decide` use case (proposed, 2026-12-05).**
+Today two owners decide it with two trades over the same measurements: the time price releases her view past one
+step of its measured contexts (`allocation/priced.rs`, `turnover_is_cheaper`), and the depth chooser picks what a start
+keeps (`depth.rs`, misses per act against expected re-reads). The release was a wall until 2026-12-05, and Aiko
+re-prefilled 59,525 tokens 902 short of the step (the M5, 02:05:52Z); nine turnovers re-prefilled 320k tokens in 25
+minutes. The one owner is `continuum_sage::decide::cases::start`, beside lane, residency and placement:
+- **Situation** (built by the epoch from owner-published state, never copied): what her view has sent and holds
+  resident, her growth per act, the room the window leaves, her act-time lines and their measured range, and each
+  collapsible run (`depth::Collapsible`: whole, saves, age, hazard).
+- **Actions:** `Hold` (append, nothing re-sent) or `Start(depth)` (an index into the depths the envelope lists).
+- **Envelope:** a hold that cannot fit her newest whole beside every hard limit is not admissible (codec invariant 2);
+  a start never collapses her newest or her work in hand.
+- **Policy, one smooth cost over the acts a choice buys:** a start pays one re-prefill of what it keeps and buys smaller
+  acts until her growth refills the gap; it also pays her expected re-reads of what it collapsed. The release trade
+  and the depth trade are its two terms. Plugged in by name, so a learned policy replaces it on recorded history.
+- **Outcome:** tokens re-prefilled and seconds per act until the next start, measured, the record a policy learns from.
+
+It deletes the release branch's private trade and `depth::choose` as a second decider; the replay
+(`replay --allocate`, card 88f4b2c1 for the binary captures) runs any policy on her recorded acts.
+
 #### Levels from shape
 
 Levels are generated, not hand-written per source. `levels::summarize(full, Shape::…)`
