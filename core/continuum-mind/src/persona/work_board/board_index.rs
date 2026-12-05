@@ -510,3 +510,58 @@ pub(crate) fn followed_beyond_rooms(
         .cloned()
         .collect()
 }
+
+/// What her board holds for her when she joins, as facts her senses take in: her cards (every
+/// card she owns that has not settled, Review included) and each open, unclaimed review card in
+/// her rooms, as the `Opened` fact it was when it opened. Perception reacts to what happens; a
+/// review opened before she joined happened while she was away, and is perceived now.
+pub struct Standing {
+    pub her_cards: Vec<uuid::Uuid>,
+    /// `(room, the review card's opening)`.
+    pub open_reviews: Vec<(uuid::Uuid, crate::cognition::conversation::salience::BoardChange)>,
+    /// `(review card, the card it reviews)` for every review card not done: how a reviewer taking
+    /// up the review of her work reaches her as about her work.
+    pub review_links: Vec<(uuid::Uuid, uuid::Uuid)>,
+}
+
+/// Her standing board, from one read of every board in her rooms.
+pub async fn standing(airc: &Airc) -> Result<Standing, AircError> {
+    let me = airc.peer_id();
+    let rooms = subscribed_rooms(airc).await?;
+    let now_ms = EpochMs::now().millis(); // pre-1970 reads 0: leases read as not yet crossed
+    let boards = for_peer(me).boards(airc, &rooms, now_ms).await;
+    Ok(standing_of(me, boards.iter().map(|(room, board)| (room.channel.as_uuid(), board.cards.as_slice()))))
+}
+
+/// Her standing from her rooms' cards: pure, so it is tested without a daemon.
+fn standing_of<'a>(me: PeerId, boards: impl Iterator<Item = (uuid::Uuid, &'a [WorkCard])>) -> Standing {
+    let mut her_cards = Vec::new();
+    let mut open_reviews = Vec::new();
+    let mut review_links = Vec::new();
+    for (room, cards) in boards {
+        for card in cards {
+            // Done means merged or closed. Not `is_settled()`: that is "past claiming" and includes
+            // Review, the state her card waits in for a verdict that is about her work.
+            if matches!(card.state, airc_work::CardState::Merged | airc_work::CardState::Closed) {
+                continue;
+            }
+            if card.owner == Some(me) {
+                her_cards.push(card.card_id.as_uuid());
+            }
+            if let Some(of) = card.reviews {
+                review_links.push((card.card_id.as_uuid(), of.as_uuid()));
+            }
+            if let (Some(of), airc_work::CardState::Open, None) = (card.reviews, card.state, card.owner) {
+                open_reviews.push((
+                    room,
+                    crate::cognition::conversation::salience::BoardChange::Opened {
+                        card_id: card.card_id.as_uuid(),
+                        by: card.created_by.as_uuid(),
+                        reviews: Some(of.as_uuid()),
+                    },
+                ));
+            }
+        }
+    }
+    Standing { her_cards, open_reviews, review_links }
+}

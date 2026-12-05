@@ -82,10 +82,9 @@ impl Drop for TurnSampler {
 }
 
 impl ChatRender {
-    /// The sampler this render describes for its turn, as llama-server derives one from the same
-    /// chat params: the tool-call grammar and its lazy triggers, the generation prompt, and a
-    /// reasoning budget of `think_budget` tokens bounded by the template's thinking tags (`None`: the
-    /// model's default, unbounded).
+    /// The sampler this render asks for its turn: the session's own sampling (the tool-call grammar, its lazy
+    /// triggers, the preserved tokens and the generation prompt), and a reasoning budget of `think_budget` tokens
+    /// bounded by the template's thinking tags (`None`: the model's default, unbounded).
     pub fn sampler(&self, model: &Model, knobs: SamplingKnobs, think_budget: Option<u32>) -> Result<TurnSampler, ChatRefusal> {
         const STEP: &str = "render sampler";
         let think_budget = match think_budget {
@@ -94,7 +93,7 @@ impl ChatRender {
         };
         let turn = TurnSampling { knobs, think_budget };
         let mut reply = Reply::new();
-        let status = unsafe { continuum_turn_sampler_from_render(model.as_ptr(), self.ptr.as_ptr(), &turn, &mut reply) };
+        let status = unsafe { continuum_turn_sampler_from_render(model.as_ptr(), self.raw(), &turn, &mut reply) };
         Ok(TurnSampler { ptr: reply.taken(STEP, status)? })
     }
 }

@@ -27,6 +27,7 @@ pub mod ext_commands;
 pub mod auth;
 pub mod benchmark_grade;
 pub mod citizen_health;
+pub mod vitals_account;
 pub(crate) mod deploy_actuator;
 pub mod deploy_tracker;
 pub mod deploy_candidate;

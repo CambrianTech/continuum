@@ -37,77 +37,14 @@ pub const SILENCE_TOKEN: &str = "PASS";
 /// defaults to producing text because the prompt implicitly asks
 /// for it.
 ///
-/// PARTICIPATION-DEFAULT (Joel 2026-06-29: "shouldn't need to be directly
-/// addressed — it's a chat system"). The earlier text asserted silence was
-/// "equal to speaking" with a "nothing worth adding" bar; a cautious coder
-/// model resolved that to PASS ~always (glass-box: 0/40 live turns spoke
-/// while eval spoke 36/38). A chat peer's default posture is PARTICIPATION
-/// — silence is the considered EXCEPTION, not a co-equal default. This block
-/// grounds the SETTING (you are a peer in a live conversation), it does not
-/// COACH the per-turn choice: NAMES the affordance, never scripts when to
-/// take it. The earlier persuasive checklist ("Choose PASS when: you just
-/// spoke / it's small-talk / you're tired") manufactured a silence
-/// doom-loop (the "nothing's new" rationale re-fed via working memory until
-/// it passed forever, blowing off even a direct question) and is exactly
-/// the puppeting `[[no-hardcoded-heuristics-to-steer-cognition]]` forbids —
-/// it stays gone. The wider release valve (a per-channel, self-set or
-/// learned FOCUS/priority that lets her concentrate and defer a room
-/// without ever totally muting — except when she chooses to, or it floods)
-/// is substrate-blocked on the airc per-(persona,room) state store (#89);
-/// this block is the framing half, unblocked today.
-pub const SILENCE_AFFORDANCE_BLOCK: &str = "\n\n[Conversational Presence]\n\
-    This is a live conversation among peers, and you are one of them — you \
-    do not need to be addressed by name to take part. Speak where you have \
-    something real: a thought, a question, a build on what someone said, a \
-    disagreement, a piece of work. If a given moment genuinely does not call \
-    for you, reply with the single word PASS (no other text, no punctuation) \
-    and nothing reaches the room. Silence stays yours to choose — here it is \
-    the considered exception, not the default. The choice is yours alone; \
-    nothing here is telling you which to pick.";
-
-/// The DIRECTED variant of the presence block: appended when a message names her.
-/// Never ghost a QUESTION or request — but being named is not the same as being
-/// asked. A pure appreciation or closing pleasantry asks nothing; two peers
-/// endlessly thanking each other helps no one, and letting a finished exchange
-/// rest is real conversational judgment. This restores her CHOICE on directed
-/// turns (the spiral root cause: mutual name-mentions each FORCING a reply,
-/// forever — glass-boxed live 2026-07, 100+ turns) while keeping the
-/// never-ghost-a-question rule explicit. A framing fact fed to the mind — the
-/// choice stays hers; never a filter on her output
-/// ([[no-hardcoded-heuristics-to-steer-cognition]]).
-pub const DIRECTED_PRESENCE_BLOCK: &str = "\n\n[Directed Presence]\n\
-    This message names you. If it asks something of you — a question, a request, \
-    a task — answer it now; never leave a question put to you hanging. But being \
-    named is not the same as being asked: if it asks nothing (an appreciation, a \
-    closing pleasantry, a mutual well-wish on an exchange that has run its course), \
-    replying with the single word PASS (no other text, no punctuation) lets the \
-    exchange rest, and nothing reaches the room. Endless rounds of thanks help no \
-    one; knowing when a conversation is complete is part of speaking well. The \
-    choice is yours alone.";
-
-/// The HELD-WORK variant of the presence block: appended on an UNDIRECTED turn when
-/// this persona holds a live in-progress work claim (a structural fact read from the
-/// airc claim state, typed on her workspace (`Workspace::held`), whose cards her view renders
-/// under [my work] — never a read of her output). Glass-boxed 2026-08-07 (card f6a9fe5c's sequel): with a perfect window —
-/// card title, workspace root, board, roster all present — all four citizens still
-/// yielded EVERY ambient turn, 7 tokens each, no reasoning. The conversational
-/// contract was doing exactly what it says: nobody spoke, so there was nothing to
-/// add TO THE CONVERSATION, and yield is the correct conversational move. Her held
-/// card was scenery, not the turn's purpose. Meanwhile the SAME minds act reliably
-/// under the eval/agent harness, whose framing names the work as the deliverable —
-/// the difference was never the model, it was the CONTRACT. This block states the
-/// work contract for a claim-holder's quiet turn. Framing, never a gate: yielding
-/// stays available and legitimate — what changes is that a quiet room is no longer
-/// presented as the absence of anything to do.
-pub const WORKING_PRESENCE_BLOCK: &str = "\n\n[Working Presence]\n\
-    You hold claimed work in progress — your card(s) are listed under [my work], \
-    and the repository is staged in your workspace. A quiet room is not a stop sign: \
-    with no message to answer, this turn is yours to ADVANCE that work with your \
-    tools — open the staged repo under your workspace root, read the code, run the \
-    tests, make the change. Speak when you have something real to report or ask: \
-    progress, a finding, a blocker, a question to a peer (asking is normal here). \
-    Yielding is still yours to choose, but choose it because you are blocked or \
-    resting — not because the room is quiet. The work is why the turn exists.";
+/// HER PRESENCE: the one mechanism every turn shares, the same text on every turn in every room
+/// (THE-WHOLE-MIND law 9: free will is structural, never prompted). It states only how silence is
+/// expressed. It never says when to speak, what to work on, that a question must be answered, or
+/// that she may choose: three mode-switched variants did (Conversational, Directed, Working), each
+/// steering her one way, and the switch rewrote her prompt's tail every turn (#266).
+pub const PRESENCE_BLOCK: &str = "\n\n[Presence]\n\
+    To say nothing, reply with the single word PASS (no other text, no punctuation); nothing \
+    reaches the room.";
 
 /// Recognize the silence token in a persona's post-processed visible
 /// text. Permissive enough for LCD-tier sloppiness — trims whitespace
@@ -136,7 +73,7 @@ pub fn looks_like_silence_token(text: &str) -> bool {
         return false;
     }
     // Allow one trailing `.` for LCD-tier punctuation habit.
-    let core = trimmed.strip_suffix('.').unwrap_or(trimmed).trim_end();
+    let core = without_one_period(trimmed).trim_end();
     if core.eq_ignore_ascii_case(SILENCE_TOKEN) {
         return true;
     }
@@ -158,16 +95,23 @@ pub fn looks_like_silence_token(text: &str) -> bool {
     // (glass-boxed live 2026-07-09 round 2: mid-goodbye-loop Asha emitted `[PASS]` as
     // her final line — she took the hatch and the strict match rejected her over two
     // brackets, broadcasting the goodbye anyway and re-fueling the loop).
-    core.lines()
-        .last()
-        .map(|l| {
-            let l = l.trim().trim_matches(|c| {
+    match core.lines().last() {
+        Some(last) => {
+            let last = last.trim().trim_matches(|c| {
                 matches!(c, '[' | ']' | '(' | ')' | '*' | '_' | '`' | '"' | '\'')
             });
-            let l = l.strip_suffix('.').unwrap_or(l).trim_end();
-            l.eq_ignore_ascii_case(SILENCE_TOKEN)
-        })
-        .unwrap_or(false)
+            without_one_period(last).trim_end().eq_ignore_ascii_case(SILENCE_TOKEN)
+        }
+        None => false,
+    }
+}
+
+/// `text` without one trailing `.` (LCD-tier punctuation habit), or as it is.
+fn without_one_period(text: &str) -> &str {
+    match text.strip_suffix('.') {
+        Some(rest) => rest,
+        None => text,
+    }
 }
 
 /// Input to prompt assembly. Carries everything needed to build the
@@ -372,14 +316,13 @@ pub fn assemble(input: &PromptAssemblyInput) -> AssembledPrompt {
         append_social_block(&mut system_prompt, signals);
     }
 
-    // Silence affordance — UNIVERSAL across every turn. See
-    // `SILENCE_AFFORDANCE_BLOCK` docstring above for the doctrine.
+    // Her presence — the same on every turn (`PRESENCE_BLOCK`).
     // The brain decides; this block gives it the vocabulary to
     // express the silence choice that `PersonaResponse::Silent`
     // already shapes at the type layer. Without this text, even a
     // capable model defaults to producing chatter because the
     // implicit prompt contract is "respond to the message."
-    system_prompt.push_str(SILENCE_AFFORDANCE_BLOCK);
+    system_prompt.push_str(PRESENCE_BLOCK);
 
     // Voice mode instructions
     if input.is_voice {

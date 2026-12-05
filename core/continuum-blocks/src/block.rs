@@ -2,7 +2,16 @@
 //! so this crate depends on no consumer. A block knows its region and where its bytes are now, and a
 //! [`Pin`] keeps it where it is while device work reads it.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+/// How many times any block's placement changed in this process: the generation of the page table. A plan made
+/// over placements stays true while this has not moved, so a reader re-ranks only after a move, never per call.
+static PLACEMENTS: AtomicU64 = AtomicU64::new(0);
+
+/// The page table's generation now.
+pub fn placements() -> u64 {
+    PLACEMENTS.load(Ordering::Acquire)
+}
 
 use crate::{Region, TierKind};
 
@@ -47,12 +56,18 @@ impl<K> Block<K> {
     }
 
     pub(crate) fn set_placement(&mut self, placement: Placement) {
+        if self.placement != placement {
+            PLACEMENTS.fetch_add(1, Ordering::AcqRel);
+        }
         self.placement = placement;
     }
 
     /// Trade regions (and so placements) with `other`: each holds the other's memory.
     pub(crate) fn swap_region(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.region, &mut other.region);
+        if self.placement != other.placement {
+            PLACEMENTS.fetch_add(1, Ordering::AcqRel);
+        }
         std::mem::swap(&mut self.placement, &mut other.placement);
     }
 

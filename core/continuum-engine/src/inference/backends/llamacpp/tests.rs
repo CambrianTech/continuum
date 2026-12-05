@@ -129,8 +129,8 @@
         state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
         let turn = |text: &'static str, tokens: usize| {
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
-            let prompt = TurnPrompt { text, stable_prefix: None, urgency: continuum_sage::component::Urgency::Want, request: None };
-            backend.submit_for_persona(allocation, Some(uuid::Uuid::new_v4()), prompt, tokens, sampler, &[], &[]).expect("test: the turn submits") // expect: the test's own precondition
+            let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: None };
+            { let her = uuid::Uuid::new_v4(); backend.submit_for_persona(allocation, Some(her), Some(her), prompt, tokens, sampler, &[], &[]).expect("test: the turn submits") } // expect: the test's own precondition
         };
         let mut long = turn("<|im_start|>user\nWrite a long story about a lighthouse keeper, in detail.<|im_end|>\n<|im_start|>assistant\n", 256);
         long.until_first_token().await; // her turn is running: the next turn arrives while she decodes
@@ -150,7 +150,7 @@
     mod learn_port {
         use super::*;
         use crate::inference::learning::{
-            Fit, GenerationOutcome, LearnPort, Learning, Lesson, Measure, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome, LEARNING_SAID,
+            Fit, GenerationOutcome, LearnPort, Learning, Lesson, Measure, Said, Seat, SeatId, SeatKind, SeatState, ShadowSource, StepId, StepOutcome, LEARNING_SAID,
         };
         use continuum_flow::dataflow::Event;
         use continuum_flow::{Qos, Stage};
@@ -197,7 +197,9 @@
 
         fn lesson() -> Lesson {
             Lesson {
-                messages: vec![serde_json::json!({"role": "user", "content": "What is the capital of Kansas?"}), serde_json::json!({"role": "assistant", "content": "Topeka."})],
+                // her framing is the system message her prompt carries: with none, the template adds its own default
+                // and the lesson would share one token with what she holds (WouldCutHerContext since #6286)
+                messages: vec![serde_json::json!({"role": "system", "content": "You are Benchy."}), serde_json::json!({"role": "user", "content": "What is the capital of Kansas?"}), serde_json::json!({"role": "assistant", "content": "Topeka."})],
                 tools: None,
             }
         }
@@ -226,16 +228,16 @@
             let her = uuid::Uuid::new_v4();
             let turn = |text: &'static str| {
                 let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler");
-                backend.submit_for_persona(allocation, Some(her), TurnPrompt { text, stable_prefix: None, urgency: continuum_sage::component::Urgency::Want, request: None }, 8, sampler, &[], &[])
+                backend.submit_for_persona(allocation, Some(her), Some(her), TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: None }, 8, sampler, &[], &[])
             };
-            let prompt = "<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
+            let prompt = "<|im_start|>system\nYou are Benchy.<|im_end|>\n<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
             turn(prompt).expect("test: her turn submits").collect().await.expect("test: her first turn answers");
 
             let seat = SeatId(uuid::Uuid::new_v4());
             let fresh = crate::inference::learning::FreshShadow { name: "validator".into(), rank: 8, alpha: 16.0, targets: vec!["attn_q".into(), "attn_v".into()], top_layers: 0, seed: 42 };
             let optimizer = llama::Optimizer::AdamW { learning_rate: 5e-3, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 };
             let port: &dyn LearnPort = &backend;
-            assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson() })).is_ok());
+            assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson(), kind: SeatKind::Trait })).is_ok());
             match next(&mut heard).await {
                 Said::Seat { state: SeatState::Measured { weights }, .. } => assert!(weights.iter().map(|row| row.bytes).sum::<u64>() > 0, "the weights are measured"),
                 other => panic!("expected Measured, heard {other:?}"),
@@ -284,7 +286,7 @@
             // A shadow loaded but never seated is released whole, and a seat never told is released too.
             let loaded = SeatId(uuid::Uuid::new_v4());
             let fresh = crate::inference::learning::FreshShadow { name: "loaded".into(), rank: 4, alpha: 8.0, targets: vec!["attn_q".into()], top_layers: 0, seed: 7 };
-            assert!(port.tell(Learning::Measure(Measure { seat: loaded, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson() })).is_ok());
+            assert!(port.tell(Learning::Measure(Measure { seat: loaded, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson(), kind: SeatKind::Trait })).is_ok());
             assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Measured { .. }, .. }));
             // what this catches (the 5090, 2026-11-26: a lesson measured past the whole device was parked):
             // a seat with no room beside its weights measured at the whole lesson. Its probes end at her
@@ -297,7 +299,7 @@
             // A repeated Measure whose lesson cannot render (no reply of hers) on that loaded seat keeps it.
             let unrenderable = Lesson { messages: vec![serde_json::json!({"role": "user", "content": "no reply"})], tools: None };
             let refit = crate::inference::learning::FreshShadow { name: "loaded".into(), rank: 4, alpha: 8.0, targets: vec!["attn_q".into()], top_layers: 0, seed: 7 };
-            assert!(port.tell(Learning::Measure(Measure { seat: loaded, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(refit), optimizer, sized_for: unrenderable })).is_ok());
+            assert!(port.tell(Learning::Measure(Measure { seat: loaded, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(refit), optimizer, sized_for: unrenderable, kind: SeatKind::Trait })).is_ok());
             assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Kept { .. }, .. }), "a malformed repeat Measure on a loaded seat keeps it, never ends it");
             assert!(port.tell(Learning::Release { seat: loaded }).is_ok());
             assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Released, .. }), "a loaded shadow is released");
@@ -350,8 +352,8 @@
                 // greedy, under the gene, her view kept as a checkpoint at its end
                 let turn = |who: uuid::Uuid, text: &str| {
                     let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
-                    let prompt = TurnPrompt { text, stable_prefix: Some(view), urgency: continuum_sage::component::Urgency::Want, request: None };
-                    backend.submit_for_persona(allocation, Some(who), prompt, 16, sampler, &[], &served).expect("test: the turn submits")
+                    let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: Some(view) }, urgency: continuum_sage::component::Urgency::Want, request: None };
+                    backend.submit_for_persona(allocation, Some(who), Some(who), prompt, 16, sampler, &[], &served).expect("test: the turn submits")
                 };
                 let (her, never) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
                 let ask = |history: &str, said: &str, question: &str| format!("{history}{said}<|im_end|>\n<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n");
@@ -407,7 +409,7 @@
             let seat = SeatId(uuid::Uuid::new_v4());
             let fresh = crate::inference::learning::FreshShadow { name: format!("shadow-{}", seat.0), rank: 8, alpha: 16.0, targets: vec!["attn_q".into(), "attn_v".into()], top_layers: 0, seed: 42 };
             let optimizer = llama::Optimizer::AdamW { learning_rate: 5e-3, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 };
-            assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(mind), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson() })).is_ok());
+            assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(mind), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson(), kind: SeatKind::Trait })).is_ok());
             assert!(matches!(next(heard).await, Said::Seat { state: SeatState::Measured { .. }, .. }));
             assert!(port.tell(Learning::Load { seat, fit: ROOM }).is_ok());
             let Said::Seat { state: SeatState::Loaded { lesson_rows: within, .. }, .. } = next(heard).await else { panic!("expected Loaded") };

@@ -83,6 +83,8 @@ pub(super) fn register_persona_registry_modules(
     runtime.register(Arc::new(
         crate::modules::citizen_health::CitizenHealthModule::new(),
     ));
+    // A RUN'S ACCOUNT (Joel, 2026-11-30): any window of the node's turns, swaps and divergences, read by a command.
+    runtime.register(Arc::new(crate::modules::vitals_account::VitalsAccountModule));
     // CARD CARRY: one owner keeps residents' committed card work on origin (2026-10-17).
     runtime.register(Arc::new(crate::modules::card_carry::CardCarryModule::new()));
     // Every mind's resident result bodies answer to the one memory owner: they stay in RAM

@@ -229,14 +229,14 @@ impl PersonaBirth {
                 agent_name: intent.agent_name.clone(),
             })?
             .clone();
-        let runtime = PersonaAircRuntime::bootstrap(
-            intent.persona_id,
-            intent.agent_name.clone(),
-            &self.continuum_root,
-            self.daemon_socket.clone(),
-            intent.source,
+        let runtime = PersonaAircRuntime::bootstrap(crate::persona::airc_runtime::AircBirth {
+            persona_id: intent.persona_id,
+            agent_name: intent.agent_name.clone(),
+            continuum_root: &self.continuum_root,
+            daemon_socket: self.daemon_socket.clone(),
+            source: intent.source,
             executor,
-        )
+        })
         .await?;
 
         // Persist (or self-heal) seed.json so this persona resumes as HERSELF next

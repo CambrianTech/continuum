@@ -185,7 +185,11 @@ pub(super) enum ConcernPhase {
 pub(super) fn mutated_workspace(recent: &[WmEntry], phase: ConcernPhase) -> bool {
     let end = match phase {
         ConcernPhase::Ongoing => recent.len(),
-        ConcernPhase::JustSettled => last_settlement(recent).unwrap_or(recent.len()),
+        ConcernPhase::JustSettled => match last_settlement(recent) {
+            Some(settled) => settled,
+            // Nothing settled yet: the concern is everything she has done in it.
+            None => recent.len(),
+        },
     };
     let start = last_settlement(&recent[..end]).map_or(0, |i| i + 1);
     recent[start..end].iter().any(|entry| {
@@ -368,6 +372,7 @@ mod tests {
             text: "[unfulfilled] real executions leave [action #n] receipts".to_string(),
             acts: Vec::new(),
             scope: None,
+            room: None,
         };
         assert!(
             !any_real_receipt(&[facty]),

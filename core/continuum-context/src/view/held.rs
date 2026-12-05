@@ -7,12 +7,56 @@
 //! measured from her collapsed view, alone on a 247,040-token pool; she re-read one file six times).
 //! The codec knows each item's whole level, so it says what its collapses took away.
 
-use super::{key, View};
+use std::collections::HashSet;
+
+use super::{claim, key, Claim, View};
 use crate::cost::Estimate;
 use crate::epoch::Block;
-use crate::source::Source;
+use crate::source::{Item, Source};
 
 impl<T: Block> View<T> {
+    /// What each source would claim at a start, priced by `cost`, with HER measured re-read rate
+    /// on each collapsible item (`Claim::collapsible`); [`claims`] has no view and so no measured
+    /// re-read.
+    pub fn claims(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>]) -> Vec<Claim> {
+        sources
+            .iter()
+            .map(|source| {
+                let items = source.items();
+                Claim { held: self.held(cost, source.name(), &items), ..claim(cost, *source, &items, self.motion.rereads()) }
+            })
+            .collect()
+    }
+
+    /// What the engine holds of `source` from this epoch, priced by `cost`: the events the last sent prompt carried,
+    /// every superseded version included (an unsent epoch holds nothing), keyed under it or rendering one of its
+    /// `items`' elements under another source (her act loop joins through her tail as
+    /// `tail/act/…` with her actions' element). Ownership is the element, never the source alone: counted by
+    /// prefix, Aiko's actions held 125 of the 6,160 tokens her epoch sent and the price gave the rest away (the M5,
+    /// 2026-12-05 03:02:13Z).
+    fn held(&self, cost: &dyn Estimate<T>, source: &str, items: &[Item<T>]) -> usize {
+        let elements: HashSet<crate::cause::ElementId> = items.iter().map(Item::id).collect();
+        self.sent_events()
+            .iter()
+            .filter(|event| event.source.is_of(source) || event.element.is_some_and(|element| elements.contains(&element)))
+            .map(|event| cost.block(&event.text))
+            .sum()
+    }
+
+    /// Everything the engine holds of this epoch, priced by `cost`: every event the last sent prompt carried, whichever
+    /// source (or none: her own turns, her tail) rendered it. The one total a turnover releases; each claim's `held` is
+    /// only its share for dividing room among sources. Summed from the claims, it lost every sent event no source
+    /// still offers (Atlas, the M5, 2026-12-05 03:28:43Z: claims held 3.6k of a 72k-token epoch, so the price granted
+    /// her view 21,653 of the 70,087 it rendered and it turned over in a 262,144-token window).
+    pub fn held_total(&self, cost: &dyn Estimate<T>) -> usize {
+        self.sent_events().iter().map(|event| cost.block(&event.text)).sum()
+    }
+
+    /// The events the last sent prompt carried: an unsent epoch holds none.
+    fn sent_events(&self) -> &[crate::epoch::Event<T>] {
+        &self.epoch.events()[..self.sent_events.min(self.epoch.events().len())]
+    }
+
     /// What the items this epoch's start collapsed or summarized would add to the view at their
     /// whole level, priced by `cost`: each item's whole less what the view renders for it now
     /// (nothing, for an item that left on collapse). Added to what the view renders, it is what she

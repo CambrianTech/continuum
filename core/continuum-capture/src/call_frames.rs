@@ -192,6 +192,8 @@ pub fn read(frame: &FrameRef<'_>) -> Result<CallFrame, FrameError> {
         }
         FrameKind::Terminal => CallFrame::Terminal { head: frame.header()?, response: part(&frame.runs, 0)?, wire: part(&frame.runs, 1)? },
         FrameKind::Incomplete => CallFrame::Incomplete(frame.header()?),
+        // a decision or account frame lives in its own log, never a call's: here it is not a call frame
+        kind @ (FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal | FrameKind::AccountRecord) => return Err(FrameError::UnknownKind(kind as u8)),
     })
 }
 

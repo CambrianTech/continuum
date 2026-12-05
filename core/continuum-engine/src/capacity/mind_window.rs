@@ -46,10 +46,13 @@ pub fn mind_window(persona: uuid::Uuid, adapter: &dyn AIProviderAdapter, bound: 
             None => MindWindow::Ungranted,
         };
     }
-    match adapter.live_served_window().and_then(Tokens::new) {
-        Some(reported) => MindWindow::Decided(Decided::Lane(reported)),
-        None => MindWindow::Decided(Decided::Bound(bound)),
-    }
+    let decided = match adapter.live_served_window().and_then(Tokens::new) {
+        Some(reported) => Decided::Lane(reported),
+        None => Decided::Bound(bound),
+    };
+    // Her window, observable: the one fact a swapped-in mind is served with (THE-LANE-ON-SAGE, "Delete").
+    continuum_base::probe!(class = "mind.window.decided", persona = %persona, decided = ?decided, "her window for this act");
+    MindWindow::Decided(decided)
 }
 
 /// Decide her window and, when it is a grant, hold it for the act about to render against it

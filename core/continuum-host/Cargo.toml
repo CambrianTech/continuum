@@ -6,6 +6,7 @@ description = "The host OS seam: one module per capability whose behaviour diffe
 
 [dependencies]
 tokio = { workspace = true } # local_stream: the async local socket (a Unix domain socket, a Windows named pipe)
+tempfile = { workspace = true } # mapped_region::scratch: a nameless file (unlinked on Unix, delete-on-close on Windows), gone with the region or the process
 cap-std = "4.0.3" # confine: a held directory handle, so every create/open/rename below a root is resolved against it, never re-walked from a path a concurrent writer can redirect
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
@@ -23,4 +24,3 @@ windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32
 test-fixtures = []
 
 [dev-dependencies]
-tempfile = { workspace = true }

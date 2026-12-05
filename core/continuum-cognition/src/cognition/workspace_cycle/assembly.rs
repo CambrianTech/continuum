@@ -44,10 +44,11 @@ impl WorkspaceCycle {
             .fetch_add(u64::from(m.prefill_tokens), Ordering::Relaxed)
             + u64::from(m.prefill_tokens);
         let lifetime = cached + prefill;
-        // The hour's prefix reuse, on the citizen-health line (card c119ace7): the same
-        // two numbers, folded once here — the one writer — so the receipt a human reads
-        // in the org room carries "prefix reuse NN%" without a probe query.
-        crate::cognition::health_ledger::note_generation(m.cached_tokens, m.prefill_tokens);
+        // the same split, per turn, for the prefill knee's median (card e370a673); the hour's prefix reuse is the run's
+        // account (engine/turn), never a second counter here
+        if m.cached_tokens > 0 || m.prefill_tokens > 0 {
+            continuum_engine::inference::prefill_knee::note_turn(m.cached_tokens, m.prefill_tokens);
+        }
         continuum_base::probe!(
             class = "serving.kv.reuse",
             turn_cached = m.cached_tokens,
@@ -479,11 +480,8 @@ impl WorkspaceCycle {
             .await
     }
 
-    /// The live persona path passes `attention`/`self_initiated` here so the
-    /// deliberation faculty's system prompt reflects whether a question was put
-    /// TO her (suppress the silence escape) and whether this is her own
-    /// heartbeat. The room rides ON the burst — one statement of the activity,
-    /// no separate parameter to drift from the rendered header (#425).
+    /// The live persona path passes `attention` here: the turn's lane priority. The room rides
+    /// ON the burst — one statement of the activity, no separate parameter to drift from the rendered header (#425).
     pub async fn run_framed(&self, burst: Burst, framing: TurnFraming) -> Workspace {
         // Fresh-context default: a bare framed tick is a fresh ask (fuller
         // grounding). The act→observe driver calls [`run_situated`] with

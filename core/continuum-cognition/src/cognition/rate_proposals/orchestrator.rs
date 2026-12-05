@@ -30,7 +30,7 @@ use ts_rs::TS;
 /// PR-3 TS shim binds against generated types instead of hand-writing a
 /// duplicate.
 ///
-/// `temperature` defaults to 0.7 if omitted (same default as TS).
+/// `temperature` is required: the caller's choice, no default stands in.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[ts(
@@ -41,8 +41,7 @@ pub struct RateProposalsRequest {
     pub reviewer_name: String,
     pub model_provider: String,
     pub model_id: String,
-    #[ts(optional)]
-    pub temperature: Option<f32>,
+    pub temperature: f32,
     pub context: RatingContext,
 }
 
@@ -57,10 +56,6 @@ pub struct RateProposalsRequest {
 pub struct RateProposalsResponse {
     pub ratings: Vec<ProposalRating>,
 }
-
-/// Default temperature when the caller omits it. Matches TS
-/// `temperature ?? 0.7` in ProposalRatingAdapter.ts:67.
-const DEFAULT_TEMPERATURE: f32 = 0.7;
 
 /// Run AI-driven rating against the registered provider. Pure async; no
 /// global state mutation. Each call is independent — no caching at this
@@ -97,7 +92,7 @@ pub async fn rate_proposals_with_ai(
         system_prompt: None,
         model: Some(model_id),
         provider: Some(model_provider),
-        temperature: Some(temperature.unwrap_or(DEFAULT_TEMPERATURE)),
+        temperature: Some(temperature),
         // Model owns its length (None → adapter forwards no ceiling). The JSON
         // response_format + prompt bound the rater's output, not a const of ours.
         max_tokens: None,
@@ -110,6 +105,7 @@ pub async fn rate_proposals_with_ai(
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,
@@ -149,7 +145,7 @@ mod tests {
             reviewer_name: "claude".into(),
             model_provider: "anthropic".into(),
             model_id: "claude-opus-4-7".into(),
-            temperature: Some(0.7),
+            temperature: 0.7,
             context: RatingContext {
                 original_message: RatingMessage {
                     sender_name: "operator".into(),
@@ -175,11 +171,10 @@ mod tests {
         assert_eq!(back.context.proposals.len(), 1);
     }
 
-    /// What this catches: serde accepts a request with `temperature` omitted
-    /// and the orchestrator falls back to DEFAULT_TEMPERATURE. The TS shim
-    /// callers may not always pass temperature; the contract has to match.
+    /// What this catches: a request with `temperature` omitted is refused at the
+    /// wire; no default temperature stands in for the caller's choice.
     #[test]
-    fn rate_proposals_request_temperature_optional() {
+    fn rate_proposals_request_requires_temperature() {
         let json = r#"{
             "reviewerName": "claude",
             "modelProvider": "local",
@@ -190,12 +185,7 @@ mod tests {
                 "proposals": []
             }
         }"#;
-        let req: RateProposalsRequest = serde_json::from_str(json).unwrap();
-        assert!(req.temperature.is_none());
-        // The orchestrator substitutes DEFAULT_TEMPERATURE — verify the
-        // const stays at the documented 0.7 so callers without temperature
-        // see consistent behavior across releases.
-        assert!((DEFAULT_TEMPERATURE - 0.7).abs() < 1e-9);
+        assert!(serde_json::from_str::<RateProposalsRequest>(json).is_err());
     }
 
     /// What this catches: response shape ts-rs export. PR-3 shim awaits

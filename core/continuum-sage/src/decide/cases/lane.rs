@@ -26,16 +26,16 @@ pub type Mask = u64;
 pub const SLOTS: usize = Mask::BITS as usize;
 
 /// Where her turn stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
-    /// Tokens of her prompt still to prefill.
-    Prefill { remaining: u64 },
+    /// Tokens of her prompt still to prefill, from position `at` (how deep her next chunk starts).
+    Prefill { remaining: u64, at: u64 },
     Decode,
 }
 
 /// One mind as a lane policy sees her: what the algorithm might need, each from its owner, each
 /// explicit when not yet measured. A learned policy may read more; these are the start.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Mind<K> {
     pub mind: K,
     pub urgency: Urgency,
@@ -57,6 +57,9 @@ pub struct Mind<K> {
     /// The fixed time a step of hers costs whatever its tokens (a prefill chunk's submit and its pass
     /// over her context), apart from `step`, her time a token; `Unmeasured` until her steps vary in size.
     pub overhead: Measured<Duration>,
+    /// What each position of depth adds to a prefill token's time, in seconds (`ChunkCost::depth`): her chunk's
+    /// tokens cost more the deeper they land. `step` is already her part a token at the chunk's start.
+    pub depth: Measured<f64>,
     /// Her prefix cache's hit rate: how much of her work reuses what is warm.
     pub prefix_hit: Measured<f64>,
 }
@@ -76,7 +79,7 @@ impl<K> Mind<K> {
 }
 
 /// The Core at a step boundary: who holds it, and who is ready.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Situation<K> {
     pub running: Option<Mind<K>>,
     pub ready: Vec<Mind<K>>,
@@ -88,7 +91,7 @@ pub struct Situation<K> {
 }
 
 /// The lane's actions: slots and masks, never owned keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     Continue,
     Switch(Slot),
@@ -98,7 +101,7 @@ pub enum Action {
 }
 
 /// What a decision window measured.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Outcome {
     pub tokens: Measured<u64>,
     pub engine: Duration,
@@ -132,6 +135,29 @@ pub fn room<K: PartialEq>(situation: &Situation<K>, stepping: Option<&K>) -> Opt
         .min()
 }
 
+/// A batch for the running mind and the ready mind in `slot` with the other decoding ready minds, the most pressed
+/// first, as many as the streams beside her hold; `None` when she or the running mind does not decode, or the Core
+/// binds one stream. A batch is one decode step: a mind still prefilling is never in one.
+fn batch_with<K>(situation: &Situation<K>, slot: usize) -> Option<Mask> {
+    let decoding = |mind: &Mind<K>| matches!(mind.phase, Phase::Decode);
+    let width = (situation.batch_width as usize).saturating_sub(1);
+    let ready = &situation.ready[..situation.ready.len().min(SLOTS)];
+    let running = situation.running.as_ref()?;
+    if width == 0 || !decoding(running) || !ready.get(slot).is_some_and(decoding) {
+        return None;
+    }
+    let mut mask: Mask = 1 << slot;
+    for _ in 1..width {
+        let slack = |mind: &Mind<K>| mind.slack().unwrap_or(Duration::MAX); // unwrap_or: background work has no bound, so it is the least pressed
+        let next = ready.iter().enumerate().filter(|&(at, mind)| mask & (1 << at) == 0 && decoding(mind)).min_by_key(|&(_, mind)| slack(mind));
+        match next {
+            Some((at, _)) => mask |= 1 << at,
+            None => break,
+        }
+    }
+    Some(mask)
+}
+
 /// The least a step of hers is worth taking: a decode step, or a prefill chunk long enough that its
 /// tokens take at least as long as its fixed part (twice that part), so the envelope serves the queue
 /// before her room shrinks to chunks that pay a full step for a token. A step or part not yet measured
@@ -147,18 +173,50 @@ fn worthwhile_step<K>(mind: &Mind<K>) -> Duration {
 /// How many tokens one step of `stepped` may move, at most `most` (the engine's batch). A step cannot
 /// be preempted, so the bound every other mind is promised is kept only if the step ends inside the
 /// queue's room (`room`: every waiter's slack less the turns ahead of her) at the
-/// stepped mind's measured time a token. With no one else ready, or her time a token not yet measured
-/// (her first step, which measures it), the whole batch. At least one token, so she always advances.
+/// stepped mind's measured time a token. With no one else waiting, the whole batch ([`alone`]): capping a lone step
+/// at the act bound cut the M5's prefill chunks to a few hundred tokens at depth and its prefill from 850 to 600
+/// tok/s (2026-12-05, 0867eafacc), each step paying its fixed cost again. Her time a token not yet measured (the
+/// Core's first step; her history gives her the Core's rate until hers is measured): one token, which measures it.
+/// At least one token, so she always advances. How long one step may run on a device (a display GPU's watchdog) is
+/// the engine's micro-batch, a device fact, never the lane's.
 /// The M5, 2026-11-25 19:40 to 19:50Z: prefill chunks a whole batch long left other minds 7 to 9 s
 /// without a step under a 1 s bound.
-pub fn step_tokens<K: PartialEq>(situation: &Situation<K>, stepped: &Mind<K>, most: std::num::NonZeroU64) -> u64 {
-    let room = room(situation, Some(&stepped.mind));
-    // the chunk's fixed part comes off the room first; what is left buys tokens at her part a token
-    let fixed = stepped.overhead.value().unwrap_or(Duration::ZERO); // unwrap_or: an unmeasured fixed part is a cost not yet seen
-    match (room, stepped.step.value()) {
-        (Some(room), Some(per_token)) if per_token > Duration::ZERO => ((room.saturating_sub(fixed).as_secs_f64() / per_token.as_secs_f64()) as u64).clamp(1, most.get()),
-        _ => most.get(),
+/// Her chunk is priced as her own measured cost taken at `margin`, the lane's calibrated error (`Margin::None` sizes to
+/// the prediction): her fixed part, her time a token, and her depth part, the time each position past the chunk's start
+/// adds (`Rising`). The most tokens whose cost at the margin stays inside the room. When not one token fits beside the
+/// fixed part, one token: a step always advances her (the lane's minimum quantum).
+pub fn step_tokens<K: PartialEq>(situation: &Situation<K>, stepped: &Mind<K>, most: std::num::NonZeroU64, margin: super::super::calibration::Margin) -> u64 {
+    let Some(room) = room(situation, Some(&stepped.mind)) else { return alone(stepped, most) };
+    within(stepped, room, most, margin)
+}
+
+/// A step with no one else waiting: the whole batch once the Core is measured, else one token, which measures it.
+pub fn alone<K>(stepped: &Mind<K>, most: std::num::NonZeroU64) -> u64 {
+    match stepped.step.value() {
+        Some(_) => most.get(),
+        None => 1,
     }
+}
+
+/// The most tokens of `stepped`'s prefill whose cost at `margin` stays inside `room` (at least one, at most `most`).
+pub fn within<K>(stepped: &Mind<K>, room: Duration, most: std::num::NonZeroU64, margin: super::super::calibration::Margin) -> u64 {
+    use super::super::calibration::{Fits, Rising};
+    let Some(per_unit) = stepped.step.value() else { return 1 };
+    let fixed = stepped.overhead.value().unwrap_or(Duration::ZERO); // unwrap_or: an unmeasured fixed part is a cost not yet seen
+    let depth = stepped.depth.value().unwrap_or(0.0); // unwrap_or: an unmeasured depth part is a cost not yet seen
+    match (Rising { fixed, per_unit, depth }).within(room, margin.factor(), most) {
+        Fits::Whole(tokens) | Fits::Part(tokens) => tokens.get(),
+        Fits::None => 1,
+    }
+}
+
+/// Her prefill chunk's cost as a model (her fixed part, her time a token and her depth part), with no margin: what the
+/// lane's chunk calibration is taught against once the step's engine time is measured, the same curve `step_tokens`
+/// sizes by. `None` outside prefill, or when her time a token or her fixed part is not measured.
+pub fn chunk_cost<K>(stepped: &Mind<K>) -> Option<super::super::calibration::Rising<Duration>> {
+    let (Phase::Prefill { .. }, Measured::Value(per_unit), Measured::Value(fixed)) = (stepped.phase, stepped.step, stepped.overhead) else { return None };
+    let depth = stepped.depth.value().unwrap_or(0.0); // unwrap_or: an unmeasured depth part is a cost not yet seen
+    Some(super::super::calibration::Rising { fixed, per_unit, depth })
 }
 
 /// The share of her remaining phase a decision finished: `moved` of the `left` tokens she had when
@@ -198,16 +256,43 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         let crowded = room(situation, situation.running.as_ref().map(|running| &running.mind)).is_some_and(|room| room <= next);
         let overdue = ready.iter().enumerate().filter(|_| crowded).filter_map(|(slot, mind)| mind.slack().map(|left| (slot, left))).min_by_key(|&(_, left)| left);
         if let Some((slot, _)) = overdue {
+            // a waiter at her bound who decodes is served by a batch with the running mind: one step, both advance
+            if let Some(mask) = batch_with(situation, slot) {
+                return Gate::Forced(Action::Batch(mask));
+            }
             return Gate::Forced(Action::Switch(slot as Slot));
         }
         // Background work's guarantee: when its class is owed (served behind arrival, its queue would
-        // grow), it takes this step, the one running it continuing or its longest waiter brought in.
-        if situation.background_owed {
-            if situation.running.as_ref().is_some_and(|running| running.deadline.is_none()) {
-                return Gate::Forced(Action::Continue);
+        // grow), it gets steps, but never in a mind's way (Joel, 2026-12-03: "Dreams aren't supposed to
+        // get in the way and she should still [get] inference time"). Taking every step while owed, a
+        // boot's burst of dreams held the Core for minutes: the M5 on 5ebf95e665, 08:08-08:14Z, 13 dream
+        // turns took 160 s of 201 s decoding and the residents' first turns took 292 s and 393 s (25 s
+        // on a free Core); in the first 15 min of every recorded boot the class was owed on about half
+        // the decisions. With a bounded mind running or ready, a decoding dream rides her step as a batch
+        // (one step, both advance); with none, the dream takes the Core.
+        let bounded = |mind: &Mind<K>| mind.deadline.is_some();
+        // A dream never holds the Core from an act (idle priority): running, it yields at once to a mind
+        // with a bound, riding her step as a batch when both decode. Left to the policy until her bound, a
+        // dream's prefill was cut to the chunk her slack left (replay of session 8b3a9b3c, need-first: 83
+        // tokens a step against 307, residents' p50 38 s against 23).
+        if situation.running.as_ref().is_some_and(|running| !bounded(running)) {
+            if let Some((slot, _)) = ready.iter().enumerate().filter(|(_, mind)| bounded(mind)).min_by_key(|(_, mind)| mind.slack()) {
+                return Gate::Forced(batch_with(situation, slot).map_or(Action::Switch(slot as Slot), Action::Batch));
             }
-            if let Some((slot, _)) = ready.iter().enumerate().filter(|(_, mind)| mind.deadline.is_none()).max_by_key(|(_, mind)| mind.waited) {
-                return Gate::Forced(Action::Switch(slot as Slot));
+        }
+        if situation.background_owed {
+            let dreams = || ready.iter().enumerate().filter(|(_, mind)| !bounded(mind));
+            if situation.running.as_ref().is_some_and(bounded) {
+                if let Some(mask) = dreams().max_by_key(|(_, mind)| mind.waited).and_then(|(slot, _)| batch_with(situation, slot)) {
+                    return Gate::Forced(Action::Batch(mask));
+                }
+            } else if !ready.iter().any(bounded) {
+                if situation.running.is_some() {
+                    return Gate::Forced(Action::Continue);
+                }
+                if let Some((slot, _)) = dreams().max_by_key(|(_, mind)| mind.waited) {
+                    return Gate::Forced(Action::Switch(slot as Slot));
+                }
             }
         }
         // Priority classes, the bound as aging (CLAUDE.md goal 9): a policy chooses only among the most
@@ -236,11 +321,24 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
             admissible.push(Action::Continue);
         }
         admissible.extend(switches);
-        // the running mind and the first `others` ready minds (the lowest `others` bits, 1..=SLOTS),
-        // when all of them are of the top class
-        let others = (situation.batch_width as usize).saturating_sub(1).min(ready.len());
-        if others > 0 && !outranked && ready[..others].iter().all(in_class) {
-            admissible.push(Action::Batch(!0 >> (SLOTS - others)));
+        // the running mind and the ready minds of the top class that decode, as many as the streams beside her hold:
+        // a batch is one decode step, so a mind still prefilling is never in one
+        let decoding = |mind: &Mind<K>| matches!(mind.phase, Phase::Decode);
+        let width = (situation.batch_width as usize).saturating_sub(1);
+        if width > 0 && !outranked && decoding(running) {
+            let mask = ready.iter().enumerate().filter(|(_, mind)| in_class(mind) && decoding(mind)).take(width).fold(0 as Mask, |mask, (slot, _)| mask | (1 << slot));
+            if mask != 0 {
+                // One batch step serves the running mind and every member at about one step's cost (the M5, 2026-11-28:
+                // four minds 67.1 -> 141.6 tok/s aggregate; the 5090: 160.0 -> 435.8), so continuing her alone, or
+                // switching to a member and leaving her waiting, is dominated by it and not offered. A switch to a
+                // mind outside the batch (one still prefilling) stays the policy's to weigh against it.
+                admissible.retain(|action| match action {
+                    Action::Continue => false,
+                    Action::Switch(slot) => mask & (1 << slot) == 0,
+                    Action::Batch(_) | Action::Idle => true,
+                });
+                admissible.push(Action::Batch(mask));
+            }
         }
         Gate::Choose
     }

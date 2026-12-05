@@ -177,6 +177,7 @@
     }
 
     use super::*;
+    use super::need::p90;
 
     fn p(n: u8) -> Uuid {
         Uuid::from_bytes([n; 16])
@@ -230,9 +231,9 @@
     #[test]
     fn a_capped_emission_records_its_bound_and_an_uncapped_one_verbatim() {
         let reg = WorkingSetRegistry::new();
-        reg.record_emission_in_memory(p(1), 2_500, 0, EmissionStop::Landed, 1_000);
+        reg.record_emission_in_memory(p(1), MeasuredEmission::new(2_500, 0, EmissionStop::Landed), 1_000);
         assert_eq!(reg.emission_of(p(1)).map(|e| e.peak_tokens), Some(2_500));
-        reg.record_emission_in_memory(p(1), 3_000, 0, EmissionStop::CutMidAnswer, 2_000);
+        reg.record_emission_in_memory(p(1), MeasuredEmission::new(3_000, 0, EmissionStop::CutMidAnswer), 2_000);
         let e = reg.emission_of(p(1)).expect("observed");
         assert_eq!(e.peak_tokens, 3_000, "the peak is what was written, never a factor of it");
         assert_eq!(e.answer_samples[1], ChannelSample::AtLeast { at_least: 3_000 }, "a Length stop is a bound, not a measurement");
@@ -241,7 +242,7 @@
         // collapse to the size of one ack (that is the tiny-talker trap the floor exists
         // for), and it must not stay pinned either (that is the ratchet that poisoned a
         // citizen's emission.json at 16,384 and left her 297 tokens of context).
-        reg.record_emission_in_memory(p(1), 40, 0, EmissionStop::Landed, 3_000);
+        reg.record_emission_in_memory(p(1), MeasuredEmission::new(40, 0, EmissionStop::Landed), 3_000);
         let decayed = reg
             .emission_of(p(1))
             .map(|e| e.peak_tokens)
@@ -262,7 +263,7 @@
         let reg = WorkingSetRegistry::new();
         // Exactly the poisoned value read off a real citizen's emission.json (written when a cut
         // recorded double; a persisted file still carries it, so the decay must still heal it).
-        reg.record_emission_in_memory(p(7), 16_384, 0, EmissionStop::Landed, 1_000);
+        reg.record_emission_in_memory(p(7), MeasuredEmission::new(16_384, 0, EmissionStop::Landed), 1_000);
         assert_eq!(
             reg.emission_of(p(7)).map(|e| e.peak_tokens),
             Some(16_384),
@@ -272,7 +273,7 @@
         // Her actual replies are a few hundred tokens. Within a work session of them the
         // measurement must come back to something a reply-sized reserve can be built on.
         for turn in 2..=40u64 {
-            reg.record_emission_in_memory(p(7), 300, 0, EmissionStop::Landed, turn * 1_000);
+            reg.record_emission_in_memory(p(7), MeasuredEmission::new(300, 0, EmissionStop::Landed), turn * 1_000);
         }
         let healed = reg
             .emission_of(p(7))
@@ -302,18 +303,37 @@
     // of think-only cuts moves neither the need nor the peak; a mid-answer cut grows
     // only its channel and the peak is the sum, never output × 2; classification is
     // by channel.
+    fn an_unanswered_turn_is_not_her_need() {
+        // what this catches (the M5, 2026-11-29 18:25Z): 18 of Atlas's 19 turns stopped on their
+        // own after 2-70 tokens with no text; classified Landed, each pushed answer 0 into her need
+        // ring, and her measured need fell to reasoning 13 + answer 1.
+        assert_eq!(EmissionStop::classify(false, false), EmissionStop::Unanswered { at_think_budget: false });
+        let reg = WorkingSetRegistry::default();
+        for t in 0..4u64 {
+            reg.record_emission_in_memory(p(12), MeasuredEmission::new(1_400, 1_000, EmissionStop::Landed), t);
+        }
+        let landed = reg.need_of(p(12)).expect("need measured");
+        for (t, out) in [28u32, 70, 2, 47, 5, 41].into_iter().enumerate() {
+            reg.record_emission_in_memory(p(12), MeasuredEmission::new(out, out, EmissionStop::classify(false, false)), 10 + t as u64);
+        }
+        let after = reg.need_of(p(12)).expect("need measured");
+        assert_eq!((after.reasoning, after.answer, after.turns), (landed.reasoning, landed.answer, landed.turns), "unanswered turns leave her need as her answered turns measured it");
+        assert_eq!(reg.emission_of(p(12)).expect("recorded").last_tokens, 41, "the peak side still takes each turn verbatim");
+    }
+
+    #[test]
     fn a_think_only_cut_moves_nothing_and_a_mid_answer_cut_grows_only_its_channel() {
         let reg = WorkingSetRegistry::default();
         // Her landed shape: ~6.4k-token turns, mostly think.
         for t in 0..3u64 {
-            reg.record_emission_in_memory(p(9), 6_448, 6_000, EmissionStop::Landed, t);
+            reg.record_emission_in_memory(p(9), MeasuredEmission::new(6_448, 6_000, EmissionStop::Landed), t);
         }
         let landed = reg.need_of(p(9)).expect("need measured");
         let peak_landed = reg.emission_of(p(9)).expect("recorded").peak_tokens;
         // The closed loop: every turn is a think-only cut at the cap the last need set.
         let mut cap = landed.total();
         for t in 0..(NEED_SAMPLES as u64 + 4) {
-            reg.record_emission_in_memory(p(9), cap, cap, EmissionStop::classify(true, false), 100 + t);
+            reg.record_emission_in_memory(p(9), MeasuredEmission::new(cap, cap, EmissionStop::classify(true, false)), 100 + t);
             let need = reg.need_of(p(9)).expect("need measured");
             assert_eq!(
                 (need.reasoning, need.answer, need.turns),
@@ -330,19 +350,39 @@
         }
         // A cut inside the ANSWER is the growth path, on that channel only: the answer is a
         // bound, the think verbatim, and the peak the output as written, never doubled.
-        reg.record_emission_in_memory(p(8), 7_003, 7_000, EmissionStop::classify(true, true), 1);
+        reg.record_emission_in_memory(p(8), MeasuredEmission::new(7_003, 7_000, EmissionStop::classify(true, true)), 1);
         assert_eq!(reg.emission_of(p(8)).expect("recorded").peak_tokens, 7_003, "7,003, not 14,006");
-        reg.record_emission_in_memory(p(7), 7_000, 1_000, EmissionStop::classify(true, true), 1);
+        reg.record_emission_in_memory(p(7), MeasuredEmission::new(7_000, 1_000, EmissionStop::classify(true, true)), 1);
         let write = reg.emission_of(p(7)).expect("recorded");
         assert_eq!(
             (write.peak_tokens, write.answer_samples[0], write.reasoning_samples[0]),
             (7_000, ChannelSample::AtLeast { at_least: 6_000 }, 1_000)
         );
         // Classification is by channel; only a cap hit is a cut.
-        assert_eq!(EmissionStop::classify(false, false), EmissionStop::Landed);
+        assert_eq!(EmissionStop::classify(false, false), EmissionStop::Unanswered { at_think_budget: false });
         assert_eq!(EmissionStop::classify(false, true), EmissionStop::Landed);
         assert_eq!(EmissionStop::classify(true, false), EmissionStop::CutMidThought);
         assert_eq!(EmissionStop::classify(true, true), EmissionStop::CutMidAnswer);
+    }
+
+    // what this catches (card cec2c526): her dreams' distillation need lives in its own file and
+    // survives a restart without a window-demand file, so a reboot never sends her first dream back
+    // to her act's room; and a dream never writes her act need.
+    #[test]
+    fn a_distillation_need_survives_a_restart_in_its_own_file() {
+        let home = tempfile::tempdir().expect("tmp home");
+        let class = || continuum_kernel::system_resources::disk_reporters::TrackedDir::new("personas", home.path().join("personas")).writer();
+        let persona = p(11);
+        let before = WorkingSetRegistry::with_store(class()).measuring(Activity::Distill);
+        let _ = before.record_emission(persona, MeasuredEmission::new(640, 240, EmissionStop::Landed), 1_000);
+
+        let acts = WorkingSetRegistry::with_store(class());
+        acts.rehydrate(persona);
+        assert_eq!(acts.need_of(persona), None, "a dream never writes her act need");
+
+        let after = WorkingSetRegistry::with_store(class()).measuring(Activity::Distill);
+        after.rehydrate(persona);
+        assert_eq!(after.need_of(persona), before.need_of(persona), "her lesson need is not re-earned per boot");
     }
 
     #[test]
@@ -355,7 +395,7 @@
         let persona = p(9);
         let before = WorkingSetRegistry::with_store(class());
         before.record(persona, 24_126, 32_768, 1_000);
-        let _ = before.record_emission(persona, 321, 200, EmissionStop::Landed, 1_001);
+        let _ = before.record_emission(persona, MeasuredEmission::new(321, 200, EmissionStop::Landed), 1_001);
         assert_eq!(before.ceiling(), Some(24_126));
 
         // A fresh process: new registry, nothing in memory.
@@ -391,25 +431,25 @@
     fn the_reasoning_need_is_a_p90_as_measured_and_unknown_before_it_is_measured() {
         let reg = WorkingSetRegistry::new();
         assert_eq!(reg.need_of(p(3)), None, "never measured: unknown, not zero");
-        reg.record_emission_in_memory(p(3), 1_000, 700, EmissionStop::Landed, 1);
+        reg.record_emission_in_memory(p(3), MeasuredEmission::new(1_000, 700, EmissionStop::Landed), 1);
         let one = reg.need_of(p(3)).expect("one landed turn is measured");
         assert_eq!((one.reasoning, one.answer, one.turns), (700, 300, 1), "one sample's p90 is that sample");
-        reg.record_emission_in_memory(p(3), 1_200, 900, EmissionStop::Landed, 2);
-        reg.record_emission_in_memory(p(3), 900, 600, EmissionStop::Landed, 3);
+        reg.record_emission_in_memory(p(3), MeasuredEmission::new(1_200, 900, EmissionStop::Landed), 2);
+        reg.record_emission_in_memory(p(3), MeasuredEmission::new(900, 600, EmissionStop::Landed), 3);
         let need = reg.need_of(p(3)).expect("measured");
         assert_eq!((need.reasoning, need.answer, need.turns), (900, 300, 3), "p90 of 3 is the max");
         assert_eq!(need.total(), 1_200);
         // A Length stop with NO answer cut the think: the peak takes it, the need ring
         // does not (Cormac's review of #4406 — doubling it here was the ratchet).
-        reg.record_emission_in_memory(p(3), 768, 768, EmissionStop::CutMidThought, 4);
+        reg.record_emission_in_memory(p(3), MeasuredEmission::new(768, 768, EmissionStop::CutMidThought), 4);
         let need = reg.need_of(p(3)).expect("measured");
         assert_eq!((need.reasoning, need.turns), (900, 3), "a think-only cut is not a need sample");
         // A Length stop WITH an answer cut the answer: that channel records as its bound.
-        reg.record_emission_in_memory(p(3), 1_000, 600, EmissionStop::CutMidAnswer, 5);
+        reg.record_emission_in_memory(p(3), MeasuredEmission::new(1_000, 600, EmissionStop::CutMidAnswer), 5);
         assert_eq!(reg.emission_of(p(3)).map(|e| e.answer_samples[3]), Some(ChannelSample::AtLeast { at_least: 400 }));
         // The ring: sixteen quiet turns age the loud one out.
         for t in 6..=22u64 {
-            reg.record_emission_in_memory(p(3), 400, 300, EmissionStop::Landed, t);
+            reg.record_emission_in_memory(p(3), MeasuredEmission::new(400, 300, EmissionStop::Landed), t);
         }
         let need = reg.need_of(p(3)).expect("measured");
         assert_eq!((need.reasoning, need.answer, need.turns), (300, 100, 16));
@@ -480,7 +520,7 @@
     fn a_think_stopped_at_the_budget_never_contracts_the_allowance() {
         let reg = WorkingSetRegistry::default();
         for t in 0..3u64 {
-            reg.record_emission_in_memory(p(6), 6_448, 6_000, EmissionStop::Landed, t);
+            reg.record_emission_in_memory(p(6), MeasuredEmission::new(6_448, 6_000, EmissionStop::Landed), t);
         }
         let landed = reg.need_of(p(6)).expect("need measured");
         let mut allowance = landed.total();
@@ -490,7 +530,7 @@
             let answer = 300u32;
             let stop = EmissionStop::classify_with_budget(false, true, budget, Some(budget), allowance);
             assert_eq!(stop, EmissionStop::ThinkBudgetHit { allowance }, "turn {t}");
-            reg.record_emission_in_memory(p(6), budget + answer, budget, stop, 100 + t);
+            reg.record_emission_in_memory(p(6), MeasuredEmission::new(budget + answer, budget, stop), 100 + t);
             let next = reg.need_of(p(6)).expect("need measured").total();
             // A budget-hit is not a sample: the need ring keeps her landed shape exactly,
             // so the allowance neither contracts toward the floor nor compounds toward
@@ -505,14 +545,14 @@
         // toward 20 × answer unmistakable.
         let reg2 = WorkingSetRegistry::default();
         for t in 0..3u64 {
-            reg2.record_emission_in_memory(p(5), 6_448, 6_000, EmissionStop::Landed, t);
+            reg2.record_emission_in_memory(p(5), MeasuredEmission::new(6_448, 6_000, EmissionStop::Landed), t);
         }
         let answer2 = reg2.need_of(p(5)).expect("need measured").answer;
         let mut a2 = reg2.need_of(p(5)).expect("need measured").total();
         let start2 = a2;
         for t in 0..(NEED_SAMPLES as u64 * 10) {
             let budget = a2.saturating_sub(answer2); // her allowance past her measured answer
-            reg2.record_emission_in_memory(p(5), budget + 300, budget, EmissionStop::classify(false, true), 200 + t);
+            reg2.record_emission_in_memory(p(5), MeasuredEmission::new(budget + 300, budget, EmissionStop::classify(false, true)), 200 + t);
             a2 = reg2.need_of(p(5)).expect("need measured").total();
         }
         assert!(a2 < start2, "the control: verbatim samples contract ({start2} → {a2})");
@@ -556,8 +596,8 @@ fn every_completed_generation_maps_to_exactly_one_counted_stop() {
     let cases = [
         (false, true, true, 0, EmissionStop::Landed, Stop::Landed),
         (false, true, false, 0, EmissionStop::Landed, Stop::Landed),
-        (false, false, true, 0, EmissionStop::Landed, Stop::ThinkEnded),
-        (false, false, false, 0, EmissionStop::Landed, Stop::Empty),
+        (false, false, true, 0, EmissionStop::Unanswered { at_think_budget: false }, Stop::ThinkEnded),
+        (false, false, false, 0, EmissionStop::Unanswered { at_think_budget: false }, Stop::Empty),
         (true, true, true, 0, EmissionStop::CutMidAnswer, Stop::CutAnswer),
         (true, true, false, 0, EmissionStop::CutMidAnswer, Stop::CutAnswer),
         (true, false, true, 0, EmissionStop::CutMidThought, Stop::CutThink),
@@ -579,20 +619,20 @@ fn every_completed_generation_maps_to_exactly_one_counted_stop() {
 fn a_cut_think_raises_the_lower_bound_and_never_the_landed_need() {
     let reg = WorkingSetRegistry::default();
     for t in 0..10u64 {
-        reg.record_emission_in_memory(p(7), 416 + 60, 416, EmissionStop::Landed, t);
+        reg.record_emission_in_memory(p(7), MeasuredEmission::new(416 + 60, 416, EmissionStop::Landed), t);
     }
     let landed = reg.need_of(p(7)).expect("need measured");
     assert_eq!((landed.reasoning, landed.reasoning_at_least), (416, None), "an uncut mind: no bound");
-    reg.record_emission_in_memory(p(7), 597, 597, EmissionStop::CutMidThought, 10);
+    reg.record_emission_in_memory(p(7), MeasuredEmission::new(597, 597, EmissionStop::CutMidThought), 10);
     let one = reg.need_of(p(7)).expect("need measured");
     assert_eq!(one.reasoning_at_least, None, "one cut in eleven is not her top tenth");
-    reg.record_emission_in_memory(p(7), 610, 610, EmissionStop::CutMidThought, 11);
+    reg.record_emission_in_memory(p(7), MeasuredEmission::new(610, 610, EmissionStop::CutMidThought), 11);
     let two = reg.need_of(p(7)).expect("need measured");
     assert_eq!(two.reasoning_at_least, Some(610), "past the largest cut: at least 610");
     assert_eq!((two.reasoning, two.answer), (landed.reasoning, landed.answer), "the landed need is unchanged");
     // A cut ages out with her turns, so the bound can fall again.
     for t in 12..(12 + NEED_SAMPLES as u64) {
-        reg.record_emission_in_memory(p(7), 476, 416, EmissionStop::Landed, t);
+        reg.record_emission_in_memory(p(7), MeasuredEmission::new(476, 416, EmissionStop::Landed), t);
     }
     assert_eq!(reg.need_of(p(7)).expect("need measured").reasoning_at_least, None, "old cuts age out");
     // A file written before cuts were kept loads with none, which is what it recorded.
@@ -611,7 +651,7 @@ fn a_cut_think_raises_the_lower_bound_and_never_the_landed_need() {
 fn a_mind_that_fills_every_grant_stops_at_the_time_term() {
     let reg = WorkingSetRegistry::default();
     for t in 0..3u64 {
-        reg.record_emission_in_memory(p(8), 500, 400, EmissionStop::Landed, t);
+        reg.record_emission_in_memory(p(8), MeasuredEmission::new(500, 400, EmissionStop::Landed), t);
     }
     let time_term = 2_000u32;
     let mut grant = 0;
@@ -620,7 +660,7 @@ fn a_mind_that_fills_every_grant_stops_at_the_time_term() {
         let bound = need.reasoning_at_least.map_or(0, |at_least| at_least.saturating_add(need.answer));
         grant = need.total().max(bound.min(time_term));
         assert!(grant <= time_term, "turn {t}: grant {grant} past the time term");
-        reg.record_emission_in_memory(p(8), grant, grant, EmissionStop::CutMidThought, 10 + t);
+        reg.record_emission_in_memory(p(8), MeasuredEmission::new(grant, grant, EmissionStop::CutMidThought), 10 + t);
     }
     assert_eq!(grant, time_term, "the upward test reaches the measured ceiling");
 }
@@ -777,13 +817,13 @@ fn two_bounds_among_fourteen_exact_samples_raise_her_need_to_the_larger_at_once(
 fn one_cut_answer_raises_the_next_room_above_the_cuts_demand() {
     let reg = WorkingSetRegistry::default();
     for t in 0..15u64 {
-        reg.record_emission_in_memory(p(5), 600, 400, EmissionStop::Landed, t);
+        reg.record_emission_in_memory(p(5), MeasuredEmission::new(600, 400, EmissionStop::Landed), t);
     }
     let before = ActRoom::of(reg.need_of(p(5)));
     assert_eq!(before.needed(), Some(600), "her landed act: 400 think + 200 answer");
     // One act thinks less and writes a longer call: cut at the room, 300 tokens into its answer.
     let cap = before.needed().expect("measured");
-    reg.record_emission_in_memory(p(5), cap, 300, EmissionStop::classify(true, true), 15);
+    reg.record_emission_in_memory(p(5), MeasuredEmission::new(cap, 300, EmissionStop::classify(true, true)), 15);
     let need = reg.need_of(p(5)).expect("measured");
     assert_eq!(need.answer_at_least, Some(300), "the cut answer is a bound, raised at once");
     let after = ActRoom::of(Some(need));
@@ -798,15 +838,49 @@ fn one_cut_answer_raises_the_next_room_above_the_cuts_demand() {
 fn uncut_acts_bring_the_room_back_down_after_a_cut() {
     let reg = WorkingSetRegistry::default();
     for t in 0..8u64 {
-        reg.record_emission_in_memory(p(6), 600, 400, EmissionStop::Landed, t);
+        reg.record_emission_in_memory(p(6), MeasuredEmission::new(600, 400, EmissionStop::Landed), t);
     }
-    reg.record_emission_in_memory(p(6), 1_500, 400, EmissionStop::CutMidAnswer, 8);
+    reg.record_emission_in_memory(p(6), MeasuredEmission::new(1_500, 400, EmissionStop::CutMidAnswer), 8);
     assert_eq!(reg.need_of(p(6)).expect("measured").answer_room(), 2_200, "the median past the cut's bound of 1,100");
     for t in 9..(9 + NEED_SAMPLES as u64) {
-        reg.record_emission_in_memory(p(6), 600, 400, EmissionStop::Landed, t);
+        reg.record_emission_in_memory(p(6), MeasuredEmission::new(600, 400, EmissionStop::Landed), t);
     }
     let need = reg.need_of(p(6)).expect("measured");
     assert_eq!((need.answer_at_least, need.act_room()), (None, 600), "the bound aged out: her landed room again");
+}
+
+// what this catches (Codex on #6325 at 845bf5128): a turn whose think reached its budget and then
+// stopped with no text and no call was a ThinkBudgetHit, and its reasoning entered the cut ring,
+// moving her need. Read through ResponseEmission::of and recorded, it leaves both her exact and
+// censored histories unchanged, and the hour line still counts a budget hit. An answered budget hit
+// and a genuine Length cut keep their classes.
+#[test]
+fn an_answerless_budget_hit_moves_neither_need_history() {
+    use crate::ai::types::FinishReason;
+    use crate::cognition::llm_deliberation_faculty::test_support::make_response;
+    let reg = WorkingSetRegistry::default();
+    for t in 0..4u64 {
+        reg.record_emission_in_memory(p(13), MeasuredEmission::new(300, 200, EmissionStop::Landed), t);
+    }
+    let before = reg.emission_of(p(13)).expect("recorded");
+    let mut silent = make_response(FinishReason::Stop, "", None);
+    silent.usage.output_tokens = 64;
+    silent.reasoning = Some("weighing it".into());
+    let read = ResponseEmission::of(&silent, Some(64), 128);
+    assert_eq!(read.stop, EmissionStop::Unanswered { at_think_budget: true });
+    assert_eq!(read.stop.counted(read.answered, read.reasoned), continuum_vitals::health_ledger::Stop::ThinkBudget);
+    reg.record_emission_in_memory(p(13), MeasuredEmission::new(64, read.reasoning_tokens, read.stop), 10);
+    let after = reg.emission_of(p(13)).expect("recorded");
+    assert_eq!((after.need_turns, after.cut_count), (before.need_turns, before.cut_count), "neither the exact nor the censored history took it");
+    assert_eq!((after.reasoning_samples, after.cut_samples), (before.reasoning_samples, before.cut_samples));
+    let mut answered = make_response(FinishReason::Stop, "done", None);
+    answered.usage.output_tokens = 70;
+    answered.reasoning = Some("weighing it ".repeat(10)); // ~67 of 70 tokens by bytes: at the budget
+    assert!(matches!(ResponseEmission::of(&answered, Some(64), 128).stop, EmissionStop::ThinkBudgetHit { .. }), "an answered budget hit is still one");
+    let mut cut = make_response(FinishReason::Length, "", None);
+    cut.usage.output_tokens = 128;
+    cut.reasoning = Some("weighing it".into());
+    assert_eq!(ResponseEmission::of(&cut, Some(64), 128).stop, EmissionStop::CutMidThought, "a genuine Length cut is still a cut");
 }
 
 // what this catches: a cut inside an open tool call read as a cut THOUGHT (no text, so "nothing was

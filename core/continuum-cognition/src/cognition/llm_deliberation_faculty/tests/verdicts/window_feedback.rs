@@ -228,9 +228,7 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
         for tick in 0..3 {
             registry.record_emission_in_memory(
                 persona,
-                834,
-                0,
-                crate::cognition::working_set::EmissionStop::Landed,
+                crate::cognition::working_set::MeasuredEmission::new(834, 0, crate::cognition::working_set::EmissionStop::Landed),
                 tick,
             );
         }
@@ -440,6 +438,7 @@ async fn provider_context_feedback_faults_when_required_input_cannot_fit() {
     ws.now_ms = Some(1_000);
     let outcome = faculty.contribute(&ws).await.expect("fault contribution");
     assert!(outcome.fault.is_none());
+    assert!(wm.held_tools().is_none(), "the locally fitted head never reached a successful generation");
     assert!(outcome.capacity_refusal.is_some());
     assert_eq!(
         outcome.receipts.len(),

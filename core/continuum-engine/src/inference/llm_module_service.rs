@@ -235,7 +235,7 @@ impl InferenceLlmModule {
     /// shape (params → request, generate, complete + first-token)
     /// stays the same.
     async fn handle_request(&self, params: Value) -> Result<CommandResult, String> {
-        let request: InferenceRequest = serde_json::from_value(params)
+        let request: InferenceRequest = serde_json::from_value(params) // command wire: the module's JSON params decode once into the typed request
             .map_err(|e| format!("inference-llm: invalid InferenceRequest payload: {e}"))?;
 
         // PR-4: route through the real adapter when wired AND the
@@ -400,6 +400,7 @@ pub(super) async fn run_adapter_inference(
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,

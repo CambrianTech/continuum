@@ -105,7 +105,7 @@
         released.headers = headers;
         released.body = Some(body);
         assert!(matches!(crate::cognition::room::feed::classify(&released),
-            crate::cognition::room::feed::Fed::OtherWork(_)));
+            crate::cognition::room::feed::Fed::Board(crate::cognition::conversation::salience::BoardChange::Released { .. })));
         assert!(AttentionEvent::classify(Arc::new(released)).is_some());
         let mut work = event("");
         work.kind = airc_core::TranscriptKind::System;
@@ -302,7 +302,7 @@
         let mut conversation = AircPersonaConversation::new(runtime);
         // Lease the existing in-process inbox at the pump/consumer boundary;
         // no daemon or transport owner is started by this regression.
-        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         conversation.rooms = Some(rooms.clone());
         conversation.inbox = Some(rx);
         let mut ids = Vec::new();
@@ -319,7 +319,7 @@
                     text: format!("colleague input {index}"),
                 },
             );
-            tx.send(Ok(AttentionEvent::classify(Arc::new(event)).unwrap())).await.unwrap();
+            tx.send(Ok(AttentionEvent::classify(Arc::new(event)).unwrap())).unwrap();
         }
         crate::cognition::directed_pending::signal(own);
         let batch = crate::cognition::directed_pending::observe(own);
@@ -362,7 +362,7 @@
             media: Vec::new(),
             text: "new steering after the drained batch".into(),
         });
-        tx.send(Ok(AttentionEvent::classify(Arc::new(late)).unwrap())).await.unwrap();
+        tx.send(Ok(AttentionEvent::classify(Arc::new(late)).unwrap())).unwrap();
         crate::cognition::directed_pending::signal(own);
         crate::cognition::directed_pending::acknowledge(own, batch);
         tokio::time::timeout(

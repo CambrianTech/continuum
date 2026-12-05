@@ -217,6 +217,7 @@ impl LlmDeliberationFaculty {
             working_memory: self.working_memory.as_ref(),
             room_id: Some(ws.activity_room_id),
             persona_id: Some(self.persona_id),
+            her_runs: crate::cognition::mind_parts::HerRuns::read(self.persona_id),
         };
         let mut facts = perceived;
         facts.extend(
@@ -297,6 +298,8 @@ impl LlmDeliberationFaculty {
             .iter()
             .filter(|c| c.decision.is_none() && c.fault.is_none() && c.trailing)
             .filter(|c| !c.content.trim().is_empty())
+            // What she recalls is her view's recall Collection (`context_streams::recall`), never a block.
+            .filter(|c| c.faculty != crate::cognition::workspace::FacultyId::Recall)
             .collect();
         pieces.sort_by(|a, b| deliberation_prompt::stable_prefix_order(a.faculty.as_str(), b.faculty.as_str()));
         let blocks: Vec<crate::cognition::context_streams::blocks::Grounding> = pieces
@@ -413,7 +416,7 @@ impl LlmDeliberationFaculty {
                     attachments.push(part.clone());
                 }
             }
-            let actions = crate::cognition::context_streams::actions::Actions { memory: wm, persona: self.persona_id };
+            let actions = crate::cognition::context_streams::actions::Actions { memory: wm, persona: self.persona_id, activity: crate::cognition::context_streams::activity::of_step(ws) };
             Some(crate::cognition::context_streams::tail::Acted {
                 seq,
                 newest: actions.newest(),
@@ -455,6 +458,14 @@ impl LlmDeliberationFaculty {
                 acted,
             },
         );
+        // What her hippocampus surfaced for this room. A memory of a line her conversation shows
+        // is that line (`Recall::held_elsewhere`): this act's turns, and every line her view
+        // still renders from earlier in its epoch.
+        let recall = self.recalled.as_ref().and_then(|recalled| recalled.latest()).filter(|frame| frame.value.room == ws.room_id).map(|frame| {
+            let this_act = ws.turns.iter().filter_map(|turn| turn.source.map(|source| source.event.as_u128()));
+            let conversation = self.views.with(crate::cognition::context_streams::activity::of_step(ws), |view| crate::cognition::context_streams::recall::lines_held(&frame.value.memories, this_act, view));
+            crate::cognition::context_streams::recall::Recall { persona: self.persona_id, frame: frame.value, conversation }.source()
+        });
         let mut prompt = PromptMessages {
             input_identity: input.finalize().into(),
             history: Vec::new(),
@@ -464,6 +475,8 @@ impl LlmDeliberationFaculty {
                 held: crate::cognition::context_streams::held_work::HeldWorkStream { persona: self.persona_id, work: std::sync::Arc::clone(&ws.held) },
                 facts: crate::cognition::context_streams::facts::Facts { persona: self.persona_id, facts },
                 tail,
+                recall,
+                activity: crate::cognition::context_streams::activity::of_step(ws),
             },
             result_pointers: Vec::new(),
             grounding_at: 0,

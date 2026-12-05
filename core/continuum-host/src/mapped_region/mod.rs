@@ -34,7 +34,20 @@ impl MappedRegion {
         if len == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a mapped region of zero bytes"));
         }
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+        Self::over(OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?, len)
+    }
+
+    /// Map `len` bytes of a new file in `dir` that has no name: the OS pages it to `dir`'s drive like any mapping,
+    /// and it is gone when the region drops or the process dies, so a crash leaves nothing to sweep (the forms a
+    /// block makes; UNIFIED-PAGING.md, "Blocks of blocks: a tree").
+    pub fn scratch(dir: &Path, len: usize) -> io::Result<Self> {
+        if len == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a mapped region of zero bytes"));
+        }
+        Self::over(tempfile::tempfile_in(dir)?, len)
+    }
+
+    fn over(file: File, len: usize) -> io::Result<Self> {
         if file.metadata()?.len() < len as u64 {
             file.set_len(len as u64)?;
         }

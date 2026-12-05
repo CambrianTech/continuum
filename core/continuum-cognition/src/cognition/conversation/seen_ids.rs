@@ -12,16 +12,24 @@ use super::IncomingMessage;
 pub struct SeenIds {
     ring: VecDeque<Uuid>,
     ids: HashSet<Uuid>,
-    cap: usize,
+    keep: Keep,
+}
+
+/// How many ids it keeps: the newest `n` (a loop that runs for the process's life), or every one (a drive that
+/// ends, whose own messages bound it).
+enum Keep {
+    Newest(usize),
+    All,
 }
 
 impl SeenIds {
     pub fn new(cap: usize) -> Self {
-        Self {
-            ring: VecDeque::with_capacity(cap),
-            ids: HashSet::with_capacity(cap),
-            cap,
-        }
+        Self { ring: VecDeque::with_capacity(cap), ids: HashSet::with_capacity(cap), keep: Keep::Newest(cap) }
+    }
+
+    /// Every id it is shown, for a drive that ends: what it received bounds it.
+    pub fn all() -> Self {
+        Self { ring: VecDeque::new(), ids: HashSet::new(), keep: Keep::All }
     }
 
     /// Note an id; `true` when it is NEW (first sight), `false` on a repeat.
@@ -29,10 +37,17 @@ impl SeenIds {
         if self.ids.contains(&id) {
             return false;
         }
-        if self.cap == 0 {
+        let cap = match self.keep {
+            Keep::All => {
+                self.ids.insert(id);
+                return true;
+            }
+            Keep::Newest(cap) => cap,
+        };
+        if cap == 0 {
             return true;
         }
-        if self.ring.len() == self.cap {
+        if self.ring.len() == cap {
             if let Some(evicted) = self.ring.pop_front() {
                 self.ids.remove(&evicted);
             }

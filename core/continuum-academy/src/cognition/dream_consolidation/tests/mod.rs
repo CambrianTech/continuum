@@ -241,6 +241,7 @@ fn the_lesson_schema_and_its_instruction_are_one_shape() {
 }
 
 pub(crate) mod region;
+mod lesson_room;
 
 // what this catches: a guessed bound for a mind with no measurement (Fable on #5811: "a constant
 // for an unknown"). With no act of hers measured, the distillation is refused typed before any

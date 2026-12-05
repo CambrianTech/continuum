@@ -46,7 +46,7 @@ pub struct Record<U: UseCase> {
 }
 
 /// What a decision came to: exactly the states that exist.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub enum Verdict<A> {
     /// A ring slot no decision has used yet.
     Vacant,
@@ -89,12 +89,22 @@ pub struct Decider<U: UseCase> {
     ring: Vec<Record<U>>,
     next: u64,
     clock: u64,
+    /// Where its decisions are captured, issue and outcome each at its boundary, and its run there; `None`: nothing is done.
+    capture: Option<(super::capture::Sink<U>, super::capture::Run)>,
 }
 
 impl<U: UseCase> Decider<U> {
     /// `capacity`: how many records it keeps, declared (a view's window, charged like any memory).
     pub fn new(policy: Box<dyn Policy<U>>, capacity: NonZeroUsize) -> Self {
-        Self { policy, admissible: Vec::new(), ring: (0..capacity.get()).map(|_| Record::vacant()).collect(), next: 0, clock: 0 } // cold: the decider is built once; its buffers are reused at every decision
+        Self { policy, admissible: Vec::new(), ring: (0..capacity.get()).map(|_| Record::vacant()).collect(), next: 0, clock: 0, capture: None } // cold: the decider is built once; its buffers are reused at every decision
+    }
+
+    /// Capture every decision from now on: its issue when it is written, its outcome when it arrives.
+    pub fn capturing(mut self, sink: &super::capture::Sink<U>) -> Self {
+        let run = sink.begin();
+        let sink = std::sync::Arc::clone(sink);
+        self.capture = Some((sink, run));
+        self
     }
 
     pub fn policy(&self) -> PolicyId {
@@ -104,6 +114,11 @@ impl<U: UseCase> Decider<U> {
     /// One of the policy's parameters by name, as it stands now.
     pub fn param(&self, name: &str) -> Option<super::Param> {
         self.policy.param(name)
+    }
+
+    /// How many verdicts its policy has reached on what serves ([`super::Policy::verdicts`]).
+    pub fn verdicts(&self) -> u64 {
+        self.policy.verdicts()
     }
 
     /// The policy's learned state, appended to `into`, for its owner's saved state.
@@ -118,6 +133,12 @@ impl<U: UseCase> Decider<U> {
 
     fn slot(&self, id: DecisionId) -> usize {
         (id.0 % self.ring.len() as u64) as usize
+    }
+
+    /// The actions the last decision's envelope offered, as it wrote them (a forced gate may write none): what a
+    /// caller reads to tell an action never offered from one offered and not chosen.
+    pub fn admissible(&self) -> &[U::Action] {
+        &self.admissible
     }
 
     /// Decide in `situation`, which was built from the revisions in `read`.
@@ -163,6 +184,10 @@ impl<U: UseCase> Decider<U> {
         slot.verdict = verdict;
         slot.outcome = None;
         slot.violation = None;
+        self.policy.issued(slot);
+        if let Some((sink, run)) = &self.capture {
+            sink.issued(*run, slot);
+        }
         match verdict {
             Verdict::Deferred(why) => Decided::Defer(id, why),
             Verdict::Forced(action) | Verdict::Chosen { action, .. } | Verdict::Refused { action, .. } => Decided::Act(id, action),
@@ -186,6 +211,9 @@ impl<U: UseCase> Decider<U> {
         }
         slot.outcome = Some(outcome);
         self.policy.learn(slot);
+        if let Some((sink, run)) = &self.capture {
+            sink.terminal(*run, id, &outcome);
+        }
         Some(slot)
     }
 

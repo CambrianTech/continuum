@@ -18,12 +18,14 @@
         .to_string()
     }
 
+    /// Her calls read against no offered tool: every text value stays the text she wrote, so these
+    /// tests pin each leaf's grammar; typing by the declared schema is pinned in `reading`.
     pub(super) fn parse_tool_call(text: &str) -> Option<ToolCall> {
-        super::parse_tool_call(text, resolve_name)
+        parse_tool_calls(text).into_iter().next()
     }
 
     pub(super) fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
-        super::parse_tool_calls(text, resolve_name)
+        CallReader::new(&[], resolve_name).calls(text)
     }
 
     pub(super) fn attempted_tool_name(text: &str) -> Option<String> {
@@ -217,9 +219,11 @@
 
     // what this catches: the Qwen3-Coder XML dialect going unread when the engine
     // refuses a call. Kimi's exact leak (5090, 2026-09-27) mixed the attribute and the
-    // `=` spelling in one call and was posted as speech; it must run as one call with
-    // a typed number, a JSON-looking file body must stay text, and a malformed
-    // parameter must refuse the whole call rather than run it with half its arguments.
+    // `=` spelling in one call and was posted as speech; it must run as one call whose
+    // values are the text she wrote (offered no tool, nothing is typed: the reader types
+    // by the declared schema, pinned on her recorded turn in the engine's chat_turn tests),
+    // and a malformed parameter must refuse the whole call rather than run it with half
+    // its arguments.
     #[test]
     pub(super) fn the_xml_parameter_dialect_runs_in_either_spelling() {
         let leaked = "<tool_call>\n<function=code/shell>\n<parameter name=\"cmd\">cd /c/w && git show a73053306 --stat | sed -n '1,240p'\n</parameter>\n<parameter=timeout_ms>\n90000\n</parameter>\n</function>\n</tool_call>";
@@ -230,7 +234,7 @@
             calls[0].input["cmd"],
             "cd /c/w && git show a73053306 --stat | sed -n '1,240p'"
         );
-        assert_eq!(calls[0].input["timeout_ms"], serde_json::json!(90000));
+        assert_eq!(calls[0].input["timeout_ms"], "90000");
 
         let write = "<function=code/write>\n<parameter=path>\nx.json\n</parameter>\n<parameter=content>\n{\"a\": 1}\n</parameter>\n</function>";
         let calls = parse_tool_calls(write);

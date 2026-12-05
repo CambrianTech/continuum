@@ -29,6 +29,8 @@ pub struct Judged<T> {
     id: SourceId,
     element: ElementId,
     level: Level,
+    /// Who may read it (its item's visibility).
+    visibility: crate::perceived::Visibility,
     /// What her prompt shows of it.
     pub text: T,
 }
@@ -48,11 +50,12 @@ impl<T: Block> Judged<T> {
     fn at(tail: &dyn Source<T>, item: Item<T>, level: Level) -> Self {
         let id = key(tail.name(), &item.key);
         let element = item.id();
+        let visibility = item.visibility;
         let text = match level {
             Level::Page => item.summary.clone().unwrap_or_else(|| crate::source::whole(tail, item.clone())), // JUSTIFIED: a page the source did not render is her whole result: the newest is never cut by a missing page
             _ => crate::source::whole(tail, item),
         };
-        Self { id, element, level, text }
+        Self { id, element, level, text, visibility }
     }
 
     /// The occurrence it shows: which item of her tail it is.
@@ -119,13 +122,13 @@ impl<T: Block> View<T> {
     /// it is held, so her next prompt extends this one.
     pub fn append_tail(&mut self, judged: Vec<Judged<T>>) -> Advance {
         let mut advance = Advance::default();
-        for Judged { id, element, level, text } in judged {
+        for Judged { id, element, level, text, visibility } in judged {
             if matches!(level, Level::Repeat { .. }) {
                 self.repeats.insert(id.clone());
                 advance.repeats += 1;
             }
             let chars = text.chars();
-            if let Observed::Appended { .. } = self.epoch.observe(id, Some(element), level, text) {
+            if let Observed::Appended { .. } = self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level, text, visibility }) {
                 advance.items += 1;
                 advance.chars += chars;
             }

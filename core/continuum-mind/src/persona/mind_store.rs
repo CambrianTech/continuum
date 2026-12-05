@@ -52,3 +52,36 @@ pub fn sealed_continuation(persona: Uuid) -> Option<crate::cognition::attention:
         }
     }
 }
+
+/// Her mind store as the seal cognition asks for her private state at rest (`cognition::mind_seal`):
+/// opened once when she is seated, so her key is unsealed once per life, and every open of a state
+/// leaves a receipt she can read.
+struct MindStoreSeal(airc_identity::mind::MindStore);
+
+impl continuum_saved_state::Seal for MindStoreSeal {
+    fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, continuum_saved_state::SealError> {
+        self.0.seal_state(binding, plain).map_err(continuum_saved_state::SealError::of)
+    }
+    fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, continuum_saved_state::SealError> {
+        self.0.open_state(binding, sealed).map_err(continuum_saved_state::SealError::of)
+    }
+}
+
+/// Seat her seal from her airc runtime before her memory is restored, so a private part she saved
+/// opens. A store that does not open seats nothing and says so: a checkpoint with a private part
+/// then refuses to restore, never restores without it.
+pub fn seat_seal(persona: Uuid) {
+    let Some(runtime) = PersonaAircRuntimeRegistry::try_global().and_then(|r| r.get(persona)) else {
+        continuum_base::probe!(class = "mind.private.seal_unseated", persona = %persona, error = "no resident airc runtime", "she has no airc runtime here: no seal seated");
+        return;
+    };
+    match runtime.airc().mind_store() {
+        Ok(store) => crate::cognition::mind_seal::seat(persona, std::sync::Arc::new(MindStoreSeal(store))),
+        Err(e) => continuum_base::probe!(
+            class = "mind.private.seal_unseated",
+            persona = %persona,
+            error = %e.to_string(),
+            "her mind store did not open: no seal seated; her private state is neither written nor read"
+        ),
+    }
+}

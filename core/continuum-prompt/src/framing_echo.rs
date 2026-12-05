@@ -30,8 +30,8 @@ pub const WAKE_MID_WORK: &str = "You are mid-work — cards you hold:";
 /// The turn-taking scaffold's fixed sentences — the ROLE framing, distinct from
 /// the wake framing above. Same compression rule: the composer builds the turn
 /// from these and this gate matches on them, so the two cannot drift.
-pub const ROLE_PREAMBLE_OPENING: &str = "The conversation below is";
-pub const ROLE_PREAMBLE_TURN: &str = "Take your turn now";
+pub const ROLE_PREAMBLE_OPENING: &str = "Below is what you perceive";
+pub const ROLE_PREAMBLE_TURN: &str = "You act as yourself";
 /// The working-memory NOTICES block header (`cognition::working_memory`
 /// renders it; this is the one definition). A citizen reproducing the block
 /// posts it with its bracketed items — "Notices my substrate posted into my
@@ -58,6 +58,12 @@ pub const REPEAT_CALL_TAIL: &str =
     "times this turn — the result is already in my working memory above; the identical call returns nothing new.";
 /// The pinned full-result block's header: "[result #5; room …; operation code/run] …".
 pub const RESULT_BLOCK_TAG: &str = "[result #";
+/// What her view calls her own thoughts and her settled answers (`context_streams::thoughts`): words of her
+/// interior and her record, never something she says in a room. An answer that opens with one, in any bracket,
+/// is her view read back (Aiko in #general, the M5 2026-12-02 16:35Z: "[my own thought] The room is quiet ...
+/// I've been yielding repeatedly with varied phrasing").
+pub const OWN_THOUGHT_LABEL: &str = "my own thought";
+pub const OWN_SETTLED_LABEL: &str = "I settled";
 /// Tags the substrate writes INTO her window as status lines — working-memory
 /// notices, the repetition/pattern bricks, the answered/pass trail marks, the env
 /// and hands facts. A response that OPENS with one is the window read back, not
@@ -77,19 +83,25 @@ pub const CONSOLIDATOR_SUPERSEDES_INSTRUCTION: &str = "list which numbered prior
 /// The working-memory collapse marker (`working_memory::render_trail`): "…[N more
 /// chars — my full thought, collapsed]" reproduced in a message is the trail read back.
 pub const COLLAPSE_MARKER: &str = "my full thought, collapsed]";
-/// The presence block's PASS instruction (`prompt_assembly::SILENCE_AFFORDANCE_BLOCK`);
+/// The presence block's PASS instruction (`prompt_assembly::PRESENCE_BLOCK`);
 /// a weak model answers a turn by refusing and then reciting it — "I'm sorry, but I
-/// can't assist with this request… If a given moment genuinely does not call for
-/// you, reply with the single word PASS…" (three citizens, 2026-09-15). The whole
-/// two-clause instruction is the discriminator; a citizen discussing PASS quotes the
-/// word, not the sentence.
-pub const PRESENCE_PASS_CLAUSE: &str = "If a given moment genuinely does not call for you, reply with the single word PASS";
+/// can't assist with this request… reply with the single word PASS…" (three citizens,
+/// 2026-09-15). The instruction's whole clause is the discriminator; a citizen discussing
+/// PASS quotes the word, not the sentence.
+pub const PRESENCE_PASS_CLAUSE: &str = "To say nothing, reply with the single word PASS";
 
-/// A wake sentence ECHOED leads the response; one DISCUSSED sits inside it.
-/// Markers must begin within this many chars (room for a name prefix or a quote).
-// context-budget-exempt: an ANCHOR width for an echo test (how far into a reply a wake sentence may
-// start and still count as leading), not a prompt or context size — it does not scale with the window.
-const ECHO_LEAD_CHARS: usize = 24;
+/// A wake sentence ECHOED leads the response; one DISCUSSED sits inside it. A marker leads when
+/// nothing but a name prefix or a quote ("Paige: ", `"`, `>`: at most one word) comes before it.
+fn leads(text: &str, marker: &str) -> bool {
+    text.find(marker).is_some_and(|at| {
+        // Quote and blockquote markup is never a word: `> "Paige: ` leads with one name.
+        let prefix = text[..at].trim_start_matches(|c: char| c.is_whitespace() || QUOTE_MARKUP.contains(&c));
+        prefix.split_whitespace().count() <= 1
+    })
+}
+
+/// What quotes or block-quotes an echoed line: never counted as a word before the marker.
+const QUOTE_MARKUP: &[char] = &['>', '"', '\'', '\u{201c}', '\u{2018}', '*', '`'];
 
 /// Which framing marker a response reflects, if any. `None` = it reads as speech.
 ///
@@ -109,6 +121,15 @@ fn identity_recital_tail(rest: &str) -> bool {
             .is_empty(),
         None => false,
     }
+}
+
+/// Whether `t` opens with one of her view's own labels for her interior, whatever bracket or list mark it is wrapped in.
+fn opens_with_view_label(t: &str) -> bool {
+    let opened = t.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '*' | '[' | '(' | '>'));
+    [OWN_THOUGHT_LABEL, OWN_SETTLED_LABEL].iter().any(|label| {
+        opened.get(..label.len()).is_some_and(|head| head.eq_ignore_ascii_case(label))
+            && opened[label.len()..].trim_start().starts_with([']', ')', ':'])
+    })
 }
 
 pub fn echoes_turn_framing(text: &str, own_name: Option<&str>) -> Option<&'static str> {
@@ -156,12 +177,13 @@ pub fn echoes_turn_framing(text: &str, own_name: Option<&str>) -> Option<&'stati
             return Some("identity_recital");
         }
     }
-    let lead: String = t.chars().take(ECHO_LEAD_CHARS).collect();
     for s in [WAKE_OPENING, WAKE_QUIET, WAKE_NO_WORK, WAKE_PRESENT, WAKE_MID_WORK] {
-        let head = &s[..s.len().min(12)];
-        if lead.contains(head) && t.contains(s) {
+        if leads(t, s) {
             return Some("wake_sentence");
         }
+    }
+    if opens_with_view_label(t) {
+        return Some("own_view_label");
     }
     // Bracketed envelope tags belong to the inbound framing ("[room …]",
     // "[Conversation …]"), never to an utterance — anchored at the start.
@@ -216,7 +238,10 @@ pub fn echoes_turn_framing(text: &str, own_name: Option<&str>) -> Option<&'stati
         NOTICE_SENTENCES.iter().any(|n| l == *n || l == n.trim_end_matches('.'))
             || (l.starts_with("I have now issued ") && l.ends_with(REPEAT_CALL_TAIL))
             || {
-                let e = l.strip_prefix(ECHO_FACT_TAG).map(str::trim_start).unwrap_or(l);
+                let e = match l.strip_prefix(ECHO_FACT_TAG) {
+                    Some(rest) => rest.trim_start(),
+                    None => l,
+                };
                 let lower = e.to_ascii_lowercase();
                 lower.starts_with("the message ")
                     && lower.contains(ECHO_FACT_MIDDLE)
@@ -249,8 +274,7 @@ pub fn echoes_turn_framing(text: &str, own_name: Option<&str>) -> Option<&'stati
     // LEADS the response. A citizen EMITTING her scaffold starts with it; a citizen
     // DISCUSSING it has said something first.
     for s in [ROLE_PREAMBLE_OPENING, ROLE_PREAMBLE_TURN] {
-        let head = &s[..s.len().min(12)];
-        if lead.contains(head) && t.contains(s) {
+        if leads(t, s) {
             return Some("role_preamble");
         }
     }
@@ -314,6 +338,37 @@ fn bracketed_verb_path_then_json(t: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    // what this catches (Aiko in #general, the M5 2026-12-02 16:35Z): her interior spoken in a room, opened with
+    // her view's own label in another bracket than the view writes. Every wrapping is refused; a sentence that
+    // merely uses the words is speech.
+    #[test]
+    fn an_answer_opening_with_her_view_label_is_refused_in_any_bracket() {
+        use super::*;
+        for opened in ["[my own thought] The room is quiet.", "- (my own thought) quiet", "(I settled): done", "**[I settled]** yes"] {
+            assert_eq!(echoes_turn_framing(opened, Some("Aiko")), Some("own_view_label"), "{opened}");
+        }
+        assert_eq!(echoes_turn_framing("my own thought is that the parser is wrong", Some("Aiko")), None);
+    }
+
+
+    // what this catches (Codex on 407fd2efca): a quoted, named wake echo missed because quote markup
+    // was counted as a word before the marker, while discussion of the sentence must stay speech.
+    #[test]
+    fn a_quoted_named_wake_echo_leads_and_discussion_does_not() {
+        use super::*;
+        for echoed in [
+            format!("> Paige: {WAKE_QUIET}."),
+            format!("> \"Paige: {WAKE_QUIET}.\""),
+            format!("\u{201c}{WAKE_QUIET}.\u{201d}"),
+            format!("Paige: {WAKE_QUIET}."),
+        ] {
+            assert!(leads(&echoed, WAKE_QUIET), "{echoed}");
+        }
+        for discussed in [format!("Aris wrote that {WAKE_QUIET}."), format!("> I think {WAKE_QUIET}, but it was")] {
+            assert!(!leads(&discussed, WAKE_QUIET), "{discussed}");
+        }
+    }
     use super::*;
 
     // what this catches: card d41b6fc1 — a citizen speaking under a PEER'S name. The
@@ -353,11 +408,11 @@ mod tests {
     fn the_role_preamble_emitted_as_speech_is_caught() {
         let me = Some("Paige");
         assert_eq!(
-            echoes_turn_framing("The conversation below is the recent activity in this space, as a thread of turns: `user` turns are messages from OTHER participants.", me),
+            echoes_turn_framing("Below is what you perceive, as a thread: `user` turns are what other participants said and what your senses and hands report.", me),
             Some("role_preamble")
         );
         assert_eq!(
-            echoes_turn_framing("Take your turn now, as yourself, in the first person: the contribution the moment calls for, in full.", me),
+            echoes_turn_framing("You act as yourself, in the first person. Whatever you make is the finished thing itself.", me),
             Some("role_preamble")
         );
     }
@@ -490,12 +545,12 @@ mod tests {
             "quoting the notices header to ask about it must reach the room"
         );
         assert_eq!(
-            echoes_turn_framing("I'm sorry, but I can't assist with this request. The tool code and the message you provided are not relevant to your current context. If a given moment genuinely does not call for you, reply with the single word PASS (no other text, no punctuation) and nothing reaches the room.", me),
+            echoes_turn_framing("I'm sorry, but I can't assist with this request. The tool code and the message you provided are not relevant to your current context. To say nothing, reply with the single word PASS (no other text, no punctuation); nothing reaches the room.", me),
             Some("presence_block_echo")
         );
         assert_eq!(echoes_turn_framing("I'll PASS on this one — reply with the single word PASS is what the block says, and this moment does not call for me.", me), None, "discussing PASS is speech");
         // The clause the gate keys on must be the block's own words, never a retyped copy.
-        assert!(crate::prompt_assembly::SILENCE_AFFORDANCE_BLOCK.contains(PRESENCE_PASS_CLAUSE));
+        assert!(crate::prompt_assembly::PRESENCE_BLOCK.contains(PRESENCE_PASS_CLAUSE));
         assert_eq!(echoes_turn_framing("[answered] ```python\n# Mark this room's activity concluded (o)\n```", me), Some("window_tag_echo"));
         assert_eq!(
             echoes_turn_framing("[answer]\nThe general, reusable knowledge they share is that repetition of a message will produce the same result.\n\nAfter your reply, on its own final line, list which numbered prior beliefs are now outdated, wrong, or replaced by better understanding", me),

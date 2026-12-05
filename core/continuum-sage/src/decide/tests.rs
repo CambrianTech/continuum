@@ -141,6 +141,7 @@ fn mind(id: u8, waited_ms: u64) -> Mind<u8> {
         step: Measured::Value(Duration::from_millis(26)),
         switch_in: Measured::Value(Duration::from_micros(10)),
         overhead: Measured::Unmeasured,
+        depth: Measured::Unmeasured,
         prefix_hit: Measured::Unmeasured,
     }
 }
@@ -162,15 +163,19 @@ fn the_lane_forces_an_overdue_mind_and_offers_batches_only_as_wide_as_the_core()
     let open = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 10), mind(3, 20)], batch_width: 2, background_owed: false };
     let (gate, offered) = envelope::<Lane<u8>>(&open);
     assert_eq!(gate, Gate::Choose);
-    assert_eq!(offered, vec![lane::Action::Continue, lane::Action::Switch(0), lane::Action::Switch(1), lane::Action::Batch(0b1)]);
+    // the batch (the running mind and slot 0, as wide as the Core) replaces continuing her and switching to slot 0;
+    // a switch to slot 1, which the batch cannot hold, stays offered
+    assert_eq!(offered, vec![lane::Action::Switch(1), lane::Action::Batch(0b1)]);
 
     let alone = lane::Situation::<u8> { running: None, ready: vec![], batch_width: 1, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&alone).0, Gate::Forced(lane::Action::Idle));
 
+    // the record ring, on one stream (where continuing is offered): what it keeps is the point, not the batch
+    let steady = lane::Situation { batch_width: 1, ..open.clone() };
     let mut decider: Decider<Lane<u8>> = Decider::new(Box::new(Baseline), capacity(4));
     let step = lane::Outcome { tokens: Measured::Value(1), engine: Duration::from_millis(26), worst_wait: Duration::from_millis(20), worst_deadline: Duration::from_secs(1), switching: Duration::ZERO, served: Measured::Unmeasured };
     for _ in 0..16 {
-        let Decided::Act(id, lane::Action::Continue) = decider.decide(&open, &read(1)) else { panic!("test: the baseline continues") };
+        let Decided::Act(id, lane::Action::Continue) = decider.decide(&steady, &read(1)) else { panic!("test: the baseline continues") };
         assert!(decider.outcome(id, step).is_some(), "each step's outcome closes its record");
     }
     assert_eq!(decider.records().count(), 4, "the ring keeps what it declared");
@@ -280,7 +285,54 @@ fn lane_algorithms_are_created_by_name_with_typed_params_and_saved_state() {
 
 // what this catches: features left unmeasured when the executor reported them, a track kept after its
 // mind left, a step time not per
-// token, a remainder that ignores what she already decoded, and an unseen mind given invented numbers.
+// token, a remainder that ignores what she already decoded (or reads a mind past her median as done), and an unseen
+// mind given invented numbers.
+// what this catches: a switch priced from an average when what it copies grows (the 5090, 2026-12-02: 2,584 switches
+// in 900 s at ~105 ms, every mind priced alike). A Core whose switched step costs 2 ms plus 50 ms a GiB copied prices
+// a mind who holds 1 GiB near that line, and higher than one who holds 256 MiB.
+#[test]
+fn a_switch_is_priced_at_the_bytes_it_would_copy() {
+    use super::cases::lane_history::{LaneHistory, Observation, Views};
+    const MIB: u64 = 1 << 20;
+    let line = |bytes: u64| Duration::from_secs_f64(0.002 + 0.050 * bytes as f64 / (1u64 << 30) as f64);
+    let mut history = LaneHistory::new(Views::default());
+    for mind in [1u8, 2] {
+        history.observe(Observation::Stepped { mind, took: Duration::from_millis(10), tokens: 1, at: 0, prefill: false, switched: false });
+    }
+    let leaving = 64 * MIB;
+    for i in 0..1_024u64 { // a busy node switches thousands of times an hour: the ridge prior (one zero a feature) is outweighed
+        let (coming, going) = if i % 2 == 0 { (1u8, 2u8) } else { (2, 1) };
+        let holds = (i % 4 + 1) * 256 * MIB;
+        history.observe(Observation::Moved { mind: going, out: true, kv: leaving, rs: 0 });
+        history.observe(Observation::Moved { mind: coming, out: false, kv: holds, rs: 0 });
+        history.observe(Observation::SwitchedIn { mind: coming, took: Duration::from_micros(10) });
+        // a real switch's cost jitters (a noiseless line would read every tiny residual as a change in the world)
+        let jitter = if i % 3 == 0 { Duration::from_micros(300) } else { Duration::ZERO };
+        history.observe(Observation::Stepped { mind: coming, took: Duration::from_millis(10) + line(holds + leaving) + jitter, tokens: 1, at: 1, prefill: false, switched: true });
+    }
+    let median = Fraction::of(0.5).expect("test: a quantile"); // expect: the test's own precondition
+    let priced = |history: &mut LaneHistory<u8>, id: u8, holds: u64| {
+        history.observe(Observation::Moved { mind: id, out: false, kv: holds, rs: 0 });
+        let mut her = super::cases::lane::Mind { switch_in: Measured::Unmeasured, ..mind(id, 0) };
+        history.fill(&mut her, median);
+        her.switch_in.value().expect("test: her switch is priced") // expect: the test's own assertion
+    };
+    let big = priced(&mut history, 1, 1024 * MIB);
+    let small = priced(&mut history, 2, 256 * MIB);
+    let want = Duration::from_micros(10) + line(1024 * MIB + leaving);
+    assert!(big > small, "a mind holding more is priced higher: {big:?} vs {small:?}");
+    assert!(big.abs_diff(want) < Duration::from_millis(1), "within its jitter of the Core's line: {big:?} vs {want:?}");
+    // what this catches: a node that relearns its switch cost at every restart (Joel, 2026-12-03: "it has to work and
+    // learn dynamically on every machine"). Saved and loaded, a fresh history prices her switch exactly as before.
+    let mut saved = Vec::new();
+    history.save(&mut saved);
+    let mut resumed = LaneHistory::new(Views::default());
+    resumed.load(&saved).expect("test: its own saved state loads"); // expect: the test's own assertion
+    resumed.observe(Observation::SwitchedIn { mind: 1, took: Duration::from_micros(10) });
+    assert_eq!(priced(&mut resumed, 1, 1024 * MIB), big, "a resumed Core prices a switch as the one that saved it");
+    assert!(resumed.load(&saved[..saved.len() - 1]).is_err(), "a truncated state is refused whole");
+}
+
 #[test]
 fn the_lane_history_fills_what_the_executor_observed_and_nothing_else() {
     use super::cases::lane_history::{LaneHistory, Observation, Views};
@@ -289,8 +341,8 @@ fn the_lane_history_fills_what_the_executor_observed_and_nothing_else() {
     for decoded in [100, 300, 200] {
         history.observe(Observation::TurnEnded { mind: 1u8, decoded });
     }
-    history.observe(Observation::Stepped { mind: 1, took: Duration::from_millis(260), tokens: 10, prefill: false, switched: false });
-    history.observe(Observation::Stepped { mind: 1, took: Duration::from_micros(31_600), tokens: 1, prefill: false, switched: true });
+    history.observe(Observation::Stepped { mind: 1, took: Duration::from_millis(260), tokens: 10, at: 0, prefill: false, switched: false });
+    history.observe(Observation::Stepped { mind: 1, took: Duration::from_micros(31_600), tokens: 1, at: 10, prefill: false, switched: true });
     history.observe(Observation::SwitchedIn { mind: 1, took: Duration::from_micros(10) });
     history.observe(Observation::Reused { mind: 1, reused: 900, prompt: 1_000 });
     history.observe(Observation::Resident { mind: 1, kv_bytes: 64 << 20, cold_bytes: Measured::Value(0) });
@@ -309,6 +361,18 @@ fn the_lane_history_fills_what_the_executor_observed_and_nothing_else() {
     let mut gone = lane::Mind { switch_in: Measured::Unmeasured, ..mind(1, 0) };
     history.fill(&mut gone, median);
     assert_eq!(gone.switch_in, Measured::Unmeasured, "a mind that left keeps no track");
+    // past her median turn she is predicted from her longer turns, and past every turn as long again as she has gone:
+    // never `0 left`, which dropped three ready dreams out of the background backlog (the M5, 2026-12-02 11:48Z)
+    for decoded in [100, 300, 200] {
+        history.observe(Observation::TurnEnded { mind: 2u8, decoded });
+    }
+    history.observe(Observation::Stepped { mind: 2, took: Duration::from_millis(250), tokens: 250, at: 0, prefill: false, switched: false });
+    let mut long = mind(2, 0);
+    history.fill(&mut long, median);
+    assert_eq!(long.remaining, Measured::Value(50), "her one longer turn (300) less the 250 she decoded");
+    history.observe(Observation::Stepped { mind: 2, took: Duration::from_millis(100), tokens: 100, at: 250, prefill: false, switched: false });
+    history.fill(&mut long, median);
+    assert_eq!(long.remaining, Measured::Value(350), "past every turn she has had: as long again as the 350 she decoded");
 }
 
 // what this catches: a cost model that switches on a fixed count instead of costs: a running mind whose
@@ -436,13 +500,14 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
             urgency: Urgency::Want,
             waited: now.saturating_sub(since),
             deadline: Some(bound),
-            phase: if prompt > 0 { Phase::Prefill { remaining: prompt } } else { Phase::Decode },
+            phase: if prompt > 0 { Phase::Prefill { remaining: prompt, at: 0 } } else { Phase::Decode },
             kv_bytes: Measured::Unmeasured,
             cold_bytes: Measured::Unmeasured,
             remaining: Measured::Value(if prompt > 0 { prompt } else { left }),
             step: Measured::Value(if prompt > 0 { prefill_token } else { decode }),
             switch_in: Measured::Value(switch),
             overhead: if prompt > 0 { Measured::Value(chunk_fixed) } else { Measured::Unmeasured },
+            depth: Measured::Unmeasured,
             prefix_hit: Measured::Unmeasured,
         }),
         State::Thinking(_) => None,
@@ -467,7 +532,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
             lane::Action::Switch(slot) => situation.ready.get(usize::from(slot)).copied(),
             lane::Action::Batch(_) | lane::Action::Idle => None,
         };
-        let allowed = stepped_mind.map_or(CHUNK, |mind| lane::step_tokens(&situation, &mind, CHUNK_MOST)); // map_or: no one stepped, nothing sized
+        let allowed = stepped_mind.map_or(CHUNK, |mind| lane::step_tokens(&situation, &mind, CHUNK_MOST, super::Margin::None)); // map_or: no one stepped, nothing sized
         let stepped = match action {
             lane::Action::Continue => running,
             lane::Action::Switch(slot) => slots.get(usize::from(slot)).copied(),
@@ -552,19 +617,19 @@ fn the_stock_linear_learner_learns_the_lane_and_keeps_the_bound() {
 
 // what this catches (the M5, 2026-11-25 19:40 to 19:50Z: other minds 7 to 9 s without a step under a
 // 1 s bound): a step that cannot be preempted sized to the engine's batch instead of every other
-// mind's slack.
+// mind's slack; and (IntelMac, 2026-12-05) an unmeasured Core given the whole batch for its first step.
 #[test]
 fn a_step_is_no_longer_than_the_tightest_other_minds_slack() {
-    let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000 }, step: Measured::Value(Duration::from_micros(200)), ..mind(1, 0) };
+    let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000, at: 0 }, step: Measured::Value(Duration::from_micros(200)), ..mind(1, 0) };
     let waiter = mind(2, 900); // 100 ms of bound left, less her 10 us switch
     let contended = lane::Situation { running: Some(prefilling), ready: vec![waiter], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&contended, &prefilling, BATCH), 499, "her slack at 0.2 ms a token");
+    assert_eq!(lane::step_tokens(&contended, &prefilling, BATCH, super::Margin::None), 499, "her slack at 0.2 ms a token");
     let alone = lane::Situation { running: Some(prefilling), ready: vec![], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&alone, &prefilling, BATCH), 4_096, "no one else waits: the whole batch");
+    assert_eq!(lane::step_tokens(&alone, &prefilling, BATCH, super::Margin::None), 4_096, "no one else waits: the whole batch, inside the act bound");
     let overdue = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 1_500)], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&overdue, &prefilling, BATCH), 1, "no slack left: one token, so she still advances");
+    assert_eq!(lane::step_tokens(&overdue, &prefilling, BATCH, super::Margin::None), 1, "no slack left: one token, so she still advances");
     let unmeasured = Mind { step: Measured::Unmeasured, ..prefilling };
-    assert_eq!(lane::step_tokens(&contended, &unmeasured, BATCH), 4_096, "her first step measures her rate");
+    assert_eq!(lane::step_tokens(&contended, &unmeasured, BATCH, super::Margin::None), 1, "the Core's first step moves one token, which measures it");
 }
 
 // what this catches (the M5, 2026-11-25 20:54 to 21:04Z: 929 violations at p50 1.02 of the bound,
@@ -613,8 +678,17 @@ fn background_work_keeps_its_queue_in_check_instead_of_a_wait_bound() {
     let dream = Mind { urgency: Urgency::Content, deadline: Urgency::Content.wait_bound(), ..mind(3, 30_000) };
     let quiet = lane::Situation { running: Some(mind(1, 0)), ready: vec![dream], batch_width: 1, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&quiet).0, Gate::Forced(lane::Action::Continue), "a dream waits as long as its queue keeps up: no per-item bound");
+    // what this catches (the M5 on 5ebf95e665, 08:08-08:14Z: a boot's 13 dreams took 160 s of 201 s decoding and the
+    // residents' first turns took 292 s and 393 s): a dream in an act's way. Owed, it rides her decoding step as a
+    // batch and never takes her step; running, it yields at once to a ready act; with no act it takes the Core.
     let owed = lane::Situation { background_owed: true, ..quiet.clone() };
-    assert_eq!(envelope::<Lane<u8>>(&owed).0, Gate::Forced(lane::Action::Switch(0)), "its queue would grow: it takes the step");
+    assert_ne!(envelope::<Lane<u8>>(&owed).0, Gate::Forced(lane::Action::Switch(0)), "owed, it never takes her step from her");
+    let batched = lane::Situation { batch_width: 2, ..owed.clone() };
+    assert_eq!(envelope::<Lane<u8>>(&batched).0, Gate::Forced(lane::Action::Batch(1)), "owed, it rides her decoding step: both advance");
+    let alone = lane::Situation { running: None, ready: vec![dream], batch_width: 1, background_owed: true };
+    assert_eq!(envelope::<Lane<u8>>(&alone).0, Gate::Forced(lane::Action::Switch(0)), "with no act waiting it takes the Core");
+    let dreaming = lane::Situation { running: Some(dream), ready: vec![mind(2, 10)], batch_width: 1, background_owed: false };
+    assert_eq!(envelope::<Lane<u8>>(&dreaming).0, Gate::Forced(lane::Action::Switch(0)), "a running dream yields at once to a ready act");
     let pressed = lane::Situation { ready: vec![dream, mind(2, 990)], background_owed: true, ..quiet };
     assert_eq!(envelope::<Lane<u8>>(&pressed).0, Gate::Forced(lane::Action::Switch(1)), "an act at her bound still comes first");
 }
@@ -626,15 +700,169 @@ fn background_work_keeps_its_queue_in_check_instead_of_a_wait_bound() {
 // fixed part.
 #[test]
 fn a_prefill_chunk_pays_its_fixed_part_and_is_never_too_small_to_be_worth_it() {
-    let mut line = LineFit::new(Fraction::QUARTER);
-    for tokens in [256.0, 1_024.0, 64.0, 2_048.0, 512.0] {
-        line.observe(tokens, 0.012 + 0.0002 * tokens);
+    let mut fit = ChunkFit::new(Fraction::QUARTER);
+    for tokens in [256, 1_024, 64, 2_048, 512] {
+        fit.observe(Chunk { tokens, at: 0, took: Duration::from_secs_f64(0.012 + 0.0002 * tokens as f64) });
     }
-    let Measured::Value((fixed, per_token)) = line.fit() else { panic!("test: five chunks of different sizes fit a line") };
-    assert!((fixed - 0.012).abs() < 1e-9 && (per_token - 0.0002).abs() < 1e-12, "{fixed} {per_token}");
-    let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000 }, step: Measured::Value(Duration::from_micros(200)), overhead: Measured::Value(Duration::from_millis(12)), ..mind(1, 0) };
+    let Measured::Value(cost) = fit.fit() else { panic!("test: five chunks of different sizes fit") };
+    assert!((cost.fixed - 0.012).abs() < 1e-9 && (cost.per_token - 0.0002).abs() < 1e-12 && cost.depth.abs() < 1e-12, "{cost:?}");
+    let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000, at: 0 }, step: Measured::Value(Duration::from_micros(200)), overhead: Measured::Value(Duration::from_millis(12)), ..mind(1, 0) };
     let roomy = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 900)], batch_width: 1, background_owed: false };
-    assert_eq!(lane::step_tokens(&roomy, &prefilling, BATCH), 439, "(100 ms of room less 12 ms fixed) at 0.2 ms a token");
+    assert_eq!(lane::step_tokens(&roomy, &prefilling, BATCH, super::Margin::None), 439, "(100 ms of room less 12 ms fixed) at 0.2 ms a token");
     let tight = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 980)], batch_width: 1, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&tight).0, Gate::Forced(lane::Action::Switch(0)), "20 ms of room cannot buy a chunk worth its 12 ms: the waiter goes first");
+}
+
+// what this catches (Codex, 2026-11-28): an exploring learner whose choices depend on the units its value is measured
+// in. The same two arms, one value measured as is and one a hundred times larger with its declared unit a hundred
+// times larger, choose the same arms in the same order.
+#[test]
+fn the_exploring_learner_chooses_the_same_under_a_rescaled_value_unit() {
+    #[derive(Debug, Clone, Copy)]
+    struct Arms<const C: u32>;
+    impl<const C: u32> UseCase for Arms<C> {
+        type Situation = ();
+        type Action = u8;
+        type Outcome = (f64, f64);
+        const NAME: &'static str = "arms";
+        fn envelope(_: &(), admissible: &mut Vec<u8>) -> Gate<u8> {
+            admissible.extend([0, 1]);
+            Gate::Choose
+        }
+        fn retain(_: &mut (), _: &()) {}
+        fn empty() {}
+    }
+    impl<const C: u32> Featured<3, 2> for Arms<C> {
+        fn features(_: &(), arm: u8) -> [f64; 3] {
+            [1.0, f64::from(u8::from(arm == 0)), f64::from(u8::from(arm == 1))]
+        }
+        fn measured(&(value, load): &(f64, f64)) -> Option<[f64; 2]> {
+            Some([value * f64::from(C), load])
+        }
+    }
+    fn chosen<const C: u32>() -> Vec<u8> {
+        let memory = std::num::NonZeroUsize::new(256).expect("test: not zero"); // expect: a literal
+        let mut decider = Decider::new(Box::new(LinearUcb::<Arms<C>, 3, 2>::exploring(memory, [f64::from(C), 1.0])), memory);
+        let world = |arm: u8| if arm == 0 { (-0.8, 0.2) } else { (-0.1, 0.2) };
+        (0..200)
+            .filter_map(|_| match decider.decide(&(), &[]) {
+                Decided::Act(id, arm) => {
+                    assert!(decider.outcome(id, world(arm)).is_some(), "each decision closes");
+                    Some(arm)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    let (plain, scaled) = (chosen::<1>(), chosen::<100>());
+    assert_eq!(plain, scaled, "the same choices whatever the value's units");
+    assert!(plain[100..].iter().filter(|&&arm| arm == 1).count() >= 95, "and the better arm is found");
+}
+
+// what this catches (the M5, 2026-11-28 02:30 to 02:45Z: 678 waits past the 1 s bound, max 1.645 s, while a
+// 158,871-token prompt prefilled at 3.62 ms a fresh token against 1.08 under 40k): a chunk's cost read as a line
+// through size alone, so a rate learned from her shallow chunks sized a deep one several times too long. The fit
+// recovers the depth part from chunks at varying depths, and a chunk at 158k is sized to the room it is given.
+#[test]
+fn a_deep_prefill_chunk_is_sized_by_what_its_depth_costs() {
+    let (fixed, per_token, depth) = (0.012, 0.0008, 2.0e-8); // ~1 ms a token at 10k, ~4 ms at 158k: the M5's shape
+    let took = |n: f64, p: f64| fixed + n * (per_token + depth * (p + n / 2.0));
+    let mut fit = ChunkFit::new(Fraction::QUARTER);
+    for (n, p) in [(512_u64, 0_u64), (2_048, 4_096), (256, 40_000), (1_024, 90_000), (128, 150_000), (768, 20_000)] {
+        fit.observe(Chunk { tokens: n, at: p, took: Duration::from_secs_f64(took(n as f64, p as f64)) });
+    }
+    let Measured::Value(cost) = fit.fit() else { panic!("test: chunks of varying size and depth fit") };
+    assert!((cost.depth - depth).abs() < depth * 1e-6 && (cost.per_token - per_token).abs() < 1e-9 && (cost.fixed - fixed).abs() < 1e-7, "{cost:?}");
+    let at = 158_000;
+    let deep = Mind {
+        phase: Phase::Prefill { remaining: 6_000, at },
+        step: Measured::Value(Duration::from_secs_f64(cost.per_token_at(at))),
+        overhead: Measured::Value(Duration::from_secs_f64(cost.fixed)),
+        depth: Measured::Value(cost.depth),
+        ..mind(1, 0)
+    };
+    let situation = lane::Situation { running: Some(deep), ready: vec![mind(2, 500)], batch_width: 1, background_owed: false };
+    let Some(room) = lane::room(&situation, Some(&1)).map(|room| room.as_secs_f64()) else { panic!("test: the waiter has a bound") };
+    let chunk = lane::step_tokens(&situation, &deep, BATCH, Margin::None);
+    assert!(took(chunk as f64, at as f64) <= room, "the chunk fits her room at her depth: {chunk} tokens, {:.3} s of {room:.3}", took(chunk as f64, at as f64));
+    assert!(took(chunk as f64 + 1.0, at as f64) > room, "and is the most that does");
+    let shallow = took(chunk as f64, 0.0) / chunk as f64; // the rate a line through her shallow chunks would read
+    let by_line = ((room - fixed) / shallow) as u64;
+    assert!(took(by_line as f64, at as f64) > room * 2.0, "sized by a shallow rate, the same chunk would overrun the room twice over");
+}
+
+// what this catches (the M5, 2026-11-28 05:33Z: four streams bound and not one batched token, because a waiter at her
+// bound was served by a switch that left the running mind waiting, and an untried batch looked unsafe to the learned
+// policy): with streams beside the running mind, the crowd's most pressed mind is served by a batch with her and the
+// other decoding waiters, as many as the streams hold. A mind still prefilling is never in one, and with one stream
+// the crowd is served by a switch as before.
+#[test]
+fn a_crowd_at_the_bound_is_served_by_one_batch_when_the_streams_hold_it() {
+    let running = mind(1, 0);
+    let crowd = |batch_width| lane::Situation { running: Some(running), ready: vec![mind(2, 950), mind(3, 945), mind(4, 940)], batch_width, background_owed: false };
+    assert_eq!(envelope::<Lane<u8>>(&crowd(4)).0, Gate::Forced(lane::Action::Batch(0b111)), "the three waiters and the running mind in one step");
+    assert_eq!(envelope::<Lane<u8>>(&crowd(3)).0, Gate::Forced(lane::Action::Batch(0b011)), "as many as the streams hold, the most pressed first");
+    assert_eq!(envelope::<Lane<u8>>(&crowd(1)).0, Gate::Forced(lane::Action::Switch(0)), "one stream: a switch, as before");
+    let prefilling = Mind { phase: Phase::Prefill { remaining: 4_000, at: 0 }, ..mind(2, 950) };
+    let with_prefill = lane::Situation { running: Some(running), ready: vec![prefilling, mind(3, 945), mind(4, 940)], batch_width: 4, background_owed: false };
+    assert_eq!(envelope::<Lane<u8>>(&with_prefill).0, Gate::Forced(lane::Action::Switch(0)), "a waiter still prefilling is switched to, never batched");
+}
+
+// what this catches (the M5, 2026-11-28 06:06 to 06:21Z, Codex: 27 turns, 11,588 tokens, none batched, with four
+// streams bound): a batch offered beside the actions it dominates, so the learned policy, uncertain of an action it
+// never tried, kept continuing or switching between decoding minds. With decoding minds beside the running one, the
+// batch replaces continuing her and switching to a member; a switch to a mind still prefilling stays offered.
+#[test]
+fn a_batch_replaces_the_continue_and_switches_it_dominates() {
+    let running = mind(1, 0);
+    let prefilling = Mind { phase: Phase::Prefill { remaining: 4_000, at: 0 }, ..mind(4, 300) };
+    let calm = lane::Situation { running: Some(running), ready: vec![mind(2, 300), mind(3, 200), prefilling], batch_width: 4, background_owed: false };
+    let (gate, admissible) = envelope::<Lane<u8>>(&calm);
+    assert_eq!(gate, Gate::Choose);
+    assert_eq!(admissible, vec![lane::Action::Switch(2), lane::Action::Batch(0b011)], "the batch, and a switch to the mind it cannot hold");
+    let one_stream = lane::Situation { batch_width: 1, ..calm };
+    assert!(envelope::<Lane<u8>>(&one_stream).1.contains(&lane::Action::Continue), "with one stream nothing changes");
+}
+
+// what this catches: a whole-or-nothing load that half-applies (Codex on 53718f6b5e): a race's saved state whose
+// challenger part is refused must leave the incumbent's learned state as it was, not the saved one.
+#[test]
+fn a_refused_challenger_leaves_the_incumbent_as_it_was() {
+    use super::cases::chunk::{Action, Chunk, Situation};
+    use super::{Choice, Policy, PolicyId, Refused, Selection};
+    struct Held(&'static str, u8);
+    impl Policy<Chunk> for Held {
+        fn id(&self) -> PolicyId {
+            PolicyId { name: self.0, parameters: 0 }
+        }
+        fn choose(&mut self, _: &Situation, _: &[Action]) -> Choice {
+            Choice { index: 0, expected: None }
+        }
+        fn save(&self, into: &mut Vec<u8>) {
+            into.push(self.1);
+        }
+        fn load(&mut self, from: &[u8]) -> Result<(), Refused> {
+            match from {
+                [held] => {
+                    self.1 = *held;
+                    Ok(())
+                }
+                _ => Err(Refused::State { algorithm: self.0, bytes: from.len() }),
+            }
+        }
+    }
+    let rule = continuum_contest::differentiator::Sequential::new(0.05, 8, 64).expect("test: a rule"); // expect: the test's own precondition
+    let mut race = Selection::<Chunk, { super::cases::chunk::FEATURES }, { super::cases::chunk::TARGETS }>::new(Box::new(Held("a", 5)), Box::new(Held("b", 0)), rule, continuum_contest::assign::Seed::new(1)).expect("test: two names"); // expect: the test's own precondition
+    let mut before = Vec::new();
+    race.save(&mut before);
+    // serving "a" with state 9, "b" racing with a state its load refuses (two bytes)
+    let mut saved = vec![1, b'a', 1, 1, b'b'];
+    saved.extend_from_slice(&1u64.to_le_bytes());
+    saved.push(9);
+    saved.extend_from_slice(&2u64.to_le_bytes());
+    saved.extend_from_slice(&[0, 0]);
+    assert!(race.load(&saved).is_err(), "the challenger's part is refused");
+    let mut after = Vec::new();
+    race.save(&mut after);
+    assert_eq!(after, before, "and the incumbent keeps its state (5), not the saved one (9)");
 }

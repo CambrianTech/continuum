@@ -165,7 +165,7 @@ pub enum AuthKind {
 /// vocabulary across the whole substrate. Lives in `model_registry` (the
 /// lowest layer) because a provider DECLARES its protocol in the catalog and
 /// `ai` layers the rendering/parsing behavior on top (see
-/// `ai::json_in_prompt_tools` — `tool_prompt`/`parse_text_call` hang off this
+/// `ai::json_in_prompt_tools` — `tool_prompt` hangs off this
 /// type). There is no second tool-protocol enum: the old `ProviderToolProtocol`
 /// (registry) + `ai::ToolCallProtocol` (advertised) + `json_in_prompt_tools`'s
 /// local copy all collapsed here (#69).

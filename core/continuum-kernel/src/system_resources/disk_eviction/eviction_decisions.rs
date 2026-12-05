@@ -17,6 +17,11 @@ pub(super) const OWNED: &[&str] = &[
         // Owner: CitizenWorkspacePool — dormant, non-resident WORKSPACES only, and
         // only after complete verified preservation. Memory is never evicted.
         "citizens",
+        // Owner: continuum-capture's CapturesPool over this class (registered in pressure_broker_wiring), closed
+        // generations oldest first, never one an open log appends to. The decision logs are evidence a decider is judged
+        // and replayed by, small (~55 MB/hour on the M5) beside the prompt captures; their own class is relieved as its
+        // own resource, so relief (largest pool first) reaches it only after the bulkier pools on the volume.
+        "decisions",
         // Owner: DevWorktreePool: clean, pushed, idle, unborrowed checkouts only (git's facts).
         "worktrees",
         // Owner: AircWorktreePool: airc's own drain removes checkouts of Merged/Closed cards only;
@@ -56,7 +61,9 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
         (
             "persona-blocks",
             "persona engine manifest (continuum-engine persona_scheduler::preserve): remove the files \
-             of minds the published manifest does not name; never a file the manifest names",
+             of minds the published manifest does not name; never a file the manifest names. What lasts \
+             only one process (live KV, a seat's optimizer block) is under live/<instance>, reclaimed with \
+             an instance whose lease no running core holds",
         ),
         // Registered by card 75dd8bfe. Each writer now bounds its own files per persona
         // (prompt captures: two 64 MiB segments; workspace traces: 2 x MAX_LOG_BYTES), but

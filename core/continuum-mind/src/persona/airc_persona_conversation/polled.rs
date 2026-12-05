@@ -36,18 +36,12 @@ impl MindFeed {
         };
         // Turn budget 0: the awareness strip's context share is unread until the
         // loop's Wake consumer composes it, so it reports 0 rather than a guess.
-        let now = EpochMs::now().millis();
-        let (mut region, _strip) = crate::persona::perception_region::PerceptionRegion::boot(
-            airc_core::PeerId::from_uuid(persona),
-            &dir,
-            0,
-            now,
-        );
+        let mut region = crate::persona::perception_region::PerceptionRegion::boot(airc_core::PeerId::from_uuid(persona), &dir, 0);
         // Her private continuation is never in mind-state.json; it is sealed in her mind
         // store (PRIVACY-OF-THOUGHT.md sink 10). Restore it when no open one was saved.
         if region.continuation().is_none() {
             if let Some(private) = crate::persona::mind_store::sealed_continuation(persona) {
-                region.restore_private_continuation(private, now);
+                region.restore_private_continuation(private);
             }
         }
         Some(Self { booted: Some(region), senses: None })
@@ -187,7 +181,7 @@ pub struct AircPersonaConversation {
     /// nobody polled for minutes, the daemon's queue filled, the subscriber was
     /// marked lagged and never recovered — the live plane looked dead).
     pub(super) inbox: Option<
-        tokio::sync::mpsc::Receiver<Result<AttentionEvent, airc_lib::LiveLag>>,
+        tokio::sync::mpsc::UnboundedReceiver<Result<AttentionEvent, airc_lib::LiveLag>>,
     >,
     /// The drain task behind `inbox`; aborted and replaced on every re-open.
     pub(super) pump: Option<tokio::task::JoinHandle<()>>,
@@ -285,15 +279,23 @@ impl AircPersonaConversation {
                 let reader: Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader> = Arc::clone(&self.runtime) as _;
                 match crate::persona::senses::start(persona, &agent_name, region, Some(reader)) {
                     Ok(senses) => mind.senses = Some(senses),
-                    Err(taken) => {
+                    Err(crate::persona::senses::Unstarted::Taken(taken)) => {
                         continuum_base::probe!(class = "mind.feed.unbooted", persona = %persona, topic = taken.0.0, "her mind's calling topic already has a writer; her senses did not start");
+                        return None;
+                    }
+                    Err(crate::persona::senses::Unstarted::Reach(conflict)) => {
+                        continuum_base::probe!(class = "mind.feed.unbooted", persona = %persona, topic = conflict.topic.0, part = conflict.part, said_by = conflict.said_by, "two of her parts say one topic at different reaches; her senses did not start");
+                        return None;
+                    }
+                    Err(crate::persona::senses::Unstarted::AlreadyRunning(running)) => {
+                        continuum_base::probe!(class = "mind.feed.unbooted", persona = %persona, owner = %running.0 .0, "another owner of her mind already runs in this process; her senses did not start again");
                         return None;
                     }
                 }
             }
         }
         let senses = mind.senses.as_ref()?.handle().clone();
-        let (tx, rx) = tokio::sync::mpsc::channel(INBOX_CAPACITY);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         if !senses.tell(crate::persona::senses::Sensed::Admit(tx)).await {
             return None;
         }
@@ -307,7 +309,15 @@ impl AircPersonaConversation {
         if !senses.tell(crate::persona::senses::Sensed::Joined(named)).await {
             return None;
         }
-        Some(tokio_stream::wrappers::ReceiverStream::new(rx).map(Ok))
+        // Her standing board: her cards, so a verdict, a move or a review on one is perceived as
+        // about her work, and the reviews that opened while she was away. Read BESIDE her join, never
+        // before it: a board read per room must not hold her stream back (Joel 2026-12-01: "routing
+        // is to be done quickly"). It is state, so her senses read it off their worker and take it in
+        // whenever it lands.
+        if !senses.tell(crate::persona::senses::Sensed::ReadStanding(std::sync::Arc::clone(&self.runtime))).await {
+            return None;
+        }
+        Some(tokio_stream::wrappers::UnboundedReceiverStream::new(rx).map(Ok))
     }
 
     /// Borrow the underlying citizen — useful for the supervisor's
@@ -401,7 +411,7 @@ impl AircPersonaConversation {
             Result<Arc<TranscriptEvent>, airc_lib::LiveLag>,
         > = Box::pin(stream);
         self.stop_stream();
-        let (tx, rx) = tokio::sync::mpsc::channel(INBOX_CAPACITY);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let persona = self.own_peer_id;
         let seen = std::sync::Arc::clone(&self.seen);
         self.pump = Some(tokio::spawn(async move {
@@ -427,7 +437,7 @@ impl AircPersonaConversation {
                     drop(s);
                 }
                 let delivered = item.as_ref().ok().cloned();
-                if tx.send(item).await.is_err() {
+                if tx.send(item).is_err() {
                     return; // the conversation dropped its inbox — the pump is done
                 }
                 if let Some(event) = delivered {

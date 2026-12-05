@@ -9,14 +9,9 @@ impl PersonaAircRuntime {
     pub async fn bootstrap_as(
         // An agent carries its provider (citizens/agents/<provider>/<label>/) in the kind.
         kind: crate::identity::citizen_path::CitizenKind<'_>,
-        persona_id: Uuid,
-        agent_name: impl Into<String>,
-        continuum_root: &Path,
-        daemon_socket: PathBuf,
-        source: crate::persona::identity_provider::PersonaIdentitySource,
-        executor: Arc<crate::runtime::command_executor::CommandExecutor>,
+        birth: AircBirth<'_>,
     ) -> Result<Self, PersonaAircRuntimeError> {
-        let agent_name = agent_name.into();
+        let AircBirth { persona_id, agent_name, continuum_root, daemon_socket, source, executor } = birth;
         // Slice 4 of #142: symmetric citizens/<kind>/<label>/airc/
         // layout. Use the shared helper so every actor kind shares
         // the same path schema.
@@ -31,16 +26,9 @@ impl PersonaAircRuntime {
         if let Some(legacy) =
             crate::identity::citizen_path::legacy_home_path(continuum_root, kind.identity_kind(), &agent_name)
         {
-            if tokio::fs::try_exists(&legacy).await.unwrap_or(false) {
-                let new_parent = home
-                    .parent()
-                    .map(|p| p.to_path_buf())
-                    .unwrap_or_else(|| home.clone());
-                return Err(PersonaAircRuntimeError::LegacyLayoutDetected {
-                    legacy,
-                    new: home.clone(),
-                    new_parent,
-                });
+            let exists = tokio::fs::try_exists(&legacy).await.map_err(|e| PersonaAircRuntimeError::LegacyUnreadable(legacy.clone(), e))?;
+            if exists {
+                return Err(PersonaAircRuntimeError::LegacyLayoutDetected { legacy, new: home.clone() });
             }
         }
 
@@ -131,16 +119,13 @@ impl PersonaAircRuntime {
         // ends up with nothing to do and no way to say why.)
         // A persona is her own airc peer with her own home dir;
         // `current_room_landing_in` loads HER durable subscription set
-        // (the same state `Airc::join` writes), returns her established
-        // default, and on a FRESH scope lands her in the citizen
-        // commons `#academy` (CITIZEN_COMMONS_ROOM, card daa01102 —
-        // airc's own `current_room` lobby stays `#general`; continuum's
-        // citizens root in the academy tree): subscribe, set default,
-        // publish presence + identity card. Resumed personas keep their
-        // real membership; only new minds land in the commons. The
-        // operator's current-room pointer no longer exists on this path.
+        // (the same state `Airc::join` writes) and returns her established
+        // default; a FRESH scope lands in her home, `#general`
+        // (RESIDENT_HOME_ROOM): subscribe, set default, publish presence
+        // and identity card. Resumed personas keep their real membership.
+        // The operator's current-room pointer no longer exists on this path.
         let room = airc
-            .current_room_landing_in(CITIZEN_COMMONS_ROOM)
+            .current_room_landing_in(RESIDENT_HOME_ROOM)
             .await
             .map_err(|source| PersonaAircRuntimeError::HomeRoom {
                 agent_name: agent_name.clone(),
@@ -215,10 +200,8 @@ impl PersonaAircRuntime {
         // (citizens/personas/<name>/seed.json vs …/<name>/airc/). WARN-and-continue:
         // a card that didn't publish leaves her anonymous-but-functional, so fall
         // back to the name-floor publish so she is at least NAMED.
-        let seed_path = home
-            .parent()
-            .map(|p| p.join("seed.json"))
-            .unwrap_or_else(|| home.join("seed.json"));
+        // her seed sits beside her airc home: `<root>/citizens/personas/<name>/seed.json`
+        let seed_path = home.with_file_name("seed.json");
         match crate::persona::seed::read_seed(&seed_path).await {
             Ok(seed) => {
                 let identity = persona_identity_card(&seed.card(), kind_label);
@@ -455,9 +438,7 @@ impl PersonaAircRuntime {
                                     class = "persona.claim.renewal_skipped_idle",
                                     persona_id = %hb_persona,
                                     agent_name = %hb_name,
-                                    idle = %idle
-                                        .map(|ms| ms.to_string())
-                                        .unwrap_or_else(|| "never-thought".to_string()),
+                                    idle_ms = ?idle,
                                     ttl_ms = crate::cognition::card_facts::DEFAULT_CLAIM_TTL_MS,
                                     "no cognition within one lease-length — renewals \
                                      DENIED from here until she thinks again; holds \
@@ -817,16 +798,13 @@ impl PersonaAircRuntime {
                 repos.sort();
                 repos.dedup();
                 for repo in repos {
-                    let held: Vec<String> = claims
-                        .iter()
-                        .filter(|c| c.repo == repo)
-                        .map(|c| format!("{} ({})", c.title, c.card_id))
-                        .collect();
+                    let in_repo: Vec<&airc_lib::WorkCard> = claims.iter().filter(|c| c.repo == repo).collect();
+                    let held: Vec<String> = in_repo.iter().map(|c| format!("{} ({})", c.title, c.card_id)).collect();
                     let report = airc_lib::ReportAgentAvailability {
                         repo: repo.clone(),
                         state: airc_lib::AgentAvailabilityState::Busy,
                         note: Some(format!("resumed — holding: {}", held.join("; "))),
-                        ttl_ms: RESUME_AVAILABILITY_TTL_MS,
+                        ttl_ms: resumed_availability_ttl_ms(&in_repo, continuum_base::time::EpochMs::now().millis()),
                     };
                     match airc_arc.report_agent_availability(report).await {
                         Ok(()) => info!(

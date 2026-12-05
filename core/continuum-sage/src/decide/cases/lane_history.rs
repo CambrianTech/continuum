@@ -6,7 +6,10 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use super::super::measured::{Ewma, Fraction, LineFit, Measured, Window};
+use super::super::measured::{Chunk, ChunkFit, Ewma, Fraction, Measured, Window};
+use super::super::chunk_curve::{ChunkAsk, ChunkCurve};
+use super::super::policy::Refused;
+use super::super::ridge::{Forgetting, Ridge};
 use super::lane::{Mind, Phase};
 
 /// What the executor saw happen to one mind.
@@ -16,7 +19,8 @@ pub enum Observation<K> {
     /// prefill chunk (hundreds of tokens per step) or a decode step (one).
     /// `switched`: the step right after she was brought in, which pays what the switch threw away
     /// (the engine's reusable graph, rebuilt for her), beyond the bind `SwitchedIn` measured.
-    Stepped { mind: K, took: Duration, tokens: u64, prefill: bool, switched: bool },
+    /// `at`: the position her step began at (a prefill chunk's first token, or the decoded one), read when it moved tokens.
+    Stepped { mind: K, took: Duration, tokens: u64, at: u64, prefill: bool, switched: bool },
     /// She was brought onto the Core: how long the bind took.
     SwitchedIn { mind: K, took: Duration },
     /// Her turn ended after decoding this many tokens.
@@ -28,7 +32,19 @@ pub enum Observation<K> {
     /// She left this Core (a one-off finished, a mind forgotten): her track goes with her, so the
     /// history holds only the minds the Core still serves.
     Left { mind: K },
+    /// Her blocks moved, out of the Core or into it, copying `kv` attention bytes and `rs` recurrent bytes (none for a
+    /// move by pointer). A move out copies only what she wrote since she came in; a move in copies all she holds.
+    /// Said before the step it preceded, so the step after a switch is priced against what that switch moved.
+    Moved { mind: K, out: bool, kv: u64, rs: u64 },
 }
+
+/// The fit's byte feature is in GiB, so its scale is about one like every feature the ridge reads.
+const GIB: f64 = (1u64 << 30) as f64;
+
+/// The switch-cost fit's unit, in seconds: a millisecond, the resolution a switch's cost is said in (`engine.swap`'s
+/// took and the lane's outcome). A miss within it, at an input the fit has seen little of, is ignorance, not a change:
+/// a bigger one cuts its memory, so the fit follows a node whose copies slow (heat, contention) within a few switches.
+const SWITCH_UNIT: f64 = 1e-3;
 
 /// How the history summarizes, set by whoever builds it.
 #[derive(Debug, Clone, Copy)]
@@ -78,7 +94,9 @@ struct Track<K> {
     /// Her prefill steps' seconds against their tokens: a fixed part every chunk pays and a part a
     /// token, so a chunk is sized by what it buys (the M5, 2026-11-26: chunks sized by a per-token rate
     /// shrank under a crowd toward one token, each paying a full step: 3,197 tokens in 57.6 s).
-    chunks: LineFit,
+    chunks: ChunkFit,
+    /// The same chunks by their size's range (`ChunkCurve`): what her chunk is sized by.
+    curve: ChunkCurve,
     switch_in: Ewma,
     /// What a switched step took beyond her plain steps at the same count of tokens: the rest of a
     /// switch's cost (the M5, 2026-11-25: binds 0.28 ms, the graph rebuild after them 5.6 ms a step).
@@ -90,6 +108,9 @@ struct Track<K> {
     decoded: u64,
     kv_bytes: Measured<u64>,
     cold_bytes: Measured<u64>,
+    /// What bringing her in copies: all the attention rows she holds and her recurrent state. Set by her move in,
+    /// grown by what each move out copied (only her new rows), so it follows her as she writes.
+    holds: Measured<(u64, u64)>,
 }
 
 /// Every mind the lane has seen, a linear table: a Core serves a handful of minds, and a scan of a few
@@ -110,13 +131,77 @@ pub struct LaneHistory<K> {
     /// own (a one-off: a dream, a warmup) is predicted from it, so her remainder is counted.
     turns: Window,
     /// Every mind's prefill steps on this Core, the same line: a mind not yet measured is sized by it.
-    chunks: LineFit,
+    chunks: ChunkFit,
+    /// Every mind's prefill chunks on this Core by their size's range: a mind not yet measured is sized by it.
+    curve: ChunkCurve,
+    /// Bytes the moves since the last step copied: what the next step, if it follows a switch, paid for.
+    moved: u64,
+    /// This Core's switch cost against the bytes a switch copies: what a switched step took beyond her plain steps,
+    /// fitted on [1, GiB copied], forgetting at the rate it is surprised (on a discrete GPU the copies run on the compute queue, so they land inside that
+    /// step; on unified memory a move is by pointer, so the fit learns its fixed part only). Her switch cost is read
+    /// from it at the bytes she would copy now, so a mind who wrote much since her last switch is priced at it.
+    switch_fit: Ridge<2, 1>,
+    /// Bytes a move out copies on this Core: the running mind's leaving, which any switch pays beside her coming in.
+    leaving: Ewma,
 }
 
+/// The name the history's saved state is refused under.
+const SAVED: &str = "lane-history";
+
 impl<K: Copy + PartialEq> LaneHistory<K> {
+    /// What this Core measured, as learned state: its rate a token by phase, its prefill chunk line, the bytes a move
+    /// out copies and its switch-cost fit (with its forgetting span). The minds' own tracks are not kept: each is
+    /// measured again by her first step, and a mind may not return.
+    pub fn save(&self, into: &mut Vec<u8>) {
+        for rate in &self.core {
+            rate.save(into);
+        }
+        self.chunks.save(into);
+        self.curve.save(into);
+        self.leaving.save(into);
+        let span = match self.switch_fit.forgetting() {
+            Forgetting::Measured { span, .. } => span,
+            Forgetting::Fixed => self.switch_fit.memory(),
+        };
+        into.extend_from_slice(&span.to_le_bytes());
+        self.switch_fit.save(into);
+    }
+
+    /// What `save` wrote, whole or refused (the history unchanged); empty bytes leave it as it is.
+    pub fn load(&mut self, from: &[u8]) -> Result<(), Refused> {
+        if from.is_empty() {
+            return Ok(());
+        }
+        let refused = Refused::State { algorithm: SAVED, bytes: from.len() };
+        let mut loaded = self.clone(); // cold: once, at start
+        let mut rest = from;
+        for rate in &mut loaded.core {
+            rest = rate.load(rest).ok_or(refused)?;
+        }
+        rest = loaded.chunks.load(rest).ok_or(refused)?;
+        rest = loaded.curve.load(rest).ok_or(refused)?;
+        rest = loaded.leaving.load(rest).ok_or(refused)?;
+        let (span, fit) = rest.split_at_checked(8).ok_or(refused)?;
+        let span = span.try_into().map(f64::from_le_bytes).map_err(|_| refused)?;
+        if !(span.is_finite() && (2.0..=loaded.switch_fit.memory()).contains(&span)) {
+            return Err(refused); // a span outside its floor (the fit's two features) and ceiling is a corrupted state
+        }
+        loaded.switch_fit.load(fit, SAVED)?;
+        loaded.switch_fit.restore_span(span);
+        *self = loaded;
+        Ok(())
+    }
+
     pub fn new(views: Views) -> Self {
         let rate = || Ewma::new(views.rates);
-        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: LineFit::new(views.smoothing) } // cold: built once, with the lane
+        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), curve: ChunkCurve::new(Fraction::reciprocal(super::lane::DECISIONS)), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing) } // cold: built once, with the lane
+    }
+
+    /// Her prefill chunk when the waiters beside her have `room` (`ChunkCurve::choose`): by her own curve once it
+    /// prices one, else this Core's; `None` while neither does.
+    pub fn chunk(&self, mind: &K, ask: ChunkAsk) -> Option<u64> {
+        let own = self.tracks.iter().find(|track| track.mind == *mind).and_then(|track| track.curve.choose(ask));
+        own.or_else(|| self.curve.choose(ask))
     }
 
     fn track(&mut self, mind: K) -> &mut Track<K> {
@@ -125,7 +210,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             Some(at) => at,
             None => {
                 let ewma = || Ewma::new(views.smoothing);
-                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: LineFit::new(views.smoothing), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured });
+                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), curve: ChunkCurve::new(Fraction::reciprocal(super::lane::DECISIONS)), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured });
                 self.tracks.len() - 1
             }
         };
@@ -149,12 +234,14 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
 
     pub fn observe(&mut self, observation: Observation<K>) {
         match observation {
-            Observation::Stepped { mind, took, tokens, prefill, switched } => {
+            Observation::Stepped { mind, took, tokens, at, prefill, switched } => {
                 let phase = usize::from(!prefill);
+                let copied = std::mem::take(&mut self.moved);
                 if tokens > 0 {
                     self.core[phase].observe(took.as_secs_f64() / tokens as f64);
                     if prefill {
-                        self.chunks.observe(tokens as f64, took.as_secs_f64());
+                        self.chunks.observe(Chunk { tokens, at, took });
+                        self.curve.observe(Chunk { tokens, at, took });
                     }
                 }
                 let track = self.track(mind);
@@ -167,18 +254,37 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 let per_token = took.as_secs_f64() / tokens as f64;
                 (if prefill { &mut track.prefill } else { &mut track.decode }).observe(per_token);
                 if prefill {
-                    track.chunks.observe(tokens as f64, took.as_secs_f64());
+                    track.chunks.observe(Chunk { tokens, at, took });
+                    track.curve.observe(Chunk { tokens, at, took });
                 }
                 // A switched step is not one of her plain steps: what it took beyond them, at her plain
                 // time a token, is the switch's rebuild. Before a plain step is measured there is
                 // nothing to compare it with, so it waits for one.
                 match (switched, track.plain[phase].mean()) {
                     (false, _) => track.plain[phase].observe(per_token),
-                    (true, Measured::Value(plain)) => track.rebuild.observe((took.as_secs_f64() - plain * tokens as f64).max(0.0)),
+                    (true, Measured::Value(plain)) => {
+                        let beyond = (took.as_secs_f64() - plain * tokens as f64).max(0.0);
+                        track.rebuild.observe(beyond);
+                        if self.switch_fit.observe(&[1.0, copied as f64 / GIB], &[beyond]).is_err() {
+                            continuum_base::probe!(class = "persona.lane.switch_fit_refused", copied, beyond_us = (beyond * 1e6) as u64, "a switched step could not teach the switch-cost fit");
+                        }
+                    }
                     (true, Measured::Unmeasured) => {}
                 }
             }
             Observation::SwitchedIn { mind, took } => self.track(mind).switch_in.observe(took.as_secs_f64()),
+            Observation::Moved { mind, out, kv, rs } => {
+                self.moved += kv + rs;
+                if out {
+                    self.leaving.observe((kv + rs) as f64);
+                }
+                let track = self.track(mind);
+                track.holds = match (out, track.holds) {
+                    (false, _) => Measured::Value((kv, rs)),
+                    (true, Measured::Value((held, _))) => Measured::Value((held + kv, rs)),
+                    (true, Measured::Unmeasured) => Measured::Unmeasured, // her rows before this are not known: her next move in says
+                };
+            }
             Observation::TurnEnded { mind, decoded } => {
                 self.turns.observe(decoded as f64);
                 let track = self.track(mind);
@@ -218,34 +324,52 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             Measured::Value(_) => own,
             Measured::Unmeasured => core,
         };
-        let turn = match track.map(|track| track.turn_tokens.quantile(typical)) {
-            Some(Measured::Value(turn)) => Measured::Value(turn),
-            _ => self.turns.quantile(typical),
+        // A decoding mind's remainder, from the turns that ran past what she has decoded in this one (hers once she
+        // has any, else this Core's): the typical of those, less what she decoded. Past every turn on record, as long
+        // again as she has gone (Gott's 50% estimate), never zero: a ready mind predicted to have no work left drops
+        // out of her class's backlog (the M5, 2026-12-02 11:48-12:53Z: three dreams past their median read `0 left`,
+        // the background class was never owed, and they waited 65 min behind one act).
+        let turns = match track.map(|track| &track.turn_tokens) {
+            Some(own) if !own.is_empty() => own,
+            _ => &self.turns,
         };
-        // a decoding mind's remainder: her typical turn less what her track says she decoded in this one;
-        // with no track, the whole typical turn
-        let left = |turn: u64| match track {
-            Some(track) => turn.saturating_sub(track.decoded),
-            None => turn,
+        let decoded = match track {
+            Some(track) => track.decoded,
+            None => 0, // no track yet: no step of hers has run, so she has decoded nothing in this turn
+        };
+        let remaining = match turns.beyond(decoded as f64, typical) {
+            Measured::Value(turn) => Measured::Value((turn as u64).saturating_sub(decoded).max(1)),
+            Measured::Unmeasured if turns.is_empty() => Measured::Unmeasured,
+            Measured::Unmeasured => Measured::Value(decoded.max(1)),
         };
         (mind.step, mind.remaining) = match mind.phase {
-            Phase::Prefill { remaining } => (seconds(rate), Measured::Value(remaining)),
-            Phase::Decode => (seconds(rate), turn.value().map_or(Measured::Unmeasured, |turn| Measured::Value(left(turn as u64)))),
+            Phase::Prefill { remaining, .. } => (seconds(rate), Measured::Value(remaining)),
+            Phase::Decode => (seconds(rate), remaining),
         };
-        // A prefilling mind's chunk: its fixed part and its part a token, from her own chunks once they
-        // vary in size, else this Core's; her step is then the part a token, never the two mixed.
-        if matches!(mind.phase, Phase::Prefill { .. }) {
-            let line = match track.map(|track| track.chunks.fit()) {
-                Some(Measured::Value(fit)) => Measured::Value(fit),
+        // A prefilling mind's chunk: its fixed part, its part a token and what depth adds to that part, from her
+        // own chunks once they vary, else this Core's. Her step is her part a token where her chunk starts (so
+        // every reader of it sees the deep cost), never the fixed part mixed in.
+        if let Phase::Prefill { at, .. } = mind.phase {
+            let cost = match track.map(|track| track.chunks.fit()) {
+                Some(Measured::Value(cost)) => Measured::Value(cost),
                 _ => self.chunks.fit(),
             };
-            if let Measured::Value((fixed, per_token)) = line {
-                (mind.overhead, mind.step) = (seconds(Measured::Value(fixed)), seconds(Measured::Value(per_token)));
+            if let Measured::Value(cost) = cost {
+                (mind.overhead, mind.step) = (seconds(Measured::Value(cost.fixed)), seconds(Measured::Value(cost.per_token_at(at))));
+                mind.depth = Measured::Value(cost.depth);
             }
         }
         let Some(track) = track else { return };
-        // her bind and the rebuild her next step pays after it; a part not yet seen adds nothing yet
-        mind.switch_in = match (track.switch_in.mean(), track.rebuild.mean()) {
+        // her bind and the rebuild her next step pays after it, the rebuild read from this Core's fit at the bytes her
+        // coming in and the running mind's leaving would copy now, once both are measured; a part not yet seen adds nothing
+        let rebuild = match (track.holds, self.leaving.mean(), self.switch_fit.scale(0)) {
+            (Measured::Value((kv, rs)), Measured::Value(leaving), Measured::Value(_)) => {
+                let bytes = (kv + rs) as f64 + leaving;
+                Measured::Value(self.switch_fit.predict(&[1.0, bytes / GIB]).mean[0].max(0.0))
+            }
+            _ => track.rebuild.mean(),
+        };
+        mind.switch_in = match (track.switch_in.mean(), rebuild) {
             (Measured::Value(bind), Measured::Value(rebuild)) => seconds(Measured::Value(bind + rebuild)),
             (bind, Measured::Unmeasured) => seconds(bind),
             (Measured::Unmeasured, rebuild) => seconds(rebuild),

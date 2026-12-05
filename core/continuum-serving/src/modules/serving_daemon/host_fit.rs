@@ -168,6 +168,25 @@ pub(super) fn pool_fit(demand: u64, footprint: Option<&ModelFootprint>, rooms: R
     }
 }
 
+/// The Core holds one stream, and it is the whole window: one mind on the Core at a time, swapped by pointer. A mind's
+/// KV moves by pointer only where the context has one stream (the fork's `persona_by_pointer`: `n_stream == 1`); with
+/// several, every swap copied rows and every restart refused her KV file (the M5, 0df7811aa, 2026-11-29 21:57Z: four
+/// streams, all four residents' restores refused "this node's device cannot view her KV file"; the 5090's replay the
+/// same hour spent 52.8% of its wall in switches). The window it serves is the footprint's verified one, at most the
+/// trained one (Codex on 8aab69b666: a window above the verified one is never served).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct WholeWindows {
+    pub(super) streams: u32,
+    pub(super) window: u32,
+}
+
+impl WholeWindows {
+    pub(super) fn one_stream(footprint: Option<&ModelFootprint>, trained: u32) -> Self {
+        let window = footprint.map_or(trained, |footprint| trained.min(footprint.context_window)); // map_or: no footprint read yet serves the trained window
+        Self { streams: 1, window }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +241,19 @@ mod tests {
         let pool_in = |room| pool_fit(48_000, Some(&fp), Rooms { host: None, device: Some(room) }, 0, sequences, fp.context_window).pool(sequences, layout.minimum_window(MIN_SERVE_CTX));
         assert_eq!(pool_in(fp.weights_bytes + fp.compute_buffer_per_lane() / 2), 0, "below one stream's fixed bytes");
         assert!(pool_in(fp.weights_bytes + fp.compute_buffer_per_lane() * 3 / 2) > 0, "one stream's fixed bytes, and room for her tokens");
+    }
+
+    // what this catches (the M5, 0df7811aa, 2026-11-29 21:57Z): a Core holding several streams, where the fork holds no
+    // mind's KV by pointer, so every swap copies rows and every restart refuses her KV file. However much room is read,
+    // the Core holds one stream, and it serves the verified window where that sits below the trained one.
+    #[test]
+    fn the_core_holds_one_whole_stream() {
+        let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("m", 20 * GB, 262_144, true, None).expect("test: a footprint");
+        assert_eq!(WholeWindows::one_stream(Some(&fp), fp.context_window), WholeWindows { streams: 1, window: 262_144 });
+        let mut verified = fp.clone();
+        verified.context_window = 131_072;
+        assert_eq!(WholeWindows::one_stream(Some(&verified), 262_144), WholeWindows { streams: 1, window: 131_072 }, "the verified window");
+        assert_eq!(WholeWindows::one_stream(None, 262_144), WholeWindows { streams: 1, window: 262_144 }, "no footprint yet: the trained window");
     }
 
     // what this catches (the M5, 2026-11-14 01:22Z: the embedder's 186,908,672 B lease refused at

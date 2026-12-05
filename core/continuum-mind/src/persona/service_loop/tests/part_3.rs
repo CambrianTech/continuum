@@ -220,7 +220,7 @@ fn test_obligations(hosted: &HostedPersona) -> crate::persona::obligation::Oblig
         );
         // Couples to the silence affordance.
         assert!(
-            s.contains("[Conversational Presence]") || s.contains("silence"),
+            s.contains("[Presence]") || s.contains("silence"),
             "silence-affordance reference missing — identity prompt should hint at the affordance assembled downstream. Got: {s}"
         );
     }

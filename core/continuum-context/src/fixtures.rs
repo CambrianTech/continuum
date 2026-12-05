@@ -25,11 +25,13 @@ pub(crate) struct Fake {
     pub shaped: bool,
     /// Its items are states, each ended by `[<key> ended]` once it is no longer offered.
     pub states: bool,
+    /// The keys of items made in her mind room: private.
+    pub private: Vec<String>,
 }
 
 impl Fake {
     pub fn new(name: &'static str, priority: u8) -> Self {
-        Self { name, priority, items: Vec::new(), retired: Vec::new(), shaped: false, states: false }
+        Self { name, priority, items: Vec::new(), retired: Vec::new(), shaped: false, states: false, private: Vec::new() }
     }
 
     /// The same source whose items carry their summary level.
@@ -44,6 +46,12 @@ impl Fake {
 
     pub fn drop_item(&mut self, key: &str) {
         self.items.retain(|(k, _)| k != key);
+    }
+
+    /// An item she made in her mind room.
+    pub fn push_private(&mut self, key: &str, text: &str) {
+        self.private.push(key.to_owned());
+        self.push(key, text);
     }
 
     pub fn push(&mut self, key: &str, text: &str) {
@@ -66,7 +74,8 @@ impl Source<String> for Fake {
             .iter()
             .map(|(key, text)| {
                 let summary = if self.shaped { summarize(text, Shape::Output) } else { None };
-                item(key.clone(), text.clone(), summary, Some(format!("[{key}: {} chars, reopen by key]", text.len())))
+                let visibility = if self.private.contains(key) { crate::perceived::Visibility::Private } else { crate::perceived::Visibility::Shared };
+                item(key.to_owned(), text.to_owned(), summary, Some(format!("[{key}: {} chars, reopen by key]", text.len()))).with_visibility(visibility)
             })
             .collect()
     }
@@ -79,7 +88,7 @@ impl Source<String> for Fake {
     fn retired(&self) -> Vec<Item<String>> {
         self.retired
             .iter()
-            .map(|(key, text)| item(key.clone(), text.clone(), None, Some(text.clone())))
+            .map(|(key, text)| item(key.to_owned(), text.to_owned(), None, Some(text.to_owned())))
             .collect()
     }
 

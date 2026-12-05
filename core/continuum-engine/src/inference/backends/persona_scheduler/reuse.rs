@@ -20,29 +20,8 @@ pub(super) enum Reuse {
 }
 
 
-/// Why nothing she holds could be reused: each is a loud probe reason, never a silent re-prefill.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Miss {
-    /// She holds nothing and has no checkpoint (a first turn, or a restart dropped her).
-    Cold,
-    /// The prompt diverges from her before her checkpoint's end (her view changed: a new epoch).
-    Diverged,
-    /// Her checkpoint was taken under other genes.
-    Basis,
-    /// No checkpoint is kept for her.
-    NoCheckpoint,
-}
-
-impl Miss {
-    pub(super) fn reason(self) -> &'static str {
-        match self {
-            Miss::Cold => "cold",
-            Miss::Diverged => "diverged_before_checkpoint",
-            Miss::Basis => "genes_changed",
-            Miss::NoCheckpoint => "no_checkpoint",
-        }
-    }
-}
+/// Why nothing she holds could be reused: the engine's public cause, said on `engine/turn`.
+pub(super) use crate::inference::engine_turn::Miss;
 
 /// The tokens two sequences share from their start.
 pub(super) use continuum_persona_engine::turn::common_prefix;

@@ -1,12 +1,28 @@
 use super::{preserve, reuse, Basis, Footprint, Held};
 
+mod rungs;
+
+/// The revision of her token history: advanced by every change to the tokens her blocks hold, so two histories of one
+/// length but different tokens are never mistaken for each other (Codex: a back buffer swaps only onto the exact
+/// history it was built for).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Revision(pub(super) u64);
+
 /// The tokens her blocks hold, and her checkpoint at her last view's end while what she holds still
 /// runs through it.
 #[derive(Default)]
 pub(super) struct History {
-    pub(super) held: Vec<i32>,
-    /// View end, latest learned prefix, and earliest still-valid learned prefix.
-    kept: [Option<KeptCheckpoint>; 3],
+    /// The tokens her blocks hold: written only through `append`, `push` and `cut`, so `revision` sees every change.
+    held: Vec<i32>,
+    revision: Revision,
+    /// View end, the view end before it, latest learned prefix, and earliest still-valid learned prefix. The previous
+    /// view end bounds what a rewrite before her newest view end costs to one act: with only the newest, Atlas's
+    /// 991-token rewrite rewound him to his 11,246-token head and he re-prefilled 168k tokens (the M5, 2026-11-30
+    /// 03:15:35Z, `persona.engine.diverged`).
+    kept: [Option<KeptCheckpoint>; 4],
+    /// Her checkpoints below those, thinned to a ladder (`rungs`): a view end that ages out of `kept` joins it, as
+    /// does a rung taken during a long prefill.
+    rungs: rungs::Rungs,
 }
 
 /// Her checkpoint and what makes it valid: she held exactly `held[..end]` under `basis` when it was
@@ -30,26 +46,61 @@ impl Footprint for History {
     fn held(&self) -> Held {
         self.kept
             .iter()
+            .flatten()
+            .chain(self.rungs.iter())
             .fold(self.held.held(), |bytes, kept| bytes + kept.held())
     }
 }
 
 impl History {
+    /// The tokens her blocks hold.
+    pub(super) fn tokens(&self) -> &[i32] {
+        &self.held
+    }
+
+    /// Every checkpoint she keeps: her view ends, learned prefixes and ladder.
+    fn checkpoints(&self) -> impl Iterator<Item = &KeptCheckpoint> {
+        self.kept.iter().flatten().chain(self.rungs.iter())
+    }
+
+    /// Her history's revision now.
+    pub(super) fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    /// Her blocks took `tokens` past what she held.
+    pub(super) fn append(&mut self, tokens: &[i32]) {
+        if !tokens.is_empty() {
+            self.held.extend_from_slice(tokens);
+            self.revision.0 += 1;
+        }
+    }
+
+    /// Her blocks took one more token.
+    pub(super) fn push(&mut self, token: i32) {
+        self.held.push(token);
+        self.revision.0 += 1;
+    }
+
     /// Keep only her first `len` tokens; a cut below her checkpoint's end drops the checkpoint.
     pub(super) fn cut(&mut self, len: usize) {
+        if len < self.held.len() {
+            self.revision.0 += 1;
+        }
         self.held.truncate(len);
         for slot in &mut self.kept {
             if slot.as_ref().is_some_and(|kept| kept.end > len) {
                 *slot = None;
             }
         }
+        self.rungs.cut(len);
     }
 
     /// Where `prompt` under `basis` would start for her, whose blocks were computed under `under`
     /// (`reuse::choose`), deciding nothing and moving nothing: the bind uses it to resume her, the
     /// frame to size her turn's prefill.
     pub(super) fn reuse(&self, under: &Basis, prompt: &[i32], basis: &Basis) -> reuse::Decision {
-        let kept = self.kept.iter().flatten().map(|kept| reuse::Kept {
+        let kept = self.checkpoints().map(|kept| reuse::Kept {
             end: kept.end,
             basis: &kept.basis,
         });
@@ -71,6 +122,13 @@ impl History {
 pub(super) enum Boundary {
     View,
     Learned,
+}
+
+/// What a checkpoint is kept as: at a boundary of her turn, or as a rung on her ladder.
+#[derive(Clone, Copy)]
+pub(super) enum Keep {
+    At(Boundary),
+    Rung,
 }
 
 pub(super) struct Boundaries {
@@ -128,43 +186,88 @@ impl History {
 
     /// Her deepest checkpoint at or below `end`, the furthest she can be rewound without passing it.
     pub(super) fn deepest_at_or_below(&self, end: usize) -> Option<usize> {
-        self.kept.iter().flatten().map(|kept| kept.end).filter(|&at| at <= end).max()
+        self.checkpoints().map(|kept| kept.end).filter(|&at| at <= end).max()
     }
-    pub(super) fn deepest(&self) -> Option<usize> {
-        self.kept.iter().flatten().map(|s| s.end).max()
+    /// Her view end now, when she keeps one.
+    pub(super) fn view_end(&self) -> Option<usize> {
+        let [view, ..] = &self.kept;
+        view.as_ref().map(|kept| kept.end)
+    }
+
+    /// A turn whose view ended at `end` ended without an answer: its tail never joined her view (cognition keeps a tail
+    /// only for an answered prompt, `verdict/contribute.rs` `view_served`), so its view end is not hers. Her previous
+    /// view end, her last answered act's, is her view end again; any other view end is left as it is.
+    pub(super) fn withdraw_view(&mut self, end: usize) {
+        let [view, previous, ..] = &mut self.kept;
+        if view.as_ref().is_some_and(|kept| kept.end == end) {
+            *view = previous.take();
+        }
     }
     pub(super) fn take_at(&mut self, end: usize) -> Option<Snapshot> {
-        let (slot, entry) = self
+        let fixed = self
             .kept
             .iter_mut()
             .enumerate()
-            .find(|(_, entry)| entry.as_ref().is_some_and(|s| s.end == end))?;
-        Some(Snapshot {
-            slot,
-            checkpoint: entry.take()?,
-        })
+            .find(|(_, entry)| entry.as_ref().is_some_and(|s| s.end == end));
+        match fixed {
+            Some((slot, entry)) => Some(Snapshot { place: Place::Kept(slot), checkpoint: entry.take()? }),
+            None => Some(Snapshot { place: Place::Rung, checkpoint: self.rungs.take_at(end)? }),
+        }
     }
     pub(super) fn put_back(&mut self, snapshot: Snapshot) {
-        self.kept[snapshot.slot] = Some(snapshot.checkpoint);
+        match snapshot.place {
+            Place::Kept(slot) => self.kept[slot] = Some(snapshot.checkpoint),
+            Place::Rung => self.rungs.restore(snapshot.checkpoint),
+        }
+    }
+
+    /// Whether a rung is due at her end `end` once this turn has prefilled `since` past its last checkpoint
+    /// (`rungs::Rungs::due`): never where she already keeps one, nor once this turn's rung was `refused`.
+    pub(super) fn rung_due(&self, end: usize, since: std::time::Duration, refused: bool) -> bool {
+        self.checkpoints().all(|kept| kept.end != end) && self.rungs.due(since, refused)
+    }
+
+    /// Keep a rung taken at `end` under `basis`; what thinning drops is freed.
+    pub(super) fn save_rung(&mut self, blocks: llama::PersonaCheckpoint, end: usize, basis: &Basis) {
+        self.rungs.put(KeptCheckpoint { blocks, end, basis: basis.clone() }, end);
+    }
+
+    /// What a take of her checkpoint cost, any kind: what her rungs are spaced by.
+    pub(super) fn took_checkpoint(&mut self, took: std::time::Duration) {
+        self.rungs.took(took);
     }
     fn slot(&mut self, kind: Boundary) -> &mut Option<KeptCheckpoint> {
-        let [view, learned, _] = &mut self.kept;
+        let [view, _, learned, _] = &mut self.kept;
         match kind {
             Boundary::View => view,
             Boundary::Learned => learned,
         }
     }
+    /// The buffer her next `kind` checkpoint at `end` is taken into. A view end past her current one keeps the current
+    /// one as her previous view end and moves the one before it onto her ladder; a learned prefix past the latest
+    /// keeps the latest as the earliest while it is the earlier of the two.
     pub(super) fn capture_buffer(
         &mut self,
         kind: Boundary,
         end: usize,
     ) -> Option<llama::PersonaCheckpoint> {
-        if let Boundary::Learned = kind {
-            let [_, latest, earliest] = &mut self.kept;
-            if latest.as_ref().is_some_and(|prior| {
-                prior.end < end && earliest.as_ref().is_none_or(|s| prior.end < s.end)
-            }) {
-                std::mem::swap(latest, earliest);
+        match kind {
+            Boundary::View => {
+                let [view, previous, ..] = &mut self.kept;
+                if view.as_ref().is_some_and(|current| current.end < end) {
+                    std::mem::swap(view, previous);
+                    if let Some(aged) = view.take() {
+                        self.rungs.put(aged, end);
+                    }
+                }
+            }
+            Boundary::Learned => {
+                let [_, _, latest, earliest] = &mut self.kept;
+                if latest.as_ref().is_some_and(|prior| {
+                    prior.end < end && earliest.as_ref().is_none_or(|s| prior.end < s.end)
+                }) {
+                    std::mem::swap(latest, earliest);
+                }
             }
         }
         self.slot(kind)
@@ -187,11 +290,137 @@ impl History {
     }
 }
 pub(super) struct Snapshot {
-    slot: usize,
+    place: Place,
     checkpoint: KeptCheckpoint,
+}
+
+/// Where a snapshot's checkpoint goes back to.
+enum Place {
+    Kept(usize),
+    Rung,
 }
 impl Snapshot {
     pub(super) fn blocks(&self) -> &llama::PersonaCheckpoint {
         &self.checkpoint.blocks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // what this catches (Codex on ed01c69eec): a history rewritten to the same length read as unchanged, so a back
+    // buffer built for the old tokens would be swapped onto the new ones. Every write advances the revision; a cut and
+    // re-append to the same length is a new revision, and a cut that removes nothing is not a change.
+    #[test]
+    fn every_change_to_her_tokens_advances_her_revision_even_at_the_same_length() {
+        let mut history = History::from(vec![1, 2, 3]);
+        let start = history.revision();
+        history.append(&[4, 5]);
+        history.push(6);
+        let grown = history.revision();
+        assert!(grown > start);
+        history.cut(6);
+        assert_eq!(history.revision(), grown, "a cut that removes nothing changes nothing");
+        history.cut(4);
+        history.append(&[9, 9]);
+        assert_eq!(history.tokens(), &[1, 2, 3, 4, 9, 9]);
+        assert_eq!(history.tokens().len(), 6, "the same length as before");
+        assert!(history.revision() > grown, "but a different history: a new revision");
+        history.append(&[]);
+        let unchanged = history.revision();
+        history.append(&[]);
+        assert_eq!(history.revision(), unchanged, "appending nothing is not a change");
+    }
+
+    // what this catches (the M5, 2026-11-30 03:15:35Z): a rewrite just before her newest view end rewinding her past
+    // every act to her head, because only the newest view end was kept (Atlas: 991 tokens rewritten, 168k re-prefilled).
+    // Two view ends are kept: a change between them rewinds to the earlier, a cut below both keeps neither, and a third
+    // view end reuses the oldest buffer, so she never holds more than two.
+    #[test]
+    fn a_rewrite_before_her_newest_view_end_rewinds_one_act_not_to_her_head() {
+        let basis = Basis::default();
+        let mut history = History::from((0..100).collect::<Vec<i32>>());
+        let view_at = |history: &mut History, end: usize| {
+            let captured = history.capture_buffer(Boundary::View, end);
+            assert!(captured.is_some(), "a checkpoint buffer for her view end at {end}");
+            if let Some(blocks) = captured {
+                history.save(Boundary::View, blocks, end, &basis);
+            }
+        };
+        view_at(&mut history, 40);
+        view_at(&mut history, 80);
+        assert_eq!(history.deepest_at_or_below(usize::MAX), Some(80));
+        assert_eq!(history.deepest_at_or_below(60), Some(40), "a rewrite at 60 rewinds to her previous view end");
+        view_at(&mut history, 90);
+        let views: Vec<usize> = history.kept[..2].iter().flatten().map(|kept| kept.end).collect();
+        assert_eq!(views, [90, 80], "the newest and the one before it, the oldest's buffer reused");
+        history.withdraw_view(85);
+        assert_eq!(history.view_end(), Some(90), "another turn's view end is left as it is");
+        history.withdraw_view(90);
+        assert_eq!(history.view_end(), Some(80), "an unanswered turn's view end goes; her last answered one is her view end");
+        history.cut(70);
+        assert_eq!(history.kept.iter().flatten().count(), 0, "a cut below both drops both");
+    }
+
+    // what this catches (Codex on 9d3c458026): a first rung whose capture failed left its cost unmeasured, which read
+    // as due at every later chunk, so a failing native capture was retried in the serving path at every step. A turn
+    // whose rung was refused takes no more; a measured take spaces rungs by its cost; a rung never doubles a checkpoint.
+    #[test]
+    fn a_refused_rung_is_not_retried_at_every_step() {
+        use std::time::Duration;
+        let mut history = History::from(vec![0; 100]);
+        assert!(history.rung_due(100, Duration::ZERO, false), "unmeasured, one is due, which measures it");
+        assert!(!history.rung_due(100, Duration::from_secs(60), true), "refused this turn: none, however long it prefills");
+        history.took_checkpoint(Duration::from_millis(30));
+        assert!(!history.rung_due(100, Duration::from_millis(2_999), false), "under 100 takes of prefill: not yet");
+        assert!(history.rung_due(100, Duration::from_millis(3_000), false), "at 100 takes of prefill: due");
+        let captured = history.capture_buffer(Boundary::View, 100);
+        assert!(captured.is_some(), "a checkpoint buffer for her view end");
+        if let Some(blocks) = captured {
+            history.save(Boundary::View, blocks, 100, &Basis::default());
+        }
+        assert!(!history.rung_due(100, Duration::from_secs(60), false), "never where she already keeps one");
+    }
+
+    // what this catches (the M5, 2026-12-03 10:18Z): a change older than her last two acts restarting her from zero,
+    // because a view end that aged out of her two kept ones was overwritten (Aiko: 154,000 tokens, 123,281 matched, 0
+    // reused, 326 s of prefill). Aged view ends join her ladder: over 77 acts of ~2k tokens a change at any depth `d`
+    // below her end rewinds to within about `2d` of her end (plus one act), and she keeps a logarithmic count of rungs.
+    #[test]
+    fn a_change_deep_in_her_context_rewinds_near_it_not_to_zero() {
+        let basis = Basis::default();
+        let act = 2_000;
+        let mut history = History::default();
+        for n in 1..=77 {
+            let end = n * act;
+            history.append(&vec![0; act]);
+            let captured = history.capture_buffer(Boundary::View, end);
+            assert!(captured.is_some(), "a checkpoint buffer for her view end at {end}");
+            if let Some(blocks) = captured {
+                history.save(Boundary::View, blocks, end, &basis);
+            }
+        }
+        let end = history.tokens().len();
+        let rungs = history.rungs.ends();
+        assert!(rungs.len() <= 8, "a logarithmic ladder for {end} tokens, kept {rungs:?}");
+        for changed in (0..end).step_by(997) {
+            let rewound = match history.deepest_at_or_below(changed) {
+                Some(at) => at,
+                None => 0,
+            };
+            let depth = end - changed;
+            assert!(end - rewound <= 2 * depth + act, "a change at {changed} ({depth} deep) rewound to {rewound}: {rungs:?}");
+        }
+        history.cut(100_000);
+        assert!(history.rungs.ends().iter().all(|&rung| rung <= 100_000), "a cut drops the rungs past it");
+        let deepest = history.rungs.ends().first().copied();
+        let snapshot = deepest.and_then(|rung| history.take_at(rung));
+        assert!(snapshot.is_some(), "a rung is taken out to rewind to");
+        if let Some(snapshot) = snapshot {
+            let before = history.rungs.ends().len();
+            history.put_back(snapshot);
+            assert_eq!(history.rungs.ends().len(), before + 1, "and put back where it was");
+        }
     }
 }

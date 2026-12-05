@@ -4,7 +4,7 @@
 //! - [`Region`]: a run of memory a tier gave out, RAII: its memory is returned when it drops.
 //! - [`Block`]: what a consumer holds: its own key, its region, where its bytes are now, and pins.
 //! - [`link`]: how a block's bytes move between tiers: a pointer, the OS's paging, one DMA of one block.
-//! - [`streamer`]: the one SAGE component that moves blocks, soonest demanded first, on its own worker.
+//! - [`pager`]: the readiness part that brings each mind's blocks to her consumer's tier, the most pressed first.
 //!
 //! A block's bytes are the consumer's native layout. Nothing here reads, copies or encodes them.
 
@@ -13,9 +13,10 @@ mod instances;
 mod region;
 mod tier;
 pub mod link;
-pub mod streamer;
+pub mod pager;
+pub mod slab; // many small forms in one region, moved together (UNIFIED-PAGING "Small forms share slabs")
 
 pub use block::{Block, Pin, Placement};
 pub use instances::{Instance, Reclaimed};
-pub use region::{Backing, Region, RegionRefusal};
+pub use region::{Backing, Claim, ClaimRefused, Region, RegionRefusal, Regions};
 pub use tier::TierKind;

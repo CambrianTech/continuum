@@ -38,6 +38,7 @@ fn claims(window_newest: Newest, view: Vec<FlexClaim>, reply_priority: u8) -> Ac
         last_move: Leveled::one(Rungs::whole(200)),
         history: Span { floor: 0, min: 0, want: 600 },
         reply: reply(800, 2_400, reply_priority),
+        view_held: view.iter().map(|claim| claim.min_tokens.max(claim.floor_tokens)).fold(0u32, u32::saturating_add), // what each claim holds
         view: view.into_iter().map(ViewClaim::from).collect(),
         price: ContextPrice::Unmeasured,
         trained: TrainedContext::Unreported,
@@ -152,6 +153,7 @@ fn aikos_newest_result_is_whole_and_her_tools_collapse_around_it() {
         history: Span { floor: 0, min: 0, want: 2_000 },
         reply: reply(574, 574, 8),
         view: vec![FlexClaim { required: true, ..view_source("conversation", 4, 1_200, 30_000) }.into()],
+        view_held: 1_200, // started at its floor
         price: ContextPrice::Unmeasured,
         trained: TrainedContext::Unreported,
     };
@@ -356,6 +358,7 @@ fn every_leveled_claims_floor_is_its_items_hard_limit() {
         history: Span { floor: 0, min: 0, want: 4_000 },
         reply: reply(446, 2_000, 10),
         view: vec![FlexClaim { required: true, ..view_source("conversation", 4, 1_500, 9_000) }.into()],
+        view_held: 1_500, // started at its floor
         price: ContextPrice::Unmeasured,
         trained: TrainedContext::Unreported,
     };
@@ -467,6 +470,7 @@ fn act_through_the_view(day: &Recorded, view: &mut View<String>, sources: &[&dyn
         history: Span::default(),
         reply: reply(day.reply_tokens.value, day.reply_tokens.value, 8),
         view: source_claims.iter().map(as_claim).map(ViewClaim::from).collect(),
+        view_held: tokens(view.held_total(&crate::cost::Chars)) as u32,
         price: ContextPrice::Unmeasured,
         trained: TrainedContext::Unreported,
     };

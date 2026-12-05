@@ -10,6 +10,7 @@ continuum-base = { workspace = true } # probes on the dataflow graph's seams
 async-trait = { workspace = true }
 futures-util = { workspace = true }
 uuid = { workspace = true }
+serde = { workspace = true } # an input revision is written into decision capture frames as it is (binary, borrowed)
 tracing = { workspace = true } # continuum_base::probe! expands to it
 parking_lot = { workspace = true } # an artifact's settle slot: held only for a swap, never across an await
 

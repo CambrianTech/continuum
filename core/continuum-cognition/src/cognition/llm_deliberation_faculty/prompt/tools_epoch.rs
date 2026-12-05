@@ -54,23 +54,11 @@ use continuum_context::allocation::{id, ActPlan, Head};
 
 use super::framing::FramingOffer;
 use super::*;
-use crate::cognition::tool_surface::{SelectedSurface, SurfaceReason, ToolSet, ToolsLeveled};
+use crate::cognition::tool_surface::{SelectedSurface, ToolSet, ToolsLeveled};
 
-/// What her head holds for its epoch: her verbs as canonical names in the order sent, each at its
-/// level, why, the held-card moves they were selected for, and her menu's expanded categories.
-#[derive(Clone, Debug)]
-pub(in super::super) struct ToolsEpoch {
-    names: Vec<String>,
-    /// Each verb's level, in sent order (`tool_surface::VerbLevels`: 0 whole).
-    levels: Vec<usize>,
-    reason: SurfaceReason,
-    /// The held-card moves it was selected for (`HeldWork::move_commands`).
-    moves: Vec<String>,
-    /// Moves that changed since and whose set waits for her head's next epoch: said once.
-    waiting: Vec<String>,
-    /// The menu categories her framing shows expanded (`framing.rs`).
-    menu: BTreeSet<String>,
-}
+/// What her head holds for its epoch: one type with what her checkpoint keeps
+/// (`working_memory::held_tools`), so a restart resumes it as it resumes her view.
+pub(in super::super) use crate::cognition::working_memory::held_tools::HeldTools as ToolsEpoch;
 
 impl ToolsEpoch {
     /// The menu categories her head holds expanded.
@@ -134,7 +122,15 @@ impl LlmDeliberationFaculty {
     /// moves add ride the tail until her head's next epoch), else this act's selection. Demand
     /// never depends on a grant.
     pub(in super::super) fn tools_offer(&self, ws: &Workspace, charge: &dyn Fn(usize) -> u32) -> ToolsOffer {
-        let held = self.tools_epoch.lock().clone();
+        let held = {
+            let mut held = self.tools_epoch.lock();
+            // a restart resumes the head her checkpoint kept, as `advance_view` resumes her view: once, at this
+            // faculty's first offer, so a surface rebuilt later is chosen afresh and never re-adopts it
+            if !self.tools_resumed.swap(true, std::sync::atomic::Ordering::Relaxed) && held.is_none() {
+                *held = self.working_memory.as_deref().and_then(|memory| memory.held_tools());
+            }
+            held.clone()
+        };
         let moves = ws.held.move_commands();
         let fresh = self.select_tool_surface(ws);
         let changed = held.as_ref().is_some_and(|held| held.moves != moves);
@@ -231,7 +227,7 @@ impl LlmDeliberationFaculty {
 
     /// What her head costs as it renders: the system message at `menu` and the tool `surface`.
     fn head_tokens(&self, ws: &Workspace, menu: &BTreeSet<String>, surface: &SelectedSurface) -> usize {
-        let system = self.compose_system_split(menu, ws.directed_at_self(), ws.self_initiated, ws.now_ms, Self::holds_live_work(ws)).stable;
+        let system = self.compose_system_split(menu, ws.now_ms).stable;
         Self::framing_cost(&system).saturating_add(surface.tokens)
     }
 
@@ -240,26 +236,36 @@ impl LlmDeliberationFaculty {
     /// (`head_funded`): then the next head (her changed moves' set, or her levels risen) is adopted
     /// and held. An act with no held set (the first, or one whose levels were re-chosen) holds what
     /// it sends.
-    pub(in super::super) fn retain_tools(&self, choice: ToolsChoice, refused: bool, head_funded: bool) -> (SelectedSurface, BTreeSet<String>) {
+    pub(in super::super) fn prepare_tools(&self, choice: ToolsChoice, refused: bool, head_funded: bool) -> (SelectedSurface, BTreeSet<String>, Option<ToolsEpoch>) {
         let ToolsChoice { sent, levels, kept, moves, menu, next } = choice;
         if refused {
-            return (sent, menu); // a refused turn sent no surface
+            return (sent, menu, None);
         }
         let (sent, levels, menu, moves) = match next {
             Some(next) if head_funded => (next.surface, next.levels, next.menu, moves),
             Some(_) if kept => {
-                // Her set waits for her head's next epoch; the change is said once.
-                if let Some(held) = self.tools_epoch.lock().as_mut() {
-                    held.waiting = moves.clone();
+                let mut epoch = self.tools_epoch.lock().clone();
+                if let Some(held) = epoch.as_mut() {
+                    held.waiting = moves;
                     held.levels = levels;
                     held.menu = menu.clone();
                 }
-                return (sent, menu);
+                return (sent, menu, epoch);
             }
             _ => (sent, levels, menu, moves),
         };
-        *self.tools_epoch.lock() = Some(ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu: menu.clone() });
-        (sent, menu)
+        let epoch = ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu: menu.clone() };
+        (sent, menu, Some(epoch))
+    }
+
+    /// Publish only after the final fit and budget check accept the prompt. A refused fit
+    /// has no new tool head to resume, even when its allocation proposed cheaper levels.
+    pub(in super::super) fn commit_tools(&self, held: ToolsEpoch) {
+        let mut epoch = self.tools_epoch.lock();
+        if let Some(memory) = self.working_memory.as_deref() {
+            memory.keep_tools(Some(held.clone()));
+        }
+        *epoch = Some(held);
     }
 }
 
@@ -288,7 +294,7 @@ mod review_growth_tests {
         let ws = Workspace::new("what changed on the board?");
         let charge = |tokens: usize| tokens as u32;
         let offer = faculty.tools_offer(&ws, &charge);
-        let framing = faculty.framing_offer(&ws, false, offer.names(), None, &charge);
+        let framing = faculty.framing_offer(&ws, offer.names(), None, &charge);
         let floor = framing.leveled.at_limit();
         assert!(floor.cost < framing.leveled.want(), "fixture: menu can rise");
         let window = (framing.leveled.want() + offer.head().leveled.want()) * 2;
@@ -298,6 +304,7 @@ mod review_growth_tests {
             grounding: Leveled::default(), last_move: Leveled::default(), history: Span::default(),
             reply: FlexClaim { source_id: id::REPLY.into(), priority: 1, floor_tokens: 0, min_tokens: 0, max_tokens: 0, required: false },
             view: Vec::new(),
+            view_held: 0,
             price: continuum_context::price::ContextPrice::Unmeasured,
             trained: continuum_context::allocation::TrainedContext::Unreported,
         });
@@ -305,8 +312,8 @@ mod review_growth_tests {
         assert!(act.rise(id::TOOLS).is_none(), "fixture: tools stay at same level");
         let choice = faculty.granted_tools(&ws, offer, &framing, &act, &charge);
         let next = choice.next.as_ref().expect("test: menu rise has next head");
-        let before = faculty.compose_system_split(&choice.menu, false, false, None, false).stable;
-        let after = faculty.compose_system_split(&next.menu, false, false, None, false).stable;
+        let before = faculty.compose_system_split(&choice.menu, None).stable;
+        let after = faculty.compose_system_split(&next.menu, None).stable;
         let delta = (LlmDeliberationFaculty::framing_cost(&after) + next.surface.tokens)
             .saturating_sub(LlmDeliberationFaculty::framing_cost(&before) + choice.sent.tokens);
         assert!(delta > 0, "fixture: rendered head actually grows");

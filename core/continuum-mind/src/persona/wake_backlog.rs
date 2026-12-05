@@ -32,8 +32,6 @@ pub(crate) struct PendingInput {
     uncertain: Vec<(Uuid, Uuid)>,
     /// Uncertain rows a completed turn has answered: the loop closes them.
     answered: Vec<Uuid>,
-    /// When she last passed her initiative turn; engagement forgets it (card d0cf9473).
-    initiative_passed_at_ms: Option<u64>,
 }
 mod recovered;
 struct RetainedInput {
@@ -146,7 +144,8 @@ impl PendingInput {
             use crate::cognition::conversation::room_event::RoomWork;
             match work {
                 RoomWork::Reviewed { card_id, .. } | RoomWork::StateChanged { card_id, .. }
-                | RoomWork::Submitted { card_id, .. } | RoomWork::Claimed { card_id, .. } => Some(*card_id),
+                | RoomWork::Submitted { card_id, .. } | RoomWork::Claimed { card_id, .. }
+                | RoomWork::Opened { card_id, .. } | RoomWork::Merged { card_id, .. } | RoomWork::Released { card_id, .. } => Some(*card_id),
                 RoomWork::Other { .. } => None,
             }
         };
@@ -158,10 +157,8 @@ impl PendingInput {
             if self.work_witnesses[index].1 == *work { return; }
             self.work_witnesses.remove(index);
         }
+        // one witness per room, card and kind (the newest replaced it above): the cards of her rooms bound it
         self.work_witnesses.push_back((message.room_id, work.clone()));
-        if self.work_witnesses.len() > super::perception_region::UNPERCEIVED_CAP {
-            self.work_witnesses.pop_front();
-        }
         self.payload_changed(message);
     }
     pub(crate) fn take_ready_self(&mut self, room: Option<Uuid>) -> bool {
@@ -192,33 +189,6 @@ impl PendingInput {
             Some(room) => room,
             None => std::future::pending().await,
         }
-    }
-    pub(crate) fn settle_work(&mut self, work: &crate::persona::act_question::WorkQuestionOutcome) {
-        if let Some(room) = work.room {
-            match &work.capacity {
-                Some(refusal) => {
-                    self.park_self(room, refusal);
-                }
-                None => {
-                    self.self_refusals.remove(&room);
-                }
-            }
-        }
-    }
-    /// Her initiative turn's outcome on the self-cycle that began at `cycle_ms`: a pass is
-    /// remembered so the next beat waits for her perception to move
-    /// ([`Initiative::on_beat`](crate::persona::initiative_turn::Initiative::on_beat));
-    /// engagement forgets it. The cycle's start, not its end: a line that arrived while
-    /// she deliberated may not be in what she passed on, so it still moves her.
-    pub(crate) fn note_initiative(&mut self, work: &crate::persona::act_question::WorkQuestionOutcome, cycle_ms: u64) {
-        if work.engaged {
-            self.initiative_passed_at_ms = None;
-        } else if work.drove {
-            self.initiative_passed_at_ms = Some(cycle_ms);
-        }
-    }
-    pub(crate) fn initiative_passed_at_ms(&self) -> Option<u64> {
-        self.initiative_passed_at_ms
     }
     pub(crate) fn settle_self(
         &mut self,
@@ -429,15 +399,9 @@ mod tests {
         elsewhere.room_id = Uuid::new_v4();
         pending.payload_changed(&elsewhere);
         pending.settle_self(elsewhere.room_id, &SettleStep::Passed { reason: None });
-        pending.settle_work(&crate::persona::act_question::WorkQuestionOutcome {
-            drove: true,
-            room: Some(elsewhere.room_id),
-            capacity: None,
-            engaged: true,
-        });
         assert!(
             pending.self_refusals.contains_key(&original.room_id),
-            "unrelated room input and completed work cannot unpark the original continuation"
+            "unrelated room input and a turn elsewhere cannot unpark the original continuation"
         );
         assert!(
             futures_util::FutureExt::now_or_never(pending.when_capacity_frees()).is_none(),

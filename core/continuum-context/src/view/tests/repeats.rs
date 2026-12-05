@@ -1,15 +1,27 @@
 //! CONTINUUM-ENGINE section 5 invariant 4: an unchanged observation arrives as a repeat only while the whole it
 //! repeats is in front of her.
 use super::*;
-use crate::cause::{Act, ContentHash, Fingerprint, ToolEffect};
+use crate::cause::{Act, ContentHash, Fingerprint, RefusalKey, ToolEffect};
 
 /// Her acts as one chain, each caused by the one before; each act's content is its raw
 /// output's hash, never its labelled rendering (two equal outputs compare equal).
-struct Acts(Vec<(&'static str, &'static str, ToolEffect, String)>);
+struct Acts(Vec<(&'static str, &'static str, ToolEffect, String, Option<RefusalKey>)>);
+
+/// The call an act made.
+struct Attempt {
+    verb: &'static str,
+    args: &'static str,
+    effect: ToolEffect,
+}
 
 impl Acts {
     fn push(&mut self, verb: &'static str, args: &'static str, effect: ToolEffect, output: &str) {
-        self.0.push((verb, args, effect, output.to_owned()));
+        self.0.push((verb, args, effect, output.to_owned(), None));
+    }
+
+    /// An act its producer refused before any effect, with this typed key.
+    fn push_refused(&mut self, attempt: Attempt, output: &str, key: RefusalKey) {
+        self.0.push((attempt.verb, attempt.args, attempt.effect, output.to_owned(), Some(key)));
     }
 
     /// Her history as of act `n`: the acts before her newest.
@@ -30,10 +42,10 @@ impl Source<String> for Acts {
         self.0
             .iter()
             .enumerate()
-            .map(|(i, (verb, args, effect, output))| {
+            .map(|(i, (verb, args, effect, output, refused))| {
                 let seq = i + 1;
                 let cause = if seq == 1 { Cause::Root(crate::cause::Origin::ActivityStart) } else { Cause::Of(id(seq - 1)) };
-                let act = Act { fingerprint: Fingerprint::of([(*verb, args.as_bytes())]), effect: *effect };
+                let act = Act { fingerprint: Fingerprint::of([(*verb, args.as_bytes())]), effect: *effect, refused: *refused };
                 Item::rendered(id(seq), cause, seq.to_string(), format!("[#{seq} {verb}] {output}"), Content::Hashed(ContentHash::of(output)))
                     .with_pointer(format!("[#{seq} {verb}: collapsed; reopen with tool/output act={seq}]"))
                     .with_act(act)
@@ -96,7 +108,7 @@ fn a_cause_cycle_beneath_an_arrival_ends_the_walk() {
     std::thread::spawn(move || {
         let id = |seq: usize| ElementId::of(&[b"act", &seq.to_be_bytes()]);
         let read = |seq: usize, cause: Cause, output: &str| {
-            let act = Act { fingerprint: Fingerprint::of([("code/read", br#"{"path":"a.rs"}"#.as_slice())]), effect: ToolEffect::Observes };
+            let act = Act { fingerprint: Fingerprint::of([("code/read", br#"{"path":"a.rs"}"#.as_slice())]), effect: ToolEffect::Observes, refused: None };
             Item::rendered(id(seq), cause, seq.to_string(), output.to_owned(), Content::Hashed(ContentHash::of(output))).with_act(act)
         };
         let items = vec![read(1, Cause::Of(id(2)), "one"), read(2, Cause::Of(id(1)), "two"), read(3, Cause::Of(id(2)), "three")];
@@ -122,6 +134,55 @@ fn only_a_declared_observation_can_repeat() {
         assert_eq!(view.advance(&[&acts]).repeats, 0, "{effect:?}");
         assert!(view.renders("acts", "1") && view.renders("acts", "2"), "{effect:?}: both occurrences whole");
     }
+}
+
+/// The merge gate's refusal of #1707: its review does not cover this head.
+fn review_gap(head: &[u8]) -> RefusalKey {
+    RefusalKey::of("merge.review_gap", &[b"3d6b72bf", head])
+}
+
+const REFUSED: &str = "[invalid] pull request #1707 links card 3d6b72bf, and its review does not cover the head";
+
+// what this catches: Aiko on the M5, 2026-11-30 19:02-19:12Z: pr-merge refused twelve times with repeats=0, because
+// a tool that changes the world (or declares nothing) never repeats. Two refusals its producer confirmed came before
+// any effect, with the same typed key, are the same outcome (Codex's review of #6341).
+#[test]
+fn the_same_request_refused_on_the_same_dependency_is_a_repeat() {
+    for effect in [ToolEffect::Changes, ToolEffect::Undeclared] {
+        let mut acts = Acts(Vec::new());
+        let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
+        acts.push_refused(Attempt { verb: "code/github/pr-merge", args: r#"{"number":1707}"#, effect }, REFUSED, review_gap(b"87e6bfaa"));
+        assert_eq!(view.advance(&[&acts]).repeats, 0, "{effect:?}");
+        acts.push_refused(Attempt { verb: "code/github/pr-merge", args: r#"{"number":1707}"#, effect }, REFUSED, review_gap(b"87e6bfaa"));
+        assert_eq!(view.advance(&[&acts]).repeats, 1, "{effect:?}");
+        assert!(rendered(&view).contains("[#2 repeat of #1, outcome unchanged"), "{effect:?}");
+    }
+}
+
+// what this catches: a refusal on a new dependency (the head moved, so a review is owed on another commit) shown as a
+// repeat of the old one; the words can be identical, the key is not.
+#[test]
+fn a_refusal_on_another_dependency_is_not_a_repeat() {
+    let mut acts = Acts(Vec::new());
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
+    acts.push_refused(Attempt { verb: "code/github/pr-merge", args: r#"{"number":1707}"#, effect: ToolEffect::Changes }, REFUSED, review_gap(b"87e6bfaa"));
+    view.advance(&[&acts]);
+    acts.push_refused(Attempt { verb: "code/github/pr-merge", args: r#"{"number":1707}"#, effect: ToolEffect::Changes }, REFUSED, review_gap(b"244c059a"));
+    assert_eq!(view.advance(&[&acts]).repeats, 0);
+    assert!(view.renders("acts", "1") && view.renders("acts", "2"));
+}
+
+// what this catches (Codex's review of #6341): an error after dispatch, such as a timeout after the merge succeeded
+// remotely, read as "nothing changed" because its words match an earlier one. It carries no refusal key, so it is
+// never a repeat: its outcome waits for the completion owner.
+#[test]
+fn an_error_after_dispatch_is_never_a_repeat_whatever_its_words() {
+    let mut acts = Acts(Vec::new());
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
+    acts.push("code/github/pr-merge", r#"{"number":1707}"#, ToolEffect::Changes, "[internal] timed out waiting for GitHub");
+    view.advance(&[&acts]);
+    acts.push("code/github/pr-merge", r#"{"number":1707}"#, ToolEffect::Changes, "[internal] timed out waiting for GitHub");
+    assert_eq!(view.advance(&[&acts]).repeats, 0);
 }
 
 // what this catches: a repeat pointing at a whole that is not in front of her (collapsed by
@@ -208,6 +269,23 @@ fn tail_item(acts: &Acts, seq: usize) -> Item<String> {
     let mut item = acts.items().remove(seq - 1);
     item.key = format!("act/{seq}/result");
     item
+}
+
+// what this catches (the M5, 2026-12-05 03:02:13Z, Aiko: view/actions held 125 tokens of the 6,160 her epoch sent, so
+// the price gave the rest away and her view turned over with window to spare): a source's held counted only events keyed
+// under its own name, while her act loop joins the epoch through her tail under `tail/…` with her actions' element. What
+// the tail sent of an act is that act's source's held, whichever key carried it.
+#[test]
+fn what_her_tail_sent_of_an_act_is_held_by_her_actions() {
+    let mut acts = Acts(Vec::new());
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
+    acts.push("code/read", r#"{"path":"a.rs"}"#, ToolEffect::Observes, &body("a.rs"));
+    let judged = view.judge_tail(&Tail(vec![tail_item(&acts, 1)]), &Acts(Vec::new()), |_| Level::Full);
+    let sent: usize = judged.iter().map(|judged| crate::epoch::Block::chars(&judged.text)).sum();
+    view.append_tail(judged);
+    view.sent();
+    let held = view.claims(&crate::cost::Chars, &[&acts])[0].held;
+    assert!(held >= sent, "her actions hold what her tail sent of act 1: held {held} < sent {sent}");
 }
 
 // what this catches: her act shown twice, once as her tail showed it and again as her actions offer

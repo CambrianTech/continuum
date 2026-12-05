@@ -373,13 +373,6 @@ pub struct CardHands {
     pub(crate) lease: std::sync::Arc<crate::identity::hands_gate::HandsLease>,
 }
 
-impl CardHands {
-    /// Where these hands stand: the claim's checkout, rooted once.
-    pub(crate) fn root(&self) -> Option<std::path::PathBuf> {
-        acting_root_in(self.hands.persona_id, Some(self.context))
-    }
-}
-
 /// The end of one turn on a card: the act's work is WIP-committed on the card's branch and
 /// pushed (card 73eefbbb), so a node she is next staged on fetches it and a seat change waits
 /// on it. Her hands stay where they are; nothing is restored, because nothing moved.
@@ -464,6 +457,10 @@ pub(crate) async fn drive_in_held_card(
         Some(&mut capture as &mut dyn crate::cognition::act_observe::TurnCredit),
     )
     .await;
+    // Every turn ends here, whatever woke her: her turn-scoped pins age once.
+    if let Some(body) = cycle.acting() {
+        body.working_memory.end_of_turn();
+    }
     let credit = capture.into_credit();
     let sync = CardSync { hands: held.hands, acts: outcome.acts };
     (outcome, credit, sync)
@@ -528,9 +525,8 @@ mod tests {
     #[test]
     fn every_live_turn_drives_through_the_held_card_binding() {
         for (file, source) in [
-            ("service_loop/burst_fingerprint.rs", include_str!("service_loop/burst_fingerprint.rs")),
+            ("service_loop/self_cycle.rs", include_str!("service_loop/self_cycle.rs")),
             ("service_loop/turn_cycle.rs", include_str!("service_loop/turn_cycle.rs")),
-            ("initiative_turn.rs", include_str!("initiative_turn.rs")),
         ] {
             let production = source.split("#[cfg(test)]").next().unwrap_or(source); // unwrap_or: split always yields a first piece; the whole file when it has no tests
             assert!(production.contains("drive_in_held_card("), "{file}: a live turn drives through the held-card binding");

@@ -25,39 +25,14 @@ use crate::inference::sse_stream::StreamToolAccum;
 pub(super) enum ChatTurnError {
     #[error(transparent)]
     Refused(#[from] llama::ChatRefusal),
-    #[error("the chat render returned unreadable JSON: {0}")]
-    Unreadable(#[from] serde_json::Error),
-    #[error("the chat render describes no prompt")]
-    NoPrompt,
     /// The model's own tool-choice parser takes a mode; a named tool is not forced through it yet.
     /// Carries the choice she asked for, as she asked it.
     #[error("tool_choice {choice:?} is not supported in-process yet")]
     SpecificToolChoice { choice: ToolChoice },
-}
-
-/// What the render describes, read as a type: the prompt the engine decodes from, the generation
-/// prompt it ends with, and the template's extra stops. Its grammar, triggers and thinking tags stay
-/// native: the render builds her sampler from them (`llama::ChatRender::sampler`).
-#[derive(serde::Deserialize)]
-pub(super) struct Described {
-    prompt: Option<String>,
-    #[serde(default)]
-    generation_prompt: String,
-    #[serde(default)]
-    pub(super) additional_stops: Vec<String>,
-}
-
-impl Described {
-    /// The prompt without its generation prompt: what a later act that keeps these messages holds
-    /// unchanged. `None` when the prompt does not end in its own generation prompt.
-    fn held(&self) -> Option<&str> {
-        self.prompt.as_deref()?.strip_suffix(self.generation_prompt.as_str())
-    }
-}
-
-/// What the render describes.
-pub(super) fn described(render: &llama::ChatRender) -> Result<Described, ChatTurnError> {
-    Ok(serde_json::from_str(&render.describe()?)?)
+    /// A continuation's render holds its stub turn's mark other than exactly once, so where her turn ends in it
+    /// is unknown.
+    #[error("the continuation's render holds its stub turn {found} times, not once")]
+    TailUnmarked { found: usize },
 }
 
 /// Where her view ends: inside the prompt this render produced (its first `n` bytes, by construction:
@@ -91,7 +66,7 @@ impl View {
 /// that keeps it prefills only what follows (CONTINUUM-ENGINE 4.15). `None` for a turn with no view.
 pub(super) fn view_text(
     request: &TextGenerationRequest,
-    full: &Described,
+    full: &llama::ChatRender,
     thinking: bool,
     render: impl FnOnce(&Value) -> Result<llama::ChatRender, ChatTurnError>,
 ) -> Result<Option<View>, ChatTurnError> {
@@ -101,28 +76,7 @@ pub(super) fn view_text(
     }
     let view = TextGenerationRequest { messages: request.messages[..held].to_vec(), ..request.clone() };
     let body = thinking_request(&view, thinking)?;
-    Ok(described(&render(&body)?)?.held().map(|held| View::Rendered(held.to_owned())))
-}
-
-/// The message her render parses from what the model wrote (common/chat's OpenAI-compatible
-/// message): content, reasoning, and native calls, each absent or null when she wrote none.
-#[derive(serde::Deserialize)]
-struct ParsedMessage {
-    content: Option<String>,
-    reasoning_content: Option<String>,
-    tool_calls: Option<Vec<ParsedCall>>,
-}
-
-#[derive(serde::Deserialize)]
-struct ParsedCall {
-    id: Option<String>,
-    function: ParsedFunction,
-}
-
-#[derive(serde::Deserialize)]
-struct ParsedFunction {
-    name: Option<String>,
-    arguments: Option<String>,
+    Ok(render(&body)?.held().map(|held| View::Rendered(held.to_owned())))
 }
 
 /// The OpenAI-shaped request her template renders: her wire messages, her tools when she has
@@ -159,9 +113,31 @@ pub(super) fn thinking_request(request: &TextGenerationRequest, thinking: bool) 
     Ok(body)
 }
 
-/// The prompt the render describes, which the engine decodes from.
-pub(super) fn prompt_of(described: &Described) -> Result<String, ChatTurnError> {
-    described.prompt.clone().ok_or(ChatTurnError::NoPrompt)
+/// A stub ask and turn ahead of a continuation's messages, each a private-use character no text of hers holds: the
+/// template renders the messages after an assistant turn exactly as it does after hers, and the stub turn's mark
+/// says where her turn's words end ([`tail_of`]). The ask is there because a template may require a user query
+/// before an assistant turn (Qwen's raises without one).
+const STUB_ASK: &str = "\u{E000}";
+const STUB_TURN: &str = "\u{E001}";
+
+/// [`thinking_request`] for a request that follows a generation of hers (`after_generation`): its messages are
+/// only what comes after her turn, rendered after the stub turn.
+pub(super) fn continuation_request(request: &TextGenerationRequest, thinking: bool) -> Result<Value, ChatTurnError> {
+    let mut messages = Vec::with_capacity(request.messages.len() + 2);
+    messages.push(crate::ai::types::ChatMessage::text("user", STUB_ASK));
+    messages.push(crate::ai::types::ChatMessage::text("assistant", STUB_TURN));
+    messages.extend(request.messages.iter().cloned());
+    thinking_request(&TextGenerationRequest { messages, ..request.clone() }, thinking)
+}
+
+/// What a continuation's render holds after the stub turn's words: her turn's end (the template's own
+/// end-of-turn), then what follows it, ending with the generation prompt. Refused unless the mark is held once.
+pub(super) fn tail_of(prompt: &str) -> Result<&str, ChatTurnError> {
+    let marks: Vec<usize> = prompt.match_indices(STUB_TURN).map(|(at, _)| at).collect();
+    match marks.as_slice() {
+        [at] => Ok(&prompt[at + STUB_TURN.len()..]),
+        _ => Err(ChatTurnError::TailUnmarked { found: marks.len() }),
+    }
 }
 
 /// What the model wrote, read by her render: the visible text, her reasoning, and her native calls.
@@ -193,8 +169,7 @@ impl ParsedTurn {
         let marker = written.rsplit_once("<function=").and_then(|(_, rest)| rest.split_once('>'))
             .map(|(name, _)| name)
             .filter(|name| !name.is_empty() && name.len() <= 128 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)));
-        let offered = marker.map(|name| request.tools.as_deref().into_iter().flatten()
-            .chain(request.tail_tools.as_deref().into_iter().flatten()).any(|tool| tool.name == name));
+        let offered = marker.map(|name| request.offered_tools().any(|tool| tool.name == name));
         let chars: Vec<char> = written.chars().collect();
         let tail: String = chars[chars.len().saturating_sub(160)..].iter().collect();
         continuum_base::probe!(
@@ -215,21 +190,24 @@ impl ParsedTurn {
 
 /// Parse the finished output with the render that produced its prompt. `end` is why the generation
 /// stopped, so a call the output limit cut is typed as cut, never as bad JSON.
-pub(super) fn parse_turn(render: &llama::ChatRender, written: &str, end: GenerationEnd) -> Result<ParsedTurn, ChatTurnError> {
-    let message: ParsedMessage = serde_json::from_str(&render.parse(written, false)?)?;
-    let written_text = |text: Option<String>| text.filter(|text| !text.is_empty());
-    let raw = message.tool_calls.into_iter().flatten().map(|call| StreamToolAccum {
+pub(super) fn parse_turn(render: llama::ChatRender, said: llama::Said<'_>, end: GenerationEnd) -> Result<ParsedTurn, ChatTurnError> {
+    let message = render.finish(said)?;
+    let raw = message.calls().map(|call| StreamToolAccum {
         // A template that names no call id (Qwen's) gets one minted here, as llama-server minted one
         // for its /v1 reply: her result must answer an id, and an empty one is refused downstream
         // (the M5 at 6d1396e62f, 06:21-06:26Z: 19 turns refused as mismatched call/result ids).
-        id: call.id.filter(|id| !id.is_empty()).unwrap_or_else(|| format!("call_{}", uuid::Uuid::new_v4().simple())), // unwrap_or_else: an unnamed call gets a fresh unique id
-        name: call.function.name.unwrap_or_default(), // unwrap_or_default: a nameless call is dropped by the assembler, never run
-        arguments: call.function.arguments.unwrap_or_default(), // unwrap_or_default: no arguments parse as no JSON and are typed by the assembler
+        id: match call.id {
+            "" => format!("call_{}", uuid::Uuid::new_v4().simple()),
+            id => id.to_owned(),
+        },
+        name: call.name.to_owned(),
+        arguments: call.arguments.to_owned(),
     });
+    let tool_calls = native_tool_calls::assemble(raw, end);
     Ok(ParsedTurn {
-        text: written_text(message.content).unwrap_or_default(), // unwrap_or_default: a turn that only called a tool has no visible text
-        reasoning: written_text(message.reasoning_content),
-        tool_calls: native_tool_calls::assemble(raw, end),
+        text: message.content().to_owned(),
+        reasoning: Some(message.reasoning()).filter(|reasoning| !reasoning.is_empty()).map(str::to_owned),
+        tool_calls,
     })
 }
 
@@ -258,6 +236,85 @@ pub(super) fn finish_reason(end: GenerationEnd, called: bool) -> FinishReason {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A turn recorded live: the request as cognition sent it, and what she wrote after its generation prompt.
+    #[derive(serde::Deserialize)]
+    struct Recorded {
+        model_id: String,
+        request: TextGenerationRequest,
+        written: String,
+    }
+
+    // what this catches: her call read from her text alone. A template's parser matches its markers (`<tool_call>`,
+    // `<think>`) by token id since upstream's token-aware parsing (1014775c8); the boundary parsed her decoded text,
+    // so every native call came back as content and the text lift kept each object argument as a string (the M5,
+    // 2026-12-05: every code/edit refused, `edit_mode` a JSON string). Her recorded turn, rendered by the engine's own
+    // request on the registered model, reads as her call with `edit_mode` an object and her reasoning split off.
+    fn recorded() -> Recorded {
+        match serde_json::from_str(include_str!("../../../fixtures/chat_turn/2026-12-05-benchy-code-edit.json")) {
+            Ok(recorded) => recorded,
+            Err(refused) => panic!("the recorded turn does not read: {refused}"),
+        }
+    }
+
+    #[test]
+    fn her_recorded_call_is_read_from_her_ids_on_the_registered_model() {
+        let recorded = recorded();
+        let registry = match crate::model_registry::catalog::registry() {
+            Ok(registry) => registry,
+            Err(refused) => panic!("the catalog does not load: {refused:?}"),
+        };
+        // The registered model is read from the node's own store, the one every node downloads into (the
+        // production home rule), for this read only: every other test keeps its own empty home.
+        // Read while no other test's fixture is swapping the home variables.
+        let store = {
+            let _home = crate::paths::test_home::HomeGuard::preserve_blocking();
+            continuum_base::home::continuum_home()
+        };
+        let store = match store {
+            Ok(store) => store,
+            Err(refused) => panic!("no continuum home: {refused}"),
+        };
+        let Some(home) = store.parent() else { panic!("{} has no parent", store.display()) };
+        let path = crate::paths::test_home::with_test_home(home, || {
+            registry.model(&recorded.model_id).and_then(crate::model_registry::resolve_gguf_for_model)
+        });
+        let Some(path) = path else {
+            panic!("{} is registered and downloaded on every node; it is not on this one", recorded.model_id)
+        };
+        let model = match llama::Model::load_vocab(&path) {
+            Ok(model) => model,
+            Err(refused) => panic!("{}: {refused}", path.display()),
+        };
+        let templates = llama::ChatTemplates::new(&model, None);
+        let body = thinking_request(&recorded.request, true);
+        let render = match (templates, body) {
+            (Ok(templates), Ok(body)) => templates.render(&body.to_string(), llama::ReasoningFormat::Auto),
+            (templates, body) => panic!("templates {:?}, request {:?}", templates.err(), body.err()),
+        };
+        let ids = model.tokenize(&recorded.written, false, true);
+        let turn = match (render, ids) {
+            (Ok(render), Ok(ids)) => parse_turn(render, llama::Said::new(&recorded.written, &ids), GenerationEnd::Finished),
+            (render, ids) => panic!("render {:?}, ids {:?}", render.err(), ids.err()),
+        };
+        let Ok(ParsedTurn { text, reasoning, tool_calls: Some(calls) }) = turn else { panic!("no native call read: {:?}", turn.err()) };
+        assert!(matches!(calls.as_slice(), [call] if call.name == "code_edit" && call.input["edit_mode"].is_object()), "{calls:?}");
+        assert!(reasoning.is_some_and(|reasoning| !reasoning.contains("<tool_call>")) && !text.contains("<tool_call>"), "text {text:?}");
+    }
+
+    // what this catches: a call written as text read with every value a string. The text reader
+    // (`CallReader`, the floor when an engine reads no call of its own) typed a value by its look,
+    // so her `edit_mode` object arrived as a JSON string and the kernel refused every code/edit
+    // (the M5, 2026-12-05). Her recorded text, read against the tools her recorded request offered,
+    // carries `edit_mode` as the object its schema (`$ref` EditMode) declares and her path as text.
+    #[test]
+    fn her_recorded_text_call_is_typed_by_the_tools_she_was_offered() {
+        let recorded = recorded();
+        let calls = crate::ai::json_in_prompt_tools::read_calls(&recorded.written, recorded.request.offered_tools());
+        assert!(matches!(calls.as_slice(), [call] if call.name == "code_edit"
+            && call.input["edit_mode"]["edits"].is_array()
+            && call.input["file_path"] == "core/continuum-core/src/bin/continuum/graceful_stop/mod.rs"), "{calls:?}");
+    }
 
     fn spec(name: &str) -> crate::ai::types::NativeToolSpec {
         crate::ai::types::NativeToolSpec {
@@ -348,5 +405,15 @@ mod tests {
         assert!(!carries_media(&turn(MessageContent::Parts(vec![ContentPart::Text { text: "hello".into() }]))));
         let video = crate::ai::types::VideoInput { url: None, base64: None, mime_type: None };
         assert!(carries_media(&turn(MessageContent::Parts(vec![ContentPart::Video { video }]))));
+    }
+
+    // what this catches: a continuation's tail cut anywhere but right after the stub turn's words, so her turn's
+    // end is held twice or never at the seam; and a render holding the mark twice (or not at all) used anyway.
+    #[test]
+    fn a_continuations_tail_opens_where_the_stub_turns_words_end() {
+        let rendered = format!("<|im_start|>user\n{STUB_ASK}<|im_end|>\n<|im_start|>assistant\n{STUB_TURN}<|im_end|>\n<|im_start|>user\nnew<|im_end|>\n<|im_start|>assistant\n");
+        assert_eq!(tail_of(&rendered).expect("test: one mark"), "<|im_end|>\n<|im_start|>user\nnew<|im_end|>\n<|im_start|>assistant\n");
+        assert!(matches!(tail_of("no mark"), Err(ChatTurnError::TailUnmarked { found: 0 })));
+        assert!(matches!(tail_of(&format!("{STUB_TURN}{STUB_TURN}")), Err(ChatTurnError::TailUnmarked { found: 2 })));
     }
 }

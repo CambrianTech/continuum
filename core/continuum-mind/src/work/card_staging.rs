@@ -261,6 +261,8 @@ impl CloneError {
             // an output held past the bound is a process gh started still running: maybe `git`
             CloneError::Gh(GhRunError::TimedOut { .. } | GhRunError::Incomplete { .. }) => true,
             CloneError::Gh(GhRunError::Spawn(_) | GhRunError::Failed { .. }) => false,
+            // refused by the GitHub budget before `gh` ran: nothing was written
+            CloneError::Gh(GhRunError::Throttled { .. } | GhRunError::Budget { .. }) => false,
             CloneError::NotOwnerSlashName { .. } | CloneError::Io { .. } => false,
         }
     }
@@ -432,8 +434,8 @@ async fn stage_swe(workspace: &Path, instance: &crate::cognition::swe_bench::Swe
             continuum_base::probe!(
                 class = "benchmark.staging.reset_after_verdict",
                 instance = %instance.instance_id,
-                verdict_ms = verdict_ms.unwrap_or(0),
-                work_ms = work_ms.unwrap_or(0),
+                verdict_ms = ?verdict_ms,
+                work_ms = ?work_ms,
                 "the checkout carried work older than the instance's RESOLVED verdict — settled \
                  work from a finished round; restaging pristine for this claim"
             );

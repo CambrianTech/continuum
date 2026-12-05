@@ -298,8 +298,7 @@ impl HeuristicInferenceAdapter {
             // the rag_inspect inference probe's JSON parser is
             // exercised end-to-end. `will_respond: true` keeps the
             // happy path going.
-            let inner = serde_json::to_string(&plain).expect("plain string serializes");
-            return format!("{{\"will_respond\":true,\"response\":{inner}}}");
+            return serde_json::json!({ "will_respond": true, "response": plain }).to_string();
         }
         if let Some(crate::ai::types::ResponseFormat::JsonSchema { json_schema }) = &req.response_format {
             // The smallest value the schema accepts, its strings the echo: a caller's typed parse
@@ -316,11 +315,11 @@ impl HeuristicInferenceAdapter {
         let kind = schema.get("type").and_then(Value::as_str);
         match kind {
             Some("object") => {
-                let required: Vec<&str> = schema
-                    .get("required")
-                    .and_then(Value::as_array)
-                    .map(|names| names.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default(); // unwrap_or_default: a schema with no `required` requires nothing
+                // A schema with no `required` requires nothing.
+                let required: Vec<&str> = match schema.get("required").and_then(Value::as_array) {
+                    Some(names) => names.iter().filter_map(Value::as_str).collect(),
+                    None => Vec::new(),
+                };
                 let properties = schema.get("properties").and_then(Value::as_object);
                 let object = required
                     .into_iter()
@@ -329,7 +328,11 @@ impl HeuristicInferenceAdapter {
                 Value::Object(object)
             }
             Some("array") => {
-                let fewest = schema.get("minItems").and_then(Value::as_u64).unwrap_or(0); // unwrap_or: no minItems allows an empty array
+                // No minItems allows an empty array.
+                let fewest = match schema.get("minItems").and_then(Value::as_u64) {
+                    Some(count) => count,
+                    None => 0,
+                };
                 let item = schema.get("items").map(|items| Self::minimal_instance(items, text));
                 Value::Array(item.into_iter().cycle().take(fewest as usize).collect())
             }
@@ -445,14 +448,14 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
                 .pop_front()
                 .ok_or_else(|| "heuristic adapter response script exhausted".to_string());
         }
-        let model = request
-            .model
-            .clone()
-            .unwrap_or_else(|| HEURISTIC_DEFAULT_MODEL.to_string());
-        let text = self
-            .canned_response
-            .clone()
-            .unwrap_or_else(|| Self::build_response_text(&request));
+        let model = match &request.model {
+            Some(model) => model.clone(),
+            None => HEURISTIC_DEFAULT_MODEL.to_string(),
+        };
+        let text = match &self.canned_response {
+            Some(canned) => canned.clone(),
+            None => Self::build_response_text(&request),
+        };
 
         // Token accounting: input = system + all message text;
         // output = response text. Same chars/4 heuristic the rest
@@ -476,10 +479,10 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
         let input_tokens = estimate_prompt_tokens(&input_text);
         let output_tokens = estimate_prompt_tokens(&text);
 
-        let request_id = request
-            .request_id
-            .clone()
-            .unwrap_or_else(|| format!("heuristic-{}", Self::determinism_prefix(&request)));
+        let request_id = match &request.request_id {
+            Some(id) => id.clone(),
+            None => format!("heuristic-{}", Self::determinism_prefix(&request)),
+        };
 
         Ok(TextGenerationResponse {
             text,
@@ -607,6 +610,7 @@ mod tests {
             tools: None,
             tail_tools: None,
             view_messages: None,
+            settled_messages: None,
             tool_choice: None,
             response_format: None,
             active_adapters: None,
@@ -719,7 +723,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn registers_and_round_trips_through_AdapterRegistry() {
+    async fn registers_and_round_trips_through_adapter_registry() {
         let mut registry = AdapterRegistry::new();
         registry.register(std::sync::Arc::new(HeuristicInferenceAdapter::new()), 99);
         assert!(registry.is_registered(HEURISTIC_PROVIDER_ID));

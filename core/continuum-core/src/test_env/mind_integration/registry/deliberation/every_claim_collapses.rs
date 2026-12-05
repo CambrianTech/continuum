@@ -25,7 +25,7 @@ const AIKO_WINDOW: u32 = 30_566;
 fn aikos_act(persona: Uuid, need: Option<u32>) -> (LlmDeliberationFaculty, Workspace) {
     use crate::ai::types::ResultCustody;
     use crate::cognition::working_memory::WorkingMemory;
-    use crate::cognition::working_set::{EmissionStop, WorkingSetRegistry};
+    use crate::cognition::working_set::{EmissionStop, MeasuredEmission, WorkingSetRegistry};
     use crate::cognition::workspace::Burst;
     let wm = Arc::new(WorkingMemory::new(8));
     let result: String = (0..60).map(|i| format!("src/lib.rs:{i}: pub fn handle_{i}(request: &Request) -> Response {{ … }}\n")).collect();
@@ -33,7 +33,7 @@ fn aikos_act(persona: Uuid, need: Option<u32>) -> (LlmDeliberationFaculty, Works
     let registry = WorkingSetRegistry::new();
     if let Some(need) = need {
         for tick in 1..=3 {
-            registry.record_emission_in_memory(persona, need, need / 2, EmissionStop::Landed, tick);
+            registry.record_emission_in_memory(persona, MeasuredEmission::new(need, need / 2, EmissionStop::Landed), tick);
         }
     }
     let faculty = LlmDeliberationFaculty::new(persona, "Aiko", "You are Aiko.", Arc::new(HeuristicInferenceAdapter::new()))
@@ -90,6 +90,7 @@ fn as_canary_priced(view: &DeliberationPromptView) -> ActClaims {
         last_move: whole(id::LAST_MOVE),
         history: Span { floor: 0, min: 0, want: want(id::HISTORY) },
         reply: continuum_context::flex::FlexClaim { source_id: id::REPLY.into(), priority: reply.priority, floor_tokens: reply.floor, min_tokens: reply.floor, max_tokens: reply.want, required: true },
+        view_held: receipt.claims.iter().filter(|c| c.source.starts_with(id::VIEW)).map(|c| c.floor).fold(0u32, u32::saturating_add), // what each view claim held at its floor
         view: view_claims,
         price: continuum_context::price::ContextPrice::Unmeasured,
         trained: continuum_context::allocation::TrainedContext::Unreported,

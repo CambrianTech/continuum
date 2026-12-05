@@ -31,6 +31,14 @@ On the M5, 2026-11-29, one afternoon:
 
 Each was fixed where it lived (#6323, #6324, #6325, #6326). They lived where they did because a mind's state and decisions are spread across functions, regions and caches that call one another. This design ends that. Every part of her is a SAGE part on her bus. Her state has one owner. Everything she does is a published event, readable by any part, tool, system process, the desktop, and other nodes.
 
+**The same class again, 2026-12-04, because steps 1-3 of §10 are not built** (the M5, 49f28069d9 then c675a0dabe):
+
+- **Every mind was cold after a restart.** Atlas held 254,094 tokens, was resumed in place, and re-prefilled 121k in 506 s while three minds waited nine minutes: her generated turns were re-rendered from parts with no place for her reasoning. What let an act follow the decoded bytes (`Turns` in `generated_turn.rs`, `HeldViews.answered` in the scheduler) is process memory outside her unit, and her `Lifecycle` has `suspend` with no `resume` (§4, §5).
+- **Who is on the Core had four deciders** (the lane, the driver, cognition's lane permits, the serving planner): 239 of 528 turns were divided between minds, 54.5 minutes lost (THE-LANE-ON-SAGE.md).
+- **One loop was read six ways.** A 157,830-token repeat left the engine as loose numbers, and the need estimator, pace, settle deadline, history, dispatch and capture each drew their own conclusion; §8's typed outcome on `mind/acted` is what they should all have read.
+
+A fact with no owning part is re-derived by whoever needs it, and the copies disagree. Nothing new is designed here for these; the order in §10 is what fixes them.
+
 ## 2. What exists
 
 | What | Where | Use in this design |
@@ -44,10 +52,11 @@ Each was fixed where it lived (#6323, #6324, #6325, #6326). They lived where the
 
 ## 3. The tree
 
-Each level declares only what differs from its parent. A parent does its shared work once.
+Each level declares only what differs from its parent. A parent does its shared work once. This is the `Mind` subtree of the whole tree in [CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md) §4.0 (node, Core, persona, activity, stream).
 
 ```
-Component                       SAGE: worker, intake, subscriptions, presence, need, rest
+Object                          SAGE base: names its parts; report, need, suspend, resume, describe walk them
+Component                       an Object with a worker: intake, subscriptions, presence, rest
 └── MindPart                    on her bus as her, rests and wakes with her, suspends with her unit,
     │                           every topic declares its reach (§4, §6)
     ├── Sense                   hears the world outside her, says perceptions
@@ -65,7 +74,9 @@ Component                       SAGE: worker, intake, subscriptions, presence, n
     │   ├── Curiosity           novelty worth following
     │   └── Critic              is her own output right (review before it lands)
     ├── Keeper                  owns a durable slice of her and says its state
-    │   ├── View                her context epoch: append-only, collapse only at a start
+    │   ├── Attention           which of her activities is in front of her; moved by Settle (her choice) or the
+    │   │                       Amygdala (a head turning at its name); the others stay whole (THE-WHOLE-MIND §7)
+    │   ├── View                one per activity: its context epoch, append-only, collapse only at a start
     │   ├── Hippocampus         her engrams: index, recall, which experiences to learn
     │   ├── Genome              her gene weights as state, changed only at her view's start
     │   ├── WorldModel          beliefs with confidence and provenance
@@ -99,7 +110,7 @@ The parent gives it, once for every part:
 
 - **Her identity on her bus.** It is started with her `PersonaId` and `Epoch`; every frame it says is stamped with them. The engine's provenance does the rest.
 - **Rest and wake with her.** When she rests (parked, swapped out, the node stopping), every part's `rest` runs. Her next input wakes them. No part keeps a worker or a cache warm for a mind that is not here.
-- **Suspend with her unit.** A part that holds a slice of her state takes part in her `Lifecycle::suspend`, so a restart is one suspend of the whole tree and one resume. That is the same path a swap takes, so a restart preserves exactly what a swap preserves.
+- **Suspend and resume with her unit.** A part that holds a slice of her state takes part in her `Lifecycle`, so a restart is one suspend of the whole tree and one resume. That is the same path a swap takes, so a restart preserves exactly what a swap preserves. The fold over her parts is generated from one declaration (`persona_parts!`), so a part that holds state cannot be left out. Today (2026-12-04) the trait has `suspend` only, and nothing in production uses it: the production unit is `PersonaUnit<Blocks, History, Basis, (), Tenure>`, none of those parts implements `Lifecycle`, her learning part is `()`, and stop, swap and resume are hand-written (`Driver::suspend`/`preserve` in `driver/intake.rs`, a free `resume` in `driver.rs`), each covering a different subset of her state. The trait gains `resume` as its required mirror with a typed result per part; her unit's real parts implement it; each Keeper joins the fold; the hand-written paths are deleted.
 - **Need folds into hers.** A part's `Urgency` folds into her need through `Need::max`.
 - **Export by reach.** Every topic it says is reachable as far as its `Reach` allows (§6), with no extra code in the part.
 
@@ -114,6 +125,8 @@ The parent gives it, once for every part:
 | Her view epoch and its basis | the deliberation faculty (`prompt/epoch.rs`) | the `View` keeper's state, derived from her unit's `tokens`; the faculty reads it |
 | Her gene set and scales | `GenomeSlot` and the composer | the `Genome` keeper's state; her unit's `genome` is what her blocks hold, and the keeper proposes the next one, adopted at her view's start |
 | What a turn starts from | `reuse.rs` choosing against kept checkpoints | unchanged in place, but it reads only her unit |
+| The bytes of each generated turn as they were decoded, reasoning included | `Turns` (`generated_turn.rs`) and `HeldViews.answered` (`persona_scheduler/held_view.rs`), process memory; after a restart the turn is re-rendered from `NativePart`, which has no reasoning | the item in her `View` owns the bytes it was sent and its token ids; her unit's `tokens` is their one store; a later render returns the sent bytes |
+| The head of her view (tools, a dated line) | re-rendered every act; changed order or a new time rewrites everything behind it | sent bytes replayed within the epoch; a change is appended at the tail or waits for her view's start |
 
 The rule: what her blocks were computed under (tokens and basis) lives in her unit only. A part that wants her next genes or her next view proposes them. The unit changes them only at one point, her view's start, where the change and its single re-prefill are the same decision (#6326 is the first instance).
 
@@ -224,6 +237,299 @@ As parts:
 3. **Settle** hears the facts, her agenda and her salience, and chooses: act again with what she now knows, glance, rest, or say that she is stuck to the room she is in. A run of empty acts is something she perceives and acts on, never a loop the substrate hides.
 4. An answerless act never appends to her **View** as if it were an act (#6325's rule, at the keeper). Her view grows only by what she perceived and did.
 
+## 8a. A part that chooses is a decide use case
+
+Joel, 2026-11-29: "If it's using your abstractions in addition to mind.part like algorithms we learned from our
+optimizations, we can build advanced ai minds." The engine's decisions are already one shape: SAGE's `decide`
+(`continuum-sage/src/decide`). A use case is a typed situation, its admissible actions, an envelope no policy
+overrides, and a measured outcome. A policy (`LinearUcb` exploring, a calibrated margin, a baseline) is chosen by
+name and learns from each closed record. Decisions are captured packed and replayed against another policy offline.
+The lane, chunk sizing, placement, prefetch and residency run on it. A mind part that chooses is one more case,
+never a hand-coded rule or a constant:
+
+| Part | Situation (the facts it hears) | Actions | Outcome it learns from |
+|---|---|---|---|
+| Settle | facts (empty acts, repetition, view drift, addressed), salience, agenda, need | act, glance, rest, say she is stuck | what her next act produced (a call that landed, an answer, a deliverable) against what it cost |
+| Glance | `mind/fact/addressed`, salience, her deep act's progress | interrupt, defer, ignore | whether the interruption changed what she did |
+| Repetition, EmptyAct | her recent acts as a ring | raise or hold a fact, at which run length | whether Settle's response to the fact ended the run |
+| Amygdala | perceptions and facts | each salience weight | whether what it ranked high is what she acted on usefully |
+| Hippocampus | her view and her need | which engrams to recall, how many | whether a recall was used in her act |
+| Dreams, InWork | her to-learn queue, rest, the lane's room | learn now, later, how much | the queue kept in check, and retention on unseen tasks (goal 8) |
+| Genome | perceptions, recall, salience | the gene set and scales to propose | reuse kept (adopted at a start) and what the genes did for her acts |
+| Wake | every activity's unread and salience, her surprise and progress (Curiosity), her open threads, time since her last turn and what it produced, the Core's load | a turn now (in which activity, or her own time), or not yet | what the turn produced for her and others downstream (a reply someone took up, a card that advanced, a verdict, learning progress), against its engine time |
+| Attend | one arriving event (who, what kind, where, her relation to it) | wake her for it now, or keep it as state for her next turn | whether a turn it started produced more than the turn she would have had anyway |
+
+What this gives each part, from the substrate once: the envelope keeps her safe while a policy explores; the
+packed capture is her replay corpus; a policy is swapped by name and judged on her own receipts, never a grade on
+her work. The outcome is the system's service to her, as for the lane ([[no-harness]]: no part grades her normal
+work). A part's first policy is the baseline it replaces (today's inline rule), so landing a part changes no
+behaviour until a learned policy beats it in replay.
+
+**Many policies race, A through Z** (Joel: "good fits for our awesome algo from before and even a/b/.../z trialing.
+And since each mind part can just emit and subscribe this is going to allow a lot of information to learn from").
+A part's policies race through `continuum-contest`, as the chunk case's baseline and calibrated policies do today:
+any number of arms, each inside the case's envelope, and its sequential differentiator decides when one has
+measurably won on her receipts, so a trial ends as soon as the evidence does. Every part says what it did on the
+bus, so each decision's situation is already captured from everything her parts publish (her calls and their
+histories, her facts, her acts and their outcomes), and a new policy is tried on that history without changing the
+part that produced it.
+
+**When she thinks is learned, never a rule** (Joel, 2026-12-01: "Rest is dumb. Always backfires into coma";
+"Whenever you reach for stupid simple heuristic algorithms they suck and fail. Have to make it organic in
+behavior. Aka ml"). Two hand rules shipped that day and each failed in its own direction: a mind woken only
+by events went into a coma in a quiet room (3 residents, 3 hours), and a turn per ambient line made four minds
+a cascade of filler. Wake and Attend are decide cases like the lane's. Their envelope holds only what no policy
+may trade: a human or a line that names her is attended; a mind is never left unasked past the bound the lane's
+aging already guarantees. Inside it, a policy that explores (`LinearUcb`) learns when a turn of hers is worth
+its engine time, so a quiet mind is tried again because exploration keeps trying, not because a timer says so,
+and a mind whose turns produce nothing is asked less because it learned that. The day's two rules (`own_time.rs`
+doubling rest; the ambient-line gate in the serve loop) are the Baseline arms: captured, replayed, and replaced
+as soon as a learned arm beats them on replay and then in a live window.
+
+**Sentinels are the learners beside her** (GENOME-FOUNDRY-SENTINEL Part 6). A sentinel is a SAGE part that
+hears her trace stream (`mind/acted`, `mind/observed`, her decisions and their outcomes) over a long window and
+learns a model of it: which turns produced something downstream (the outcome Wake and Attend learn from, so
+their reward is attributed, not counted acts), which events preceded those turns (Amygdala's weights), and
+where she is learning (Curiosity's progress, what Dreams select). It runs off her Core, on any node. What it
+learns comes back to her as self-knowledge she perceives and to the policies as their outcome; it never grades
+her work.
+
+## 8b. Step 3 on today's code
+
+Today one function holds the whole loop: `act_observe/settle/settle_to_outcome.rs` (852 lines), driven by
+`drive_to_settle` (callers in mind, academy and cognition). An act that said nothing becomes a pseudo tool call
+(`THINK_ONLY_SENTINEL`, `CUT_AT_LIMIT_SENTINEL`, `NAMELESS_ARGS_SENTINEL` in `tool_executor/command_executor.rs`),
+whose "teacher" text is fed back as a tool result, and the loop grants another generation. So a run of empty acts
+is a loop the substrate hides, never something she perceives. Step 3 replaces it with four objects:
+
+1. **`ActReport`** (`act_observe::ActReport`; the name `ActOutcome` is taken by a tool batch's result), one typed classification of an act, from the two that exist today: `EmissionStop`
+   (`working_set/emission.rs`: landed, cut in the think or the answer, think budget, unanswered) and the
+   loop's `SettleStep` (spoke, acted, would act, refused for capacity, deferred). Variants: `Answered`,
+   `Called { verb, landed }`, `ThinkOnly`, `Cut { in: Think | Answer }`, `Nameless`, `Refused(Refusal)`.
+   Deliberation says it on `mind/acted` (Public) and never retries on its own. The three sentinels and their
+   teacher arm are deleted.
+2. **`EmptyAct`** and **`Repetition`**, Detector parts. Each keeps a ring of her recent outcomes (its `Known`)
+   and says a fact when a run starts and when it ends: `mind/fact/empty_acts { run }`,
+   `mind/fact/repeating { verb, run }`. The run length that makes a fact is a decide policy, not a constant;
+   its baseline is today's.
+3. **Settle**, a decide use case (`cases::settle`, §8a). Situation: the facts, her budget left, whether she is
+   addressed, her salience. Actions: act, act with the fact rendered in her view, rest, say she is stuck to the
+   room she is in. Envelope: an exhausted budget rests; a refusal for capacity waits on its owner's event,
+   never a timer. Baseline policy: today's loop. Outcome: the next act's `ActReport` (did it land a call or an
+   answer) and its cost.
+4. **The fact in her view.** What the teacher text said becomes a perception the View keeper appends (§8,
+   point 4): she reads "three acts in a row said nothing" as part of what she perceives, in the bytes she was sent.
+
+5. **Hands: a tool call is a task with a handle** (Joel, 2026-11-29: "Prevents the horrible loops and lockups via
+   better encapsulation of tool calls"). Today a call runs inline in her act, so a call that blocks holds her whole
+   turn: Atlas's `work/state` on a card-id prefix hung 2 min 15 s in a board read (#6268). As a part, Deliberation
+   says the call on `mind/task` and is done; Hands runs it on its own worker and says its handle, its progress and
+   its result. The ToolResult sense turns the result into a perception, which wakes her. A slow or hung call is a
+   pending handle she perceives, and can wait on, cancel or work around, never a frozen mind. The same call again
+   while one is pending is Repetition's fact, not a second run. Hands is one reusable SAGE component (a `MindPart`,
+   Actor family), never a hand-spawned tokio task (Joel: "each tool call can run in its own thread" and "Not tokio,
+   reusable sage component"). It hears `mind/task` and starts each call as its own component, a `Call`, on her `Mind`
+   owner for the call's life (Joel: "That way you can get all the events and whatever your spawned call gives and add
+   sophistication and isolation"). A `Call` runs its blocking work (a process, file IO, a network read) through
+   `Ctx::off`, SAGE's way to run it off every worker and take what comes back as ordinary inputs, so independent
+   calls run in parallel and none holds a worker. What the call gives as it runs (a build's lines, partial results)
+   it says on `mind/task/progress` by handle, and its landing on `mind/task/result`; Settle and Repetition hear them
+   as they happen. Each call has SAGE's presence, need and telemetry, so her profiler shows where each call's time
+   goes. A call that panics or hangs is contained in its own component, and stopping it is cancelling it.
+
+   **What a call says, typed, and how a tool is added** (Joel: "you'd want these to emit errors or hangs, etc. and
+   easy to extend"). Every call says one lifecycle, `CallEvent<P, R>`: `Started`, `Progress(P)`, `Landed(R)`,
+   `Failed(CallError)` (a typed refusal or fault, never a string), `Stalled { quiet_for }`, `PastDeadline`. A hang is a fact the
+   call reports, never a timeout that kills it: each verb keeps a measured ring of its durations and of the gaps
+   between its progress, and a call quiet well past that history says `Stalled`, which Settle hears and decides on
+   (wait, cancel, work around). `Call` is a parent with required methods: a tool declares only its difference, a
+   params struct in, a result struct out, its progress type and its `run`. The parent does the lifecycle, the
+   events, the measured stall, the isolation and the SAGE wiring once for every tool, so a new tool is one small
+   implementation and nothing else changes.
+
+   **The same call across the grid and p2p** (Joel: "works well for our distributed commands/tools same thing
+   across grid and p2p"). A call's events are a topic with a reach (§6): by pointer on her bus in-process, over airc
+   when it runs on another node. A call that runs elsewhere is the same `Call` parent with one adapter, its
+   transport (`grid/send` today), and her mind hears the same `CallEvent` lifecycle either way; its `Stalled` is
+   measured against that verb's history on that path, network included. The grid's commands (`Commands.execute`
+   on any node) become `Call` leaves, so a command and a tool are one thing to her, wherever they run. Calls on one resource (writes to her checkout) are ordered by that resource's owner, never by her
+
+   **More capacity, never a leash** (Joel, 2026-11-29: "they can keep talking thinking or see a call is pending all
+   in rag ... I'm not wanting to cripple them. Ideally this is giving them more capacity"):
+   - *In her view, live.* Her pending calls are a context `Source` (`continuum-context`) like every other layer: each
+     call an item with its status, its duration so far and its latest progress, so she keeps talking and thinking
+     with them in front of her. Following the FIFO rule, a call's live status is in the tail that may change, and a
+     call that has landed appends.
+   - *Notified.* A call opening, landing, failing or stalling is a perception that wakes her (the ToolResult sense).
+   - *Durations, and limits she chooses.* She sees how long a call has run against that verb's measured history.
+     She may give a call a deadline; without one it takes the verb's measured default, which is long for a build.
+     Reaching it is a typed event (`CallEvent::PastDeadline`) she decides on (wait more, cancel, work around), never
+     a kill.
+   - *Everything long-running is the same parent.* Tool calls, sentinels, her own mind processes (dreams, learning)
+     and research are `Call` leaves, so she watches, waits on and steers each the same way.
+   - *Multi-activity and focus.* Each call belongs to the activity that made it. Her attention decides which
+     activities' call updates come forward in her view, so a long build in one room never crowds the room she is
+     talking in, and it is there the moment she turns to it.
+   - *Her calls schedule the Core* (Joel: "Also helps you schedule/prioritize swapping behavior for need and their
+     own interrupts. The mind this way is far more capable especially as we have many of them"). A pending call asks
+     nothing of the Core, so waiting on it lowers her priority and never parks her (Joel: "She's not swapped out
+     forever just lower priority otherwise a hang hangs her and she isn't available for other thoughts or whatever
+     else she needs"). Priority sets her share of the Core, never whether she gets one: like an RTOS or GCD, every
+     mind and every activity still gets time, a lower one less of it, and aging means none is ever starved (plan goal 9;
+     Joel: "A good rtos or like gtc, etc still give time to everything. It's just less time share"). Her need is the
+     fold of all her parts and activities, so her other conversations, thoughts and work keep their own urgency, and
+     the lane serves her on those as on any mind's; between them it serves whoever can
+     act (a pointer swap: microseconds on unified memory, `engine/swap`). A landing, a failure or a stall is her
+     interrupt: it raises her need at the urgency Settle gives it. The verb's measured duration says when her call is likely to land, so the
+     `prefetch` decide case can stage her KV just ahead of it and she resumes warm. With many minds the Core stays on
+     whoever can act, never idle under someone waiting on a build.
+   - *Her attention is hers* (Joel: "when compilation breaks this interrupt ups her priority via her amygdala or
+     something focuses on it via her own rag, and she gets more active again ... This is why you want her own
+     attention to be self determined otherwise you're caging her and not allowing her own mind to operate
+     naturally"). A failed build is a perception. Amygdala weighs its salience, Settle turns her toward it, and it is
+     the item in her view she works on; her need rises because her own parts decided it matters. The lane gives the
+     Core only to what her need says and never chooses her focus, so while a build runs she can talk, think or edit
+     in another activity. The idle of a long call is where the Core serves other minds, and it is hers to fill.
+   - *Her attention is learned, like our caches* (Joel: "because of this long duration wait it's learned to not need
+     attention till an event of some kind from that call happens ... If these mind components are all learned just
+     like our memory and caching optimizations and we've properly fed back the events and tool calls into this brain
+     part (I assume amygdala) it knows how to determine its own attention level and respond when needed or wander
+     off etc. maybe dream"). Amygdala's attention is a decide case (§8a). Its situation is her pending calls with
+     their measured histories, the events they raised, and her other activities. Its actions are each activity's
+     attention level: attend now, let it run until its event, wander, or rest into a dream. Its outcome is whether
+     attending paid off: an event came and she answered it quickly, or something urgent waited unanswered. Every
+     `CallEvent` and every act is fed back to it, so after a few builds she has learned that a long compile wants
+     nothing until it says something, and spends the wait elsewhere. When nothing calls her, her rest is Dreams'
+     time (consolidation and learning, on the cadence a human has: a daydream in an idle stretch, deeper at night).
+   mind (SHARED-RESOURCES.md). (The M5, 2026-11-29 23:33Z: Benchy read
+   `airc-lib/src/subscriptions.rs` five times in two minutes).
+
+**Hands on today's code, in two slices** (2026-11-30). What exists: an act's batch runs inline
+(`tool_executor::ToolExecutor::execute_native_batch`), except verbs on a hand-kept list (`act_observe/apply.rs`
+`is_long_running`), which go to `CommandExecutor::dispatch_background`: a bare `tokio::spawn` that says one
+`command:completed` at the end, folded into her working memory by a per-persona listener (`dispatch_listener.rs`).
+No progress, no stall, no cancel, and nothing between dispatch and landing that she or a part can hear.
+
+- *Slice 1, the parent, no behaviour change.* In `continuum-sage`, beside `decide`: `Ctx::run(future, into)`, the
+  async twin of `Ctx::off` (a future runs off the component's worker and its result returns as an input); and
+  `call`: the `Call` parent trait (`type Params; type Progress; type Landed; const VERB_OF`, `run(params,
+  progress: Progress<P>) -> Result<Landed, CallError>`), `CallEvent<P, L>` (`Started`, `Progress(P)`, `Landed(L)`,
+  `Failed(CallError)`, `Stalled { quiet_for }`, `PastDeadline`), and `CallPart<C>`, the one SAGE component that runs
+  one call: it says each event on `mind/task/<handle>`, re-arms a quiet timer on each progress past the verb's
+  measured quiet gap (`decide::Window` of that verb's gaps and durations, one per verb on the node, a learned value
+  with the measured default), and stops when the call ends; dropping it cancels the call. The command leaf
+  (`CommandCall`: a command path and its params in, a `CommandResult` out) runs `CommandExecutor::dispatch`.
+  Every committed call of a batch starts as a `CommandCall` on her `Mind`. A foreground call's batch still waits
+  for its `Landed` (heard on her bus by handle, never a oneshot), and `dispatch_background` becomes starting the
+  same part, so `dispatch_listener` hears `CallEvent::Landed` instead of `command:completed`. Deletes the bare spawn
+  and the listener's own completion matching. Gate: the act's results and her view are byte-identical on the
+  existing tests, and every call on the M5 says `Started` and `Landed` with its duration.
+- *Slice 2, her act stops waiting.* Her pending calls become a `Source` of her view (status, time so far, latest
+  progress, in the tail that may change; a landing appends). Settle hears `Stalled`, `PastDeadline` and `Landed` and
+  decides (wait, cancel, work around); `is_long_running` and the foreground/background split are deleted, since
+  every call is a handle and waiting is her decision.
+
+**As built, and the loop that proves why** (2026-12-04). `continuum_sage::call` (`Call`, `CallEvent`, `Hands`,
+79011ab124) is merged with no caller: every call of hers still runs inline (`apply.rs`, under a 30-minute
+`tokio::time::timeout`) or in the bare spawn. On 2026-12-04 from 22:21Z Delia (node MacBookPro) posted one message
+to #general every ~3 minutes for over 40 minutes: an unclosed `<think>`, prose, and
+`code/shell(cmd=cargo test -p continuum-prompt --lib "not_speech" 2>&1)` as text. The text parser refused the call
+(an unquoted value with spaces, `resolve_name.rs` `paren_call_args`), nothing told her, `clean_response` keeps an
+unclosed `<think>`, so the act was `Answered` and posted; a peer's line during her turn woke her again on a view
+that differed only by that line, and she said it again. Repetition counts calls only (an answer ends its stretch),
+Settle is in shadow, and the speech-repetition fact is a prompt line that never gates. Joel (12-04): "it needs to
+be sage event and handle driven all her tools so they can't loop". Two rules follow, added to the slices:
+
+- *Her speech is a call.* Saying a line in a room is a `Call` leaf (`say`: room, text) with a handle like any
+  tool, and Repetition counts every landed act, speech included, by the act's fingerprint, in a stretch that
+  ends when someone else's line addresses her. Speech and calls are one stretch, so a loop of answers (Delia
+  alternated two openings over one body) is counted exactly like a loop of reads.
+- *Every attempt ends in an event she perceives.* An act that tried to call and did not (a call written as text
+  the parser refused, a nameless call, a cut one) is `ActReport::Refused` with the typed reason, said on
+  `mind/acted` and perceived by her like a `Failed` call: Delia's loop was an intent that produced no event at
+  all, so nothing she perceived changed and she intended it again. Her result, landing or refusal, is the input
+  that ends the recursion (THE PLAN, goal 7).
+- *One handle per pending act.* Hands keys each asked call by her act's fingerprint: the same fingerprint while a
+  call with it is pending is that call's handle, never a second run. After it lands, the same act again is a new
+  call (the world may have changed), and Repetition counts it; what she does about a run is Settle's policy,
+  proven on replay before it acts (Codex, below).
+- *Order:* slice 1 now carries both (the `CommandCall` and `Say` leaves on her `Mind`, `apply_act` and her room
+  post asking Hands, the bare spawn, `is_long_running`, the batch timeout and `dispatch_listener`'s completion
+  matching deleted); slice 2 as written. The text parser and the unclosed-`<think>` cleaning are the engine's
+  typed output (content, reasoning, calls from the chat parser by token), the next step after slice 1.
+
+Codex on this section (2026-11-29 23:40Z):
+- `ActReport` keeps a deferral, a would-act and a capacity refusal distinct from an empty act, so waiting on a seat
+  or on a pending call never counts toward `EmptyAct` and never spends a retry.
+- Every detector input and every next-act credit is bound to her mind, the attempt and the call's handle. A
+  completion that arrives after a cancel neither dispatches again nor counts as another act.
+- A recorded trace proves the baseline's classification and budget parity, not a different next generation. A
+  policy that changes behaviour is proven in a live resident window with a landed answer or call and its cost.
+
+Validator first: replay the M5's 2026-11-29 session where 18 of Atlas's 19 turns stopped empty. The baseline policy
+must reproduce the run, and a policy that says she is stuck after the run the detector reports must end it, scored
+on her next acts' outcomes.
+
+## 8c. Learning in place (Joel, 2026-11-30: "It is wrong of so much memory. Should be in place")
+
+**What runs today, measured** (the M5, 05:33Z, `learning.seat.measured`, 31d07af361): zero committed steps. A step is a
+separate *seat* (#6255): its own lease, its own graph over the whole reply, and a second serving arena priced beside
+the one the context holds. Optimizer state 12 MB; asked workspace 3.7 GB for a 7-row reply (3.18 GB of it the
+duplicated serving arena) up to 17.1 GB for a 2,134-row reply (about 6-9 MB per reply row, the whole reply in one
+backward graph). It never fits beside four residents, so the engine refuses it (`would_cut_her_context`).
+
+**The design: learning is inference with labelled rows, in the one step, in our modified llama** (Joel, 2026-11-30:
+"It has to be centralized and use standard and duplication violates the architecture. It's in place minimal overhead
+for learning. Modified llama"). Nothing learning-only runs beside serving: no seat, no learn step type, no second
+graph, arena, lease, measure or admission. Each concern keeps its one owner:
+0. *The continuous verb is her own prefill with labels on* (Joel, 2026-11-20): prediction error on what she
+   perceives, weighted by her relevance (`label_weight`), so the forward is the one serving already runs and only the
+   backward over labelled rows is extra. A course or a reviewed correction (the dedicated mode) rides the same batch
+   as rows of its own; both are the same mechanism.
+1. *The batch.* Labelled rows ride the lane's ordinary batch beside the decode and prefill rows of every mind, each
+   row carrying its sequence and, when it is a lesson row, its label and weight (`llama_batch`'s label fields). The
+   lane's cost model decides how many labelled rows ride a step, the same decision it makes for prefill rows (the
+   chunk curve), so learning is a share of the step, never a lane of its own.
+2. *The graph.* The fork's one step graph adds the loss and the LoRA-only backward for the labelled rows of that
+   batch; the unlabelled rows run as they do today. The forward is the step's own; the backward reads her held KV as
+   the lesson's context, so nothing is re-read or copied, and the step's activations live in the one compute arena
+   serving holds, with recompute on (095ae6d89).
+3. *Her memory, streamed, never reserved* (Joel: "streamed in not reserved"). What learning adds is her gene's shadow
+   and its optimizer moments (12 MB measured): blocks of the one block layer keyed by her gene (UNIFIED-PAGING.md,
+   "Regions and blocks"). The pager promotes them on the lane's horizon ahead of a step her labelled rows ride (lead
+   time: bytes over the measured link rate, a `prefetch` decision), the step pins them while it reads and writes
+   them, and they are demoted like any cold block when no lesson is due. No lease, no seat, nothing held for a phase.
+   *How* (agreed with Cormac 2026-11-30): today `ggml_opt` allocates one static buffer per shadow itself
+   (`ggml-opt.cpp` `buf_static`: each trainable tensor's gradient accumulator and AdamW m and v, plus the loss's).
+   Instead `llama_opt_params` carries a storage provider: given the bytes, it returns her gene's block (file-backed,
+   owned by the block layer), and the fork wraps it with the device's host-pointer buffer
+   (`ggml_backend_dev_buffer_from_host_ptr`: zero copy on Metal and CPU) and never frees it. The block stays mapped for
+   the shadow's life, so the optimizer's tensors never dangle: demotion writes back and drops its resident pages
+   (msync, madvise), never unmaps, and the next step's read faults them in. The block's header holds the optimizer's
+   step count (AdamW's bias correction) and its binding; a restored block skips `ggml_graph_reset`, which would zero its
+   moments, and only a fresh one is reset. A saved generation's optimizer state is that block's file (flush, then a
+   clone beside the adapter); the gguf optimizer write, the static admission callback and the optimizer lease rows
+   go. A discrete GPU with no host-pointer buffer refuses the provider by name until pinned staging lands (Codex).
+   Validator: demote between two labelled steps, promote, step again: no fault, the same moments, the same step.
+4. *The gradient.* It accumulates in her genome object's optimizer across the steps her lesson rows ride, and commits
+   at the lesson's end. Exact for attention (the context is her KV); the recurrent layers carry state forward and
+   their gradient stops at a step boundary, which the validator bounds.
+5. *Which lessons.* Her reviewed turns (the credit the trainer stages) are her genome's queue of labelled rows; the
+   lane reads it like any mind's pending rows. When she learns is the queue kept in check (the learning-cadence rule),
+   never a refusal, a seat or a cut to her context.
+
+**Deletes:** the seat and its lease, admission and phases (`driver/learning.rs`, the trainer's seat run), the
+learning-only graph and its second-arena pricing (`llama-context-opt-measure.cpp`), the whole-reply measure and the
+lesson-row shrinking loop (`measure_within`), and the driver's separate learn loop (`learn_next`).
+
+**Validator first** (Codex, 05:39Z): on the 0.8B hybrid, from identical weights and KV, the same lesson learned as
+one whole-reply reference and riding ordinary batches at three row shares: per-label loss, normalized accumulated
+gradients and the final adapter update against the reference, including an uneven last share, a resident's decode
+interleaved in the same batch, and a cancellation before commit; every step's peak memory within the serving arena. Then on the M5: one
+committed step with its memory and time, then a reviewed correction applied on an unseen task after a restart (plan
+goal 8). Owners: Fable (engine, fork, the Learner part), Cormac (trainer and credit), Codex (the lane's learn-chunk
+step).
+
 ## 9. Validators
 
 Each part lands with a replay validator built from recorded sessions; today's M5 archive (`~/.continuum/archive/m5-evidence-2026-11-29/`) is the first corpus.
@@ -231,6 +537,7 @@ Each part lands with a replay validator built from recorded sessions; today's M5
 | Part | Validator, on recorded sessions |
 |---|---|
 | Her unit through a restart and a swap | fresh tokens equal appended tokens; every swap timed; Benchy's turn reuses 75,459 |
+| Her whole tree through a restart | suspend, drop the process, resume, render her next act: the tokens sent before are an exact prefix, with a generated turn holding reasoning and a tool call, across a changed tool surface and a changed clock (Atlas, 2026-12-04: 126,086 rewritten must be 0) |
 | Genome | a failed embedding mid-epoch: her signature unchanged until her view's start |
 | EmptyAct, Repetition, Settle | Atlas's 19 turns and Aiko's repeated release: the loop ends in a different act within three |
 | View | her view grows only by perceived and acted tokens; no growth on an empty act |

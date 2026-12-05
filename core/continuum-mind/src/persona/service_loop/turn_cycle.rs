@@ -62,8 +62,10 @@ pub(super) async fn run_turn_cycle(
             // flip clears her KV); a changed set waits for her view's next start (card
             // c4905d7f). Unreadable: the genome she has. The receipt names the genes that ran
             // (GenerationReceipt::genes).
-            let need = crate::cognition::recall_faculty::focused_query(&workspace_burst.rendered);
-            cycle.compose_genes(ctx.identity.peer_id.as_uuid(), &ctx.identity.agent_name, need).await;
+            // Nothing said (a wake briefing alone): no line to choose by, so her genes stay as they are.
+            if let Some(need) = crate::cognition::recall_faculty::focused_query(&workspace_burst.rendered) {
+                cycle.compose_genes(ctx.identity.peer_id.as_uuid(), &ctx.identity.agent_name, need).await;
+            }
             // Run the mind over the metadata-rich burst built above
             // (WHO/WHEN/WHAT per inbox item, own posts attributed, room as the
             // WHERE). Recall (the persona's own memories) is injected by the
@@ -90,7 +92,7 @@ pub(super) async fn run_turn_cycle(
             // Directedness (closes TODO #9 — the live ghost-a-direct-question gap).
             // Per Joel 2026-06-29 ("shouldn't need to be directly addressed — it's
             // a chat system"): ambient participation is now the DEFAULT posture,
-            // carried by the rebalanced [Conversational Presence] framing, NOT by
+            // carried by the rebalanced [Presence] framing, NOT by
             // priority. Literal addressing is reserved for its one job — withholding
             // the silent-PASS hatch when a message actually NAMES her, so she cannot
             // ghost a question put to her. Glass-box proved the gap: a cleanly-woken
@@ -166,11 +168,8 @@ pub(super) async fn run_turn_cycle(
             // #169/#170: drain + publish this turn's streamed answer, coalesced.
             let forwarder = spawn_token_forwarder(
                 tok_rx,
-                conversation.stream_citizen(),
-                ctx.identity.agent_name.clone(),
                 // #170: a room turn — tee tokens to the browser rail so she types live.
-                Some(turn_room.to_string()),
-                Some(ctx.identity.peer_id.to_string()),
+                TokenRail::room_turn(conversation.stream_citizen(), &ctx.identity.agent_name, turn_room, ctx.identity.peer_id.as_uuid()),
             );
             let turn_act_count;
             let (step, turn_metrics, settled_receipts, turn_credit, card_sync) = {
@@ -215,7 +214,9 @@ pub(super) async fn run_turn_cycle(
             // then join it (all `tok_tx` clones are gone once the turn's Workspaces
             // dropped inside `drive_to_settle`).
             cycle.set_token_sink(None);
-            let _ = forwarder.await;
+            if let Err(lost) = forwarder.await {
+                continuum_base::probe!(class = "persona.turn.forwarder_lost", persona = %ctx.identity.agent_name, error = %lost, "the turn's token forwarder ended abnormally");
+            }
             phase_timings.respond_ms = respond_started.elapsed().as_millis() as u64;
             // Live speed/latency on the probe stream — the model's own measured
             // generation cost for THIS turn (decode tok/s + latency), the same
@@ -317,23 +318,6 @@ pub(super) async fn run_turn_cycle(
                         pass_reason = %pass_detail,
                         "persona chose silence, or a gate converted her draft into a pass (gated) — pass_reason says which"
                     );
-                    // THE ACT-QUESTION. Asked here on the PASS path and again after a spoken reply,
-                    // so holding work is what makes it fire — not declining to speak.
-                    // `directed` is recomputed here rather than threaded: it is a pure function of
-                    // (identity, msg.text) and the binding above lives inside the cycle branch.
-                    let spoke_directed = ctx.identity.persona_identity().mentions(&msg.text);
-                    let work = crate::persona::act_question::ask_the_act_question(
-                        ctx,
-                        conversation,
-                        msg.lamport,
-                        room,
-                        spoke_directed,
-                        // A message turn never offers her initiative: the message snapped her beat to
-                        // engaged, and that beat (the self-tick) offers it.
-                        crate::persona::initiative_turn::Initiative::NotOffered,
-                    )
-                    .await;
-                    deferred_input.settle_work(&work);
                     outcome.turns_skipped += 1;
                     return CycleVerdict::Skip;
                 }

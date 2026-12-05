@@ -1,0 +1,324 @@
+//! The lane's decision path, one owner for the live Core and every replay of it (Joel, 2026-12-02: "centralized logic
+//! and encapsulation of state"; a replay world that copied the driver's path would judge a lane that never ships).
+//! Each step: the executor offers the minds it holds (the running one and the ready ones, their own facts), the history
+//! fills each one's measurements, the last decision closes with its outcome, the background class's account is kept,
+//! the lane's algorithm decides, and a prefill step is sized by the chunk race at the calibrated margin.
+//! Time is a `Duration` since the executor's origin, so a live clock and a simulated one drive the same code.
+//! hot-path: the lane decides at every Core step.
+
+use std::time::Duration;
+
+use super::chunk;
+use super::lane::{self, Action, Lane, Mind, Phase, Situation, SLOTS};
+use super::lane_history::{LaneHistory, Observation, Views};
+use crate::decide::{Calibration, ChunkAsk, DecisionId, Decided, Decider, Ewma, Fraction, Margin, Measured, Rising};
+
+/// The decision awaiting its outcome: its id, when it was made, the tokens the mind it stepped had left in her phase
+/// then, and whether that mind was background work.
+struct Open {
+    id: DecisionId,
+    at: Duration,
+    left: Measured<u64>,
+    background: bool,
+    /// The cost model of the prefill chunk it stepped, when her costs were measured: what the chunk calibration is
+    /// taught against once the step's engine time is known.
+    cost: Option<Rising<Duration>>,
+    /// The chunk-sizing decision its step was sized by, and the room it was sized for.
+    sized: Option<(DecisionId, Duration)>,
+}
+
+/// What the lane chose for the next step, and how many tokens a prefill step of it may move.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Step {
+    pub action: Action,
+    pub tokens: u64,
+    /// The decision offered a batch (the executor books what was offered against what was chosen).
+    pub batch_offered: bool,
+}
+
+/// What became of a step the lane decided: what the executor read when it closed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Closed {
+    /// The lane answered no action (it never defers, and every decision closes at the next one, so this is counted,
+    /// never a stall): the executor steps its oldest turn.
+    Undecided,
+    Decided(Step),
+}
+
+/// The lane on one Core: its algorithm's decider, the history it reads, the chunk sizing race and its calibration, and
+/// the situation refilled in place at every step (no allocation past its high-water mark).
+pub struct LaneCore<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> {
+    decider: Decider<Lane<K>>,
+    history: LaneHistory<K>,
+    situation: Situation<K>,
+    open: Option<Open>,
+    /// Tokens the Core moved since the open decision: its outcome's throughput.
+    moved: u64,
+    /// Of the time since the open decision, what bringing a mind in took.
+    switching: Duration,
+    /// Her learning jobs' Core time, a job: the background class's cost of one.
+    learning_job: Ewma,
+    /// Core time learning jobs took since the last decision: the background class's service.
+    learning_served: Duration,
+    /// A learning job may run now although turns wait: the background class is owed, and the queue's room holds one.
+    learning_owed: bool,
+    chunk: Calibration,
+    sizing: Decider<chunk::Chunk>,
+}
+
+impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
+    /// The lane deciding with `decider`, sizing prefill chunks with `sizing` (each built by its owner, which may
+    /// capture them).
+    pub fn new(decider: Decider<Lane<K>>, sizing: Decider<chunk::Chunk>) -> Self {
+        Self {
+            decider,
+            history: LaneHistory::new(Views::default()),
+            situation: Situation { running: None, ready: Vec::with_capacity(SLOTS), batch_width: 1, background_owed: false }, // cold: built once; refilled in place
+            open: None,
+            moved: 0,
+            switching: Duration::ZERO,
+            learning_job: Ewma::new(Fraction::QUARTER),
+            learning_served: Duration::ZERO,
+            learning_owed: false,
+            chunk: Calibration::new(chunk::CALIBRATION),
+            sizing,
+        }
+    }
+
+    /// Everything the lane learned on this Core, one state: its algorithm's, the chunk race's and its history's, each a
+    /// length-prefixed part, so a part refused at load starts fresh while the others resume.
+    pub fn save(&self, into: &mut Vec<u8>) {
+        part(into, |into| self.decider.save(into));
+        part(into, |into| self.sizing.save(into));
+        part(into, |into| self.history.save(into));
+        part(into, |into| self.chunk.save(into));
+    }
+
+    /// How many verdicts its algorithm and its chunk race have reached: when this changes, a winner changed or a
+    /// challenger retired, and the owner keeps what was learned (`save`) before anything can lose it.
+    pub fn verdicts(&self) -> u64 {
+        self.decider.verdicts() + self.sizing.verdicts()
+    }
+
+    /// What `save` wrote: each part loaded, or refused and left as it was.
+    pub fn load(&mut self, from: &[u8]) -> Loaded {
+        let (decider, rest) = take_part(from);
+        let (sizing, rest) = take_part(rest);
+        let (history, rest) = take_part(rest);
+        let (calibration, rest) = take_part(rest);
+        let truncated = |algorithm| Err(crate::decide::Refused::State { algorithm, bytes: from.len() });
+        Loaded {
+            decider: decider.map_or_else(|| truncated("lane"), |bytes| self.decider.load(bytes)),
+            sizing: sizing.map_or_else(|| truncated(chunk::RACE), |bytes| self.sizing.load(bytes)),
+            history: history.map_or_else(|| truncated("lane-history"), |bytes| self.history.load(bytes)),
+            // empty: a state saved before the calibration was kept, which starts it cold
+            calibration: match calibration {
+                Some([]) => Ok(()),
+                Some(bytes) if self.chunk.load(bytes) => Ok(()),
+                Some(_) | None => truncated("chunk-calibration"),
+            },
+            trailing: rest.len(),
+        }
+    }
+
+    pub fn decider(&self) -> &Decider<Lane<K>> {
+        &self.decider
+    }
+
+    pub fn decider_mut(&mut self) -> &mut Decider<Lane<K>> {
+        &mut self.decider
+    }
+
+    pub fn situation(&self) -> &Situation<K> {
+        &self.situation
+    }
+
+    /// A batch is as wide as the streams the Core's context binds at once.
+    pub fn batch_up_to(&mut self, streams: std::num::NonZeroU32) {
+        self.situation.batch_width = streams.get();
+    }
+
+    /// A learning job may run now (the background class is owed and the queue has room for one).
+    pub fn learning_owed(&self) -> bool {
+        self.learning_owed
+    }
+
+    /// A learning job ran for `took`: the background class's service, and its measured cost a job.
+    pub fn learned(&mut self, took: Duration) {
+        self.learning_served += took;
+        self.learning_job.observe(took.as_secs_f64());
+    }
+
+    /// What the executor measured.
+    pub fn observe(&mut self, observation: Observation<K>) {
+        match observation {
+            Observation::Stepped { tokens, .. } => self.moved += tokens,
+            Observation::SwitchedIn { took, .. } => self.switching += took,
+            _ => {}
+        }
+        self.history.observe(observation);
+    }
+
+    /// A new step's offer begins: no mind offered yet.
+    pub fn begin(&mut self) {
+        self.situation.ready.clear();
+        self.situation.running = None;
+    }
+
+    /// Offer `mind` (her own facts; her history fills the rest): the running one, or the next ready slot. `false`
+    /// when every slot is taken and she is not offered.
+    pub fn offer(&mut self, mut mind: Mind<K>, running: bool) -> bool {
+        self.history.fill(&mut mind, Fraction::HALF);
+        if running {
+            self.situation.running = Some(mind);
+            return true;
+        }
+        if self.situation.ready.len() >= SLOTS {
+            return false;
+        }
+        self.situation.ready.push(mind);
+        true
+    }
+
+    /// How many tokens the mind already on the Core may move in her next step: she holds the Core to her
+    /// generation's end, so no one else's room bounds it ([`lane::alone`]): the whole batch once the Core is measured
+    /// (her history fills her costs), else one token, which measures it.
+    pub fn held_tokens(&self, mut mind: Mind<K>, most: std::num::NonZeroU64) -> u64 {
+        self.history.fill(&mut mind, Fraction::HALF);
+        lane::alone(&mind, most)
+    }
+
+    /// Close the last decision with what it measured, keep the background account, decide the next step, and size a
+    /// prefill step of it: at `now`, a step moving at most `most` tokens, with `learning_waiting` learning jobs queued.
+    pub fn decide(&mut self, now: Duration, most: std::num::NonZeroU64, learning_waiting: usize) -> Closed {
+        let mut served_background = Duration::ZERO;
+        if let Some(Open { id, at, left, background, cost, sized }) = self.open.take() {
+            let worst = self.situation.ready.iter().filter_map(|mind| mind.deadline.map(|bound| (mind.waited, bound))).max_by_key(|&(waited, _)| waited);
+            let (worst_wait, worst_deadline) = worst.unwrap_or((Duration::ZERO, Duration::MAX)); // unwrap_or: no bounded mind waiting is no wait against any bound
+            let moved = std::mem::take(&mut self.moved);
+            let engine = now.saturating_sub(at);
+            if background {
+                served_background = engine;
+            }
+            let switching = std::mem::take(&mut self.switching);
+            if let (Some(cost), true) = (cost, moved > 0) {
+                calibrate(&mut self.chunk, cost.cost(moved), engine.saturating_sub(switching));
+            }
+            if let Some((sizing, room)) = sized {
+                if self.sizing.outcome(sizing, chunk::Outcome { room, took: engine.saturating_sub(switching), moved }).is_none() {
+                    continuum_base::probe!(class = "persona.lane.chunk_unclosed", decision = sizing.0, "a chunk-sizing decision closed nothing");
+                }
+            }
+            let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, worst_wait, worst_deadline, switching, served: lane::served(moved, left) };
+            if self.decider.outcome(id, outcome).is_none() {
+                continuum_base::probe!(class = "persona.lane.outcome_unclosed", decision = id.0, "a lane decision closed nothing");
+            }
+        }
+        // the background class: dreams' predicted remaining Core time and the learning jobs waiting at their measured
+        // cost a job; served, what each took since the last decision
+        let job = self.learning_job.mean().value().and_then(|secs| Duration::try_from_secs_f64(secs).ok());
+        let learning_backlog = job.map_or(Duration::ZERO, |job| job.mul_f64(learning_waiting as f64)); // map_or: a job not yet measured is a cost not yet seen
+        let situation = &mut self.situation;
+        let dreams: Duration = situation.running.iter().chain(situation.ready.iter()).filter(|mind| mind.deadline.is_none()).filter_map(|mind| mind.remaining.value().zip(mind.step.value()).map(|(left, step)| step.mul_f64(left as f64))).sum();
+        served_background += std::mem::take(&mut self.learning_served);
+        situation.background_owed = self.history.background(dreams + learning_backlog, served_background);
+        // learning first in its class, when the queue's room holds one job so no act is carried past her bound by it
+        let fits = lane::room(situation, situation.running.as_ref().map(|running| &running.mind)).is_none_or(|room| room >= job.unwrap_or(Duration::ZERO)); // unwrap_or: a job not yet measured is a cost not yet seen
+        let owed = learning_waiting > 0 && (situation.background_owed || job.is_none()) && fits;
+        if owed && !self.learning_owed && !(situation.ready.is_empty() && situation.running.is_none()) {
+            continuum_base::probe!(class = "persona.lane.learning_owed", waiting_jobs = learning_waiting as u64, backlog_ms = (dreams + learning_backlog).as_millis() as u64,
+                job_ms = ?job.map(|job| job.as_millis()), "learning is owed a step while turns wait: its queue would grow"); // job_ms: None until a job is measured
+        }
+        self.learning_owed = owed;
+        let (id, action) = match self.decider.decide(&self.situation, &[]) {
+            Decided::Act(id, action) => (id, action),
+            Decided::Defer(..) | Decided::Full { .. } => {
+                continuum_base::probe!(class = "persona.lane.undecided", "the lane answered no action: the oldest turn steps");
+                return Closed::Undecided;
+            }
+        };
+        let batch_offered = self.decider.admissible().iter().any(|offered| matches!(offered, Action::Batch(_)));
+        let stepped = match action {
+            Action::Continue => self.situation.running.as_ref(),
+            Action::Switch(slot) => self.situation.ready.get(usize::from(slot)),
+            Action::Batch(_) | Action::Idle => None,
+        };
+        // her chunk is sized by the race when her costs are measured and others wait on her; otherwise the whole batch
+        // with no one waiting, or one token when nothing is measured yet, which measures her (`lane::step_tokens`)
+        let mut sized = None;
+        let mut tokens = most.get();
+        if let Some(mind) = stepped {
+            tokens = match (lane::chunk_cost(mind), lane::room(&self.situation, Some(&mind.mind))) {
+                (Some(cost), Some(room)) => {
+                    let calibrated = match self.chunk.margin() {
+                        Margin::Warm { ratio, .. } => Some(ratio),
+                        Margin::Cold { .. } | Margin::None => None,
+                    };
+                    let chunk = chunk::Situation { room, fixed: cost.fixed, per_token: cost.per_unit, depth: cost.depth, most, calibrated };
+                    match self.sizing.decide(&chunk, &[]) {
+                        Decided::Act(decision, action) => {
+                            sized = Some((decision, room));
+                            // sized by her measured curve over chunk sizes (`ChunkCurve::choose`): the line prices a
+                            // big chunk at depth ~10x too dear and the room alone fits the regime that reads her whole
+                            // cache per token (the M5, 2026-12-03: 10-17-token chunks at 120-167k, 43 ms a token)
+                            let (at, left) = match mind.phase {
+                                Phase::Prefill { at, remaining } => (at, remaining),
+                                Phase::Decode => (0, most.get()),
+                            };
+                            match self.history.chunk(&mind.mind, ChunkAsk { room, at, margin: chunk.margin(action).factor(), most: most.get(), remaining: left }) {
+                                Some(tokens) => tokens,
+                                None => 1, // nothing priced yet: the lane's minimum quantum, which measures her
+                            }
+                        }
+                        Decided::Defer(..) | Decided::Full { .. } => lane::step_tokens(&self.situation, mind, most, Margin::None),
+                    }
+                }
+                (None, _) | (_, None) => lane::step_tokens(&self.situation, mind, most, Margin::None),
+            };
+        }
+        self.open = Some(Open { id, at: now, left: stepped.map_or(Measured::Unmeasured, |mind| mind.remaining), background: stepped.is_some_and(|mind| mind.deadline.is_none()), cost: stepped.and_then(lane::chunk_cost), sized }); // map_or: a batch or idle steps no one mind
+        Closed::Decided(Step { action, tokens, batch_offered })
+    }
+}
+
+/// What a lane's saved state resumed: each part, loaded or refused (that part starts fresh), and bytes past the last part.
+#[derive(Debug)]
+pub struct Loaded {
+    pub decider: Result<(), crate::decide::Refused>,
+    pub sizing: Result<(), crate::decide::Refused>,
+    pub history: Result<(), crate::decide::Refused>,
+    pub calibration: Result<(), crate::decide::Refused>,
+    pub trailing: usize,
+}
+
+/// One part: its length (u64, little-endian), then what `write` wrote.
+fn part(into: &mut Vec<u8>, write: impl FnOnce(&mut Vec<u8>)) {
+    let at = into.len();
+    into.extend_from_slice(&[0; 8]);
+    write(into);
+    let len = (into.len() - at - 8) as u64; // usize to u64: lossless on every target we build
+    into[at..at + 8].copy_from_slice(&len.to_le_bytes());
+}
+
+/// The next part and what follows it; `None` when the bytes end before it does.
+fn take_part(from: &[u8]) -> (Option<&[u8]>, &[u8]) {
+    let Some((len, rest)) = from.split_first_chunk::<8>() else { return (None, &[]) };
+    match usize::try_from(u64::from_le_bytes(*len)).ok().and_then(|len| rest.split_at_checked(len)) {
+        Some((part, rest)) => (Some(part), rest),
+        None => (None, &[]),
+    }
+}
+
+/// A completed prefill step taught the chunk calibration: `predicted` (seconds, its cost model on the tokens it moved)
+/// against the engine time it `took`. Said once when the calibration warms.
+fn calibrate(chunk: &mut Calibration, predicted: f64, took: Duration) {
+    let was = chunk.margin();
+    if let Err(unusable) = chunk.observe(predicted, took.as_secs_f64()) {
+        continuum_base::probe!(class = "persona.lane.chunk_uncalibrated", unusable = ?unusable, "a prefill step's cost could not teach the chunk calibration");
+        return;
+    }
+    if let (Margin::Cold { .. }, Margin::Warm { ratio, samples }) = (was, chunk.margin()) {
+        continuum_base::probe!(class = "persona.lane.chunk_calibrated", ratio = ratio, samples = samples as u64,
+            "the chunk calibration is warm: its p95 of actual over predicted step time is known");
+    }
+}

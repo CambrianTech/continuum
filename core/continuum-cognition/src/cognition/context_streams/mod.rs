@@ -8,6 +8,7 @@
 //! the prompt assembly.
 
 pub(crate) mod actions;
+pub(crate) mod activity;
 pub(crate) mod blocks;
 pub(crate) mod conversation;
 pub(crate) mod facts;
@@ -15,6 +16,7 @@ pub(crate) mod held_work;
 pub(crate) mod native;
 pub(crate) mod notices;
 pub(crate) mod open_views;
+pub(crate) mod recall;
 pub(crate) mod tail;
 pub(crate) mod tasks;
 pub(crate) mod thoughts;
@@ -44,6 +46,7 @@ pub(crate) enum Producer {
     /// A line of her act's tail named by what it says (`tail`): her framing, her working context,
     /// her statement, an empty room's world state, her call. Last, so no earlier id moves.
     Tail,
+    Recall,
 }
 
 /// An occurrence's id from its producer's own stable identity: whose (`persona`), which producer,
@@ -69,11 +72,21 @@ pub(crate) struct MemoryStreams<'a> {
     pub notices: notices::Notices<'a>,
 }
 
+/// Who may read what she made in `room`: her alone when it is her mind room (CONTINUUM-ENGINE 5.1,
+/// PRIVACY-OF-THOUGHT §4), everyone who reads her view otherwise. The one rule every source asks; an
+/// element with no room (a system notice, a file she read) is shared.
+pub(crate) fn visibility_in(persona: uuid::Uuid, room: Option<uuid::Uuid>) -> continuum_context::perceived::Visibility {
+    match room {
+        Some(room) if continuum_base::mind_room::is_private_room(persona, room) => continuum_context::perceived::Visibility::Private,
+        _ => continuum_context::perceived::Visibility::Shared,
+    }
+}
+
 impl<'a> MemoryStreams<'a> {
-    pub fn of(memory: &'a WorkingMemory, persona: uuid::Uuid) -> Self {
+    pub fn of(memory: &'a WorkingMemory, persona: uuid::Uuid, activity: continuum_persona_engine::protocol::ActivityId) -> Self {
         Self {
-            actions: actions::Actions { memory, persona },
-            thoughts: thoughts::Thoughts { memory, persona },
+            actions: actions::Actions { memory, persona, activity },
+            thoughts: thoughts::Thoughts { memory, persona, activity },
             tasks: tasks::Tasks { memory, persona },
             open_views: open_views::OpenViews { memory, persona },
             notices: notices::Notices { memory, persona },

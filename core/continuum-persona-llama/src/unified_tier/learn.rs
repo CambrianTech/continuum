@@ -8,6 +8,7 @@
 //! against the base weights, never another mind's genes left applied.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
 use continuum_persona_engine::residency::{Execute, Learns, Native, TierRefusal};
@@ -42,14 +43,19 @@ impl Learns for UnifiedTier<'_, '_> {
 
     fn attach(&mut self, mind: MindId, shadow: &Shadow) -> Result<(), TierRefusal> {
         self.settle()?;
-        // Whatever the context held is replaced: her next decode applies her genes again.
-        self.applied_genes = None;
+        // The shadow is the context's set, added to the labelled rows. Her lesson runs on her own stream under that
+        // set alone, as it did when one set served every row: her stream gives up the genes it named, and her next
+        // serving step names them again. Every other stream keeps its own (fork #172), so a mind served beside a
+        // lesson keeps her genes and the shadow stays on.
+        if let Some(stream) = self.stream_of(mind) {
+            self.forget_stream_genes(stream);
+        }
         self.ctx.set_loras(&[(shadow.adapter.as_ref(), 1.0)]).map_err(|message| reported(mind, "the engine refused the shadow", message))
     }
 
     fn detach(&mut self, mind: MindId) -> Result<(), TierRefusal> {
         self.settle()?;
-        self.applied_genes = None;
+        self.training = None; // off the context: her labelled rows train nothing until a lesson selects a shadow again
         self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take the shadow off", message))
     }
 
@@ -58,6 +64,11 @@ impl Learns for UnifiedTier<'_, '_> {
         let mut learner = Learner::new(self.ctx);
         let measured = learner.measure(shadow, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not measure her shadow learning", refusal))?;
         Ok((measured.optimizer, measured.workspace))
+    }
+
+    fn committed(&mut self, mind: MindId, shadow: &Shadow) -> Result<u64, TierRefusal> {
+        let steps = Learner::new(self.ctx).committed(shadow);
+        u64::try_from(steps).map_err(|_| reported(mind, "the engine counted a negative step count for her shadow", steps))
     }
 
     fn save(&mut self, mind: MindId, shadow: &Shadow, into: &Path, binding: &str) -> Result<u64, TierRefusal> {
@@ -70,6 +81,11 @@ impl Learns for UnifiedTier<'_, '_> {
     }
 
     fn release(&mut self, mind: MindId, shadow: &Shadow) -> Result<Box<dyn OptimizerLease>, TierRefusal> {
+        if self.training.as_ref().is_some_and(|training| std::ptr::eq(Arc::as_ptr(training), shadow)) {
+            self.settle()?;
+            self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take her shadow off", message))?;
+            self.training = None;
+        }
         Learner::new(self.ctx).release_shadow(&shadow.adapter).map_err(|refusal| reported(mind, "the engine kept her shadow's optimizer", refusal))
     }
 

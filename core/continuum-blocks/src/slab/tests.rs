@@ -1,0 +1,123 @@
+use std::sync::Arc;
+
+use super::*;
+use crate::link::{Link, Mapping};
+use crate::TierKind;
+
+const PAGE: usize = 16 * 1024;
+
+fn host(bytes: usize) -> Region {
+    match Region::host(TierKind::Ram, bytes, PAGE) {
+        Ok(region) => region,
+        Err(refusal) => panic!("test: a host region: {refusal:?}"),
+    }
+}
+
+// what this catches: forms written over each other, or a slab whose dead blocks never return their space. Extents
+// hold what was put, aligned; dropping them returns the space, merged, until the slab is whole again.
+#[test]
+fn extents_hold_their_bytes_and_return_their_space_when_dropped() {
+    let slab = Slab::new(1u32, host(PAGE));
+    let tokens: Vec<u8> = [1i32, 2, 3].iter().flat_map(|t| t.to_le_bytes()).collect();
+    let (Ok(a), Ok(b), Ok(c)) = (slab.put(b"abc", 1), slab.put(&tokens, 4), slab.put(b"xyz", 1)) else { panic!("test: three extents fit") };
+    assert_eq!(a.read(|bytes| bytes.to_vec()), b"abc");
+    assert_eq!(b.read(|bytes| bytemuck::cast_slice::<u8, i32>(bytes).to_vec()), vec![1, 2, 3]);
+    assert_eq!(c.read(|bytes| bytes.to_vec()), b"xyz");
+    assert_eq!(b.run.at % 4, 0);
+    drop(b);
+    assert!(!slab.empty());
+    drop(a);
+    drop(c);
+    assert!(slab.empty());
+}
+
+// what this catches: a full slab that overwrites, or one that never reuses freed space. A put that does not fit is
+// refused with what is free; space a dead block returned is taken again.
+#[test]
+fn a_full_slab_refuses_and_a_freed_run_is_reused() {
+    let slab = Slab::new(2u32, host(PAGE));
+    let half = vec![7u8; PAGE / 2];
+    let Ok(first) = slab.put(&half, 1) else { panic!("test: half fits") };
+    let Ok(second) = slab.put(&half, 1) else { panic!("test: the other half fits") };
+    assert_eq!(slab.put(b"one more", 1).err(), Some(SlabRefusal::Full { len: 8, free: 0 }));
+    drop(first);
+    let Ok(again) = slab.put(b"reused", 1) else { panic!("test: freed space is reused") };
+    assert_eq!(again.run.at, 0);
+    drop(second);
+}
+
+// what this catches: a form lost or changed by a move between tiers. A mapped slab is demoted to flash by the OS's
+// paging and read back: its extents' bytes are the same and still where they were.
+#[test]
+fn a_slab_paged_to_flash_reads_back_unchanged() {
+    let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
+    let region = match Region::mapped(TierKind::Ram, &dir.path().join("slab"), PAGE) {
+        Ok(region) => region,
+        Err(refusal) => panic!("test: a mapped region: {refusal:?}"),
+    };
+    let slab = Slab::new(3u32, region);
+    let Ok(extent) = slab.put(b"her result, kept", 1) else { panic!("test: it fits") };
+    let moved = slab.start(&Mapping as &dyn Link<u32>, Placement::Paged).map(|_| ());
+    assert!(moved.is_ok());
+    assert_eq!(slab.placement(), Placement::Paged);
+    assert_eq!(extent.read(|bytes| bytes.to_vec()), b"her result, kept");
+    let up = slab.start(&Mapping as &dyn Link<u32>, Placement::Resident(TierKind::Ram)).map(|_| ());
+    assert!(up.is_ok());
+    assert_eq!(extent.read(|bytes| bytes.to_vec()), b"her result, kept");
+    assert!(Arc::ptr_eq(extent.slab(), &slab));
+}
+
+/// A link held inside its start until the test lets it go: the OS paging a region in or out.
+struct Gated {
+    inside: std::sync::mpsc::Sender<()>,
+    go: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Link<u32> for Gated {
+    fn name(&self) -> &'static str {
+        "gated"
+    }
+    fn start(&self, block: &crate::Block<u32>, to: Placement) -> Result<crate::link::Transfer, crate::link::LinkRefusal> {
+        assert!(self.inside.send(()).is_ok(), "the test hears the move begin");
+        let Ok(go) = self.go.lock() else { panic!("test: the gate") };
+        assert!(go.recv().is_ok(), "the test lets the move finish");
+        Ok(crate::link::Transfer::in_place(block.region().len(), std::time::Instant::now(), to, Box::new(crate::link::Landed)))
+    }
+}
+
+// what this catches (Codex, review of 125f916bd1): a move that stalls everything on its slab while the OS pages it.
+// While a link is held inside its start, another thread reads a form, drops one (its space returns) and takes a free
+// run, all without waiting for the move; only writing new bytes waits, since a write between a demote's flush and
+// its release would be dropped with the page.
+#[test]
+fn a_move_in_progress_stalls_no_reader_and_no_free_space() {
+    let slab = Slab::new(3u32, host(PAGE));
+    const ALIGN: usize = 8;
+    let run = b"gone".len().next_multiple_of(ALIGN); // the run its drop gives back
+    let (kept, gone) = match (slab.put(b"kept", ALIGN), slab.put(b"gone", ALIGN)) {
+        (Ok(kept), Ok(gone)) => (kept, gone),
+        _ => panic!("test: two extents"),
+    };
+    let (inside, entered) = std::sync::mpsc::channel();
+    let (go, gate) = std::sync::mpsc::channel();
+    let link = Arc::new(Gated { inside, go: std::sync::Mutex::new(gate) });
+    // Scoped threads: the move and the reader borrow the slab and are joined before the scope ends.
+    std::thread::scope(|scope| {
+        let mover = scope.spawn(|| slab.start(link.as_ref() as &dyn Link<u32>, Placement::Resident(TierKind::Unified)).is_ok());
+        assert!(entered.recv().is_ok(), "the move is inside its link");
+        let beside = scope.spawn(|| {
+            let read = kept.read(<[u8]>::to_vec);
+            drop(gone);
+            let free = slab.space.lock().take(run, ALIGN).is_some();
+            (read, free)
+        });
+        let (read, free) = match beside.join() {
+            Ok(done) => done,
+            Err(_) => panic!("test: the reader beside the move"),
+        };
+        assert_eq!((read, free), (b"kept".to_vec(), true), "read, given back and taken while the move was held");
+        assert!(go.send(()).is_ok());
+        assert!(matches!(mover.join(), Ok(true)));
+    });
+    assert_eq!(slab.placement(), Placement::Resident(TierKind::Unified));
+}

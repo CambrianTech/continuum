@@ -87,6 +87,7 @@ impl LlmDeliberationFaculty {
             // from her past thinks held her at a median 536 tokens and forced her to act mid-thought
             // (the M5, 2026-11-09; Joel: "If you cut off thoughts it totally ruins their mind").
             think: crate::ai::types::Think::ModelDefault,
+            after: None,
         };
         let Some(cap) = request.max_tokens.filter(|_| kind == TurnKind::Act) else {
             return (terms, None);

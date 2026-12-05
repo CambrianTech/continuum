@@ -151,8 +151,7 @@ impl HeldWorkStream {
             None => (
                 format!(
                     "[my work] You sent back card {id} \"{}\" (submission {reviewed}). There is nothing to do on it until its author \
-                     resubmits: the board then opens a review card for the new submission, and it is shown to you here first. \
-                     No card is needed to wait for it; your other work is yours to choose meanwhile.",
+                     resubmits: the board then opens a review card for the new submission, and it is shown to you here first.",
                     item.title
                 ),
                 format!("[my work] card {id} awaits its author's resubmission"),

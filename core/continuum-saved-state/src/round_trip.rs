@@ -249,4 +249,62 @@ mod tests {
         assert_eq!(store.load(&Singleton, &engine("f16")), Loaded::Absent, "the repair is read at once");
         Ok(())
     }
+
+    /// A test seal: XOR with a key, bound by prefixing the binding. Enough to show the trunk seals
+    /// and opens through the medium; the real seal is her mind key's.
+    struct Xor(u8);
+    impl crate::kind::Seal for Xor {
+        fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, crate::kind::SealError> {
+            Ok(binding.iter().chain(plain).map(|b| b ^ self.0).collect())
+        }
+        fn open(&self, binding: &[u8], sealed: &[u8]) -> Result<Vec<u8>, crate::kind::SealError> {
+            let opened: Vec<u8> = sealed.iter().map(|b| b ^ self.0).collect();
+            opened.strip_prefix(binding).map(<[u8]>::to_vec).ok_or_else(|| crate::kind::SealError::of(std::io::Error::new(std::io::ErrorKind::InvalidData, "bound to another file")))
+        }
+    }
+
+    struct Private;
+    impl SavedState for Private {
+        const KIND: &'static str = "private";
+        const FORMAT: u32 = 1;
+        const RETENTION: Retention = Retention::PerKey { bound: "one per persona" };
+        type Key = Singleton;
+        type Contract = ();
+        type Value = Vec<String>;
+        type Medium = crate::kind::Sealed;
+    }
+
+    fn sealed(dir: &std::path::Path, key: u8, binding: &[u8]) -> Store<Private> {
+        Store::sealed(Some(dir.to_path_buf()), crate::kind::Sealed { seal: std::sync::Arc::new(Xor(key)), binding: binding.into() })
+    }
+
+    // what this catches: a private value written to disk in plaintext (her thoughts from her mind
+    // room readable by anything that reads her files, CONTINUUM-ENGINE 5.1), a sealed value that
+    // does not come back whole, and a file sealed under another key or binding read as hers.
+    #[test]
+    fn a_sealed_kind_is_never_plaintext_at_rest_and_opens_only_under_its_seal() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let thought = "worried the review missed the base".to_string();
+        let store = sealed(dir.path(), 0x5a, b"aiko");
+        assert!(store.save(&Singleton, &(), &vec![thought.clone()]).is_ok());
+        let Some(path) = store.path(&Singleton) else { return Ok(()) };
+        let on_disk = std::fs::read(&path)?;
+        assert!(!on_disk.windows(thought.len()).any(|w| w == thought.as_bytes()), "her thought is not plaintext at rest");
+        assert_eq!(store.load(&Singleton, &()), Loaded::Matched(vec![thought.clone()]), "it comes back whole");
+        // Read as another process would: the sealed file copied where this life has not read, so the
+        // trunk's one in-memory copy (the process already holding her value) does not answer.
+        for (key, binding, why) in [(0x33, &b"aiko"[..], "another key cannot open it"), (0x5a, &b"atlas"[..], "bound to her, never opened as another")] {
+            let elsewhere = tempfile::tempdir()?;
+            let other = sealed(elsewhere.path(), key, binding);
+            let Some(copy) = other.path(&Singleton) else { return Ok(()) };
+            std::fs::copy(&path, &copy)?;
+            assert_eq!(other.load(&Singleton, &()), Loaded::Corrupt { cause: CorruptCause::Unopened }, "{why}");
+        }
+        let elsewhere = tempfile::tempdir()?;
+        let hers = sealed(elsewhere.path(), 0x5a, b"aiko");
+        let Some(copy) = hers.path(&Singleton) else { return Ok(()) };
+        std::fs::copy(&path, &copy)?;
+        assert_eq!(hers.load(&Singleton, &()), Loaded::Matched(vec![thought]), "her own key opens it in a fresh read");
+        Ok(())
+    }
 }

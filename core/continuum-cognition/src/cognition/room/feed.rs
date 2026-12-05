@@ -4,10 +4,10 @@
 //! one attach per room; that feed is the one truth and her perception renders it. Every room's
 //! attach task hands its events to [`hear`]; the Feed part classifies each event once and says
 //! it on the node bus's feed topic, which every resident's senses hear (object model 5.7: many producers
-//! into a worker, fanned out by handle). An emit never waits: each resident's senses has its own
-//! window (as much as her room view keeps, `UNPERCEIVED_CAP`), so one resident's slow senses never
-//! holds the feed or anyone else's perception; one that falls a window behind sees the gap in the
-//! revisions, and the transcript stays the one truth to page from.
+//! into a worker, fanned out by handle). An emit never waits: each resident's threads have their own
+//! window (`Slack`: grown by each overrun they measure), so one resident's slow senses never holds the
+//! feed or anyone else's perception; one that falls a window behind sees the gap in the revisions, and
+//! the transcript stays the one truth to page from.
 
 use std::sync::OnceLock;
 
@@ -43,7 +43,13 @@ pub fn classify(event: &TranscriptEvent) -> Fed {
         Ok(Some(RoomWork::Reviewed { card_id, outcome, reviewer, review })) => {
             Fed::Board(BoardChange::Reviewed { card_id, outcome, reviewer, review })
         }
+        Ok(Some(RoomWork::StateChanged { card_id, by, state: airc_work::CardState::Merged | airc_work::CardState::Closed })) => {
+            Fed::Board(BoardChange::Settled { card_id, by })
+        }
         Ok(Some(RoomWork::StateChanged { card_id, by, .. })) => Fed::Board(BoardChange::Moved { card_id, by }),
+        Ok(Some(RoomWork::Opened { card_id, by, reviews })) => Fed::Board(BoardChange::Opened { card_id, by, reviews }),
+        Ok(Some(RoomWork::Merged { card_id, by })) => Fed::Board(BoardChange::Settled { card_id, by }),
+        Ok(Some(RoomWork::Released { card_id, by })) => Fed::Board(BoardChange::Released { card_id, by }),
         Ok(Some(RoomWork::Claimed { card_id, owner, .. })) => Fed::Board(BoardChange::Moved { card_id, by: owner }),
         Ok(Some(RoomWork::Submitted { card_id, publisher, .. })) => Fed::Board(BoardChange::Moved { card_id, by: publisher }),
         Ok(Some(RoomWork::Other { kind })) => Fed::OtherWork(kind),

@@ -72,7 +72,7 @@ crate::action_command! {
         let snap = this.catalog.snapshot();
         let live = snap.get(&p.model_id).ok_or_else(|| {
             CommandError::NotFound(format!(
-                "unknown model id '{}' — call models/list to see the live universe, don't name a provider artifact directly",
+                "unknown model id '{}' — name an id from the live model universe, not a provider artifact directly",
                 p.model_id
             ))
         })?;
@@ -135,6 +135,7 @@ async fn run_text_probe(registry: &AdapterRegistry, model_id: &str) -> (bool, Op
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,
@@ -213,6 +214,7 @@ async fn run_vision_probe(registry: &AdapterRegistry, model_id: &str) -> (bool, 
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,

@@ -23,6 +23,8 @@ pub enum LinkRefusal {
     AlreadyThere(Placement),
     #[error("the OS refused the move: {0}")]
     Io(#[from] std::io::Error),
+    #[error("no room on the grant owner at {0:?}: the region stays where it is")]
+    Unclaimed(Placement),
 }
 
 /// What a move did, for the Streamer's measured link rates.
@@ -62,21 +64,35 @@ pub struct Transfer {
     pub to: Placement,
     done: Box<dyn Completion>,
     into: Option<Region>,
+    /// The tier its own region is in once it lands (a move in place to a resident tier).
+    retier: Option<TierKind>,
 }
 
 impl Transfer {
     /// A move in place: the block's own region changes tier (the OS's paging, a retag).
     pub fn in_place(bytes: usize, started: Instant, to: Placement, done: Box<dyn Completion>) -> Self {
-        Self { bytes, started, to, done, into: None }
+        Self { bytes, started, to, done, into: None, retier: None }
+    }
+
+    /// A move in place whose region is in `tier` once it lands.
+    fn retiered(mut self, tier: TierKind) -> Self {
+        self.retier = Some(tier);
+        self
     }
 
     /// A move into `into`, a region the destination tier reserved before the copy began.
     pub fn into_region(started: Instant, to: Placement, done: Box<dyn Completion>, into: Region) -> Self {
-        Self { bytes: into.len(), started, to, done, into: Some(into) }
+        Self { bytes: into.len(), started, to, done, into: Some(into), retier: None }
     }
 
     pub fn landed(&self) -> bool {
         self.done.landed()
+    }
+
+    /// Wait for its device to finish, on the caller's own worker (a component that has nothing else to do until it
+    /// lands); it is landed after.
+    pub fn settle(&self) {
+        self.done.settle();
     }
 
     /// Give `block` what landed: its new region (if the move filled one) and placement, and what it moved. A
@@ -88,7 +104,11 @@ impl Transfer {
         if let Some(into) = self.into.take() {
             drop(std::mem::replace(block.region_mut(), into)); // the source goes back to its tier only now
         }
+        if let Some(tier) = self.retier {
+            block.region_mut().set_tier(tier);
+        }
         block.set_placement(self.to);
+        block.region().claim_moved(self.to);
         Ok(Moved { bytes: self.bytes, took: now.saturating_duration_since(self.started) })
     }
 }
@@ -106,10 +126,12 @@ impl Drop for Transfer {
 
 /// How one block's bytes go from one tier to another: one adapter per pair, each one transfer of one block by what
 /// the hardware already does (a pointer, the OS's paging, a DMA), never a copy loop, a staging copy or an encoding.
-/// It starts the move and answers at once; the move lands on its own.
+/// It starts the move and answers at once; the move lands on its own. A start reads the block, never changes it:
+/// readers keep reading while the OS or the device moves the bytes, and only the landing (brief, under the slab's
+/// write lock) gives the block its new region, tier and placement.
 pub trait Link<K>: Send + Sync {
     fn name(&self) -> &'static str;
-    fn start(&self, block: &mut Block<K>, to: Placement) -> Result<Transfer, LinkRefusal>;
+    fn start(&self, block: &Block<K>, to: Placement) -> Result<Transfer, LinkRefusal>;
 }
 
 /// Between a host tier (`Unified`, `Ram`) and `Flash`, for a mapped block: the OS's own paging.
@@ -120,27 +142,38 @@ impl<K> Link<K> for Mapping {
         "mapping"
     }
 
-    fn start(&self, block: &mut Block<K>, to: Placement) -> Result<Transfer, LinkRefusal> {
+    fn start(&self, block: &Block<K>, to: Placement) -> Result<Transfer, LinkRefusal> {
         if block.pinned() {
             return Err(LinkRefusal::Pinned);
         }
         if block.placement() == to {
             return Err(LinkRefusal::AlreadyThere(to));
         }
-        let Backing::Mapped(map) = block.region().backing() else { return Err(LinkRefusal::NotMapped) };
+        if !matches!(block.region().backing(), Backing::Mapped(_)) {
+            return Err(LinkRefusal::NotMapped);
+        }
+        // a mapped block is never device memory, and Flash is where Paged already puts it
+        if let Placement::Resident(TierKind::Flash | TierKind::Vram | TierKind::Pinned) = to {
+            return Err(LinkRefusal::AlreadyThere(to));
+        }
+        // the destination is charged before a byte moves there; a refusal leaves everything where it was
+        block.region().claim_reserve(to).map_err(|refused| LinkRefusal::Unclaimed(refused.to))?;
         let started = Instant::now();
-        match to {
-            Placement::Paged => map.demote()?,
-            Placement::Resident(TierKind::Unified | TierKind::Ram) => map.promote()?,
-            // a mapped block is never device memory, and Flash is where Paged already puts it
-            Placement::Resident(TierKind::Flash | TierKind::Vram | TierKind::Pinned) => return Err(LinkRefusal::AlreadyThere(to)),
-        }
+        let Backing::Mapped(map) = block.region().backing() else { return Err(LinkRefusal::NotMapped) };
+        let paged = match to {
+            Placement::Paged => map.demote(),
+            Placement::Resident(_) => map.promote(),
+        };
         let bytes = map.len();
-        if let Placement::Resident(tier) = to {
-            block.region_mut().set_tier(tier);
+        if let Err(refused) = paged {
+            block.region().claim_unreserved(to);
+            return Err(refused.into());
         }
-        block.set_placement(to);
-        Ok(Transfer::in_place(bytes, started, to, Box::new(Landed))) // the OS's paging returns when it is done
+        let moved = Transfer::in_place(bytes, started, to, Box::new(Landed)); // the OS's paging returns when it is done
+        Ok(match to {
+            Placement::Resident(tier) => moved.retiered(tier),
+            Placement::Paged => moved,
+        })
     }
 }
 
@@ -179,11 +212,11 @@ mod tests {
         }
         let mut block = Block::new("mind a", region);
         let at = block.region().as_ptr();
-        let mut host = Block::new("host", Region::host(TierKind::Unified, 8, 8).expect("test: host"));
-        assert!(matches!(Mapping.start(&mut host, Placement::Paged), Err(LinkRefusal::NotMapped)), "host memory has no file to page to");
-        let down = Mapping.start(&mut block, Placement::Paged).expect("test: demote").land(&mut block, Instant::now()).ok().expect("test: the OS paging lands when it returns");
+        let host = Block::new("host", Region::host(TierKind::Unified, 8, 8).expect("test: host"));
+        assert!(matches!(Mapping.start(&host, Placement::Paged), Err(LinkRefusal::NotMapped)), "host memory has no file to page to");
+        let down = Mapping.start(&block, Placement::Paged).expect("test: demote").land(&mut block, Instant::now()).ok().expect("test: the OS paging lands when it returns");
         assert_eq!(block.placement(), Placement::Paged);
-        let up = Mapping.start(&mut block, Placement::Resident(TierKind::Unified)).expect("test: promote").land(&mut block, Instant::now()).ok().expect("test: the OS paging lands when it returns");
+        let up = Mapping.start(&block, Placement::Resident(TierKind::Unified)).expect("test: promote").land(&mut block, Instant::now()).ok().expect("test: the OS paging lands when it returns");
         assert_eq!(block.region().as_ptr(), at, "paging never moves her address");
         assert!(block.region().as_slice().iter().enumerate().all(|(i, &b)| b == pattern(i)), "byte-identical after flash");
         let gbps = |m: Moved| m.bytes as f64 / m.took.as_secs_f64().max(1e-9) / 1e9;
@@ -195,13 +228,13 @@ mod tests {
     fn a_pinned_block_never_moves() {
         let dir = tempfile::tempdir().expect("test: a temp dir");
         let region = Region::mapped(TierKind::Unified, &dir.path().join("m.kv"), 4096).expect("test: a region");
-        let mut block = Block::new(1u32, region);
+        let block = Block::new(1u32, region);
         let pin = block.pin();
         // the pin is a shared borrow, so a mutable move cannot even be written while it lives; the
         // count covers device work that outlives a borrow (InFlight)
         drop(pin);
         block.pins_for_test(1);
-        assert!(matches!(Mapping.start(&mut block, Placement::Paged), Err(LinkRefusal::Pinned)));
+        assert!(matches!(Mapping.start(&block, Placement::Paged), Err(LinkRefusal::Pinned)));
         assert_eq!(block.placement(), Placement::Resident(TierKind::Unified), "left where it was");
     }
 

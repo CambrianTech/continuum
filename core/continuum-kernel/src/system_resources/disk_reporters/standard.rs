@@ -143,6 +143,10 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // across 76 trace files. Its writers now bound each persona's files; the total still
         // scales with persona count, which is why the class needs this row and an owner.
         kept(continuum, "fixtures"),
+        // Every decider's decision log (continuum-capture decision_frames): issue and outcome frames in sealed windows,
+        // what a decider is judged by and the offline race replays. Its own class (Joel, 2026-11-29: it takes care of its
+        // own disk like any resource): under prompt-captures it was evicted with them under pressure, the receipts with it.
+        kept(continuum, "decisions"),
         kept(continuum, "moe-probe"),
         // The substrate's OWN rotation-generation dirs. Registered
         // 2026-08-06 — they had been the two directories continuum

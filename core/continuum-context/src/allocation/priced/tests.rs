@@ -57,9 +57,18 @@ fn act(newest: Newest, price: ContextPrice) -> ActClaims {
             source("conversation", 5, 1_000, 300_000, Consumer::Context),
             source("results", 5, 800, 100_000, Consumer::Context),
         ],
+        view_held: 80 + 1_000 + 800, // a view started at its floors
         price,
         trained: TrainedContext::Unreported,
     }
+}
+
+/// `claims` with her view's source `index` having sent `sent` above its floor: its share and her view's total.
+fn holding(claims: &mut ActClaims, index: usize, sent: u32) {
+    let view = &mut claims.view[index].claim;
+    view.min_tokens = view.floor_tokens + sent;
+    view.max_tokens = view.max_tokens.max(view.min_tokens);
+    claims.view_held += sent;
 }
 
 fn held(plan: &ActPlan) -> u32 {
@@ -133,7 +142,7 @@ fn what_she_acts_through_is_never_priced_below_its_summary() {
 // what she must hold plans exactly as before; so does a window the price would fill anyway.
 #[test]
 fn a_small_window_plans_as_before() {
-    let at_least = least(&choosable(&act(Newest::Pageable { whole: 6_000, least: 600 }, m5())));
+    let at_least = least(&choosable(&act(Newest::Pageable { whole: 6_000, least: 600 }, m5())), NewestShown::Whole);
     for window in [at_least / 2, at_least - 1, at_least] {
         let before = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Unmeasured));
         let priced = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
@@ -155,6 +164,27 @@ fn her_newest_result_is_never_priced_out() {
         assert!(plan.granted(id::REPLY) >= 2_000, "{window}: her reply's need");
         assert!(plan.irreducible_shortfall().is_none(), "{window}");
     }
+}
+
+// what this catches (the M5, 2026-12-03 13:53Z, Aiko): a result too large for her window counted whole in the price's
+// floor, so the floor passed the window, the price said nothing, and its "first page" filled the whole served window
+// (382,313 tokens shown as a 246,913-token page: a 789,089-char prompt and 230 s of prefill, every act it was newest).
+// A result the window cannot hold whole pages at the size the price holds, inside the contexts her act time measured;
+// one the window holds whole is still whole.
+#[test]
+fn a_result_too_large_for_her_window_pages_at_the_priced_size_not_the_whole_window() {
+    let window = 262_144;
+    let huge = Newest::Pageable { whole: 382_313, least: 254 };
+    let plan = allocate(window, act(huge, m5()));
+    let NewestShown::Page { tokens } = plan.newest_shown() else {
+        panic!("a result past her window pages: {:?}", plan.newest_shown()) // JUSTIFIED: test assertion
+    };
+    assert!(!matches!(plan.priced, Priced::WindowBinds), "priced, not bound by the window: {:?}", plan.priced);
+    assert!(held(&plan) <= MEASURED.1 + 8_000, "held {} inside the measured contexts plus her reply", held(&plan));
+    assert!(tokens < window / 2, "its page is a page, not the served window: {tokens}");
+    assert!(tokens >= 254, "and never below its least");
+    let unpriced = allocate(window, act(huge, ContextPrice::Unmeasured));
+    assert!(matches!(unpriced.newest_shown(), NewestShown::Page { tokens } if tokens > window / 2), "unpriced fills as before");
 }
 
 // what this catches (both ways, never a ratchet down): a price that only ever shrinks her window.
@@ -218,7 +248,7 @@ fn a_grant_below_the_priced_point_records_that_point_censored() {
     let free = allocate(262_144, overflowing(900_000, m5()));
     let point = need_tokens(free.need).expect("the free act has a priced need"); // JUSTIFIED: test fixture
     // Between what she must hold and the priced point: the price wants more than her grant.
-    let window = (least(&choosable(&overflowing(900_000, m5()))) + point) / 2;
+    let window = (least(&choosable(&overflowing(900_000, m5())), NewestShown::Whole) + point) / 2;
     let censored = allocate(window, overflowing(900_000, m5()));
     let ActNeed::Censored(need) = censored.need else { panic!("a grant below the priced point censors her need: {:?}", censored.need) };
     assert!(need.tokens() > window && need.tokens() <= 262_144, "past her grant of {window}, inside the trained context: {}", need.tokens());
@@ -252,7 +282,8 @@ fn the_price_never_holds_less_than_her_view_already_sent() {
     let Priced::Held { held: free_held, .. } = free.priced else { panic!("fixture: priced {:?}", free.priced) };
     let mut claims = act(Newest::Pageable { whole: 6_000, least: 600 }, m5());
     let sent = free_held + 20_000;
-    claims.view[1].claim.min_tokens = sent; // her conversation: what the engine already holds
+    let above_floor = sent - claims.view[1].claim.floor_tokens;
+    holding(&mut claims, 1, above_floor); // her conversation: what the engine already holds
     let plan = allocate(window, claims);
     assert!(held(&plan) >= sent, "the price holds what she sent: {} < {sent}", held(&plan));
 }
@@ -266,7 +297,7 @@ fn her_need_carries_her_views_growth() {
     let bare = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
     let mut claims = act(Newest::Pageable { whole: 6_000, least: 600 }, m5());
     let sent = 30_000;
-    claims.view[1].claim.min_tokens = claims.view[1].claim.floor_tokens + sent;
+    holding(&mut claims, 1, sent);
     let grown = allocate(window, claims);
     let tokens = |need: ActNeed| match need {
         ActNeed::Chosen(n) | ActNeed::Censored(n) => Some(n.tokens()),
@@ -286,9 +317,7 @@ fn a_view_held_past_the_measured_contexts_turns_over_into_them() {
     let measured = (10_000, 60_000);
     let mut claims = act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Measured(m5_over(measured)));
     let sent = 100_000;
-    let view = &mut claims.view[1].claim;
-    view.min_tokens = view.floor_tokens + sent;
-    view.max_tokens = view.max_tokens.max(view.min_tokens);
+    holding(&mut claims, 1, sent);
     let plan = allocate(window, claims);
     assert!(matches!(plan.priced, Priced::Held { .. }), "priced, never served the whole window: {:?}", plan.priced);
     assert!(held(&plan) < sent, "held inside the measured contexts, below what she sent: {}", held(&plan));
@@ -315,4 +344,68 @@ fn a_choice_at_the_top_of_what_was_measured_tries_above_it() {
     }
     let wide = allocate(755_456, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
     assert!(matches!(wide.priced, Priced::Held { .. }), "a peak inside a wide measured range is held as before: {:?}", wide.priced);
+}
+
+// what this catches (the M5, 2026-12-03 on 3944a710d6: Aiko measured over 10,872..17,416 tokens, her
+// view 7,345 granted 4,862, turned over and re-prefilled 17,012 tokens with no restart; Aris 16,734):
+// her own growth one act past the top of what a forgetting fit measured released her view. Within one
+// step of the top (what her acts add there, at least her reply's want) her view is held and her next
+// act measures the larger context; only past a step is it released (the test above).
+#[test]
+fn her_own_growth_past_the_measured_top_is_held_not_turned_over() {
+    let measured = (12_264, 18_030);
+    let price = ContextPrice::Measured(m5_over(measured));
+    let small_reply = |mut claims: ActClaims| {
+        claims.reply = FlexClaim { source_id: id::REPLY.to_owned(), priority: 10, floor_tokens: 600, min_tokens: 600, max_tokens: 700, required: true };
+        claims
+    };
+    let ContextPrice::Measured(time) = price else { unreachable!("test: measured above") };
+    let step = measured.1 + (time.fresh.at(f64::from(measured.1)).max(0.0) as u32).max(700);
+    let hi = measured.1 + 700;
+    let base = least(&choosable(&small_reply(act(Newest::Pageable { whole: 6_000, least: 600 }, price))), NewestShown::Whole);
+    let sent = (hi + step) / 2 - base; // her held context between the top plus her reply and one step past it
+    let mut claims = small_reply(act(Newest::Pageable { whole: 6_000, least: 600 }, price));
+    holding(&mut claims, 1, sent);
+    let floor = least(&choosable(&claims), NewestShown::Whole);
+    let view_held = claims.view[1].claim.min_tokens;
+    assert!(floor > hi && floor <= step, "fixture: {hi} < {floor} <= {step}");
+    let plan = allocate(66_209, claims);
+    assert!(matches!(plan.priced, Priced::OutsideMeasured { measured: m } if m == measured), "held one step out, never released: {:?}", plan.priced);
+    assert!(held(&plan) >= floor, "her window holds what she must: {} < {floor}", held(&plan));
+    let granted = plan.granted(&format!("{}conversation", id::VIEW));
+    assert!(granted >= view_held, "her view is granted what it sent, so it appends instead of turning over: {granted} < {view_held}");
+}
+
+// what this catches (Aiko on the M5, 2026-12-05 02:05:52Z: measured 29,077..66,018, her view 59,525 sent, a 4,114-token
+// result arrived): a release past one step of the measured top regardless of cost, so a view 902 tokens past the step
+// was granted 58,623 and re-prefilled everything it had sent. Held, her view keeps what it sent and has room for one
+// act of her growth; a view far past what was measured still turns over (the 2026-11-11 test above).
+#[test]
+fn a_view_just_past_one_step_is_held_when_the_turnover_costs_more() {
+    let measured = (29_077, 66_018);
+    let mut claims = act(Newest::Pageable { whole: 4_114, least: 600 }, ContextPrice::Measured(m5_over(measured)));
+    let sent = 59_525;
+    holding(&mut claims, 1, sent);
+    let view_held = claims.view[1].claim.min_tokens;
+    let floor = least(&choosable(&claims), NewestShown::Whole);
+    let plan = allocate(262_144, claims);
+    assert!(matches!(plan.priced, Priced::OutsideMeasured { measured: m } if m == measured), "held outside, never released: {:?}", plan.priced);
+    let granted = plan.granted(&format!("{}conversation", id::VIEW));
+    assert!(granted >= view_held, "her view keeps what it sent: {granted} < {view_held}");
+    assert!(held(&plan) > floor, "room above what she must hold for her next append: {} <= {floor}", held(&plan));
+}
+
+// what this catches (the M5, 2026-12-05, Atlas: her claims' shares summed to 3.6k of a ~72k-token epoch): the price
+// summed what her view holds from its claims, so every sent event no source still offers (acts her tail joined that her
+// actions no longer list, her own turns) was missing from what she must hold and sat in no claim, and her view was granted
+// less than it rendered with no price having chosen a turnover. The price reads the view's one total and the allocation
+// seats it in a view claim. (Her 03:28:43Z turnover itself was priced: a 121,700-token result made a fresh epoch cheaper.)
+#[test]
+fn what_her_view_holds_is_its_total_not_its_claims_shares() {
+    let measured = (29_077, 76_421);
+    let mut claims = act(Newest::Pageable { whole: 4_114, least: 600 }, ContextPrice::Measured(m5_over(measured)));
+    claims.view_held += 55_000; // held by her epoch, in no claim's share
+    let plan = allocate(262_144, claims.clone());
+    let view: u32 = claims.view.iter().map(|view| plan.granted(&view.claim.source_id)).sum();
+    assert!(view >= claims.view_held, "her view keeps what her epoch holds: granted {view} < held {}: {:?}", claims.view_held, plan.priced);
 }

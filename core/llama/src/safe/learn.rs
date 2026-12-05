@@ -29,6 +29,9 @@ mod memory;
 pub use memory::{MemoryRole, MemoryRow};
 mod shadow;
 pub use shadow::{FreshGeometry, ShadowMeasure};
+mod lesson;
+mod storage;
+pub use storage::{Flushed, OptimizerBlock, OptimizerStorage, OptimizerStore};
 
 use super::*;
 
@@ -71,6 +74,8 @@ pub struct Shadow {
     /// Recompute each layer's intermediates in the backward pass instead of keeping them all.
     pub recompute: bool,
     pub walk: Walk,
+    /// Where its optimizer state lives: her gene's block (`storage.rs`); `None`: native code allocates it.
+    pub storage: Option<OptimizerStore>,
 }
 
 /// The target after one reply token.
@@ -82,7 +87,7 @@ pub enum Label {
 }
 
 impl Label {
-    fn native(self) -> i32 {
+    pub(super) fn native(self) -> i32 {
         match self {
             Self::Target(token) => token,
             Self::Unlabelled => -1,
@@ -688,6 +693,8 @@ fn shadow_params(shadow: &Shadow, data: *mut c_void) -> sys::llama_opt_params {
         static_admission_data: data,
         workspace_admission: Some(workspace_admitted),
         workspace_admission_data: data,
+        static_storage: None,
+        static_storage_data: std::ptr::null_mut(),
     }
 }
 

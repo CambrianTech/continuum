@@ -33,28 +33,29 @@ impl WorkingMemory {
     /// Her view just started an epoch: every act up to its fold edge leaves RAM for her archive,
     /// and the view forgets their ids (its fold block's bytes stay). Nothing when her view folded
     /// no act or she has no archive.
-    pub(crate) fn release_folded(&self, persona: Uuid, view: &mut ContextView) {
-        self.release_folded_thoughts(persona, view);
+    pub(crate) fn release_folded(&self, persona: Uuid, activity: continuum_persona_engine::protocol::ActivityId, view: &mut ContextView) {
+        self.release_folded_thoughts(persona, activity, view);
         let actions_source = crate::cognition::context_streams::actions::NAME;
         let Some(edge) = view.fold_edge(actions_source).and_then(|key| key.parse::<u64>().ok()) else {
             return;
         };
         let edge = self.release_edge(edge);
-        if self.release_through(edge) > 0 {
+        if self.release_through(edge, |record| crate::cognition::context_streams::activity::holds(activity, record.room)) > 0 {
             view.release(actions_source, |key| key.parse::<u64>().is_ok_and(|seq| seq <= edge));
         }
     }
 
     /// Her thoughts up to her view's fold edge whose wholes are saved leave her log (her work in
     /// hand excepted), and the view forgets their ids: her thought log drains like her acts do.
-    fn release_folded_thoughts(&self, persona: Uuid, view: &mut ContextView) {
+    fn release_folded_thoughts(&self, persona: Uuid, activity: continuum_persona_engine::protocol::ActivityId, view: &mut ContextView) {
         let source = crate::cognition::context_streams::thoughts::NAME;
         let Some(edge) = view.fold_edge(source).map(str::to_owned) else {
             return;
         };
         let kept = self.in_hand().notes;
         let key_of = |occurrence| crate::cognition::context_streams::thoughts::Thoughts::key_of(persona, occurrence);
-        let released = self.thoughts.lock().drain_through(key_of, &edge, &kept);
+        let owns = |record: &super::ThoughtRecord| crate::cognition::context_streams::activity::holds(activity, record.room);
+        let released = self.thoughts.lock().drain_through(key_of, &edge, &kept, owns);
         if !released.is_empty() {
             self.touch();
             view.release(source, |key| released.contains(key));
@@ -73,13 +74,13 @@ impl WorkingMemory {
     /// Move every resident act up to `edge` into her archive's outbox (written by the next
     /// checkpoint tick, off the act path); how many left. The act in flight never does: it is
     /// newer than anything her view folded.
-    pub(crate) fn release_through(&self, edge: u64) -> usize {
+    pub(crate) fn release_through(&self, edge: u64, owns: impl Fn(&super::action_log::ActionRecord) -> bool) -> usize {
         let mut archive = self.archive.lock();
         if !archive.is_bound() {
             return 0;
         }
         let edge = self.release_edge(edge);
-        let drained = self.actions.lock().drain_through(edge);
+        let drained = self.actions.lock().drain_through(edge, owns);
         let count = drained.len();
         if count == 0 {
             return 0;

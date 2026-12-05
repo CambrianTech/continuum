@@ -28,6 +28,12 @@ pub enum RoomWork {
     StateChanged { card_id: uuid::Uuid, state: airc_work::CardState, by: uuid::Uuid },
     Submitted { card_id: uuid::Uuid, publisher: uuid::Uuid, #[serde(default)] submission: Option<uuid::Uuid> },
     Claimed { card_id: uuid::Uuid, owner: uuid::Uuid, #[serde(default)] claim: Option<uuid::Uuid> },
+    /// A card was opened; `reviews` is the card a review card reviews.
+    Opened { card_id: uuid::Uuid, by: uuid::Uuid, reviews: Option<uuid::Uuid> },
+    /// A card's pull request merged.
+    Merged { card_id: uuid::Uuid, by: uuid::Uuid },
+    /// A claim was released, by its holder or a peer taking the card over.
+    Released { card_id: uuid::Uuid, by: uuid::Uuid },
     /// A work event the mind does not yet render; counted, never dropped silently.
     Other { kind: String },
 }
@@ -66,6 +72,14 @@ pub fn room_work_from_event(event: &TranscriptEvent) -> Result<Option<RoomWork>,
         W::CardStateChanged(c) => RoomWork::StateChanged { card_id: c.card_id.as_uuid(), state: c.state, by: c.changed_by.as_uuid() },
         W::WorkSubmitted(s) => RoomWork::Submitted { card_id: s.card_id.as_uuid(), publisher: s.publisher.as_uuid(), submission: Some(s.submission_id.as_uuid()) },
         W::CardClaimed(c) => RoomWork::Claimed { card_id: c.card_id.as_uuid(), owner: c.owner.as_uuid(), claim: Some(c.claim_id.as_uuid()) },
+        W::CardCreated(c) => RoomWork::Opened { card_id: c.card_id.as_uuid(), by: c.created_by.as_uuid(), reviews: c.reviews.map(|r| r.as_uuid()) },
+        W::SubmissionReviewRequested(r) => RoomWork::Opened {
+            card_id: r.card.card_id.as_uuid(),
+            by: r.card.created_by.as_uuid(),
+            reviews: r.card.reviews.map(|parent| parent.as_uuid()),
+        },
+        W::PullRequestMerged(m) => RoomWork::Merged { card_id: m.card_id.as_uuid(), by: m.merged_by.as_uuid() },
+        W::ClaimReleased(r) => RoomWork::Released { card_id: r.card_id.as_uuid(), by: r.owner.as_uuid() },
         _ => RoomWork::Other {
             // Project the decoded variant through the SDK owner, never trust an
             // optional (or contradictory) routing hint as the board fact.
@@ -142,6 +156,22 @@ pub fn render_room_work(work: &RoomWork, actor: uuid::Uuid) -> String {
         RoomWork::Claimed { card_id, owner, .. } => format!(
             "[board fact] card {} claimed (by {})",
             short(*card_id), short(*owner)
+        ),
+        RoomWork::Opened { card_id, by, reviews: Some(of) } => format!(
+            "[board fact] review card {} opened on card {} (by {})",
+            short(*card_id), short(*of), short(*by)
+        ),
+        RoomWork::Opened { card_id, by, reviews: None } => format!(
+            "[board fact] card {} opened (by {})",
+            short(*card_id), short(*by)
+        ),
+        RoomWork::Merged { card_id, by } => format!(
+            "[board fact] card {} merged (by {})",
+            short(*card_id), short(*by)
+        ),
+        RoomWork::Released { card_id, by } => format!(
+            "[board fact] claim on card {} released (by {})",
+            short(*card_id), short(*by)
         ),
         RoomWork::Other { kind } => format!("[board fact] {kind} (by {})", short(actor)),
     }
