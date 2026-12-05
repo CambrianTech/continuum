@@ -425,12 +425,6 @@ mod tests {
     // the contract: on any platform, if probe returns a target and the core
     // does not go within the deadline, stop.rs reports the failure.
     // Integration (full path): tests/stop_tests.rs::only_outliving_the_deadline_is_evidence_that_a_kill_did_not_take
-    // The shutdown-target rail gives the CLI a receipt-bound exit command.
-    // If the core honors it, we see an exit. If it does not — the M5 fault —
-    // `commit_graceful_shutdown` returns Err("acknowledged shutdown did not")
-    // rather than leaving the process running forever. This test documents
-    // the contract: on any platform, if probe returns a target and the core
-    // does not go within the deadline, stop.rs reports the failure.
     #[test]
     fn drain_receipt_without_exit_is_reported_not_drained() {
         // The deadline is bounded so a non-exiting core is detected, not left running forever.
