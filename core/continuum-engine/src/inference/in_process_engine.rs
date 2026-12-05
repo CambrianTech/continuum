@@ -148,10 +148,14 @@ impl InProcessEngine {
             .ok_or_else(|| LlamaServerError::ModelNotFound(model()))?;
         // Said to the hot tier, which copies a model on a slower drive up for the next launch; never waits.
         crate::model_registry::artifacts::hot_tier::serve(&gguf_path);
-        // The Core's window is the model's own: one stream, every mind swapped in with the whole of it, never the
-        // planner's window divided by a lane count (THE-LANE-ON-SAGE, "Delete": 245,864 and 236,867 of 262,144 on the
-        // M5, 2026-12-05). A context that cannot hold it is the engine's typed refusal, never a smaller window.
-        let context = NonZeroU32::new(target.model.context_window).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
+        // The Core's window is the model's own, bounded by the weights and ONE stream's K/V fitting the device: every mind
+        // is swapped in with the whole of it, never the planner's window divided by a lane count (THE-LANE-ON-SAGE,
+        // "Delete": 245,864 and 236,867 of 262,144 on the M5, 2026-12-05). The plan fitted `window x lanes` of K/V to the
+        // device, so one stream holds all of it: the model's window on the M5, ~16-25k for the 4B on IntelMac's 4 GiB
+        // Radeon, where its 262k (8 GiB of K/V) does not fit (Cormac, 2026-12-05 12:46Z). The planner's own one-stream fit
+        // replaces this product when its lanes go (cut 3).
+        let fitted = target.context_window.saturating_mul(target.lanes.max(1)).min(target.model.context_window);
+        let context = NonZeroU32::new(fitted).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
         // The micro-batch the launched server's `--ubatch-size` applies, lowered (never raised) by the
         // model's own catalog ceiling; a ceiling of zero allows no batch, and is refused.
         let ceiling = target.model.serving.max_ubatch.map_or(crate::inference::lane_args::UBATCH_TOKENS, |cap| cap.min(crate::inference::lane_args::UBATCH_TOKENS));
