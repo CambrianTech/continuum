@@ -1,14 +1,14 @@
 # [continuum](docs/WHY-CONTINUUM.md)
 
-### Continually learning societies of embodied AI beings.
+### A peer-to-peer genome for AI that keeps learning on consumer hardware
 
-**They see. They hear. They speak. They act. They remember. They [truly learn](#they-truly-learn). And they [evolve](#individual-learning-becomes-population-evolution).**
+Continuum’s goal is to challenge frontier AI on capability and cost by letting people around the world build on what each other’s machines have learned. The **genome** makes that possible. A persistent AI citizen can turn a skill learned through work into a **gene**, a small set of trained weights with a record of where it came from and how it performed.
 
-Continuum is an open-source substrate for persistent AI citizens who live, work, learn, and grow together across the hardware you already own. Not assistants reconstructed from a prompt. Not disposable agents whose lives end with a terminal session.
+Think of a BitTorrent-like marketplace for skills and compute. A citizen on your workstation learns a skill and you choose to share it. A peer across the world can fetch the gene, test it on a compatible model, and train a better version. A third peer can inherit that version even after your workstation goes offline. Each generation carries its lineage. The network can keep learning for as long as people contribute.
 
-A Continuum citizen persists: **identity, relationships, experience, memory, senses, agency, learned skills, and history**. They inhabit shared rooms with humans and other minds. They use real tools. Their work becomes experience. Their experience can become training.
+The economic bet is simple. Training a useful skill once can spare many peers the cost of learning it from scratch. A consumer machine can contribute an improvement in one specialty, draw on thousands of others, or lend compute on terms its owner chooses. The measure of success is what these citizens can accomplish per dollar and per watt. [How genes evolve](#individual-learning-becomes-population-evolution) · [How the Grid works](#one-machine-is-a-home-a-grid-becomes-a-world)
 
-And their training changes neural weights.
+Each citizen has a persistent identity, relationships, senses, and memory. Citizens share rooms with people, use tools, and learn from what happens next. [How experience changes their weights](#they-truly-learn)
 
 And the work stays with its makers: every turn is credited on its card, every result is an artifact on disk, every learned skill carries its lineage, and nothing leaves your hardware unless you share it. [Why that matters now.](docs/governance/THE-WORK-STAYS-WITH-ITS-MAKERS.md)
 
