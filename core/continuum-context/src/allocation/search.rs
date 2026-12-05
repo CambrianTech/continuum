@@ -27,6 +27,7 @@
 //! and the climb's exchanges recover the neighbours of the one it keeps. The result is never worse
 //! than the first guess: the better of the two is returned.
 
+use super::IrreducibleShortfall;
 use crate::flex::FlexClaim;
 
 /// One leveled consumer as the search sees it: its options' costs, most detail first, the last
@@ -47,16 +48,6 @@ impl Group {
     pub fn want(&self) -> u32 {
         self.options.first().copied().unwrap_or(0) // unwrap_or: as above
     }
-}
-
-/// Every hard limit together does not fit: the one refusal. `binding` is the consumer whose hard
-/// limit is the largest, the one a larger window or a smaller limit must answer first.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Overflow {
-    pub needed: u32,
-    pub window: u32,
-    pub binding: String,
-    pub binding_limit: u32,
 }
 
 /// The search's answer: an option index per group, and how it was reached.
@@ -111,7 +102,7 @@ pub fn continuous_value(room: u32, claims: &[FlexClaim]) -> Option<f64> {
 }
 
 /// The binding hard limit when every hard limit together exceeds `window`.
-pub fn overflow(window: u32, groups: &[Group], continuous: &[FlexClaim]) -> Option<Overflow> {
+pub fn overflow(window: u32, groups: &[Group], continuous: &[FlexClaim]) -> Option<IrreducibleShortfall> {
     let limits = groups
         .iter()
         .map(|g| (g.id.as_str(), g.limit()))
@@ -121,7 +112,7 @@ pub fn overflow(window: u32, groups: &[Group], continuous: &[FlexClaim]) -> Opti
         return None;
     }
     let (binding, binding_limit) = limits.max_by_key(|&(_, limit)| limit).unwrap_or(("", 0)); // unwrap_or: an overflow has at least one limit
-    Some(Overflow { needed, window, binding: binding.to_owned(), binding_limit })
+    Some(IrreducibleShortfall { needed, window, binding: binding.to_owned(), binding_limit })
 }
 
 /// The value of one combination, exactly: `None` when it does not fit.
@@ -135,7 +126,7 @@ pub(crate) fn value_of(window: u32, groups: &[Group], picks: &[usize], continuou
 /// Which option each group shows within `window`, beside `continuous`, refining `guess` (the
 /// allocation's first guess, one option per group: `allocation::first_guess`, the flexbox's
 /// grants rounded down). `Err` only when every hard limit together does not fit.
-pub fn search(window: u32, groups: &[Group], continuous: &[FlexClaim], guess: Vec<usize>) -> Result<Searched, Overflow> {
+pub fn search(window: u32, groups: &[Group], continuous: &[FlexClaim], guess: Vec<usize>) -> Result<Searched, IrreducibleShortfall> {
     if let Some(over) = overflow(window, groups, continuous) {
         return Err(over);
     }

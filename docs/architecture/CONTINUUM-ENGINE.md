@@ -600,11 +600,11 @@ The hierarchies of similarity, and what each compresses to:
 | Lists | `name/priority/items/fold` in ten direct `Source` leaves | every list a `Collection` of its `Family` (actions, conversation, thoughts: `Timeline`; board, held work, notices, facts, open views, blocks, tasks: `Standing`; recall: `Ranked`); `Source` stays the codec's side, reached through `Collected` | ten hand-written sources |
 | Decisions | keep/restore/turn over/how deep in four sites; the release in the price | `View::advance` through `cases::start` (above); every decider a SAGE `decide` case | the second deciders |
 | Measurements | decayed counts and forgetting lines, written per measure | SAGE's `decide::measured` (`Measured`, `Ewma`, `Window`) and `Surprise` as the parent of every running measure | four private decay schemes |
-| Refusals | `Overflow` and `IrreducibleShortfall` identical | one `Overflow` | a copy |
+| Refusals | `Overflow` and `IrreducibleShortfall` identical | one `IrreducibleShortfall` (the search's `Overflow` deleted) | a copy |
 | Receipts | per-operation report structs | kept: each reports a different operation; they stay typed | nothing |
 
 Order, each a pure move or a migration that deletes what it replaces, proven by the crate's tests and the replay:
-1. `Overflow` is the one refusal (`IrreducibleShortfall` deleted).
+1. `IrreducibleShortfall` is the one refusal (the search's `Overflow` deleted).
 2. `SourceId { source, key }` typed; every prefix test becomes a field read.
 3. `View::advance` and `cases::start`; the price's release branch and the faculty's turnover orchestration deleted.
 4. The `Part` parent for claims; `view_claims`, `start_grants` and `choosable` read it.

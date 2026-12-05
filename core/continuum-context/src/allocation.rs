@@ -593,12 +593,7 @@ impl ActPlan {
     /// its receipt); the consumer of the report is admission (ONE-ACT stage 3/4: her need grows,
     /// admission places her on a larger window, or she waits).
     pub fn irreducible_shortfall(&self) -> Option<IrreducibleShortfall> {
-        overflow(self.window, &self.limits, &[]).map(|over| IrreducibleShortfall {
-            needed: over.needed,
-            window: over.window,
-            binding: over.binding,
-            binding_limit: over.binding_limit,
-        })
+        overflow(self.window, &self.limits, &[])
     }
 
     /// The levels the allocation chose for the leveled part `id` (framing, tools, grounding): one
