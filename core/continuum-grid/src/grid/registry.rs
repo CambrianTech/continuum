@@ -26,7 +26,7 @@ struct PersistedRegistry {
 }
 
 /// One fleet liveness transition, for a probe and one room line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FleetTransition {
     pub node: String,
     pub kind: FleetChange,
@@ -130,9 +130,8 @@ impl NodeRegistry {
                 served_model: None,
                 lanes: 0,
                 residents: 0,
+                resident_alarms: Vec::new(),
                 silent_secs: 0,
-                stale: false,
-                commits_behind: 0,
             });
     }
 
