@@ -168,9 +168,18 @@ pub struct Life<F: Form> { reads: Reads<F>, history: History<F> }   // on every 
 - **Nothing needed is thrown away.** Only the controller lets a form go or moves a block, ranking by the worth each
   block computes from its own life (remake cost over bytes, discounted by its next read); demotion goes one tier
   down, and only the bottom tier deletes.
-- **Thrash is a measured fact.** Every move lands in its block's history with its bytes, time and link, so a block
-  moved out and back with no read between is a counted thrash (`Block::paged`, `Block::moves`). The policy's price for evicting it includes the
-  return it will cost, so hysteresis comes from history, never from a constant.
+- **Thrash is a measured fact.** Every move lands in its block's history with its way (in toward its reader, or out),
+  whether it reused the bytes where they lie or copied them, its bytes, host time and the device's own time once the
+  copies land, so a block brought in and sent out again with no read between is a counted thrash (`Paging`,
+  `Block::paged`, `Block::moves`). The policy's price for evicting it includes the return it will cost, so hysteresis
+  comes from history, never from a constant.
+- **A mind's KV records the same life** (Codex, 2026-12-05). Her rows live in the engine's memory, not a `Block`'s
+  region, so her tier's blocks carry the record itself (`continuum_blocks::Paging`, continuum-persona-llama
+  `unified_tier/paging.rs`). The scheduler owns who runs; each bind and retire it asks for lands in her record: a hot
+  handoff on a device that views her storage (the M5) is a reused move of 0 bytes, an eviction and a restore on a device
+  that copies (CUDA) are copied moves by their bytes, each direction counted on its own side with the decode steps
+  that read her between. Her lived routing while she is away is charged to her (`Blocks::held`,
+  `llama_persona_routing_bytes`). Probe: `persona.blocks.moved`.
 - **One controller, not serial.** Blocks tell their watcher each change (`Watch`); the controller reads the latest
   state from the blocks on its own worker. Its decision is a `decide` use case. Moves run in parallel on the movers.
   Only the tier ledger's accounting is one owner's serial work (SHARED-RESOURCES.md, "One authority"). The engine

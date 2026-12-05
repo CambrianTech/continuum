@@ -194,7 +194,7 @@ impl Exchange {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Region;
+    use crate::{Region, Way};
 
     fn pattern(i: usize) -> u8 {
         (i % 251) as u8
@@ -224,25 +224,51 @@ mod tests {
         eprintln!("mapping: 64 MiB demote {:.2} ms ({:.2} GB/s), promote {:.2} ms", down.took.as_secs_f64() * 1e3, gbps(down), up.took.as_secs_f64() * 1e3);
     }
 
-    // what this catches (UNIFIED-PAGING "Every block carries its life"): a block paged out and straight back with no
-    // read between, counted as a thrash in its own history, and the same round trip with a read between, which is not.
+    // what this catches (UNIFIED-PAGING "Every block carries its life"): a block brought back in and paged out again
+    // with no read between, counted as a thrash in its own history (the move in bought nothing), and the same round trip
+    // with a read between, which is not. Being away unread is not a thrash: nothing reads a block that is away.
     #[test]
-    fn a_block_moved_out_and_back_unread_records_a_thrash() {
+    fn a_block_moved_in_and_out_unread_records_a_thrash() {
         let dir = tempfile::tempdir().expect("test: a temp dir");
         let region = Region::mapped(TierKind::Unified, &dir.path().join("m.kv"), 64 * 1024).expect("test: a region");
         let mut block = Block::new(1u32, region);
         let resident = Placement::Resident(TierKind::Unified);
-        let mut go = |block: &mut Block<u32>, to| {
+        let go = |block: &mut Block<u32>, to| {
             Mapping.start(block, to).expect("test: a move").land(block, Instant::now()).ok().expect("test: the OS paging lands when it returns");
         };
         go(&mut block, Placement::Paged);
         go(&mut block, resident);
-        assert_eq!((block.paged().moves, block.paged().unread, block.paged().thrashes), (2, 1, 1), "back unread: a thrash");
+        assert_eq!((block.paged().moves(), block.paged().unread), (2, 0), "away and back: nothing is wasted yet");
+        go(&mut block, Placement::Paged);
+        assert_eq!((block.paged().moves(), block.paged().unread, block.paged().thrashes), (3, 1, 1), "in and out unread: a thrash");
+        go(&mut block, resident);
         drop(block.pin()); // device work read it
         go(&mut block, Placement::Paged);
-        assert_eq!(block.paged().thrashes, 1, "moved after a read: no new thrash");
+        assert_eq!(block.paged().thrashes, 1, "moved out after a read: no new thrash");
         let last = *block.moves().last().expect("test: its moves are kept");
-        assert_eq!((last.from, last.to, last.reads_before), (resident, Placement::Paged, 1));
+        assert_eq!((last.from, last.to, last.way, last.reads_before), (resident, Placement::Paged, Way::Out, 1));
+        assert_eq!((block.paged().into.moves, block.paged().out.moves), (2, 3), "counted per direction");
+    }
+
+    // what this catches (Codex 2026-12-05): a hot handoff that reuses a mind's rows counted apart from an eviction and a
+    // restore that copy them, each direction's bytes and device time kept on its own side, for a holder whose bytes are
+    // not a block's region (a mind's KV in the engine's own memory).
+    #[test]
+    fn a_reused_handoff_reads_apart_from_a_copied_eviction() {
+        use crate::{Carried, Moving, Paging};
+        let paging = Paging::default();
+        let (device, host) = (Placement::Resident(TierKind::Vram), Placement::Resident(TierKind::Ram));
+        let ms = std::time::Duration::from_millis;
+        paging.moved(Moving { from: device, to: device, way: Way::In, carried: Carried::Reused, bytes: 0, took: ms(1) });
+        paging.reads(7);
+        paging.moved(Moving { from: device, to: host, way: Way::Out, carried: Carried::Copied, bytes: 4096, took: ms(9) });
+        paging.device_landed(Way::Out, ms(5));
+        paging.moved(Moving { from: host, to: device, way: Way::In, carried: Carried::Copied, bytes: 4096, took: ms(8) });
+        let total = paging.total();
+        assert_eq!((total.into.moves, total.into.reused, total.into.bytes), (2, 1, 4096), "in: one reused, one restored");
+        assert_eq!((total.out.moves, total.out.reused, total.out.bytes, total.out.device), (1, 0, 4096, ms(5)), "out: one copied eviction, device-timed");
+        assert_eq!(paging.recent()[1].reads_before, 7, "the steps that read her while bound");
+        assert_eq!(total.unread, 0, "read before she left: no wasted move");
     }
 
     // what this catches: a pinned block moved while device work reads it.

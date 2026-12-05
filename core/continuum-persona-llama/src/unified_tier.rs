@@ -28,6 +28,8 @@ mod graphs;
 mod learn;
 mod lesson;
 mod gene_block;
+mod paging;
+pub use paging::Held;
 pub use gene_block::GeneBlock;
 pub use kv_home::KvHome;
 pub use lesson::Learns;
@@ -111,6 +113,8 @@ pub struct Blocks {
     memory: KvMemory,
     /// She is one of the minds the tier serves for as long as her blocks live (unified_tier/graphs.rs).
     _resident: Resident,
+    /// Her moves on this tier (unified_tier/paging.rs).
+    paging: continuum_blocks::Paging,
 }
 
 /// Why a stop could not hand a mind's blocks over (UNIFIED-PAGING slice 2). The manifest's last
@@ -176,6 +180,8 @@ pub struct UnifiedTier<'c, 'm> {
     /// The genes each stream's sequence wears, as the tier named them (fork #172): named when the mind bound there
     /// first steps under a set the stream does not wear, cleared when she moves out. `None`: the context's set.
     stream_genes: Vec<Option<Genes>>,
+    /// Decode steps that read each stream's mind since her last move (unified_tier/paging.rs).
+    stream_steps: Vec<u64>,
     /// Where each mind's KV storage lives; `Native` from the first mind on whose device cannot view
     /// host memory.
     home: KvHome,
@@ -201,7 +207,8 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         }
         let streams = vec![None; ctx.n_seq_max() as usize]; // u32 to usize: lossless on every target this runs on
         let stream_genes = vec![None; streams.len()];
-        Self { ctx, streams, last_rebind: None, in_flight: None, stream_genes, home, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), training: None }
+        let stream_steps = vec![0; streams.len()];
+        Self { ctx, streams, last_rebind: None, in_flight: None, stream_genes, stream_steps, home, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), training: None }
     }
 
     /// What the context holds now, per allocator (UNIFIED-PAGING.md, slice 3b).
@@ -315,7 +322,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV file as her storage", refusal))?;
         native.read_file(record, generation).map_err(|e| self::native(mind, "the fork refused her record", e))?;
         memory.adopt(&live).map_err(|_| refused(mind, "her KV file could not be moved into this core's directory"))?;
-        Ok(Blocks { native, saved: Saved::Restored, memory, _resident: self.graphs.resident() })
+        Ok(Blocks { native, saved: Saved::Restored, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default() })
     }
 
     fn move_in(&mut self, mind: MindId, blocks: &mut Blocks) -> Result<(), TierRefusal> {
@@ -374,10 +381,16 @@ impl Tier for UnifiedTier<'_, '_> {
     fn blocks_for(&mut self, mind: MindId) -> Result<Blocks, TierRefusal> {
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         let memory = self.kv_memory(mind, &mut native)?;
-        Ok(Blocks { native, saved: Saved::Never, memory, _resident: self.graphs.resident() })
+        Ok(Blocks { native, saved: Saved::Never, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default() })
     }
 
     fn begin(&mut self, mind: MindId, blocks: &mut Blocks, direction: Direction) -> Result<Moved, TierRefusal> {
+        let asked = std::time::Instant::now();
+        // the steps that read her while bound end with her move out (none read her while she is away)
+        let reads = match direction {
+            Direction::In => 0,
+            Direction::Out => self.stream_of(mind).map_or(0, |stream| self.steps_since_move(stream)),
+        };
         match direction {
             Direction::In => self.move_in(mind, blocks)?,
             Direction::Out => self.move_out(mind, blocks)?,
@@ -396,6 +409,7 @@ impl Tier for UnifiedTier<'_, '_> {
             };
             *slot = Some(DeviceTime { move_id: t.move_id, direction, device: std::time::Duration::from_micros(t.device_us), legs: t.legs, timed: t.timed });
         }
+        self.record_move(mind, blocks, direction, by, traffic, &landed, asked.elapsed(), reads);
         Ok(Moved { tag: FenceTag { mind, direction }, by, traffic, landed })
     }
 }

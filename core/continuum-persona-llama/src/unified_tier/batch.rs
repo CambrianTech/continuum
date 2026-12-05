@@ -58,6 +58,7 @@ impl UnifiedTier<'_, '_> {
                 }
             }
             self.wear(mind, stream, &step.genes)?;
+            self.stepped(stream);
         }
         if u32::try_from(total).map_or(true, |total| total > self.ctx.n_batch()) {
             return Err(refused(first, "a step longer than the engine's batch"));

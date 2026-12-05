@@ -1,7 +1,12 @@
-//! A block's paging history (UNIFIED-PAGING.md, "Every block carries its life"): every move it made, what it cost, and
-//! whether anything read it between moves. A block moved again before any device work read it was moved for nothing;
-//! moved back to where it came from unread, it thrashed. The controller prices an eviction with the return it will
-//! cost from this record, so hysteresis comes from history, never a constant.
+//! A block's paging history (UNIFIED-PAGING.md, "Every block carries its life"): every move it made, which way, whether
+//! its bytes were reused in place or copied, what it cost on the host and on the device, and whether anything read it
+//! while it was where a move brought it. A block brought toward its reader and sent away again before any device work
+//! read it was moved for nothing; sent back to where it came from that way, it thrashed. The controller prices an
+//! eviction with the return it will cost from this record, so hysteresis comes from history, never a constant.
+//!
+//! [`Paging`] is the record itself, so a holder whose bytes are not a [`super::Block`]'s region keeps the same one: a
+//! mind's KV in the engine's native memory records each bind and retire here (continuum-persona-llama), so a hot handoff
+//! that reuses her rows reads apart from an eviction and a restore.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,27 +19,76 @@ use super::Placement;
 /// The moves a block keeps in its record: enough to see out-and-back, small enough to live in every block.
 const KEPT: usize = 8;
 
+/// Which way a move went: toward its reader (a faster tier, or bound to the device), or away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    In,
+    Out,
+}
+
+/// Whether a move reused the bytes where they lie (a pointer, a view, a region swap) or copied them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carried {
+    Reused,
+    Copied,
+}
+
 /// One move a block made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Move {
     pub from: Placement,
     pub to: Placement,
-    pub bytes: usize,
+    pub way: Way,
+    pub carried: Carried,
+    /// Bytes copied: 0 for a move that reused them.
+    pub bytes: u64,
+    /// On the host, from asking for the move to its return.
     pub took: Duration,
-    /// How many reads (pins) it had between the move before this one and this one.
+    /// How many reads it had since the move before this one.
     pub reads_before: u64,
+}
+
+/// What its moves one way have cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flow {
+    pub moves: u64,
+    pub reused: u64,
+    pub bytes: u64,
+    pub took: Duration,
+    /// The device's own time for the copies, as each landed (overlapped backends counted once, by their longest).
+    pub device: Duration,
 }
 
 /// What a block's moves have cost over its life.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Paged {
-    pub moves: u64,
+    pub into: Flow,
+    pub out: Flow,
+    /// Moves away with no read since it arrived: it was brought for nothing.
+    pub unread: u64,
+    /// Unread moves back to where the move before brought it from: in and out for nothing.
+    pub thrashes: u64,
+}
+
+impl Paged {
+    pub fn moves(&self) -> u64 {
+        self.into.moves + self.out.moves
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.into.bytes + self.out.bytes
+    }
+}
+
+/// A move as its maker reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moving {
+    pub from: Placement,
+    pub to: Placement,
+    pub way: Way,
+    pub carried: Carried,
     pub bytes: u64,
     pub took: Duration,
-    /// Moves with no read since the move before.
-    pub unread: u64,
-    /// Unread moves back to where the move before took it from: out and back for nothing.
-    pub thrashes: u64,
 }
 
 #[derive(Default)]
@@ -43,45 +97,67 @@ struct Kept {
     total: Paged,
 }
 
-/// Its moves and the reads between them.
+/// A holder's moves and the reads between them.
 #[derive(Default)]
-pub(super) struct Paging {
+pub struct Paging {
     reads: AtomicU64,
     kept: Mutex<Kept>,
 }
 
 impl Paging {
-    /// Device work read it (a pin was taken).
-    pub(super) fn read(&self) {
+    /// Device work read it once (a pin was taken).
+    pub fn read(&self) {
         self.reads.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// It moved from `from` to `to`.
-    pub(super) fn moved(&self, from: Placement, to: Placement, bytes: usize, took: Duration) {
+    /// Device work read it `n` times since the last report (a mind's decode steps while bound).
+    pub fn reads(&self, n: u64) {
+        self.reads.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// It moved.
+    pub fn moved(&self, m: Moving) {
         let reads_before = self.reads.swap(0, Ordering::AcqRel);
         let mut kept = self.kept.lock();
-        let back = kept.recent.back().is_some_and(|last| last.from == to);
         let Kept { recent, total } = &mut *kept;
-        total.moves += 1;
-        total.bytes += bytes as u64; // usize to u64: lossless on every target we build
-        total.took += took;
-        if reads_before == 0 && !recent.is_empty() {
-            total.unread += 1;
-            if back {
-                total.thrashes += 1;
+        // away, unread since a move brought it here: that move was for nothing; back where it came from, a thrash
+        if m.way == Way::Out && reads_before == 0 {
+            if let Some(last) = recent.back().filter(|last| last.way == Way::In) {
+                total.unread += 1;
+                if last.from == m.to {
+                    total.thrashes += 1;
+                }
             }
         }
+        let flow = match m.way {
+            Way::In => &mut total.into,
+            Way::Out => &mut total.out,
+        };
+        flow.moves += 1;
+        flow.reused += u64::from(m.carried == Carried::Reused);
+        flow.bytes += m.bytes;
+        flow.took += m.took;
         if recent.len() == KEPT {
             recent.pop_front();
         }
-        recent.push_back(Move { from, to, bytes, took, reads_before });
+        recent.push_back(Move { from: m.from, to: m.to, way: m.way, carried: m.carried, bytes: m.bytes, took: m.took, reads_before });
     }
 
-    pub(super) fn recent(&self) -> Vec<Move> {
+    /// The device timed an earlier move's copies one way, once they landed.
+    pub fn device_landed(&self, way: Way, device: Duration) {
+        let mut kept = self.kept.lock();
+        match way {
+            Way::In => kept.total.into.device += device,
+            Way::Out => kept.total.out.device += device,
+        }
+    }
+
+    /// Its recent moves, oldest first.
+    pub fn recent(&self) -> Vec<Move> {
         self.kept.lock().recent.iter().copied().collect()
     }
 
-    pub(super) fn total(&self) -> Paged {
+    pub fn total(&self) -> Paged {
         self.kept.lock().total
     }
 }

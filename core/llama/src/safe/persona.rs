@@ -175,6 +175,12 @@ impl PersonaBlocks {
         status(unsafe { sys::llama_persona_save(ctx.as_ptr(), seq, self.ptr.as_ptr()) })
     }
 
+    /// The bytes her lived routing holds while she is not bound: hers, charged to her (0 while bound or before she served).
+    pub fn routing_bytes(&self) -> usize {
+        // SAFETY: `self.ptr` is live for this handle; the fork only reads her routing's size.
+        unsafe { sys::llama_persona_routing_bytes(self.ptr.as_ptr()) }
+    }
+
     /// What her last save or load copied.
     pub fn last_move(&self) -> MoveReceipt {
         // SAFETY: `self.ptr` is live for this handle; the fork only reads her blocks' receipt.

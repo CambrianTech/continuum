@@ -15,7 +15,7 @@ pub fn placements() -> u64 {
 
 mod paging;
 
-pub use paging::{Move, Paged};
+pub use paging::{Carried, Flow, Move, Moving, Paged, Paging, Way};
 
 use crate::{Region, TierKind};
 
@@ -28,20 +28,34 @@ pub enum Placement {
     Paged,
 }
 
+impl Placement {
+    /// How near its reader it is: device-addressable memory, then pinned host, pageable host, the drive's mapping,
+    /// written back. A move up this order goes in; down it goes out.
+    fn nearness(self) -> u8 {
+        match self {
+            Self::Resident(TierKind::Unified | TierKind::Vram) => 4,
+            Self::Resident(TierKind::Pinned) => 3,
+            Self::Resident(TierKind::Ram) => 2,
+            Self::Resident(TierKind::Flash) => 1,
+            Self::Paged => 0,
+        }
+    }
+}
+
 /// A consumer's block: its key, its region, how many pins hold it in place, and its paging history.
 pub struct Block<K> {
     key: K,
     region: Region,
     placement: Placement,
     pins: AtomicU32,
-    paging: paging::Paging,
+    paging: Paging,
 }
 
 impl<K> Block<K> {
     /// A block for `key` in `region`, resident on the region's tier.
     pub fn new(key: K, region: Region) -> Self {
         let placement = Placement::Resident(region.tier());
-        Self { key, region, placement, pins: AtomicU32::new(0), paging: paging::Paging::default() }
+        Self { key, region, placement, pins: AtomicU32::new(0), paging: Paging::default() }
     }
 
     pub fn key(&self) -> &K {
@@ -72,7 +86,9 @@ impl<K> Block<K> {
         let from = self.placement;
         self.place(to);
         if from != to {
-            self.paging.moved(from, to, bytes, took);
+            let way = if to.nearness() >= from.nearness() { Way::In } else { Way::Out };
+            let carried = if bytes == 0 { Carried::Reused } else { Carried::Copied };
+            self.paging.moved(Moving { from, to, way, carried, bytes: bytes as u64, took }); // usize to u64: lossless on every target we build
         }
     }
 
