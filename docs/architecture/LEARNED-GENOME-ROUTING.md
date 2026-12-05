@@ -2,6 +2,14 @@
 
 **Research proposal, December 2026.** The genome already represents a phenotype as a set of active adapters with contribution scalars. The proposed change is to learn which combinations help under which conditions from comparisons of actual outcomes. The experiments so far concern retrieval and isolated policy replay. The live composer still owns the production decision. [Experiment record](../research/GENOME-ROUTING-EXPERIMENTS.md)
 
+## Scope within the existing learning design
+
+These experiments concern gene expression and evaluation. The runtime path is specified in [In-process learning](IN-PROCESS-LEARNING.md). Perception, reflection, coursework and dreams offer weighted spans of her lived rows. Appraisal sets their importance. Learning from work begins as she works; review can supply a correction, and the exam governs adoption. A training-trigger acceptance is historical evidence about the departing implementation.
+
+Her genome's walk reads the original positions, cached context and recorded expert choices. It proceeds from the last tile to the first, carrying K/V and recurrent gradients through walk-owned pages. It commits one update normalized over the whole lesson. Her serving tail continues under its existing owner. The lane chooses each unit, the placer governs pages, and the Streamer moves them. The minimum device footprint is measured for the smallest correct tile on the actual model and backend.
+
+The replacement deletes the whole-reply measurement, seat lifecycle, blocking learner loop and trainer-owned leases as their callers move. The source design separately requires migration and per-mind accounting of pending lessons before retiring the journal. Study the old paths to establish regressions and migration counts. Implement the work in the frame, genome and block owners named in the design.
+
 ## Where the decision belongs
 
 The mind owns its perception and the task it is trying to complete. Engram recall retrieves earlier experience through RecallRanker. The genome uses embeddings of training examples to construct a gene signature. Its composer uses cosine similarity to the signature, a floor calibrated to the gene’s region and the background distribution, and hysteresis to decide which routed genes to keep. For the selected routed set it computes depth above the floor and divides each weight by the larger of one and their sum. It preserves scales while the set holds because changing them can invalidate cached context. Unrouted genes and held genes have separate existing semantics. The working-set owner supplies capacity. [Recall ranker](../../core/continuum-engram/src/recall_ranker.rs) · [Gene signatures](../../core/continuum-genome/src/genome/signature.rs) · [Composer](../../core/continuum-genome/src/genome/composer.rs)
