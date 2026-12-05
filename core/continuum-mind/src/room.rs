@@ -472,7 +472,7 @@ impl ActionCommand for RoomLeave {
 // Zero background cost — reads only when the persona explicitly calls room/peek.
 
 /// One room as seen from outside — a name, an ID, who is there, when it was last active.
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 pub struct RemoteRoomView {
     /// Room name (the human-readable handle, not a UUID).
     pub name: String,
