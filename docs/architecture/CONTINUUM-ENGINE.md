@@ -218,6 +218,21 @@ screen), and a call's arguments are decoded only for the hand that runs it. Noth
 `<think>`, a tool envelope or another peer's voice; `not_speech`, the think-only sentinels and the stop scanners
 on text are deleted as their callers move.
 
+Where each fact of a `Generation` has its one owner (2026-12-05):
+
+- **The channel tokens are `Model`'s.** The template already names them: upstream's chat render holds its thinking
+  start and end tags and the grammar triggers that open a call (`common/chat.h`, `thinking_start_tag`,
+  `thinking_end_tags`, `grammar_triggers`; a token trigger carries its id). `Model` turns them into ids once per
+  template, and `channel_of(token)` reads that table; nothing matches the tags as text afterwards.
+- **The spans are the `Generation`'s, classified as the ids stream.** Emit already hands each sampled id to its
+  turn (`TokenEvent::Token`); the `Generation` folds each one into its current channel there, so the answer is never
+  decoded whole and parsed back.
+- **A call's arguments are its command's.** The command's params schema builds the grammar that constrains her
+  arguments in the call channel and is the same schema the dispatch check accepts, so arguments are valid by
+  construction and decoded once, for the hand that runs them (MIND-PARTS §8b, Hands).
+- **A malformed call is not an outcome to describe in text.** Under the schema's grammar it cannot be sampled; a
+  call cut by the output limit is the `Generation`'s typed end, never a sentinel note.
+
 **Managers read the tree and call its verbs; none keeps its own picture.**
 
 | Manager | Reads from the tree | Calls |
@@ -266,6 +281,7 @@ pointer swap in `UnifiedTier`, `PersonaUnit` as a whole value per stream. What t
 | `readiness` and the lane's horizon | parent and pager leaf start only in tests; `Horizon` is published and nothing reads it; the need registry has no writer | `await_wake`, the own-time wake, rendering her prompt inside her turn |
 | One lane decision | live, beside a second admission (static `LANES`), `slice::Slicer`, `NextPolicy` and a learning gate in the driver | each of those |
 | Model: template, sampling, trained window, token density | three backend fields, nine sampling structs, three config structs, six token estimators in three units | the estimators and copies; `EngineConfig` (§8) is this object's configuration |
+| Generation: her answer as spans by channel | the ids are decoded whole once (`llama_cpp_backend::answer_text`), the template's PEG parser reads that text back (`chat_turn::parse_turn`), the result crosses as JSON into serde and `native_tool_calls::assemble`; `openai_adapter/stream.rs` `extract_reasoning` matches `<think>` as text; `continuum-tool-protocol`'s parser (~2,250 lines) lifts calls out of prose; reported-note sentinels describe malformed calls | `parse_turn` and `ParsedMessage` for our engine, `extract_reasoning`, the text lifters, the sentinels |
 | Her mind's parts as `MindPart`s (MIND-PARTS §3) | seven are (Senses, Thread, Digest, three detectors, Settle in shadow); deliberation, recall, genome slot, working memory, attention, hands, learner and dreams are faculties, registries, node components or a `BrainRegion` | the registries; `BrainRegion`; the second settle |
 
 Speed is the reason for each row (Joel: "speed and throughput are EVERYTHING"): the seam and `Lifecycle` rows are
