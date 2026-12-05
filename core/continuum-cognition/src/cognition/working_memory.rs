@@ -415,7 +415,7 @@ pub struct VolatileSnapshot {
     /// adoption's validation (`persona_workspace::checkpoint_adoption`). It goes when adoption's
     /// writes move onto their disk class handle (ONE-BUDGET row 5, card 2b326931; then adoption reads
     /// `actions`): the one shape is `actions`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "before_action_log::retained")]
     pub recent_results: Vec<(u64, Option<Uuid>, String, String, Option<String>)>,
     /// Her state at the seam — the whole held card, her ledger, what was staged, what tore
     /// the life (card 49b5e806, Kimi 2026-09-26). Stamped by `save_volatile`, which knows
@@ -504,9 +504,13 @@ impl VolatileSnapshot {
         }
     }
 
-    /// Her actions as records, as the checkpoint carries them.
+    /// Her actions as records, as the checkpoint carries them; one from before the action log
+    /// gives its retained results ([`before_action_log`]).
     pub(crate) fn action_records(&self) -> Vec<action_log::ActionRecord> {
-        self.actions.clone()
+        match self.actions.is_empty() {
+            true => before_action_log::records(&self.recent_results),
+            false => self.actions.clone(),
+        }
     }
 
     /// Every saved result this checkpoint still reaches; the persisted twin of what working
@@ -640,6 +644,7 @@ pub struct WmEntry {
 
 mod derived;
 mod action_log;
+mod before_action_log;
 mod archive;
 mod history;
 mod in_hand;

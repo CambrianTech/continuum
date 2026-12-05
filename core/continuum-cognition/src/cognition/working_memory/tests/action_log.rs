@@ -281,3 +281,22 @@ fn an_unreadable_checkpointed_thought_is_dropped_and_the_rest_restore() {
     restored.restore(snapshot);
     assert_eq!(restored.thoughts(), wm.thoughts(), "the readable thought restores; the unreadable one is gone");
 }
+
+// what this catches: a checkpoint from before the action log (results only as `(seq, room, result)`)
+// failing to decode, which left nine M5 residents unrestorable and their outputs unevictable
+// (2026-12-05). It decodes, and her restore holds that result as an `unrecorded` receipt.
+#[test]
+fn a_checkpoint_from_before_the_action_log_restores_its_results() {
+    let room = uuid::Uuid::from_u128(7);
+    let wire = serde_json::json!({
+        "entries": [], "last_action": null, "action_fps": [], "next_action_seq": 99, "saved_at_ms": 1,
+        "recent_results": [[98, room, "the board: 3 claimable"]],
+    });
+    let snapshot: VolatileSnapshot = serde_json::from_value(wire).expect("test: the old checkpoint decodes"); // expect: the migration reads it
+    let restored = WorkingMemory::new(8);
+    restored.restore(snapshot);
+    let records: Vec<_> = restored.actions.lock().records().cloned().collect();
+    assert_eq!(records.len(), 1, "her one result restores");
+    assert_eq!((records[0].seq, records[0].room, records[0].operation.as_str()), (98, Some(room), "unrecorded"));
+    assert_eq!(records[0].result.as_deref(), Some("the board: 3 claimable"));
+}

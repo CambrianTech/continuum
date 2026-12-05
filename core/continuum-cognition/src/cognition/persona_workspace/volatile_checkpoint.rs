@@ -166,19 +166,8 @@ pub(super) fn list_unlisted_checkpoint(path: &std::path::Path) -> std::io::Resul
     if handles::listed(path)?.is_some() {
         return Ok(()); // a save listed it while this waited for the lock
     }
-    // The rule `save_volatile` already keeps for the checkpoint it replaces: one this code cannot decode names nothing a
-    // restore could reach (her restore refuses it), so it protects nothing. A read that fails for any other reason
-    // keeps failing closed.
-    let named = match read_volatile(path) {
-        Ok(Some(old)) => named_handles(&old),
-        Ok(None) => return Ok(()), // gone since it was seen: it protects nothing
-        Err(undecodable) if undecodable.kind() == std::io::ErrorKind::InvalidData => {
-            continuum_base::probe!(class = "persona.volatile.undecodable", checkpoint = %path.display(), error = %undecodable,
-                "a checkpoint this code cannot decode names nothing a restore could reach: listed empty");
-            std::collections::HashSet::new()
-        }
-        Err(other) => return Err(other),
-    };
+    let Some(old) = read_volatile(path)? else { return Ok(()) }; // gone since it was seen: it protects nothing
+    let named = named_handles(&old);
     handles::write(path, &named)?;
     continuum_base::probe!(class = "persona.volatile.handles_listed", checkpoint = %path.display(), handles = named.len(), "a checkpoint from before handle lists now has its list");
     Ok(())
