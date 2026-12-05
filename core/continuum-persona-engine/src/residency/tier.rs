@@ -16,6 +16,13 @@ pub struct TierRefusal {
     pub native: Native,
 }
 
+impl TierRefusal {
+    /// Whether the device failed: no step runs on this engine again.
+    pub fn device_failed(&self) -> bool {
+        matches!(self.native, Native::DeviceFailed(_))
+    }
+}
+
 /// The step of a file write or read the OS refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OsStep {
@@ -45,6 +52,9 @@ pub enum Native {
     Refused { status: i32, name: String, os: Option<OsFailure> },
     /// The backend refused with a message and no status.
     Reported(String),
+    /// The device failed a compute: its backend refuses every later step, so nothing more runs on this engine
+    /// (its message kept). The engine's owner ends it and a new one serves.
+    DeviceFailed(String),
 }
 
 impl std::fmt::Display for Native {
@@ -54,6 +64,7 @@ impl std::fmt::Display for Native {
             Self::Refused { status, name, os: None } => write!(f, " (backend status {status}: {name})"),
             Self::Refused { status, name, os: Some(os) } => write!(f, " (backend status {status}: {name} at {:?}, OS error {})", os.step, os.os_error),
             Self::Reported(message) => write!(f, " (backend: {message})"),
+            Self::DeviceFailed(message) => write!(f, " (the device failed: {message})"),
         }
     }
 }

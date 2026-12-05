@@ -125,7 +125,11 @@ impl UnifiedTier<'_, '_> {
                 native = %message,
                 "the engine refused a decode: what it held then"
             );
-            TierRefusal { tier: TIER, mind: first, reason: "the engine refused her decode", native: Native::Reported(message.into()) }
+            let native = match message {
+                llama::DecodeRefusal::ComputeFailed => Native::DeviceFailed(message.to_string()),
+                other => Native::Reported(other.into()),
+            };
+            TierRefusal { tier: TIER, mind: first, reason: "the engine refused her decode", native }
         })?;
         let landed = Rc::new(Cell::new(false));
         self.in_flight = Some(Rc::clone(&landed));

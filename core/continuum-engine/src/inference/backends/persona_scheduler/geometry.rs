@@ -86,12 +86,15 @@ pub enum EngineState {
     /// Its driver has exited (its last handle dropped, or a panic unwound it): no turn runs on this
     /// incarnation, and nothing it published before is current.
     Stopped(Incarnation),
+    /// Its device failed a compute and its driver ended every turn and exited: no step runs on this
+    /// incarnation's context again, and serving recreates the engine.
+    Faulted { incarnation: Incarnation, reason: Arc<str> },
 }
 
 impl EngineState {
     pub fn incarnation(&self) -> Incarnation {
         match self {
-            Self::Starting(incarnation) | Self::Refused { incarnation, .. } | Self::Stopped(incarnation) => *incarnation,
+            Self::Starting(incarnation) | Self::Refused { incarnation, .. } | Self::Stopped(incarnation) | Self::Faulted { incarnation, .. } => *incarnation,
             Self::Ready(geometry) => geometry.incarnation,
         }
     }
@@ -100,13 +103,22 @@ impl EngineState {
     pub fn ready(&self) -> Option<&EngineGeometry> {
         match self {
             Self::Ready(geometry) => Some(geometry),
-            Self::Starting(_) | Self::Refused { .. } | Self::Stopped(_) => None,
+            Self::Starting(_) | Self::Refused { .. } | Self::Stopped(_) | Self::Faulted { .. } => None,
+        }
+    }
+
+    /// Whether this incarnation is or will be serving: false once its context was refused, its driver
+    /// exited or its device failed, so its owner replaces it.
+    pub fn lives(&self) -> bool {
+        match self {
+            Self::Starting(_) | Self::Ready(_) => true,
+            Self::Refused { .. } | Self::Stopped(_) | Self::Faulted { .. } => false,
         }
     }
 }
 
 /// Owned by the driver thread: when it exits by any path, including a panic unwinding it, a
-/// `Starting` or `Ready` it left behind becomes `Stopped`. A `Refused` keeps its reason.
+/// `Starting` or `Ready` it left behind becomes `Stopped`. A `Refused` or `Faulted` keeps its reason.
 pub(super) struct StopsOnExit<'s> {
     pub(super) state: &'s tokio::sync::watch::Sender<EngineState>,
     pub(super) incarnation: Incarnation,
@@ -120,7 +132,7 @@ impl Drop for StopsOnExit<'_> {
                 *state = EngineState::Stopped(incarnation);
                 true
             }
-            EngineState::Refused { .. } | EngineState::Stopped(_) => false,
+            EngineState::Refused { .. } | EngineState::Stopped(_) | EngineState::Faulted { .. } => false,
         });
     }
 }

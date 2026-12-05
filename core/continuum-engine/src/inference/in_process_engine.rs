@@ -59,6 +59,14 @@ struct Loaded {
     state: tokio::sync::watch::Receiver<EngineState>,
 }
 
+impl Loaded {
+    /// Whether this engine is or will be serving. One whose context was refused, whose driver exited
+    /// or whose device failed is held by nothing but this slot: serving replaces it.
+    fn lives(&self) -> bool {
+        self.state.borrow().lives()
+    }
+}
+
 /// The in-process engine serving controls. `None` inside = nothing loaded (idle).
 #[derive(Default)]
 pub struct InProcessEngine {
@@ -124,6 +132,7 @@ impl InProcessEngine {
             EngineState::Starting(_) => Err(LlamaServerError::Unreachable("the in-process engine is still starting".into())),
             EngineState::Refused { reason, .. } => Err(InProcessRefusal::Refused(reason).into()),
             EngineState::Stopped(_) => Err(LlamaServerError::Unreachable("the in-process engine stopped".into())),
+            EngineState::Faulted { reason, .. } => Err(LlamaServerError::Unreachable(format!("the in-process engine's device failed: {reason}"))),
         }
     }
 
@@ -199,7 +208,8 @@ impl LlamaServerControl for InProcessEngine {
     }
 
     async fn active_model(&self) -> Result<Option<String>, LlamaServerError> {
-        Ok(self.loaded.lock().await.as_ref().map(|loaded| &loaded.model_id).cloned())
+        // An engine that no longer lives serves nothing: reconcile sees no model and serves the target.
+        Ok(self.loaded.lock().await.as_ref().filter(|loaded| loaded.lives()).map(|loaded| &loaded.model_id).cloned())
     }
 
     /// Genes are paged per turn by the scheduler (a request names its genes and their scales), never
@@ -210,11 +220,23 @@ impl LlamaServerControl for InProcessEngine {
 
     async fn serve(&self, target: &ServingTarget) -> Result<(), LlamaServerError> {
         let mut guard = self.loaded.lock().await;
-        if let Some(loaded) = guard.as_ref() {
-            if loaded.model_id == target.model.id {
-                return Ok(());
+        match guard.as_ref() {
+            Some(loaded) if loaded.lives() && loaded.model_id == target.model.id => return Ok(()),
+            Some(loaded) if loaded.lives() => {
+                return Err(InProcessRefusal::HoldsAnotherBase { held: loaded.model_id.clone(), asked: target.model.id.clone() }.into());
             }
-            return Err(InProcessRefusal::HoldsAnotherBase { held: loaded.model_id.clone(), asked: target.model.id.clone() }.into());
+            Some(dead) => {
+                // Its driver ended (a device failure, a refused context, an exit): its context is gone with
+                // it. Unpublish it before loading, so its weights are freed before the new engine claims memory,
+                // then serve a new incarnation; every mind resumes from what her checkpoints kept.
+                let ended = dead.state.borrow().clone();
+                continuum_base::probe!(class = "serving.in_process.relaunch", model = %dead.model_id, ended = ?ended,
+                    "the in-process engine ended: serving recreates it");
+                *self.published.write() = None;
+                *self.learning.write() = None;
+                *guard = None;
+            }
+            None => {}
         }
         let loaded = Self::load(target, &self.lane_capture).await?;
         let state = loaded.state.borrow().clone();

@@ -56,6 +56,16 @@ pub(super) enum TurnError {
     CallerReleased,
 }
 
+impl TurnError {
+    /// Whether the device failed her step: no step runs on this engine's context again.
+    fn device_failed(&self) -> bool {
+        match self {
+            Self::Decode(DecodeError::Tier(refusal)) | Self::Tier(refusal) => refusal.device_failed(),
+            _ => false,
+        }
+    }
+}
+
 /// Why one mind was not preserved at a stop. She stays in the engine's custody, and the stop
 /// reports her as retained.
 #[derive(Debug, thiserror::Error)]
@@ -413,6 +423,17 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 continue;
             }
             Ok(Advanced::Done { tokens_generated, end, held }) => Ending::Answered { tokens_generated, end, held },
+            Err(refused) if refused.device_failed() => {
+                // The device refuses every later step on this context: end this incarnation, with why, rather
+                // than refuse each turn after it. Serving recreates the engine and resumes every mind from what
+                // her checkpoints kept (`InProcessEngine::serve`).
+                log.error(&format!("the device failed: this engine ends: {refused}"));
+                continuum_base::probe!(class = "persona.engine.device_failed", incarnation = ?incarnation, turns = turns.len() as u64,
+                    refusal = %refused, "the device failed a compute: every turn ends and serving recreates the engine");
+                state.send_replace(EngineState::Faulted { incarnation, reason: refused.to_string().into() });
+                driver.end(turns.remove(index), Ending::Refused(refused));
+                return driver.close(&mut turns, &stages_on);
+            }
             Err(refused) => {
                 log.warn(&format!("turn refused: {refused}"));
                 Ending::Refused(refused)
@@ -464,5 +485,26 @@ fn tell(caller: &tokio::sync::mpsc::UnboundedSender<TokenEvent>, event: TokenEve
 fn report(stop: tokio::sync::oneshot::Sender<Suspended>, suspended: Suspended) {
     if let Err(late) = stop.send(suspended) {
         continuum_base::probe!(class = "persona.engine.suspend_unheard", preserved = late.preserved as u64, retained = late.retained.len() as u64, "a suspend finished after its stop gave up");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use continuum_persona_engine::residency::Native;
+
+    // what this catches: a device failure read as one refused turn. ggml-metal fails every compute after one
+    // command buffer fails, so the engine must end (IntelMac Radeon, 2026-12-05: 264 refused decodes in 3 min on
+    // one context). Her step's refusal reaches the driver either directly or wrapped by `engine.submit`; both end
+    // the engine, and no other refusal does.
+    #[test]
+    fn a_device_failure_ends_the_engine_however_her_step_was_refused() {
+        let mind = MindId { persona: PersonaId(uuid::Uuid::nil()), epoch: Epoch(1) };
+        let refusal = |native| TierRefusal { tier: "unified", mind, reason: "the engine refused her decode", native };
+        let failed = || refusal(Native::DeviceFailed(llama::DecodeRefusal::ComputeFailed.to_string()));
+        assert!(TurnError::Decode(DecodeError::Tier(failed())).device_failed(), "wrapped by engine.submit");
+        assert!(TurnError::Tier(failed()).device_failed(), "refused by the tier directly");
+        assert!(!TurnError::Tier(refusal(Native::Reported(llama::DecodeRefusal::NoRoom.to_string()))).device_failed(), "no room is not a failed device");
+        assert!(!TurnError::NothingDecoded.device_failed());
     }
 }
