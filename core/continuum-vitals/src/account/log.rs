@@ -8,7 +8,7 @@ use std::sync::Arc;
 use continuum_capture::capture_log::{self, CaptureRecord};
 use continuum_capture::capture_writer::Delivery;
 use continuum_capture::frame::FrameKind;
-use continuum_engine::inference::engine_turn::{EngineDiverged, EngineTurn, Miss, Start};
+use continuum_engine::inference::engine_turn::{EncodeCounts, EngineDiverged, EngineTurn, Miss, Start};
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 use uuid::Uuid;
 
@@ -36,6 +36,9 @@ const MOVE_TIMED: u8 = 10;
 /// Where the Core's time went over a span: its from and to, then each kind's time (decode, prefill, switch, resume,
 /// learn) as seconds and nanoseconds.
 const CORE_TIME: u8 = 11;
+/// A finished turn followed by how the device encoded its decoded tokens (replayed, unrecorded, another graph's,
+/// buffers freed, frees). A `FINISHED` record is one whose device kept no such counts, or written before it did.
+const FINISHED_ENCODED: u8 = 12;
 
 /// A turn key in the log: a request's id as its text, or an arrival (a turn the engine named no request for), whose
 /// number is the process's own and is given afresh when read back.
@@ -182,7 +185,7 @@ pub(super) fn encode(record: &Record<TurnKey>) -> Vec<u8> {
     let mut out = Out(Vec::with_capacity(256));
     match record {
         Record::Finished { at, turn, measured: t } => {
-            out.u8(FINISHED);
+            out.u8(if t.encodes.is_some() { FINISHED_ENCODED } else { FINISHED });
             out.u64(*at);
             out.turn(turn);
             out.uuid(t.persona);
@@ -199,6 +202,11 @@ pub(super) fn encode(record: &Record<TurnKey>) -> Vec<u8> {
                 t.generated, t.total_ms,
             ] {
                 out.u64(v);
+            }
+            if let Some(e) = t.encodes {
+                for v in [e.replayed, e.unrecorded, e.other_graph, e.buffers_freed, e.frees] {
+                    out.u64(v);
+                }
             }
         }
         Record::Swapped { at, persona, took, copied } => {
@@ -280,7 +288,7 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
     let tag = b.u8()?;
     let at: Ms = b.u64()?;
     Ok(match tag {
-        FINISHED => {
+        FINISHED | FINISHED_ENCODED => {
             let key = b.turn(key)?;
             let persona = b.uuid()?;
             let one_off = b.flag()?;
@@ -291,6 +299,16 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
                 *slot = b.u64()?;
             }
             let [prompt_tokens, reused_tokens, shared_prefix_tokens, checkpoint_ms, longest_service_gap_ms, switches, switch_ms, prefill_ms, decode_ms, forward_ms, graphs_reused, _, _, _, gpu_ms, sample_ms, generated, total_ms] = v;
+            let encodes = match tag {
+                FINISHED_ENCODED => Some(EncodeCounts {
+                    replayed: b.u64()?,
+                    unrecorded: b.u64()?,
+                    other_graph: b.u64()?,
+                    buffers_freed: b.u64()?,
+                    frees: b.u64()?,
+                }),
+                _ => None,
+            };
             let measured = EngineTurn {
                 request: None,
                 persona,
@@ -310,6 +328,7 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
                 decode_ms,
                 forward_ms,
                 graphs_reused,
+                encodes,
                 gpu_ms,
                 sample_ms,
                 generated,
@@ -434,6 +453,7 @@ mod tests {
             decode_ms: 16_352,
             forward_ms: 3_955,
             graphs_reused: 547,
+            encodes: Some(EncodeCounts { replayed: 540, unrecorded: 1, other_graph: 2, buffers_freed: 4, frees: 9 }),
             gpu_ms: 11_655,
             sample_ms: 739,
             generated: 550,

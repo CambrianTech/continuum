@@ -220,9 +220,13 @@ impl Driver<'_, '_> {
         };
         let forward = Instant::now();
         let reused_before = self.engine.tier().graphs_reused();
+        let encodes_before = llama::EncodeCounts::now();
         self.engine.submit(Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&turn.genes), learns: None })?;
         turn.spent.forward += forward.elapsed();
         turn.spent.graphs_reused += self.engine.tier().graphs_reused().saturating_sub(reused_before);
+        if let (Some(before), Some(after)) = (encodes_before, llama::EncodeCounts::now()) {
+            *turn.spent.encodes.get_or_insert_with(Default::default) += after.since(before);
+        }
         self.record(|her| her.tokens.push(token))?;
         // Wait for the forward pass here, where reading her logits would wait anyway, so the GPU's
         // time and the sampler's are measured apart.

@@ -66,6 +66,8 @@ pub(super) struct Spent {
     pub(super) sample: std::time::Duration,
     /// Of her decoded tokens, how many reused a built graph instead of rebuilding it on the CPU.
     pub(super) graphs_reused: u64,
+    /// Of her decoded tokens' command buffers, how the device encoded them (`None` where it has no encoder replay).
+    pub(super) encodes: Option<llama::EncodeCounts>,
     pub(super) switches: u64,
 }
 

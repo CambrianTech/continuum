@@ -488,6 +488,7 @@ mod tests {
             decode_ms: 2_991,
             forward_ms: 0,
             graphs_reused: 0,
+            encodes: None,
             gpu_ms: 0,
             sample_ms: 0,
             generated: 321,

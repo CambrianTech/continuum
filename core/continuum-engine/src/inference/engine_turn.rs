@@ -4,6 +4,7 @@
 //! change) could be read only by parsing probe text by hand (Joel, 2026-11-30: "the hand calculation is the issue").
 //! The value is the topic; the probe stays as narration.
 
+pub use llama::EncodeCounts;
 use std::sync::OnceLock;
 
 use continuum_flow::dataflow::{Emitter, TopicName};
@@ -73,6 +74,8 @@ pub struct EngineTurn {
     pub decode_ms: u64,
     pub forward_ms: u64,
     pub graphs_reused: u64,
+    /// How the device encoded her decoded tokens' command buffers; `None` where it has no encoder replay.
+    pub encodes: Option<EncodeCounts>,
     pub gpu_ms: u64,
     pub sample_ms: u64,
     pub generated: u64,
@@ -144,6 +147,11 @@ pub fn say_turn(turn: EngineTurn) {
         decode_ms = turn.decode_ms,
         forward_ms = turn.forward_ms,
         graphs_reused = turn.graphs_reused,
+        encodes_replayed = ?turn.encodes.map(|e| e.replayed),
+        encodes_unrecorded = ?turn.encodes.map(|e| e.unrecorded),
+        encodes_other_graph = ?turn.encodes.map(|e| e.other_graph),
+        encodes_buffers_freed = ?turn.encodes.map(|e| e.buffers_freed),
+        buffer_frees = ?turn.encodes.map(|e| e.frees),
         gpu_ms = turn.gpu_ms,
         sample_ms = turn.sample_ms,
         generated = turn.generated,
