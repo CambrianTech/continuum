@@ -74,8 +74,8 @@ impl LlmDeliberationFaculty {
             self.generated.0.lock().remove(&activity);
             return;
         };
-        let id = SourceId(format!("generated/{}", response.request_id));
-        let element = element(self.persona_id, Producer::Tail, id.0.as_bytes());
+        let id = SourceId::new("generated", &response.request_id);
+        let element = element(self.persona_id, Producer::Tail, id.to_string().as_bytes());
         // kept with her view at its next serve (`view_served`); a restart before it renders her next prompt whole
         let placed = self.views.with_mut(activity, |held| held.as_mut().map(|view| view.generated(id, element, block, continuum_context::perceived::Visibility::default())));
         let calls = response.tool_calls.iter().flatten().map(|call| &call.id).cloned().collect();
@@ -93,7 +93,7 @@ impl LlmDeliberationFaculty {
         if !self.generated.0.lock().contains_key(&activity) {
             return;
         }
-        let id = SourceId(format!("{}/{}", thoughts::NAME, thoughts::Thoughts::key_of(self.persona_id, occurrence)));
+        let id = SourceId::new(thoughts::NAME, &thoughts::Thoughts::key_of(self.persona_id, occurrence));
         self.views.with_mut(activity, |held| {
             if let Some(view) = held.as_mut() {
                 view.cover(id);

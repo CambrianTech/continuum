@@ -604,8 +604,11 @@ The hierarchies of similarity, and what each compresses to:
 | Receipts | per-operation report structs | kept: each reports a different operation; they stay typed | nothing |
 
 Order, each a pure move or a migration that deletes what it replaces, proven by the crate's tests and the replay:
-1. `IrreducibleShortfall` is the one refusal (the search's `Overflow` deleted).
-2. `SourceId { source, key }` typed; every prefix test becomes a field read.
+1. Done (eb5c5709ca): `IrreducibleShortfall` is the one refusal (the search's `Overflow` deleted).
+2. Done: `SourceId { source, key }` typed; every prefix test is a field read. With it, what her view holds is one
+   fact of the View (`View::held_total`), carried as `ActClaims::view_held` and seated by the allocation in the
+   growing view source; the price no longer sums it from the claims' shares, which lost every sent event no source
+   still offers.
 3. `View::advance` and `cases::start`; the price's release branch and the faculty's turnover orchestration deleted.
 4. The `Part` parent for claims; `view_claims`, `start_grants` and `choosable` read it.
 5. The ten sources onto `Collection` families.

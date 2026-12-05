@@ -419,6 +419,7 @@ fn tools_within(faculty: &LlmDeliberationFaculty, ws: &Workspace, window: u32) -
             history: Span::default(),
             reply,
             view: Vec::new(),
+            view_held: 0,
             price: continuum_context::price::ContextPrice::Unmeasured,
             trained: continuum_context::allocation::TrainedContext::Unreported,
         },

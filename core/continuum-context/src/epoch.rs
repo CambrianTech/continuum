@@ -6,9 +6,70 @@
 //! whole previous prefix. Superseded versions cost tokens until the view starts a new epoch
 //! (`view::View::turn_over`), which re-renders from the sources rather than editing this one.
 
-/// Names the producer of a block (the results ring, the kanban, recall, a perception feed).
+/// Names a block's producer and the item it renders: the source (the results ring, the kanban, recall, a
+/// perception feed) and the item's key within it, as two fields. Spelled into one string and parsed back by
+/// prefix, a source's ownership of her act loop was lost wherever another key carried it (the M5, 2026-12-05).
+/// Saved as `source/key`, the form a checkpointed view already holds; parsed once, at restore.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct SourceId(pub String);
+#[serde(into = "String", try_from = "String")]
+pub struct SourceId {
+    source: String,
+    key: String,
+}
+
+impl SourceId {
+    pub fn new(source: &str, key: &str) -> Self {
+        Self { source: source.to_owned(), key: key.to_owned() }
+    }
+
+    /// The source that produced it.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// The item's key within its source.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Whether `source` produced it.
+    pub fn is_of(&self, source: &str) -> bool {
+        self.source == source
+    }
+}
+
+impl std::fmt::Display for SourceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.source, self.key)
+    }
+}
+
+impl From<SourceId> for String {
+    fn from(id: SourceId) -> Self {
+        id.to_string()
+    }
+}
+
+/// A saved id with no `source/` before its key: a record no build wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MalformedSourceId(pub String);
+
+impl std::fmt::Display for MalformedSourceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a saved source id without a source: {:?}", self.0)
+    }
+}
+
+impl TryFrom<String> for SourceId {
+    type Error = MalformedSourceId;
+
+    fn try_from(saved: String) -> Result<Self, Self::Error> {
+        match saved.split_once('/') {
+            Some((source, key)) => Ok(Self::new(source, key)),
+            None => Err(MalformedSourceId(saved)),
+        }
+    }
+}
 
 /// What a block holds: plain text, or a caller's richer rendering (a role-tagged message).
 /// The epoch compares blocks for equality and counts their characters; nothing else.
@@ -224,7 +285,10 @@ mod tests {
     use super::*;
 
     fn src(s: &str) -> SourceId {
-        SourceId(s.to_string())
+        match s.split_once('/') {
+            Some((source, key)) => SourceId::new(source, key),
+            None => SourceId::new(s, ""),
+        }
     }
 
     fn joined(e: &Epoch) -> String {

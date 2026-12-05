@@ -304,6 +304,7 @@ mod review_growth_tests {
             grounding: Leveled::default(), last_move: Leveled::default(), history: Span::default(),
             reply: FlexClaim { source_id: id::REPLY.into(), priority: 1, floor_tokens: 0, min_tokens: 0, max_tokens: 0, required: false },
             view: Vec::new(),
+            view_held: 0,
             price: continuum_context::price::ContextPrice::Unmeasured,
             trained: continuum_context::allocation::TrainedContext::Unreported,
         });

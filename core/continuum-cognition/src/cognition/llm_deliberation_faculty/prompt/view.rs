@@ -336,6 +336,7 @@ impl LlmDeliberationFaculty {
                 history: continuum_context::allocation::Span { floor: 0, min: 0, want: claim(optional_history.saturating_sub(history_floor)) },
                 reply,
                 view: view_claims,
+                view_held: self.view_held(all_messages.streams.activity, super::epoch::AllocationEstimate(calibration)),
                 // What holding context costs her act on this binding, measured from her own acts:
                 // the allocation holds the window where her value per second peaks.
                 price: self.act_time_on(&binding).price(),

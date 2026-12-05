@@ -127,21 +127,19 @@ fn released(claims: &ActClaims) -> ActClaims {
     for view in &mut released.view {
         view.claim.min_tokens = view.claim.floor_tokens;
     }
+    released.view_held = view_floors(&released.view, |_| true);
     released
 }
 
-/// What her live view already sent above its floors (each source's flex basis): resident in the
-/// engine.
+/// What her live view already sent above the floors her hard limits count (its required sources'): resident in the
+/// engine, so holding it adds no prefill. Read from the view's one total, never summed from its claims.
 fn view_sent(claims: &ActClaims) -> u32 {
-    claims
-        .view
-        .iter()
-        .map(|view| {
-            let claim = &view.claim;
-            let counted = if claim.required { claim.floor_tokens } else { 0 };
-            if claim.min_tokens > claim.floor_tokens { claim.min_tokens.saturating_sub(counted) } else { 0 }
-        })
-        .fold(0u32, u32::saturating_add)
+    claims.view_held.saturating_sub(view_floors(&claims.view, |view| view.claim.required))
+}
+
+/// The floors of the view sources `counted` selects.
+fn view_floors(view: &[crate::allocation::ViewClaim], counted: impl Fn(&crate::allocation::ViewClaim) -> bool) -> u32 {
+    view.iter().filter(|view| counted(view)).map(|view| view.claim.floor_tokens).fold(0u32, u32::saturating_add)
 }
 
 /// Whether turning her view over to `released` tokens costs her less than holding `held`, over the acts the turnover

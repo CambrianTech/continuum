@@ -76,6 +76,15 @@ impl LlmDeliberationFaculty {
     /// (a stored body at its measured size), at the source's priority. There is no separate
     /// history claim for the view, so the allocation that weighs her reply also decides, once, how
     /// much of her context she reads, in the very prices the start keeps within.
+    /// Everything her live view's epoch holds in the engine, charged (`View::held_total`): the one figure the price
+    /// reads for what a turnover releases. Before her first view there is none, and none is held.
+    pub(in super::super) fn view_held(&self, activity: continuum_persona_engine::protocol::ActivityId, cost: AllocationEstimate) -> u32 {
+        self.views.with(activity, |view| match view {
+            Some(view) => Self::clamp_u32(view.held_total(&cost)),
+            None => 0,
+        })
+    }
+
     pub(in super::super) fn view_claims(&self, streams: &Streams, cost: AllocationEstimate) -> Vec<continuum_context::allocation::ViewClaim> {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));

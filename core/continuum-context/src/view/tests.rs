@@ -799,11 +799,11 @@ fn the_settled_front_is_what_the_next_start_renders_again() -> Result<(), GrantM
 // own source to be reused (her conversation and her acts stay in their order).
 #[test]
 fn lead_with_what_held_reuses_the_previous_order_until_the_first_change() {
-    let block = |source: usize, id: &str, text: &str| Planned { source, id: SourceId(id.into()), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared };
-    let ids = |laid: &[Planned<String>]| laid.iter().map(|b| b.id.0.clone()).collect::<Vec<_>>();
+    let block = |source: usize, id: &str, text: &str| Planned { source, id: SourceId::try_from(id.to_owned()).expect("a fixture id names its source"), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared };
+    let ids = |laid: &[Planned<String>]| laid.iter().map(|b| b.id.to_string()).collect::<Vec<_>>();
     let mut previous = Epoch::new(1, Vec::new());
     for (id, text) in [("wall/b", "W"), ("kanban/b", "K"), ("log/1", "one")] {
-        previous.observe(crate::epoch::Sighting { source: SourceId(id.into()), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared });
+        previous.observe(crate::epoch::Sighting { source: SourceId::try_from(id.to_owned()).expect("a fixture id names its source"), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared });
     }
     let ranked_otherwise = vec![block(0, "log/1", "one"), block(1, "kanban/b", "K"), block(2, "wall/b", "W")];
     assert_eq!(ids(&lead_with_what_held(ranked_otherwise, Some(&previous))), ["wall/b", "kanban/b", "log/1"], "the old order leads");
@@ -971,11 +971,11 @@ fn her_generated_turn_joins_where_she_wrote_it_and_covers_what_her_sources_make_
     let mut thoughts = Fake::new("thoughts", 5);
     let mut board = Fake::new("board", 3);
     let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&thoughts, &board], all_full)?;
-    let turn = SourceId("generated/act-1".into());
+    let turn = SourceId::new("generated", "act-1");
     let placed = view.generated(turn, ElementId::of(&[b"act-1"]), "<think>so</think> I'll read it".into(), crate::perceived::Visibility::default());
     let before = rendered(&view);
     assert_eq!(view.message_at(&placed), 1 + view.epoch.events().len() - 1, "after the head, the newest block");
-    view.cover(SourceId("thoughts/1".into()));
+    view.cover(SourceId::new("thoughts", "1"));
     thoughts.push("1", "so");
     board.push("card", "card 1b232595 moved");
     view.advance(&[&thoughts, &board]);

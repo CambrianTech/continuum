@@ -230,7 +230,7 @@ pub struct SourceAdvance {
 }
 
 fn key(source: &str, item: &str) -> SourceId {
-    SourceId(format!("{source}/{item}"))
+    SourceId::new(source, item)
 }
 
 fn claim<T: Block>(cost: &dyn Estimate<T>, source: &dyn Source<T>, items: &[Item<T>], rereads: &crate::rereads::Rereads) -> Claim {
@@ -454,7 +454,7 @@ impl<T: Block> View<T> {
             if let Some(newest) = fold_run.last() {
                 view.fold_edges.insert(name.to_owned(), newest.clone());
             }
-            let mut rendered: Vec<(u64, usize)> = log.iter().filter(|entry| entry.source == name).map(|entry| (fingerprint(&entry.id.0, &entry.text), entry.text.chars())).collect();
+            let mut rendered: Vec<(u64, usize)> = log.iter().filter(|entry| entry.source == name).map(|entry| (fingerprint(entry.id.key(), &entry.text), entry.text.chars())).collect();
             let mut planned = Vec::new();
             // Her oldest collapsed run is logged, up to the first item this start keeps whole.
             let mut oldest = true;
@@ -784,17 +784,16 @@ impl<T: Block> View<T> {
     /// longer offers, each with the notice that ends it, for a source of states ([`Source::ended`]).
     /// Its fold block and anything her tail covers are not its items to end.
     fn ended(&self, source: &dyn Source<T>) -> Vec<(SourceId, T)> {
-        let prefix = format!("{}/", source.name());
         let offered: HashSet<String> = source.items().into_iter().map(|item| item.key).collect();
         let mut latest: std::collections::BTreeMap<&SourceId, bool> = std::collections::BTreeMap::new();
-        for event in self.epoch.events().iter().filter(|event| event.source.0.starts_with(&prefix)) {
+        for event in self.epoch.events().iter().filter(|event| event.source.is_of(source.name())) {
             latest.insert(&event.source, event.retired);
         }
         latest
             .into_iter()
             .filter(|(id, retired)| !retired && !self.covered.contains(*id))
             .filter_map(|(id, _)| {
-                let item = &id.0[prefix.len()..];
+                let item = id.key();
                 (!item.starts_with(FOLD_KEY) && !offered.contains(item)).then(|| source.ended(item).map(|notice| (id.clone(), notice)))?
             })
             .collect()
@@ -857,8 +856,7 @@ impl<T: Block> View<T> {
     /// the prefix does not move; only the ids go, or the view would hold one id per item she ever
     /// had. O(folded + covered), paid by the start whose fold edge released them.
     pub fn release(&mut self, source: &str, left: impl Fn(&str) -> bool) {
-        let prefix = format!("{source}/");
-        let gone = |id: &SourceId| id.0.strip_prefix(&prefix).is_some_and(&left);
+        let gone = |id: &SourceId| id.is_of(source) && left(id.key());
         self.folded.retain(|id| !gone(id));
         for entry in &mut self.log {
             entry.covers.retain(|id| !gone(id));
