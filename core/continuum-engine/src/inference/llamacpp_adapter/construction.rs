@@ -72,6 +72,7 @@ impl LlamaCppAdapter {
             .expect("gguf_local_path present — filtered above"); // expect: the filter above kept only models with a local GGUF
         Ok(Self {
             backend: Arc::new(RwLock::new(None)),
+            engine: Arc::new(RwLock::new(None)),
             model_path,
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
             default_model: model.id.clone(),
@@ -104,6 +105,7 @@ impl LlamaCppAdapter {
     pub fn with_model_id(model_path: PathBuf, model_id: String) -> Self {
         Self {
             backend: Arc::new(RwLock::new(None)),
+            engine: Arc::new(RwLock::new(None)),
             model_path,
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
             default_model: model_id,
@@ -129,6 +131,7 @@ impl LlamaCppAdapter {
     pub fn for_launch(launch: &LlamaCppLaunch) -> Self {
         Self {
             backend: Arc::new(RwLock::new(None)),
+            engine: Arc::new(RwLock::new(None)),
             model_path: launch.gguf_path.clone(),
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
             default_model: launch.model_id.clone(),

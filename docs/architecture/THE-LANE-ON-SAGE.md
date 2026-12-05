@@ -68,6 +68,34 @@ Delete: `continuum_sage::slice::{Slicer, Lane, Control, Tuner}`. The engine does
 `decide` use case above, and two lanes is the defect. Its stride-share and deadline ideas live in the lane's
 envelope; `slice::sim`, `slice::trace` and `slice::room` stay as the simulator.
 
+Delete: the llama-server serving planner's slots (Joel, 2026-12-05: "When they run literally concurrently in llama
+parallel > 1 is forbidden and slow"). The Core is one stream with the whole window, and a mind is swapped in, never
+given a share. The planner still models parallel slots: `planning/serving_plan` (`plan_serving`, `max_lanes`) and
+`window_allocator` count "lanes", `warm_slots`, `per_slot_floor` and `lane_cap`, divide the window per lane, and the
+in-process engine launches at that divided window (`in_process_engine::launch_for`); `lane_args` still builds
+`-c = window x lanes` and `--parallel lanes`. Live on the M5 (2026-12-05, 11:10-12:10Z, build 40fcabc50c): the plan
+flipped between 2 and 3 lanes nine times and served 245,864 and 236,867 tokens of a 262,144 window. Each fact keeps
+one owner:
+
+| Fact | Owner | Rule |
+|---|---|---|
+| The window | the model, at load | its own window, set once; bounded only by the weights and one mind's K/V fitting memory; never divided by a count |
+| Who is on the Core | the lane (`decide` case `lane`) | one mind at a time; every other mind's state stays in her own storage, a switch is a pointer |
+| How many minds stay resident | MindMemory and the block layer (UNIFIED-PAGING.md) | what their saved state fits across the tiers; never a planner lane count |
+| How long a step runs | the lane's chunk sizing (`decide` case `chunk`) | measured, within the act bound; an unmeasured mind's first step measures her, never the whole batch (IntelMac's Radeon, 2026-12-05: one 2048-token step was `Caused GPU Timeout Error`, 256 ran clean) |
+| An external driver's server | the driver gateway into the Core (DRIVER-GATEWAY.md) | `--parallel 1` until it routes into the Core; never a second engine with slots |
+| A run's measurement | the node's account (`vitals/window`, `vitals/compare`) | every before and after is this call, never a script over probe text |
+
+What goes: the planner's lanes, slots and window division (it keeps which model, and whether it fits), `lane_args`'
+`parallel_lanes` and `served_total_ctx`, and the driver's `StepCeiling` (its rule moves into the lane's chunk
+sizing). The same defect at the mind: `capacity/window_grant` grants each mind a share of a shared pool of
+concurrent sequences, `planning/window_allocator` plans lanes x window, and `served_window_store` remembers a
+per-slot window, all for minds that once sat side by side in one K/V pool. Swapped in, a mind's window is the Core's
+window; how much of it her prompt fills is her view's own need (CONTINUUM-ENGINE §6), never a grant.
+`capacity/mind_window` stays the one determiner and answers the Core's window; the grant, the allocator and the
+per-slot store go. Done when every launch reads `n_ctx_seq` equal to the model's window, the plan never flips, and
+`vitals/compare` on a 15-minute window before and after shows the change.
+
 ## The decision
 
 At every step boundary the lane chooses one action from an extensible set: `Continue`, `Switch(mind)`,

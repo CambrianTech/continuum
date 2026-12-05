@@ -778,6 +778,11 @@ impl AIProviderAdapter for LlamaCppAdapter {
         }
     }
 
+    /// The Core's window, from the engine's own geometry: what `mind_window` answers for every mind served here.
+    fn live_served_window(&self) -> Option<u32> {
+        self.core_window()
+    }
+
     fn device_type(&self) -> InferenceDevice {
         // Bundled llama.cpp is built with Metal (Mac) / CUDA (Linux) per
         // continuum's build flags. Either way: GPU-class device.

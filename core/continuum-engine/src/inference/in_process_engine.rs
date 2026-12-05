@@ -148,7 +148,10 @@ impl InProcessEngine {
             .ok_or_else(|| LlamaServerError::ModelNotFound(model()))?;
         // Said to the hot tier, which copies a model on a slower drive up for the next launch; never waits.
         crate::model_registry::artifacts::hot_tier::serve(&gguf_path);
-        let context = NonZeroU32::new(target.context_window).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
+        // The Core's window is the model's own: one stream, every mind swapped in with the whole of it, never the
+        // planner's window divided by a lane count (THE-LANE-ON-SAGE, "Delete": 245,864 and 236,867 of 262,144 on the
+        // M5, 2026-12-05). A context that cannot hold it is the engine's typed refusal, never a smaller window.
+        let context = NonZeroU32::new(target.model.context_window).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
         // The micro-batch the launched server's `--ubatch-size` applies, lowered (never raised) by the
         // model's own catalog ceiling; a ceiling of zero allows no batch, and is refused.
         let ceiling = target.model.serving.max_ubatch.map_or(crate::inference::lane_args::UBATCH_TOKENS, |cap| cap.min(crate::inference::lane_args::UBATCH_TOKENS));

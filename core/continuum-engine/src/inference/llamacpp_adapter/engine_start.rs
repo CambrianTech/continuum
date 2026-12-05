@@ -112,6 +112,7 @@ impl LlamaCppAdapter {
     pub fn for_engine(launch: EngineLaunch) -> Self {
         Self {
             backend: Arc::new(RwLock::new(None)),
+            engine: Arc::new(RwLock::new(None)),
             model_path: launch.gguf_path.clone(),
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
             default_model: launch.model_id.clone(),
@@ -140,6 +141,14 @@ impl LlamaCppAdapter {
     /// which is what serving publishes; a refusal names why.
     pub fn start_engine(&self) -> Result<tokio::sync::watch::Receiver<EngineState>, String> {
         let allocation = self.allocation()?;
-        self.ensure_loaded()?.start_scheduler(allocation)
+        let state = self.ensure_loaded()?.start_scheduler(allocation)?;
+        *self.engine.write() = Some(state.clone());
+        Ok(state)
+    }
+
+    /// The Core's window: the per-sequence window its context applied (`n_ctx_seq`), while its engine is ready.
+    /// Every mind it serves is swapped in with the whole of it, never a share (THE-LANE-ON-SAGE, "How the Core works").
+    pub(crate) fn core_window(&self) -> Option<u32> {
+        self.engine.read().as_ref().and_then(|state| state.borrow().ready().map(|geometry| geometry.n_ctx_seq))
     }
 }
