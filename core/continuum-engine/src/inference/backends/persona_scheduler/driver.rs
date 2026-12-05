@@ -118,6 +118,7 @@ use basis::Basis;
 mod prefix;
 mod on_board;
 mod prefill_rate;
+mod step_ceiling;
 mod resume;
 mod intake;
 mod step;
@@ -157,6 +158,8 @@ fn resident(her: &Mind) -> bool {
 struct Driver<'c, 'm> {
     model: &'m Model,
     batch: NonZeroUsize,
+    /// The most one prefill step may move here: the act bound at this engine's measured time a row.
+    ceiling: step_ceiling::StepCeiling,
     /// The most the Core's one sequence holds (the applied `n_ctx_seq`): a prompt it cannot fit is refused at the door.
     capacity: admission::Capacity,
     engine: PersonaEngine<Mind, UnifiedTier<'c, 'm>>,
@@ -323,6 +326,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let mut driver = Driver {
         model,
         batch,
+        ceiling: step_ceiling::StepCeiling::new(batch),
         capacity,
         engine: PersonaEngine::new(tier),
         parked,
