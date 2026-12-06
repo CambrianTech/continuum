@@ -109,12 +109,18 @@ fn walk_node(path: &Path, skip: &[PathBuf], claim: Option<Claim<'_>>, counts_its
         if skip.contains(&child) {
             continue;
         }
-        let metadata = std::fs::symlink_metadata(&child).ok().filter(|metadata| !continuum_host::redirect::is_redirect(metadata));
-        if !metadata.as_ref().is_some_and(std::fs::Metadata::is_dir) {
-            // a file, a link or an entry gone meanwhile: one entry, and a file's length
-            found.own.entries = found.own.entries.saturating_add(1);
-            found.own.bytes = found.own.bytes.saturating_add(metadata.filter(std::fs::Metadata::is_file).map_or(0, |file| file.len()));
-            continue;
+        match std::fs::symlink_metadata(&child) {
+            Ok(metadata) if metadata.is_dir() && !continuum_host::redirect::is_redirect(&metadata) => {}
+            Ok(metadata) if metadata.is_file() => {
+                found.own.entries = found.own.entries.saturating_add(1);
+                found.own.bytes = found.own.bytes.saturating_add(metadata.len());
+                continue;
+            }
+            // a link, a junction, another kind or an entry gone meanwhile: one entry holding no bytes of its own
+            _ => {
+                found.own.entries = found.own.entries.saturating_add(1);
+                continue;
+            }
         }
         if child.join(".git").exists() {
             found.repositories.push(child.clone());

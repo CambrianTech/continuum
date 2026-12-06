@@ -28,3 +28,29 @@ pub fn refuse_superuser() -> Result<(), UnderSuperuser> {
         false => Ok(()),
     }
 }
+
+/// Why the installing account has no usable login name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoLoginName {
+    /// The account database holds no record for this uid.
+    NotInDatabase { uid: u32 },
+    /// Its name is not UTF-8.
+    NotUtf8 { uid: u32 },
+}
+
+impl std::fmt::Display for NoLoginName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotInDatabase { uid } => write!(f, "account {uid} is not in the account database"),
+            Self::NotUtf8 { uid } => write!(f, "account {uid}'s name is not UTF-8"),
+        }
+    }
+}
+
+impl std::error::Error for NoLoginName {}
+
+/// The login name of the process's own account, from the account database (never `USER`, which sudo rewrites).
+#[cfg(unix)]
+pub fn login_name() -> Result<String, NoLoginName> {
+    os::login_name()
+}

@@ -461,19 +461,6 @@ pub mod live {
         unsafe { libc::getuid() }
     }
 
-    /// The login name of account `uid`, from the account database.
-    fn account_name(uid: u32) -> Result<String, String> {
-        // SAFETY: getpwuid returns NULL or a pointer to a static record valid until the next getpw* call on this
-        // thread; its name is copied out before anything else runs here.
-        let entry = unsafe { libc::getpwuid(uid) };
-        if entry.is_null() {
-            return Err(format!("account {uid} is not in the account database"));
-        }
-        // SAFETY: a non-NULL record's pw_name is a NUL-terminated string.
-        let name = unsafe { std::ffi::CStr::from_ptr((*entry).pw_name) };
-        name.to_str().map(str::to_owned).map_err(|_| format!("account {uid}'s name is not UTF-8"))
-    }
-
     fn launchctl_print(domain: &Domain) -> Option<String> {
         let out = Command::new("launchctl")
             .args(["print", &domain.target()])
@@ -775,7 +762,7 @@ pub mod live {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .ok_or("HOME is not set")?;
-        let user = account_name(uid())?;
+        let user = continuum_host::installing_account::login_name().map_err(|missing| missing.to_string())?;
         let job = Job {
             domain,
             slot: slot.to_path_buf(),
