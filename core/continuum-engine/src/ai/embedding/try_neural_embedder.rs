@@ -262,6 +262,10 @@ impl EmbeddingProvider for LazyRecallEmbedder {
         self.backend().await.embed(text).await
     }
 
+    async fn embed_shared(&self, text: &str) -> Arc<[f32]> {
+        self.backend().await.embed_shared(text).await
+    }
+
     async fn embed_many(&self, texts: &[String]) -> Vec<Vec<f32>> {
         self.backend().await.embed_many(texts).await
     }
