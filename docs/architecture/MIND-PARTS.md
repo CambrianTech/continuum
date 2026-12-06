@@ -649,12 +649,38 @@ against the named baseline):
    perception that wakes her) replaces `dispatch_listener`'s spawn. (b) `PersonaContext` carries her cycle, and the
    loop's registry lookups go. (c) The registry's `cycles` and `mind_cycles` become her `Resident`'s fields; the
    registry keeps only her template and checkpoint, read through her. The serve loop's spawn itself goes in slice 4.
-1. Hands not awaited: ToolResult sense appends landings by activity; delete the batch await and ceiling. First,
-   because it is the live wait that holds her act for as long as any call runs. A call released from her act by its
-   `Stalled` goes on as a handle (today's background receipt), so `is_long_running`'s hand-kept list is deleted and the
-   verb's measured history decides. A verb with no history yet has no quiet timer (`call.rs` `watch_quiet`), so the
-   call history is kept across restarts with the node's learned state, as SAGE's algorithm lifecycle requires,
-   before the ceiling goes.
+1. **Hands not awaited.** Her act waits on a call only while the call is behaving like its verb; past that it is a
+   handle she holds, and what it lands is a perception. Today (canary 2764dc21be) there are three ways a call ends
+   for her, and two of them bypass her hands: `HandsLink::run_all` (`mind_parts/hands.rs:153`) awaits every call's
+   `Landed`/`Failed` on her bus and ignores `Stalled`, under `apply.rs:282`'s 30-minute `TOOL_BATCH_CEILING`;
+   `is_long_running`'s hand-kept list (`apply.rs:40`) sends five verbs to the kernel's `dispatch_background`
+   (`command_executor.rs:378`), outside her hands; and `code/shell`'s inline window hands back a RUNNING handle.
+   Both bypasses land as JSON `command:completed` on the kernel's broadcast bus (`command_executor.rs:655`,
+   `run_shell_command.rs:331`), which every resident's `dispatch_listener` (`dispatch_listener.rs:65`, a bare
+   `tokio::spawn` per resident) decodes and filters by handle: N residents decode every completion (body scanning),
+   it folds into working memory and wakes nothing.
+   *Design.* Every call of hers is a `Hands<CommandCall>` call, and its events on `mind/task` are the only way it
+   ends. `run_all` returns a call's end when it lands or fails, and returns `Detached { handle, verb, quiet_for }` when
+   it hears that call's `Stalled`. Her act's observation says the call runs on as that handle; the call keeps
+   running in her hands, and `run_all` says `mind/task/detached { handle }` and never takes its parcel. `Landings`, a
+   Sense started with her other parts and holding her working memory, hears `mind/task` and `mind/task/detached`.
+   For a detached handle it takes the `Landed`/`Failed` parcel, folds it into her working memory by handle
+   (`record_dispatch_event`'s place, now typed: no JSON, no decode), and states `mind/landed`, a perception her wake
+   hears (until slice 4, the serve loop's existing wake input). The parcel moves once: the act takes it for a call
+   it still waits on, `Landings` for one it released. A `Landed` heard before its `detached` is held by handle until
+   the act that owns it ends; the act's end releases it to `Landings`.
+   *Deleted:* `is_long_running` and `apply.rs`'s background split; `dispatch_background`'s use by her calls;
+   `code/shell`'s inline window and RUNNING handle (a long shell is a call that stalls like any other);
+   `dispatch_listener` and its spawn (`default_workspace_capacity.rs:449`); `TOOL_BATCH_CEILING` and its timeout.
+   *First, because the ceiling goes:* a verb with no history has no quiet timer (`call.rs:159` `watch_quiet`), so
+   it would never stall and never release her act. So (i) `History` is saved and loaded as learned state with the
+   node's other policies (`decide/policy.rs:101`, `continuum-saved-state`), and (ii) a verb with no history yet is
+   watched against the node's quiet stretches over every verb (the measured prior), never a constant. A call that
+   never says anything again is still a handle she holds, never a hang of her act.
+   *Validator:* a fixture verb that goes quiet past its history releases the act with `Detached`, then lands; her
+   working memory holds the landing by handle, `mind/landed` is stated once, the parcel is taken once, and a
+   restart keeps the verb's history. Live: zero `persona.act.tool_batch_hung`, and acts that issued a slow call end
+   at their stall, not at the call's end.
 2. Perception as State: the stage runner's faculties and the Synchronous sources as SAGE parts read by revision;
    delete the tick barrier and the eval-only synchronous mode.
 3. The lane grant as an event (Codex owns the lane side), Deliberation as a part; delete the permit sleep and the
