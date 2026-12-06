@@ -1,20 +1,20 @@
 //! A file one capture owns for a child's output (`bounded_command::capture`), never a pipe: nothing stalls on a full
 //! pipe, a descendant that inherits the stream cannot hold the capture past its deadline, and no reader thread leaks.
-//! The bytes never persist: Unix unlinks the file at once (the open handle keeps it), Windows removes it when the
-//! capture ends. What differs by OS is only that cleanup; the read is positioned, so a surviving descendant's write
-//! offset is never moved.
+//! The bytes never persist, by the OS itself: Unix unlinks the file the moment it opens (the open handle keeps it, and an
+//! unlink that fails refuses the capture rather than writing to a named file); Windows opens it delete-on-close, so the
+//! file goes when its last handle closes, a forced exit included. What differs by OS is only that open; the read is
+//! positioned, so a surviving descendant's write offset is never moved.
 
 use std::fs::File;
 use std::path::PathBuf;
 use std::process::Stdio;
 
 #[cfg_attr(unix, path = "unix.rs")]
-#[cfg_attr(not(unix), path = "other.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
 mod os;
 
 pub struct CaptureFile {
     file: File,
-    _cleanup: os::Cleanup,
 }
 
 impl CaptureFile {
@@ -22,8 +22,7 @@ impl CaptureFile {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path: PathBuf = std::env::temp_dir().join(format!("continuum-capture-{}-{n}", std::process::id()));
-        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
-        Ok(Self { file, _cleanup: os::Cleanup::detach(path) })
+        Ok(Self { file: os::open_anonymous(&path)? })
     }
 
     /// A handle a child writes its stream through.
