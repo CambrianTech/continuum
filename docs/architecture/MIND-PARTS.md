@@ -524,10 +524,17 @@ graph, arena, lease, measure or admission. Each concern keeps its one owner:
    the whole reply in one graph, three windows of 40/40/16 rows take a step of cosine 0.907 and norm 0.80, six of 16
    rows cosine 0.849 and norm 0.76. So a lesson longer than one window (a reviewed correction) walks exactly: its
    windows forward with recurrent checkpoints, then backward last to first, each window's gradient carried into the
-   earlier windows' K/V and state, one commit (the exact walk, chunking-invariant by `test-walk-exact` case 2). Each
-   window is a lane grant (`LessonGrant {mind, rows, phase: Forward | Reverse}`, agreed with Codex); the engine
-   reports context, forward and trained rows and the window's cost per grant, and never sizes or refuses a lesson.
-   Her live newest rows (one window, her own step) keep the per-step stop.
+   earlier windows' K/V and state, one commit (the exact walk, chunking-invariant by `test-walk-exact` case 2).
+   *The lesson plans its windows by logic, never as a stream of disjoint pieces* (Joel, 2026-12-05: "your windows
+   need to figure out via logic to group not be a gazillion disjoint pieces"). Every window costs a checkpoint, a
+   recompute and a carried gradient, so the plan is the fewest windows: each holds the most rows its measured cost
+   per labelled row fits in the room the lane can grant, its edges at the reply's own structure (a turn, a tool call,
+   a result) so a window is one coherent piece, and adjacent short pieces merge. The plan is made once per lesson
+   from measurement and changes only when the measured room does; the lane grants a planned window whole
+   (`LessonGrant {mind, window, phase: Forward | Reverse}`) or withholds it, and never cuts it into per-step rows.
+   The engine reports context, forward and trained rows and the window's cost per grant, which feeds the next plan;
+   it never sizes or refuses a lesson. Her live newest rows group the same way: one window of her own step's rows,
+   the per-step stop at its edge.
 5. *Which lessons.* Her reviewed turns (the credit the trainer stages) are her genome's queue of labelled rows; the
    lane reads it like any mind's pending rows. When she learns is the queue kept in check (the learning-cadence rule),
    never a refusal, a seat or a cut to her context.
