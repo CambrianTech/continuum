@@ -47,7 +47,7 @@ registry adapter, one of many."*
   org, or global. A receiving mind verifies the alloy and tests the gene locally before adoption (its measured
   benefit, §3), whatever registry it came from.
 - **A gene can cross bases; a translated gene is its own artifact** (Joel, 2026-12-06: "the Germany France paper tells
-  us you can transfer genes across models"; Cross-LoRA arXiv 2508.05232 projects a LoRA across bases with no data;
+  us you can transfer genes across models"; per Codex's R&D summary of the papers, 2026-12-06: Cross-LoRA arXiv 2508.05232 projects a LoRA across bases with no data;
   GRAFT arXiv 2611.18638 fits one bridge per model pair, reused by every adapter and folded into the target LoRA so
   serving pays nothing for it). The source gene keeps its identity. The translated gene gets its own content hash and a
   card naming its parent gene, the exact source and target base revisions, and the transfer method, so every mind on
