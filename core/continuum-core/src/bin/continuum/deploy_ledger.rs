@@ -391,8 +391,7 @@ pub(super) async fn running_build_sha() -> Option<String> {
     reply.get("buildSha").and_then(|v| v.as_str()).map(str::to_string)
 }
 
-/// The deploy worktree path:
-
+/// The deploy worktree path: `<continuum>/cache/deploy-checkout`. This is where the consumer
 /// The deploy worktree path: `<continuum>/cache/deploy-checkout`. This is where the consumer
 /// checks out code for deployment — a detached worktree created by `git worktree add --detach`,
 /// never the tracked main tree. The main checkout stays clean so agents' edits are preserved.
