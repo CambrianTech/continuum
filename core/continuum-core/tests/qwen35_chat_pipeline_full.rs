@@ -92,7 +92,7 @@ async fn qwen35_persona_style_chat_produces_coherent_short_reply() {
     // reached the visible-text phase before max_tokens.
     let continuum_core::inference::backends::llamacpp::Answer { text, facts, .. } = backend
         .submit_for_persona(
-            GenerationAllocation::new(std::num::NonZeroU32::new(context_length).expect("explicit test allocation")),
+            GenerationAllocation::new(std::num::NonZeroU32::new(context_length).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
             None,
             None,
             TurnPrompt { text: PromptText::Whole { text: &prompt, stable_prefix: None }, urgency: Default::default(), request: None }, 2500, backend.turn_sampler(None, &sampling, None).expect("plain sampler"), &stop, &[])
@@ -165,7 +165,7 @@ async fn qwen35_scheduler_json_grammar_returns_object() {
 
     let continuum_core::inference::backends::llamacpp::Answer { text, facts, .. } = backend
         .submit_for_persona(
-            GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation")),
+            GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
             None,
             None,
             TurnPrompt { text: PromptText::Whole { text: &prompt, stable_prefix: None }, urgency: Default::default(), request: None },

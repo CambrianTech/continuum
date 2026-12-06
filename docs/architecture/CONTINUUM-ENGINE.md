@@ -106,7 +106,7 @@ retrieval during perception); batch across minds where the measured cost says it
 spin or hold a lock across an await; drop stale work instead of draining obsolete queues; hold the act-time target
 by reshaping, never by refusing.
 
-**Reuse:** one shared prefix copied across minds, never prefilled again; prefill only the appended tail;
+**Reuse:** one shared prefix held once across minds, never prefilled again (§6, "Shared prefixes across minds"); prefill only the appended tail;
 content-addressed caches kept while predicted reuse beats recompute.
 
 ### 2.4 How a change proves itself
@@ -1112,6 +1112,60 @@ frontier and the recurrent/KV state identity, with reused, new and replayed coun
 recorded separately. Generated boundary tokens are kept exactly (including a cancelled
 generation's accepted prefix), and private reasoning is not published merely because the
 backend retains its token identity.
+
+### Shared prefixes across minds: found automatically, held once (S5)
+
+Joel, 2026-12-05: "If it automatically matches this is how it makes this free"; "the teacher of oneself has a ton,
+or so would many students simultaneously. The overlap is automatically handled." Nobody declares a shared prefix.
+The engine finds every prefix two minds already hold in common and holds it once, the way a page cache holds a file
+once for every process that maps it.
+
+**A block chain is the key.** Her token strand is cut into blocks of the engine's KV page granularity. Each block's
+key is a hash of its parent block's key, its token ids, and the `Basis` its cells were computed under: model,
+tokenizer, chat template and gene set with scales (the proposed `Basis` above; built `Basis` binds the gene set
+only, which is not enough to share across minds). A block's position follows from its depth in the chain, so equal
+keys mean equal K/V, bit for bit. No text is compared, no cosine is taken: exact reuse is a hash lookup.
+
+**One index, one owner.** MindMemory (§4.1a) owns every mind's KV, so it owns the index: key to the block's cells
+in the pool, or its page on a lower tier (UNIFIED-PAGING.md). A block is reference-counted by the minds whose
+chains hold it. A mind's turn walks her chain against the index; the longest resident match is attached to her
+sequence, and prefill starts at her first unmatched block. Students in one lesson share its whole head. A teacher
+studying her own work shares everything up to where the lesson diverges.
+
+**Shared at block level inside per-stream KV, not by a unified pool.** A unified pool (`kv_unified`) would share
+cells by tag (`seq_cp` adds a sequence to cells already in its stream, `llama-kv-cache.cpp:528-553`), but every
+mind's step then attends over the whole pool. Measured on the M5 (stock llama-batched-bench, Qwen3.6-35B-A3B
+Q4_K_M, 16k tokens a mind, nothing shared, 2026-12-06): decode 67.8 tok/s for one mind and 136.9 for four batched per
+stream, against 59.8 and 121.7 unified, 11-12% slower, and the masked attention grows with the pool. The fork's
+per-stream move is already a pointer on unified memory (a mind owns her storage and the stream views it,
+`llama-kv-cache-persona.cpp`), and it refuses a unified pool. So a stream's K/V becomes a table of pages: a
+shared block is one page that several streams' tables point at, and each stream attends over its own pages only.
+That is a paged K/V layout in the fork (its own files, one-line hooks), built after the replay below shows the
+shared tokens are worth it.
+
+**Nothing shared is ever written.** A context is a FIFO (§6): cells before her tail never change, so a shared block
+needs no copy-on-write. She appends past the shared blocks into cells of her own, and a changed tail touches only
+her own cells.
+
+**Recurrent state shares only at a checkpoint.** Attention cells share by pointer; a Gated Delta Net layer's state
+(most of Qwen3.6's layers) is one running state per sequence, valid only at the position it was saved. So a match
+counts up to the deepest block boundary that has a recurrent checkpoint under the same basis. Checkpoints are kept
+where reuse is predicted: the end of shared heads (identity, tool schemas, a recipe's doctrine), a lesson's
+boundary, her view's end. Each checkpoint is a block with an owner and a price in the one budget, never a side table.
+
+**Kept by value, in the one budget.** A shared block's value is its predicted reuse (its holders and Readiness's
+predicted next activities) times what recomputing it would cost. Eviction ranks blocks against every other resident
+claim (§7, P6); there is no private prefix cache with its own size.
+
+**Approximate reuse is step two, measured.** The same content at a different depth (a file two minds read at
+different points) is not an exact match: its cells were computed beside different neighbours at different
+positions. Position-independent reuse work (CacheBlend, EPIC, APE, KVLink: named from memory, not yet read here;
+read them before designing) re-computes a small fraction of tokens to repair cross-attention. It lands only after
+exact reuse, and only where a replay shows answer quality equal to full recompute.
+
+**Gates.** Validator first: replay captured sessions (four residents, and a teacher with several students) through
+the index, and report shared tokens per act, prefill saved, and cells held against the sum of per-mind cells.
+Then live: prefix reuse, act time, and resident memory before and after, on the M5.
 
 ### An item carries its form; text is decoded only when asked for
 
