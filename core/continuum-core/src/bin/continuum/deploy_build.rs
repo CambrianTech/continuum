@@ -1,21 +1,23 @@
-//! The deploy build, run DARK: serving is stopped first, the build takes the whole machine,
-//! and a failed build puts the previous core back.
+//! The deploy build, run BESIDE serving: the residents keep acting while it compiles, and only the stop and start of
+//! the core are dark (Joel, 2026-12-06: "Our goal is zero downtime for persona. We were waiting before and it's not
+//! really necessary."). A failed build never touches the serving core, so it needs no way back.
 //!
-//! Joel, 2026-10-24: "No. Take down serving while building." The warm build that compiled
-//! beside a serving core is gone, and its admission machinery with it (a free-memory gate, a
-//! job count derived from constants, nice 19). On a unified-memory node the compiler and the
-//! residents' KV share one pool: 2026-10-23 a crate-local check at -j4 beside serving pushed
-//! the M5 into a Metal out-of-memory, the engine wedged 10 minutes and 32 acts were recorded
-//! as completed when they had failed. No one-time gate can follow KV growth and rustc peaks
-//! mid-build, so the build no longer shares the machine with serving at all.
+//! It runs below the foreground (`continuum_host::process_class`), the class every child of a mind already runs in:
+//! it takes every core the engine is not using and yields the moment the engine wants one. Memory is not what it
+//! competes for on a node with today's engine: on the M5 (2026-12-06, build 9875d1a5c8) a release build beside four
+//! serving residents peaked at 4.8 GB in its largest rustc and the machine never went below 25% free; what it took
+//! was CPU, at the foreground's priority, so her decode fell from 55-63 to 15-20 tok/s. The 2026-10-23 Metal
+//! out-of-memory that made the build dark ("Take down serving while building", 10-24) was a check at the engine's
+//! priority before swaps were planned; under memory pressure the build is outside pressure on the engine's holding
+//! (SHARED-RESOURCES.md, "One authority, one ledger").
 
 use super::*;
 
 /// The build receipt is the installer's contract, owned with the prebuilt artifact (card dd66e5e0).
 pub(super) use continuum_cli_lifecycle::prebuilt_artifact::build_receipt::BuildReceipt;
 
-/// The build that was serving when a dark build stopped it: what a failed build puts back,
-/// so a broken tree never leaves the node dark.
+/// The build that was serving when a deploy stopped it: what a failed handoff after the stop (staging, an engine
+/// phase, a launch) puts back, so the node never stays dark.
 pub(super) enum PreviousCore {
     /// The supervisor's slot still holds it: a build is staged into the slot only after it
     /// succeeds, so restoring is the supervisor starting the slot it already has.
@@ -97,42 +99,32 @@ pub(super) fn running_core_exe(old: &[i32]) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("cannot read the executable of serving core pid(s) {old:?}"))
 }
 
-/// How long the node was dark, by phase, printed into the deploy log every reboot so the
-/// cost of building dark is a number on each node, never a guess.
+/// How long the node was dark, by phase, printed into the deploy log every reboot: the stop and the start, the only
+/// time no core serves her.
 pub(super) struct DarkWindow {
     stopping: std::time::Instant,
     stopped: Option<Duration>,
-    built: Option<Duration>,
 }
 
 impl DarkWindow {
     pub(super) fn start() -> Self {
-        Self { stopping: std::time::Instant::now(), stopped: None, built: None }
+        Self { stopping: std::time::Instant::now(), stopped: None }
     }
     pub(super) fn stopped(&mut self) {
         self.stopped = Some(self.stopping.elapsed());
-    }
-    pub(super) fn built(&mut self) {
-        self.built = Some(self.stopping.elapsed());
     }
     /// The receipt once the new core answers.
     pub(super) fn receipt(&self) -> String {
         let total = self.stopping.elapsed();
         let stop = self.stopped.unwrap_or(total); // unwrap_or: a stop never recorded never ended, so the whole window was the stop
-        let build = self.built.map_or(Duration::ZERO, |b| b.saturating_sub(stop));
-        let start = total.saturating_sub(stop).saturating_sub(build);
-        format!(
-            "dark window {}s: stop {}s, build {}s, start to answering {}s",
-            total.as_secs(), stop.as_secs(), build.as_secs(), start.as_secs()
-        )
+        let start = total.saturating_sub(stop);
+        format!("dark window {}s: stop {}s, start to answering {}s", total.as_secs(), stop.as_secs(), start.as_secs())
     }
 }
 
-
-/// Build through the start script's own definition (`CONTINUUM_BUILD_ONLY=1`) with serving
-/// already stopped: cargo's own job count at normal priority, since nothing else is running.
-/// The exact artifact the script reports is validated before anything launches it.
-pub(super) async fn build_dark(mut cmd: std::process::Command) -> Result<PrebuiltCore, String> {
+/// Build through the start script's own definition (`CONTINUUM_BUILD_ONLY=1`) while the core serves, below the
+/// foreground (module doc). The exact artifact the script reports is validated before anything stops.
+pub(super) async fn build_beside_serving(mut cmd: std::process::Command) -> Result<PrebuiltCore, String> {
     let receipt = BuildReceipt::create()?;
     cmd.env("CONTINUUM_BUILD_ONLY", "1")
         .env("CONTINUUM_BUILD_RECEIPT", &receipt.0)
@@ -150,9 +142,12 @@ pub(super) async fn build_dark(mut cmd: std::process::Command) -> Result<Prebuil
         None => continuum_host::owned_launch::Outputs::Inherited,
     };
     // An owned tree: cancelling the deploy ends bash, cargo and rustc together (orphan compilers
-    // on the 5090, 2026-10-01), at normal priority, since nothing is serving.
+    // on the 5090, 2026-10-01). Lowered right after its spawn, so every compiler it starts runs below the engine.
     let status = match continuum_host::owned_launch::launch(&mut cmd, outputs) {
-        Ok(tree) => tree.wait().await,
+        Ok(tree) => {
+            continuum_kernel::system_resources::child_class::lower(Some(tree.id()), "deploy build");
+            tree.wait().await
+        }
         Err(error) => Err(error),
     };
     let status = status.map_err(|e| {
