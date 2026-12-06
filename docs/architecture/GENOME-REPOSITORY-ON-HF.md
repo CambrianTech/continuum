@@ -14,8 +14,8 @@ proven on the [published models](https://huggingface.co/continuum-ai).
 
 ## 1. The decision
 
-Genes ship as Hugging Face model repos. **We build no registry infrastructure**,
-because HF already provides every piece the repository system needs:
+Genes ship as Hugging Face model repos, HF being the global registry adapter among several (§1b). **We build no
+registry infrastructure of our own for it**, because HF already provides every piece the global registry needs:
 
 | Need | HF-native mechanism |
 |---|---|
@@ -24,6 +24,30 @@ because HF already provides every piece the repository system needs:
 | **Query** | Hub API filters (org, tags, `base_model` chains) narrow the candidate set; the **embedding signature published in each card** (§2) makes the real query a client-side vector match — distance in embedding space, never keyword guessing. |
 | **Discovery & adoption signal** | Download counts, likes, the org page as curated front door. The pre-market "people immediately get to use each other's" loop is HF's existing social layer. |
 | **Distribution** | Genes are megabytes (LoRA deltas over 3B-active bases). `genome/pull <repo>` is one command; a full wardrobe is a coffee's worth of bandwidth. |
+
+## 1b. Every registry is an adapter; sharing is scoped (Joel, 2026-12-06)
+
+*"Gene pool can be selectively shared p2p grid globally or to repo, or to org, any registry. We were going to
+reuse hugging face. It needs to reference its gene base it worked from using forge-alloy and hugging face's own
+history references they use for models. Do the same for genes. Then you can search what's loaded via that as a
+registry adapter, one of many."*
+
+- **One gene card everywhere.** A gene is described the same way in every registry: HF's model-card form (§2):
+  `base_model` + `base_model_relation: adapter` naming the base weights it was trained against, its parent genes,
+  the revision it came from (HF's own git revision references, as models use), and the forge-alloy hash and
+  signature that prove the lineage. No registry gets its own format; a gene moved between registries is the same
+  bytes and the same card.
+- **A registry is an adapter, one of many**, behind one typed interface (publish, resolve by lineage, query by
+  embedding signature, fetch by content hash): **Loaded** (the genes paged in on this node, searchable as a
+  registry), the **local grid** (peers over airc, p2p), a **repo** (genes that ship with a repository, REPO-GENOME-AND-COURSES.md),
+  an **org** registry, **Hugging Face** (global, public), and any other. The logic (lineage walk, signature
+  match, alloy verification) lives once; each adapter holds only its transport. Query is the same call on all of
+  them, so a mind searches what is loaded first and widens outward.
+- **Sharing is a scope the gene's owner sets, never a default upload**: this node, the local grid, a repo, an
+  org, or global. A receiving mind verifies the alloy and tests the gene locally before adoption (its measured
+  benefit, §3), whatever registry it came from.
+- **Compatibility is the base.** A gene applies directly only to minds on the base it names; moving across bases
+  is a separate, unproven mapping (Plato's Key), never assumed.
 
 ## 2. The gene card — self-describing, never hand-stamped
 
