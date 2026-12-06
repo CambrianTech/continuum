@@ -13,7 +13,6 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::PersonaId;
-use continuum_sage::component::Urgency;
 use continuum_sage::decide::cases::chunk;
 use continuum_sage::decide::cases::lane::{self, Mind, SLOTS};
 use continuum_sage::decide::cases::lane_core::{Closed, LaneCore};
@@ -220,16 +219,6 @@ fn on_core(active: Option<PersonaId>, turns: impl Iterator<Item = (PersonaId, bo
     turns.enumerate().find(|(_, (mind, _))| *mind == active).and_then(|(index, (_, begun))| begun.then_some(index))
 }
 
-/// Whether a generation at `held` urgency gives the Core up at this step: it is background work (no wait bound: a
-/// dream, a probe) and a mind with a wait bound is waiting. A whole generation is a mind's own budget against her peers
-/// (Joel, 2026-12-04), never background work's against a mind who must act within the act bound: on the 5090
-/// (6efd0ca17d, 2026-12-06 11:26-11:41Z) one-offs generated 92% of the tokens while a resident with 95,091 of her
-/// 96,121 tokens warm waited 131 s of her 148 s turn. The yielded one-off is parked with her blocks and resumes
-/// where she stopped once the lane picks her again.
-fn yields(held: Urgency, waiting: impl Iterator<Item = Urgency>) -> bool {
-    held.wait_bound().is_none() && waiting.into_iter().any(|urgency| urgency.wait_bound().is_some())
-}
-
 impl Driver<'_, '_> {
     /// With a stream per bound mind, generations need not be whole: the bound minds mid-generation step together (a
     /// batch step, driver/batch_step.rs), and a mind waiting to begin is prefilled between their steps when she is
@@ -260,11 +249,9 @@ impl Driver<'_, '_> {
         }
     }
 
-    /// The turn whose generation holds the Core, if one does: it takes every step until it ends, unless it is
-    /// background work a bounded mind waits behind (`yields`).
+    /// The turn whose generation is running on the Core, if one is: it takes every step until it ends.
     pub(super) fn generating(&self, turns: &[Turn]) -> Option<usize> {
-        let held = on_core(self.engine.active(), turns.iter().map(|turn| (turn.id, !matches!(turn.phase, Phase::Waiting))))?;
-        (!yields(turns[held].req.urgency, turns.iter().map(|turn| turn.req.urgency))).then_some(held)
+        on_core(self.engine.active(), turns.iter().map(|turn| (turn.id, !matches!(turn.phase, Phase::Waiting))))
     }
 
     /// The turn the next step advances, or `None` with no turns. A mind is one serial queue, so only
@@ -337,18 +324,6 @@ mod tests {
         // her generation ended (her turn is gone) or nobody is on the Core: free
         assert_eq!(on_core(Some(aiko), [(aris, false)].into_iter()), None);
         assert_eq!(on_core(None, [(aris, false), (aiko, false)].into_iter()), None);
-    }
-
-    // what this catches: background work holding the Core for its whole generation while a resident with a wait bound
-    // waits behind it (the 5090, 6efd0ca17d, 2026-12-06: a warm resident waited 131 s behind dream one-offs). A dream
-    // yields to a bounded mind; a bounded mind's generation is whole against every waiter; background alone keeps it.
-    #[test]
-    fn background_work_yields_the_core_to_a_bounded_mind() {
-        use Urgency::{Content, Urgent, Want};
-        assert!(yields(Content, [Content, Want].into_iter()), "a dream gives the Core to a resident who wants it");
-        assert!(yields(Content, [Urgent, Content].into_iter()), "and to one addressed");
-        assert!(!yields(Content, [Content, Content].into_iter()), "background behind background keeps its generation whole");
-        assert!(!yields(Want, [Want, Urgent].into_iter()), "a resident's generation is whole against her peers");
     }
 
     // what this catches: the lane's learned state not keeping the saved-state contract (absent, matched,
