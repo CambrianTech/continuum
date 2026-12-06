@@ -570,12 +570,11 @@ waits on each answer. Every wait in it hangs whenever whatever it awaits hangs, 
 
 | Wait | Where | The patch on it |
 |---|---|---|
-| perception barrier: `join_all` over every faculty's `contribute` | `workspace_cycle/tick.rs:92` | `PERCEPTION_DEADLINE` 30 s, abstain |
+| perception barrier: `join_all` over every faculty's `contribute`; on the live path only the Synchronous grounding sources (doctrine, the participation gate) work on it, since recall and the DeferTolerant sources already run as `StageRunner` stages that publish their newest finding (`default_workspace_capacity.rs:489, 512`) | `workspace_cycle/tick.rs:92` | `PERCEPTION_DEADLINE` 30 s, abstain; eval paths keep every source synchronous because their loop never yields |
 | her calls: `hands.run_all(..).await`, so Hands runs them as SAGE calls but her act waits for all of them | `tool_executor/dispatch.rs:145`, `act_observe/apply.rs:291` | `TOOL_BATCH_CEILING` 30 min |
 | room input between steps: `perceive_ready().await` | `settle_to_outcome.rs:176` | `timeout_at(tick_deadline)` sized from her expected occupancy |
 | the lane: a permit future, watched by a sleep | `llm_deliberation_faculty/admission.rs:136` | `observe_wait(.., sleep(lane_bound))` |
 | the generation | `generate_response.rs:303` | `tokio::time::timeout` |
-| recall's published frame | `deferred_faculty.rs:481, 615` | 2 s and 5 s timeouts, sleeps at 422-656 |
 | the serve loop's inbox and backlog | `inbox_capacity.rs:100`, `backlog_resync.rs:88` | a recv loop and a timeout |
 
 A timer on a wait is the sync stack admitting it does not know who will answer. A part that publishes when it is
@@ -595,7 +594,11 @@ EmptyAct, Repetition, Drift ──mind/fact/*───────────�
 - **Perception is State, never a barrier.** Recall, the genome and salience are parts that publish their newest
   frame when their input moves. Deliberation builds her request from the newest finished frame of each, a pointer
   read, and the frame's revision goes into the act's record. A recall that is still embedding is a frame behind,
-  never a wait. Deletes the tick's `join_all`, `PERCEPTION_DEADLINE` and `deferred_faculty`'s sleeps and timeouts.
+  never a wait. Recall and the DeferTolerant sources already work this way on `dataflow::StageRunner`; they move onto
+  SAGE components (SAGE.md, "What still moves onto it"), and the Synchronous sources join them: "never `None` on her
+  first act" is Settle not asking for an act until her view has their first frame, never a barrier on every act.
+  Deletes the tick's `join_all`, `PERCEPTION_DEADLINE`, the deferred/synchronous split and the eval-only
+  synchronous mode.
 - **Her calls are handles; landing is a perception.** Deliberation says the act's calls on `mind/task` and its
   `ActReport` on `mind/acted`, and is done. Hands already runs each call as a `Call`. What changes is that nothing
   awaits `run_all`. Each `CallEvent` reaches the ToolResult sense, which appends the landing to the view of the
@@ -627,8 +630,10 @@ EmptyAct, Repetition, Drift ──mind/fact/*───────────�
 
 **Order, each slice deleting its wait** (Fable; each with its replay validator in §9, then a live window on the M5
 against the named baseline):
-1. Perception as State: recall and genome frames read by revision; delete the tick barrier and deferred sleeps.
-2. Hands not awaited: ToolResult sense appends landings by activity; delete the batch await and ceiling.
+1. Hands not awaited: ToolResult sense appends landings by activity; delete the batch await and ceiling. First,
+   because it is the live wait that holds her act for as long as any call runs.
+2. Perception as State: the stage runner's faculties and the Synchronous sources as SAGE parts read by revision;
+   delete the tick barrier and the eval-only synchronous mode.
 3. The lane grant as an event (Codex owns the lane side), Deliberation as a part; delete the permit sleep and the
    generation timeout.
 4. Settle live after replay parity; delete `settle_to_outcome`'s loop, `timeout_at`, the serve loop's recv and
