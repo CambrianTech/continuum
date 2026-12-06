@@ -1,0 +1,86 @@
+[
+  {
+    "model": "qwen05.json",
+    "seed": 48,
+    "calibration": 30,
+    "test": 42,
+    "retention": 12,
+    "frozenCorrect": 4,
+    "errors": 38,
+    "unseen": 11,
+    "aucFailure": 0.4144736842105263,
+    "aucUnseen": 0.47214076246334313,
+    "novelty": {
+      "adds": 14,
+      "correct": 4,
+      "gains": 0,
+      "losses": 0,
+      "retainedBefore": 5,
+      "retainedAfter": 3
+    },
+    "randomMeanCorrect": 4.636666666666667,
+    "randomRange": [
+      3,
+      7
+    ],
+    "afterVerifiedMistake": {
+      "adds": 36,
+      "correct": 6,
+      "gains": 3,
+      "losses": 1,
+      "retainedBefore": 5,
+      "retainedAfter": 3
+    },
+    "storeAll": {
+      "adds": 42,
+      "correct": 6,
+      "gains": 3,
+      "losses": 1,
+      "retainedBefore": 5,
+      "retainedAfter": 4
+    },
+    "timeTies": true
+  },
+  {
+    "model": "qwen08.json",
+    "seed": 48,
+    "calibration": 30,
+    "test": 42,
+    "retention": 12,
+    "frozenCorrect": 2,
+    "errors": 40,
+    "unseen": 11,
+    "aucFailure": 0.6875,
+    "aucUnseen": 0.5190615835777126,
+    "novelty": {
+      "adds": 13,
+      "correct": 3,
+      "gains": 1,
+      "losses": 0,
+      "retainedBefore": 2,
+      "retainedAfter": 2
+    },
+    "randomMeanCorrect": 2.9166666666666665,
+    "randomRange": [
+      1,
+      5
+    ],
+    "afterVerifiedMistake": {
+      "adds": 36,
+      "correct": 6,
+      "gains": 4,
+      "losses": 0,
+      "retainedBefore": 2,
+      "retainedAfter": 1
+    },
+    "storeAll": {
+      "adds": 42,
+      "correct": 5,
+      "gains": 4,
+      "losses": 1,
+      "retainedBefore": 2,
+      "retainedAfter": 1
+    },
+    "timeTies": true
+  }
+]

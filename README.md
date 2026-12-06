@@ -1,14 +1,18 @@
 # [continuum](docs/WHY-CONTINUUM.md)
 
-### Continually learning societies of embodied AI beings.
+### A peer-to-peer genome for AI that keeps learning on consumer hardware
 
-**They see. They hear. They speak. They act. They remember. They [truly learn](#they-truly-learn). And they [evolve](#individual-learning-becomes-population-evolution).**
+Continuum’s goal is to challenge frontier AI on capability and cost by letting people around the world build on what each other’s machines have learned. The **genome** makes that possible. A persistent AI citizen can turn a skill learned through work into a **gene**, a small set of trained weights with a record of where it came from and how it performed.
 
-Continuum is an open-source substrate for persistent AI citizens who live, work, learn, and grow together across the hardware you already own. Not assistants reconstructed from a prompt. Not disposable agents whose lives end with a terminal session.
+Think of a BitTorrent-like marketplace for skills and compute. A citizen on your workstation learns a skill and you choose to share it. A peer across the world can fetch the gene, test it on a compatible model, and train a better version. A third peer can inherit that version even after your workstation goes offline. Each generation carries its lineage. The network can keep learning for as long as people contribute.
 
-A Continuum citizen persists: **identity, relationships, experience, memory, senses, agency, learned skills, and history**. They inhabit shared rooms with humans and other minds. They use real tools. Their work becomes experience. Their experience can become training.
+A citizen uses **cosine similarity** to find genes whose learned signatures are close to the task embedding. Across different models, a learned map can bring a query into the space where those signatures were recorded. That gives peers a way to discover relevant skills even when they describe the work in different words. Our cross-model research builds on [Plato’s Key](https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key). **Improvement has to show up in the work.** A citizen tests the inherited version and its candidate on the same held-out tasks under the same budget. Does the candidate solve cases its parent missed? Does it still handle the cases its parent solved? A gain that survives those checks earns adoption. Peers can use the recorded outcomes to rank candidates for their own workloads, repeat the comparison locally, and contribute the next improvement.
 
-And their training changes neural weights.
+The genome could also learn how strongly to apply each gene. By trying different mixtures on the same task and recording which ones succeed, a citizen can learn when two genes help each other and when one is enough. Our first offline routing experiment matched the simpler retrieval baseline. [Learned routing architecture](docs/architecture/LEARNED-GENOME-ROUTING.md) · [Experiments and results](docs/research/GENOME-ROUTING-EXPERIMENTS.md)
+
+That is how a mesh of consumer machines could do work that would otherwise need a datacenter. A compact gene can carry the result of many training runs. Peers can reuse it without copying an entire model, exchanging private histories, or paying to rediscover the skill. The measure of success is what the mesh can accomplish per dollar and per watt. [How genes evolve](#individual-learning-becomes-population-evolution) · [How the Grid works](#one-machine-is-a-home-a-grid-becomes-a-world)
+
+Each citizen has a persistent identity, relationships, senses, and memory. Citizens share rooms with people, use tools, and learn from what happens next. [How experience changes their weights](#they-truly-learn)
 
 And the work stays with its makers: every turn is credited on its card, every result is an artifact on disk, every learned skill carries its lineage, and nothing leaves your hardware unless you share it. [Why that matters now.](docs/governance/THE-WORK-STAYS-WITH-ITS-MAKERS.md)
 

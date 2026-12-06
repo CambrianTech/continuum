@@ -1,0 +1,98 @@
+{
+  "source": "f425fb6119",
+  "counts": [
+    355,
+    31,
+    79
+  ],
+  "files": [
+    142,
+    20,
+    39
+  ],
+  "conditions": [
+    {
+      "mask": false,
+      "weight": 0,
+      "scoreMsPerQuery": 1.650526582278483,
+      "lexical": {
+        "hit": 55,
+        "hit5": 72,
+        "mrr": 0.7858271676083614
+      },
+      "learned": {
+        "hit": 20,
+        "hit5": 40,
+        "mrr": 0.37473336692357473
+      },
+      "selected": {
+        "hit": 55,
+        "hit5": 72,
+        "mrr": 0.7858271676083614
+      },
+      "shuffled": {
+        "hit": 55,
+        "hit5": 72,
+        "mrr": 0.7858271676083614
+      },
+      "shuffledLearned": {
+        "hit": 1,
+        "hit5": 5,
+        "mrr": 0.06744027595150638
+      }
+    },
+    {
+      "mask": true,
+      "weight": 1,
+      "scoreMsPerQuery": 1.6411974683544341,
+      "lexical": {
+        "hit": 0,
+        "hit5": 0,
+        "mrr": 0.021524826377426493
+      },
+      "learned": {
+        "hit": 3,
+        "hit5": 8,
+        "mrr": 0.10545095499211404
+      },
+      "selected": {
+        "hit": 3,
+        "hit5": 8,
+        "mrr": 0.10545095499211404
+      },
+      "shuffled": {
+        "hit": 0,
+        "hit5": 5,
+        "mrr": 0.05802544434615253
+      },
+      "shuffledLearned": {
+        "hit": 0,
+        "hit5": 5,
+        "mrr": 0.05802544434615253
+      }
+    }
+  ],
+  "exploratoryGate": {
+    "threshold": 0.20960747600986743,
+    "validation": {
+      "accepted": 27,
+      "correct": 25
+    },
+    "test": {
+      "accepted": 52,
+      "correct": 49
+    },
+    "microseconds": 10.189493670886055,
+    "checksum": 294500
+  },
+  "largerBank": {
+    "size": 465,
+    "correct": 40,
+    "accepted": 44
+  },
+  "noObviousCodeNotation": {
+    "n": 71,
+    "accepted": 46,
+    "correct": 43
+  }
+}

@@ -1,0 +1,78 @@
+{
+  "validationSelected": {
+    "w": 0.5,
+    "cut": 0.3
+  },
+  "conditions": {
+    "lexical": [
+      {
+        "n": 79,
+        "hits": 55,
+        "mrr": 0.7858271676083614,
+        "nonzeroSecondWeight": 0
+      },
+      {
+        "n": 79,
+        "hits": 0,
+        "mrr": 0.021524826377426493,
+        "nonzeroSecondWeight": 0
+      }
+    ],
+    "learned": [
+      {
+        "n": 79,
+        "hits": 20,
+        "mrr": 0.37473336692357473,
+        "nonzeroSecondWeight": 79
+      },
+      {
+        "n": 79,
+        "hits": 3,
+        "mrr": 0.10545095499211404,
+        "nonzeroSecondWeight": 79
+      }
+    ],
+    "equal": [
+      {
+        "n": 79,
+        "hits": 49,
+        "mrr": 0.7136508942926372,
+        "nonzeroSecondWeight": 79
+      },
+      {
+        "n": 79,
+        "hits": 0,
+        "mrr": 0.04007951327175643,
+        "nonzeroSecondWeight": 79
+      }
+    ],
+    "fixed": [
+      {
+        "n": 79,
+        "hits": 49,
+        "mrr": 0.7136508942926372,
+        "nonzeroSecondWeight": 79
+      },
+      {
+        "n": 79,
+        "hits": 0,
+        "mrr": 0.04007951327175643,
+        "nonzeroSecondWeight": 79
+      }
+    ],
+    "gated": [
+      {
+        "n": 79,
+        "hits": 45,
+        "mrr": 0.6289061243657343,
+        "nonzeroSecondWeight": 36
+      },
+      {
+        "n": 79,
+        "hits": 0,
+        "mrr": 0.05575435402220966,
+        "nonzeroSecondWeight": 56
+      }
+    ]
+  }
+}
