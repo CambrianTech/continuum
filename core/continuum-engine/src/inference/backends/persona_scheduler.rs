@@ -265,8 +265,10 @@ pub struct SchedulerConfig {
     /// The model this engine serves, as its owner names it: preserved minds resume only on the
     /// model they ran on (CONTINUUM-ENGINE 4.16).
     pub model: String,
-    /// The window, in tokens: the mind on the Core has all of it.
+    /// The window, in tokens: every bound mind has all of it.
     pub n_ctx: u32,
+    /// How many minds are bound at once, each in a stream of her own at the whole window.
+    pub streams: std::num::NonZeroU32,
     pub n_batch: u32,
     pub n_ubatch: u32,
     pub type_k: KvCacheType,

@@ -87,6 +87,8 @@ enum StartError {
     Context(String),
     #[error("the persona scheduler's batch size is zero")]
     ZeroBatch,
+    #[error("{streams} streams of a {window}-token window overflow a context")]
+    WindowTimesStreams { window: u32, streams: u32 },
     #[error("no home for minds' KV and preserved state: {0}")]
     Home(#[from] preserve::StoreError),
     #[error("the lane has no algorithm named {name}", name = .0.name)]
@@ -443,14 +445,17 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     }
 }
 
-/// The Core's one context: one sequence, the whole window, held by the one mind on the Core.
+/// The Core's one context: a stream per bound mind, each the whole window (per-stream K/V, so the engine gives each
+/// stream `n_ctx / n_seq_max`, llama-context.cpp: the context is the window times the streams, never a share of it).
 fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Context<'m>, StartError> {
+    let streams = config.streams.get();
+    let n_ctx = config.n_ctx.checked_mul(streams).ok_or(StartError::WindowTimesStreams { window: config.n_ctx, streams })?;
     model
         .new_context(ContextParams {
-            n_ctx: config.n_ctx,
+            n_ctx,
             n_batch: config.n_batch,
             n_ubatch: config.n_ubatch,
-            n_seq_max: 1,
+            n_seq_max: streams,
             // Required by the copy-out every switch runs: the fork refuses to move a mind out of a
             // transposed V cache (live on the M5: "backend status 3: transposed_v", 191 refused
             // deliberations, build 4aefe5131a, 2026-11-18 22:26Z). Flash attention keeps V

@@ -169,6 +169,10 @@ impl InProcessEngine {
             model_id: target.model.id.clone(),
             gguf_path,
             context,
+            // How many minds bind at once is the launch plan's measured admission (Codex: per-stream K/V and
+            // recurrent state at the whole window, weights once, against the joint ceiling). Until that plan says
+            // more, the verified single-stream engine.
+            streams: NonZeroU32::MIN,
             // One decode call per micro-batch: always a whole number of them, as the learner needs.
             n_batch: n_ubatch,
             n_ubatch,
