@@ -528,13 +528,30 @@
             assert!(settled.ready().is_some(), "the engine did not start: {settled:?}");
             // each mind her own text, sharing no prefix with another, about `depth` tokens long
             let paragraph = "The mill stood by the river, and its wheel turned through every season of the year. ";
-            let per = backend.model.tokenize(paragraph, false, false).expect("test: tokenize").len().max(1);
-            let prompts: Vec<String> = (0..minds)
+            // BENCH_NEIGHBOURS separates a leak from arithmetic when a mind's greedy answer differs batched: the probe
+            // mind (BENCH_PROBE, default 1) keeps her text; `changed` gives every other mind different text, `permuted`
+            // rotates which stream each neighbour takes. Her answer moving with her neighbours' content is a leak; moving
+            // only with the batch's size is the kernels' reduction order.
+            let probe = env("BENCH_PROBE").unwrap_or(1) as usize; // unwrap_or: the bench's own default
+            let neighbours = std::env::var("BENCH_NEIGHBOURS").ok();
+            let other = "A lighthouse keeper logged every ship that passed the cape, and the storms that kept them in port. ";
+            let mut prompts: Vec<String> = (0..minds)
                 .map(|mind| {
-                    let body = paragraph.repeat(depth / per);
+                    let text = if mind != probe && neighbours.as_deref() == Some("changed") { other } else { paragraph };
+                    // each text repeated to the same depth by its own token count, so every mind fits her window
+                    let tokens_of = backend.model.tokenize(text, false, false).expect("test: tokenize").len().max(1);
+                    let body = text.repeat(depth / tokens_of);
                     format!("<|im_start|>user\nMind {mind}: {body}\nSummarize the passage in one sentence.<|im_end|>\n<|im_start|>assistant\n")
                 })
                 .collect();
+            if neighbours.as_deref() == Some("permuted") && minds > 2 {
+                // rotate the neighbours among the slots that are not the probe's
+                let slots: Vec<usize> = (0..minds).filter(|mind| *mind != probe).collect();
+                let rotated: Vec<String> = slots.iter().map(|slot| prompts[*slot].clone()).collect();
+                for (k, slot) in slots.iter().enumerate() {
+                    prompts[*slot] = rotated[(k + 1) % rotated.len()].clone();
+                }
+            }
             // round 1 warms each mind's context (one token); round 2, measured, appends a short tail to it and asks
             // for a long answer: the live shape, where a turn reuses her prefix and decode dominates
             let ids: Vec<uuid::Uuid> = (0..minds).map(|_| uuid::Uuid::new_v4()).collect();
@@ -562,6 +579,11 @@
             let decode = collected.iter().map(|answer| answer.facts.decode).max().unwrap_or_default(); // unwrap_or_default: no minds, no decode
             for (mind, answer) in collected.iter().enumerate() {
                 let digest = answer.ids.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, id| (h ^ (*id as u64)).wrapping_mul(0x100_0000_01b3));
+                if let Some(dir) = std::env::var_os("BENCH_IDS") {
+                    // each mind's answer ids, one per line, to find the first token two runs part at
+                    let lines: String = answer.ids.iter().map(|id| format!("{id}\n")).collect();
+                    std::fs::write(std::path::Path::new(&dir).join(format!("streams{}-{}-mind{mind}.ids", streams.get(), neighbours.as_deref().unwrap_or("same"))), lines).expect("test: the ids dir is writable");
+                }
                 eprintln!(
                     "mind {mind}: prompt {} generated {} prefill {:.2}s decode {:.2}s elapsed {:.2}s answer {digest:016x}",
                     answer.facts.prompt_tokens, answer.facts.generated, answer.facts.prefill.as_secs_f64(), answer.facts.decode.as_secs_f64(), answer.facts.elapsed.as_secs_f64()
