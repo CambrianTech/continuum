@@ -1189,9 +1189,18 @@ lessons:
 2. **The head is held once** instead of once a mind.
 3. **The name moves after the common doctrine**, which extends the head by ~500 tokens.
 
-A student shares a lesson's whole head, and a teacher studying her own work shares her history up to the lesson.
-Those come from rendered lesson rows, not captured calls. Their replay is the next gate before the fork's paged
-layout.
+**Teacher-of-self already shares, on her own sequence.** The validator frames each captured call as learning does
+(`learn_messages`) and renders it with the engine's `lesson::render`. In all 186 lessons (2.72M context tokens, the
+M5, 2026-12-06, 2.1 h), the lesson's context is token-for-token the strand she was served. The engine already
+learns on her own sequence from the prefix she still holds (`driver/learning.rs`, `n_cached = common_prefix(held,
+lesson)`). So a lesson learned while her strand is resident re-prefills only what her later acts changed, which is
+her act-to-act reuse. The cross-mind index adds nothing there.
+
+**Decision: the fork's paged cross-stream layout waits for students.** What remains for a cross-mind index is many
+minds on one lesson's head (an academy section with several students). No such sessions exist in today's captures.
+The paged layout is built when a multi-student session can be replayed and shows a prefill or footprint saving
+worth its cost. Until then the gains are a ~9.2k-token head per resident cold attach (about 6 s) and ~8% of
+resident cells.
 
 ### An item carries its form; text is decoded only when asked for
 

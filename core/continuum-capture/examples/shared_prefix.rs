@@ -31,6 +31,16 @@ struct Act {
     started_ms: u64,
     persona: Uuid,
     tokens: Vec<i32>,
+    /// Her lesson from this call, framed and rendered as learning does: the context tokens it shares with
+    /// the prompt she was served, out of the context it holds. `None` for a call with no reply to learn.
+    lesson: Option<Result<LessonAgreement, String>>,
+}
+
+/// How far a teacher-of-self lesson's context agrees with the strand she was served.
+#[derive(Debug, Clone, Copy)]
+struct LessonAgreement {
+    shared: usize,
+    context: usize,
 }
 
 /// Each persona's newest prompt, as text: where two minds' strands part is what decides how much they can share.
@@ -111,6 +121,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let page = NonZeroUsize::new(256).ok_or("a page holds a call")?;
     let mut acts = vec![];
     let mut newest = Newest::new();
+    let mut parting: Option<String> = None;
     for persona in &args.personas {
         let playback = Playback::at(&args.fixtures, *persona);
         let (mut taken, mut refused) = (0usize, 0usize);
@@ -128,19 +139,22 @@ fn main() -> Result<(), Box<dyn Error>> {
                 if !in_window {
                     continue;
                 }
-                let rendered = playback
-                    .call(&header.cursor)
+                let Ok(call) = playback.call(&header.cursor) else {
+                    refused += 1;
+                    continue;
+                };
+                let rendered = thinking_request(&call.request, true)
                     .map_err(|e| e.to_string())
-                    .and_then(|call| thinking_request(&call.request, true).map_err(|e| e.to_string()))
                     .and_then(|body| templates.render(&body.to_string(), llama::ReasoningFormat::Auto).map_err(|e| e.to_string()))
                     .and_then(|render| Ok((model.tokenize(render.prompt(), true, true)?, render.prompt().to_owned())));
                 match rendered {
                     Ok((tokens, prompt)) => {
+                        let lesson = call.response.clone().map(|response| lesson_agreement(&call.request, response, &header.cursor, &tokens, &templates, &model, &mut parting));
                         if newest.get(persona).is_none_or(|(at, _)| *at < header.started_at_ms) {
                             newest.insert(*persona, (header.started_at_ms, prompt));
                         }
                         taken += 1;
-                        acts.push(Act { started_ms: header.started_at_ms, persona: *persona, tokens });
+                        acts.push(Act { started_ms: header.started_at_ms, persona: *persona, tokens, lesson });
                     }
                     Err(_) => refused += 1,
                 }
@@ -160,6 +174,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         replay(&acts, basis, *block, args.prefill_tok_s);
     }
     partings(&newest, &model)?;
+    lessons(&acts, parting.as_deref());
     if let Some(dir) = &args.dump {
         for (persona, (_, prompt)) in &newest {
             std::fs::write(dir.join(format!("{persona}.txt")), prompt)?;
@@ -232,4 +247,61 @@ fn replay(acts: &[Act], basis: Basis, block: NonZeroU32, prefill_tok_s: Option<f
         peak_named * tokens,
         pct(peak_named - peak_held, peak_named),
     );
+}
+
+/// Her lesson from one served call, framed by learning's own owner (`learn_messages`) and rendered by the engine's
+/// (`lesson::render`): how many of its context tokens equal the strand she was served. A lesson that agrees to its
+/// reply attaches her whole served strand; one that parts early is prefilled again. The first parting seen is kept
+/// as text, to name where the two framings differ.
+fn lesson_agreement(
+    request: &continuum_engine::ai::types::TextGenerationRequest,
+    response: continuum_engine::ai::types::TextGenerationResponse,
+    cursor: &str,
+    served: &[i32],
+    templates: &llama::ChatTemplates,
+    model: &llama::Model,
+    parting: &mut Option<String>,
+) -> Result<LessonAgreement, String> {
+    use continuum_engine::inference::backends::persona_scheduler::lesson::{render, LessonRefusal};
+    let example = continuum_genome::genome::fine_tuning::types::TrainingExample {
+        prompt: String::new(),
+        completion: String::new(),
+        metadata: None,
+        lived: Some(continuum_genome::genome::fine_tuning::types::LivedCall { capture: cursor.to_owned(), request: request.clone(), response }),
+    };
+    let lesson = continuum_genome::genome::learner::example::learn_messages(&example);
+    let rendered = render(
+        &lesson,
+        |body| templates.render(&body.to_string(), llama::ReasoningFormat::Auto).map(|r| r.prompt().to_owned()).map_err(LessonRefusal::Chat),
+        |text| model.tokenize(text, true, true).map_err(LessonRefusal::Template),
+    )
+    .map_err(|e| e.to_string())?;
+    let context = &rendered.tokens[..rendered.reply_from];
+    let shared = context.iter().zip(served).take_while(|(a, b)| a == b).count();
+    if parting.is_none() && shared < context.len().min(served.len()) {
+        let near = |tokens: &[i32]| tokens[shared.saturating_sub(8)..(shared + 24).min(tokens.len())].iter().map(|t| model.token_to_piece(*t)).collect::<String>().replace('\n', "⏎");
+        *parting = Some(format!("at token {shared}: served …{}  | lesson …{}", near(served), near(context)));
+    }
+    Ok(LessonAgreement { shared, context: context.len() })
+}
+
+/// Teacher-of-self: how much of each lesson's context her served strand already holds.
+fn lessons(acts: &[Act], parting: Option<&str>) {
+    let (mut taken, mut refused, mut shared, mut context, mut whole) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    for lesson in acts.iter().filter_map(|act| act.lesson.as_ref()) {
+        match lesson {
+            Ok(agreement) => {
+                taken += 1;
+                shared += agreement.shared;
+                context += agreement.context;
+                whole += usize::from(agreement.shared == agreement.context);
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    let pct = if context == 0 { 0.0 } else { 100.0 * shared as f64 / context as f64 };
+    println!("LESSONS {taken} rendered ({refused} refused): context {context} tok, held by her served strand {shared} tok ({pct:.1}%), {whole} agree to the reply");
+    if let Some(parting) = parting {
+        println!("    first parting {parting}");
+    }
 }

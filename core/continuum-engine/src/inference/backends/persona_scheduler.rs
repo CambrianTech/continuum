@@ -31,7 +31,7 @@ mod geometry;
 mod admission;
 pub(crate) use admission::Capacity;
 mod transition;
-pub(crate) mod lesson;
+pub mod lesson; // public for the S5 replay: a lesson rendered as learning renders it (continuum-capture examples/shared_prefix.rs)
 pub(crate) use driver::{LearningJob, LearningLesson, LearningMeasuring};
 
 pub use geometry::{EngineGeometry, EngineState, Incarnation, Requested};

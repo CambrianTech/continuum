@@ -2794,6 +2794,7 @@ dependencies = [
  "continuum-base",
  "continuum-engine",
  "continuum-flow",
+ "continuum-genome",
  "continuum-kernel",
  "continuum-persona-engine",
  "continuum-rooms",
