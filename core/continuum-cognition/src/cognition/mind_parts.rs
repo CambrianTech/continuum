@@ -35,6 +35,8 @@ impl HerRuns {
 }
 
 mod hands;
+/// Her hands' call history, kept across restarts with the node's learned state (MIND-PARTS §8d slice 1).
+pub mod call_history;
 pub use hands::{link as link_hands, of as hands_of, CommandCall, HandsLink, Linked as LinkedHands, MIND_TASK};
 
 mod settle;

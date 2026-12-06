@@ -11,17 +11,14 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use continuum_flow::dataflow::{Emitter, TopicName};
 use continuum_flow::Qos;
-use parking_lot::Mutex;
 
 use crate::component::{Bus, Component, Ctx, Inbox, Key, Panicked, Taken, Wiring};
-use crate::decide::{Fraction, Measured, Window};
 use crate::mind::{Family, MindPart, Says};
 
 /// One call, unique on this node for its life.
@@ -157,7 +154,7 @@ impl<C: Call> Hands<C> {
 
     /// Arm `handle`'s quiet timer past the longest quiet stretch its verb has had; none while it has no history.
     fn watch_quiet(verb: &Verb, handle: Handle, ctx: &mut Ctx<Self>) {
-        if let Some(longest) = history().longest_quiet(verb) {
+        if let Some(longest) = history().longest_quiet(verb).or_else(|| history().longest_quiet_on_node()) {
             ctx.after(handle.quiet(), longest, HandsInput::Quiet(handle));
         }
     }
@@ -252,74 +249,8 @@ impl<C: Call> MindPart for Hands<C> {
     const SAYS: &'static [Says] = &[Says::room(C::TOPIC)];
 }
 
-/// Each verb's recent durations and quiet stretches on this node (Codex on §8b: one history per node, keyed by verb;
-/// her waiting decisions stay hers). Time executing only: a queued call's wait is not its verb's.
-pub struct History {
-    verbs: Mutex<HashMap<Verb, Kept>>,
-}
-
-struct Kept {
-    ran: Window,
-    quiet: Window,
-}
-
-impl Kept {
-    fn new() -> Self {
-        // the recent runs a verb's history keeps: enough that one slow run is seen against its peers
-        let recent = NonZeroUsize::MIN.saturating_add(31);
-        Self { ran: Window::new(recent), quiet: Window::new(recent) }
-    }
-}
-
-/// The node's call history.
-pub fn history() -> &'static History {
-    static HISTORY: OnceLock<History> = OnceLock::new();
-    HISTORY.get_or_init(|| History { verbs: Mutex::new(HashMap::new()) })
-}
-
-impl History {
-    fn with(&self, verb: &Verb, change: impl FnOnce(&mut Kept)) {
-        let mut verbs = self.verbs.lock();
-        match verbs.get_mut(verb) {
-            Some(kept) => change(kept),
-            None => {
-                let mut kept = Kept::new();
-                change(&mut kept);
-                let key = verb.clone();
-                verbs.insert(key, kept);
-            }
-        }
-    }
-
-    /// A call of `verb` was quiet for `stretch` (start to first word, between words, or last word to its end).
-    pub fn quiet(&self, verb: &Verb, stretch: Duration) {
-        self.with(verb, |kept| kept.quiet.observe(stretch.as_secs_f64()));
-    }
-
-    /// A call of `verb` ran for `took`, start to end.
-    pub fn ran(&self, verb: &Verb, took: Duration) {
-        self.with(verb, |kept| kept.ran.observe(took.as_secs_f64()));
-    }
-
-    /// The longest quiet stretch `verb` has had in its recent history; `None` before it has one.
-    pub fn longest_quiet(&self, verb: &Verb) -> Option<Duration> {
-        self.quantile(verb, |kept| &kept.quiet)
-    }
-
-    /// The longest `verb` has run in its recent history; `None` before it has one.
-    pub fn longest_run(&self, verb: &Verb) -> Option<Duration> {
-        self.quantile(verb, |kept| &kept.ran)
-    }
-
-    fn quantile(&self, verb: &Verb, of: impl FnOnce(&Kept) -> &Window) -> Option<Duration> {
-        let whole = Fraction::of(1.0)?;
-        let verbs = self.verbs.lock();
-        match of(verbs.get(verb)?).quantile(whole) {
-            Measured::Value(secs) => Duration::try_from_secs_f64(secs).ok(),
-            Measured::Unmeasured => None,
-        }
-    }
-}
+mod history;
+pub use history::{history, History, Unreadable};
 
 #[cfg(test)]
 mod tests;

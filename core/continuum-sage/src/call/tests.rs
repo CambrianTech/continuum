@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use continuum_flow::dataflow::{Event, OwnerId};
@@ -173,4 +174,41 @@ async fn every_call_says_its_lifecycle_and_a_hang_is_said_never_a_frozen_hand() 
     let (after, call) = ask(Ends::Lands);
     assert!(hands.tell(HandsInput::Ask(Asked { handle: after, call, deadline: None, act: None })).await);
     assert_eq!(heard.until(after, Heard::Landed(2)).await.last(), Some(&Heard::Landed(2)), "her hands answer while a call hangs");
+}
+
+// what this catches: a restarted node forgetting how long each verb goes quiet, so no call of a verb it ran yesterday
+// could stall today (MIND-PARTS §8d slice 1, Codex on e384056a37), and saved bytes it did not write half-loaded.
+#[test]
+fn a_history_saved_and_loaded_keeps_each_verb_and_the_node_prior() {
+    let saved = History::empty();
+    let shell = Verb("code/shell".into());
+    saved.quiet(&shell, Duration::from_secs(40));
+    saved.quiet(&shell, Duration::from_secs(90));
+    saved.ran(&shell, Duration::from_secs(120));
+    saved.quiet(&Verb("code/read".into()), Duration::from_millis(30));
+    let mut bytes = Vec::new();
+    saved.save(&mut bytes);
+
+    let restarted = History::empty();
+    assert_eq!(restarted.load(&bytes), Ok(()));
+    assert_eq!(restarted.longest_quiet(&shell), Some(Duration::from_secs(90)));
+    assert_eq!(restarted.longest_run(&shell), Some(Duration::from_secs(120)));
+    assert_eq!(restarted.longest_quiet_on_node(), Some(Duration::from_secs(90)), "the node prior is every verb's quiet");
+    assert_eq!(restarted.longest_quiet(&Verb("never/run".into())), None, "a verb it never ran has no history of its own");
+
+    let mut more = bytes.clone();
+    more.push(0);
+    assert_eq!(restarted.load(&more), Err(Unreadable), "trailing bytes it did not write");
+    assert_eq!(restarted.load(&bytes[..bytes.len() - 3]), Err(Unreadable), "a cut file");
+    assert_eq!(restarted.longest_quiet(&shell), Some(Duration::from_secs(90)), "a refused load changes nothing");
+}
+
+// what this catches: a clean node, where nothing has history, never watching a call for quiet at all.
+#[test]
+fn a_node_that_ran_nothing_has_no_prior() {
+    let empty = History::empty();
+    assert_eq!(empty.longest_quiet_on_node(), None);
+    let mut bytes = Vec::new();
+    empty.save(&mut bytes);
+    assert_eq!(History::empty().load(&bytes), Ok(()), "an empty history round-trips");
 }
