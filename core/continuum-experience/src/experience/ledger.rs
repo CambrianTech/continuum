@@ -70,6 +70,18 @@ pub struct CardLedger {
     pub by: uuid::Uuid,
 }
 
+impl CardLedger {
+    /// Whether `other` records the same thought about the same card: everything but when and by whom it was written.
+    pub fn says_the_same(&self, other: &CardLedger) -> bool {
+        self.card_id == other.card_id
+            && self.known == other.known
+            && self.hypotheses == other.hypotheses
+            && self.unknown == other.unknown
+            && self.next_test == other.next_test
+            && self.decided_fix == other.decided_fix
+    }
+}
+
 /// WHERE A LEDGER LIVES — the adapter seam. One implementation today (a wall record on the
 /// card's run room); the shape a positron-served card body, a grid-replicated engram, or a
 /// test fixture would implement. Readers and writers hold `dyn LedgerStore`, never the wall.
