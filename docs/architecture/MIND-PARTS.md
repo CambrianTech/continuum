@@ -529,7 +529,10 @@ graph, arena, lease, measure or admission. Each concern keeps its one owner:
    need to figure out via logic to group not be a gazillion disjoint pieces"). Every window costs a checkpoint, a
    recompute and a carried gradient, so the plan is the fewest windows: each holds the most rows its measured cost
    per labelled row fits in the room the lane can grant, its edges at the reply's own structure (a turn, a tool call,
-   a result) so a window is one coherent piece, and adjacent short pieces merge. The plan is made once per lesson
+   a result) so a window is one coherent piece, and adjacent short pieces merge. A window is priced by its forward
+   and its reverse together, entry and return movement included, so no forward runs that its reverse cannot fit;
+   one structural piece larger than the largest feasible window keeps its identity across bounded continuations
+   (Codex, 01:07Z). The plan is made once per lesson
    from measurement and changes only when the measured room does; the lane grants a planned window whole
    (`LessonGrant {mind, window, phase: Forward | Reverse}`) or withholds it, and never cuts it into per-step rows.
    The engine reports context, forward and trained rows and the window's cost per grant, which feeds the next plan;
