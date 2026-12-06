@@ -17,6 +17,11 @@ impl Driver<'_, '_> {
         if self.engine.active() == Some(id) {
             return Ok(());
         }
+        // bound beside already: she becomes the active mind with nothing moved (her stream is hers)
+        if self.engine.beside().any(|bound| bound == id) {
+            self.engine.swap_active(id)?;
+            return Ok(());
+        }
         let mind = match self.parked.remove(&id) {
             Some(parked) => parked,
             None => {
@@ -26,6 +31,15 @@ impl Driver<'_, '_> {
                 Mind::new(id, first.epoch, Parts { blocks, tokens: History::default(), genome: Basis::default(), learning: (), decode: tenure })
             }
         };
+        // a stream free: she binds beside the active mind in her own, and nobody moves out
+        if self.engine.active().is_some() && self.bound() < self.streams {
+            if let Err(refused) = self.engine.bind_beside(mind) {
+                self.parked.insert(refused.returned.id(), refused.returned);
+                return Err(refused.reason.into());
+            }
+            self.engine.swap_active(id)?;
+            return Ok(());
+        }
         if self.engine.active().is_some() {
             // her unit is out of the parked minds now: every refusal below parks her again, so a switch that cannot
             // finish never drops a waiting mind's state (Codex on 8aab69b666)
@@ -51,6 +65,16 @@ impl Driver<'_, '_> {
             Err(refused) => return Err(refused.into()),
         }
         self.retire_previous()
+    }
+
+    /// How many minds are bound now: the active one and those beside her, each in her own stream.
+    pub(super) fn bound(&self) -> usize {
+        usize::from(self.engine.active().is_some()) + self.engine.beside().count()
+    }
+
+    /// Whether `id` is bound, active or beside: a step of hers moves nothing.
+    pub(super) fn is_bound(&self, id: PersonaId) -> bool {
+        self.engine.active() == Some(id) || self.engine.beside().any(|bound| bound == id)
     }
 
     /// Every move of a mind's blocks since the last call: the lane hears what it copied (her switch is priced at the

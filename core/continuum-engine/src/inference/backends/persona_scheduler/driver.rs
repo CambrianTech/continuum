@@ -9,7 +9,7 @@ use tokio::sync::mpsc::UnboundedReceiver as Receiver;
 use std::sync::Arc;
 use std::time::Instant;
 
-use continuum_persona_engine::engine::{DecodeError, HandoffError, PersonaEngine, RetireError, StageError};
+use continuum_persona_engine::engine::{BatchError, DecodeError, HandoffError, PersonaEngine, RetireError, StageError};
 use continuum_persona_engine::persona::{Epoch, Footprint, Held, MindId, PersonaId, PersonaParts, PersonaUnit};
 use continuum_persona_engine::residency::TierRefusal;
 use continuum_persona_llama::{Blocks, Genes, KvHome, Step, Tokens, UnifiedTier};
@@ -42,6 +42,8 @@ pub(super) enum TurnError {
     Tier(#[from] TierRefusal),
     #[error(transparent)]
     Retire(#[from] RetireError),
+    #[error(transparent)]
+    Batch(#[from] BatchError),
     #[error("no mind is active after the switch")]
     NoneActive,
     #[error(transparent)]
@@ -60,7 +62,7 @@ impl TurnError {
     /// Whether the device failed her step: no step runs on this engine's context again.
     fn device_failed(&self) -> bool {
         match self {
-            Self::Decode(DecodeError::Tier(refusal)) | Self::Tier(refusal) => refusal.device_failed(),
+            Self::Decode(DecodeError::Tier(refusal)) | Self::Batch(BatchError::Tier(refusal)) | Self::Tier(refusal) => refusal.device_failed(),
             _ => false,
         }
     }
@@ -123,6 +125,7 @@ mod prefill_rate;
 mod resume;
 mod intake;
 mod step;
+mod batch_step;
 mod facts;
 mod switch;
 mod turn;
@@ -159,6 +162,11 @@ fn resident(her: &Mind) -> bool {
 struct Driver<'c, 'm> {
     model: &'m Model,
     batch: NonZeroUsize,
+    /// How many minds bind at once, each in her own stream (the context's `n_seq_max`, the launch's measured choice).
+    streams: usize,
+    /// The last step was a prefill chunk: the bound minds mid-generation step next, so a prefill never runs twice
+    /// while they wait (driver/batch_step.rs).
+    prefilled_last: bool,
     /// The most the Core's one sequence holds (the applied `n_ctx_seq`): a prompt it cannot fit is refused at the door.
     capacity: admission::Capacity,
     engine: PersonaEngine<Mind, UnifiedTier<'c, 'm>>,
@@ -325,6 +333,8 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let mut driver = Driver {
         model,
         batch,
+        streams: config.streams.get() as usize, // u32 to usize: lossless on every target this runs on
+        prefilled_last: false,
         capacity,
         engine: PersonaEngine::new(tier),
         parked,
@@ -417,6 +427,44 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             }
         }
         let Some(index) = driver.pick(&turns) else { continue };
+        if driver.streams > 1 && matches!(turns[index].phase, Phase::Decoding { .. }) {
+            let members = driver.bound_decoding(&turns);
+            if members.len() > 1 {
+                driver.prefilled_last = false;
+                let outcomes = driver.decode_batch(&mut turns, &members);
+                // a member's end removes her turn: highest index first, so the others' indices hold
+                let mut ended: Vec<(usize, Ending)> = Vec::new();
+                let mut failed = None;
+                for (at, outcome) in outcomes {
+                    match outcome {
+                        Ok(Advanced::Continues) => {
+                            if let Some(r) = &turns[at].req.request {
+                                crate::inference::llama_server::engine_step(crate::inference::llama_server::GenerationKey::of(r.as_str()));
+                            }
+                        }
+                        Ok(Advanced::Done { tokens_generated, end, held }) => ended.push((at, Ending::Answered { tokens_generated, end, held })),
+                        Err(refused) if refused.device_failed() => failed = Some(refused.to_string()),
+                        Err(refused) => {
+                            log.warn(&format!("turn refused: {refused}"));
+                            ended.push((at, Ending::Refused(refused)));
+                        }
+                    }
+                }
+                ended.sort_by(|a, b| b.0.cmp(&a.0));
+                for (at, ending) in ended {
+                    driver.end(turns.remove(at), ending);
+                }
+                if let Some(reason) = failed {
+                    log.error(&format!("the device failed a batch step: this engine ends: {reason}"));
+                    continuum_base::probe!(class = "persona.engine.device_failed", incarnation = ?incarnation, turns = turns.len() as u64,
+                        refusal = %reason, "the device failed a batch compute: every turn ends and serving recreates the engine");
+                    state.send_replace(EngineState::Faulted { incarnation, reason: reason.into() });
+                    return driver.close(&mut turns, &stages_on);
+                }
+                continue;
+            }
+        }
+        driver.prefilled_last = !matches!(turns[index].phase, Phase::Decoding { .. });
         let ending = match driver.step(&mut turns[index]) {
             Ok(Advanced::Continues) => {
                 if let Some(r) = &turns[index].req.request {

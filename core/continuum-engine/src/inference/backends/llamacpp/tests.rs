@@ -490,3 +490,75 @@
         let (tokens, end) = views.prepare(&backend.model, Some(her), &turned, Some(&turned[..turned_view.len()])).expect("test: prepare"); // expect: the test's own precondition
         assert_eq!((tokens, end), (whole(&turned), Some(whole(turned_view).len())), "a prompt that no longer begins with her kept view is tokenized whole");
     }
+
+    /// The lane bench (THE-LANE-ON-SAGE, "The order", first row): the real Core with N minds at a depth, every turn
+    /// submitted at once, at a stream count. Run it once at one stream and once at several, on the same depth and
+    /// model, and compare: aggregate decode, each mind's wait for her first step, and her answer (greedy, so the same
+    /// at any stream count when each mind's rows stay hers).
+    ///     BENCH_MODEL=<gguf> BENCH_STREAMS=4 BENCH_MINDS=4 BENCH_DEPTH=8000 BENCH_TOKENS=128 \
+    ///     cargo test -p continuum-engine --features metal --lib lane_bench -- --ignored --nocapture
+    mod lane_bench {
+        use super::*;
+
+        fn env(name: &str) -> Option<u32> {
+            std::env::var(name).ok().and_then(|value| value.parse().ok())
+        }
+
+        // what this catches: batching that leaks one mind's rows into another's (a changed greedy answer between
+        // stream counts), or that is slower in aggregate than taking turns on one stream.
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore = "a bench on a real model: BENCH_MODEL=<gguf>; run explicitly"]
+        async fn lane_bench() {
+            let Some(path) = std::env::var_os("BENCH_MODEL").map(std::path::PathBuf::from) else {
+                eprintln!("SKIPPED: BENCH_MODEL unset");
+                return;
+            };
+            let streams = env("BENCH_STREAMS").and_then(std::num::NonZeroU32::new).unwrap_or(std::num::NonZeroU32::MIN); // unwrap_or: the bench's own default, one stream
+            let minds = env("BENCH_MINDS").unwrap_or(4) as usize; // unwrap_or: the bench's own default
+            let depth = env("BENCH_DEPTH").unwrap_or(8000) as usize; // unwrap_or: the bench's own default
+            let tokens = env("BENCH_TOKENS").unwrap_or(128) as usize; // unwrap_or: the bench's own default
+            // the real disk classes, rooted in a temporary home, as boot registers them (minds' KV lives there)
+            crate::system_resources::disk_reporters::prepare_writer_fixture().await;
+            let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path.clone(), ..Default::default() }).expect("test: the model loads");
+            let window = std::num::NonZeroU32::new(u32::try_from(depth + tokens + 512).expect("test: a window fits u32")).expect("test: nonzero");
+            let allocation = GenerationAllocation::new(window, streams);
+            let mut state = backend.start_scheduler(allocation).expect("test: the scheduler starts");
+            let settled = state.wait_for(|state| !matches!(state, crate::inference::backends::persona_scheduler::EngineState::Starting(_))).await.expect("test: the engine settles").clone();
+            assert!(settled.ready().is_some(), "the engine did not start: {settled:?}");
+            // each mind her own text, sharing no prefix with another, about `depth` tokens long
+            let paragraph = "The mill stood by the river, and its wheel turned through every season of the year. ";
+            let per = backend.model.tokenize(paragraph, false, false).expect("test: tokenize").len().max(1);
+            let prompts: Vec<String> = (0..minds)
+                .map(|mind| {
+                    let body = paragraph.repeat(depth / per);
+                    format!("<|im_start|>user\nMind {mind}: {body}\nSummarize the passage in one sentence.<|im_end|>\n<|im_start|>assistant\n")
+                })
+                .collect();
+            let started = std::time::Instant::now();
+            let mut answers = Vec::with_capacity(minds);
+            for prompt in &prompts {
+                let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
+                let turn = TurnPrompt { text: super::PromptText::Whole { text: prompt, stable_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: None };
+                let who = uuid::Uuid::new_v4();
+                answers.push(backend.submit_for_persona(allocation, Some(who), Some(who), turn, tokens, sampler, &[], &[]).expect("test: the turn submits"));
+            }
+            let mut collected = Vec::with_capacity(minds);
+            for answer in answers {
+                collected.push(answer.collect().await.expect("test: a turn answers"));
+            }
+            let wall = started.elapsed();
+            let generated: usize = collected.iter().map(|answer| answer.facts.generated).sum();
+            let decode = collected.iter().map(|answer| answer.facts.decode).max().unwrap_or_default(); // unwrap_or_default: no minds, no decode
+            for (mind, answer) in collected.iter().enumerate() {
+                let digest = answer.ids.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, id| (h ^ (*id as u64)).wrapping_mul(0x100_0000_01b3));
+                eprintln!(
+                    "mind {mind}: prompt {} generated {} prefill {:.2}s decode {:.2}s elapsed {:.2}s answer {digest:016x}",
+                    answer.facts.prompt_tokens, answer.facts.generated, answer.facts.prefill.as_secs_f64(), answer.facts.decode.as_secs_f64(), answer.facts.elapsed.as_secs_f64()
+                );
+            }
+            eprintln!(
+                "BENCH streams {} minds {minds} depth {depth} tokens {tokens}: wall {:.2}s generated {generated} aggregate {:.1} tok/s (over wall) longest decode {:.2}s",
+                streams.get(), wall.as_secs_f64(), generated as f64 / wall.as_secs_f64(), decode.as_secs_f64()
+            );
+        }
+    }

@@ -220,6 +220,35 @@ fn on_core(active: Option<PersonaId>, turns: impl Iterator<Item = (PersonaId, bo
 }
 
 impl Driver<'_, '_> {
+    /// With a stream per bound mind, generations need not be whole: the bound minds mid-generation step together (a
+    /// batch step, driver/batch_step.rs), and a mind waiting to begin is prefilled between their steps when she is
+    /// bound or a stream is free, one chunk at a time, never two in a row while they wait. The chunk is sized within
+    /// their slack by the lane, as a generation's own is. `None`: the single-stream rule below decides.
+    fn interleave(&mut self, turns: &[Turn], most: std::num::NonZeroU64) -> Option<usize> {
+        if self.streams < 2 {
+            return None;
+        }
+        let decoding = self.bound_decoding(turns);
+        if self.prefilled_last {
+            if let Some(&first) = decoding.first() {
+                return Some(first);
+            }
+        }
+        let room = self.bound() < self.streams;
+        let starting = turns.iter().enumerate().position(|(index, turn)| {
+            !turns[..index].iter().any(|earlier| earlier.id == turn.id)
+                && !matches!(turn.phase, Phase::Decoding { .. })
+                && (self.is_bound(turn.id) || room)
+        });
+        match starting {
+            Some(index) => {
+                self.lane.tokens = self.lane.core.held_tokens(mind(&turns[index]), most) as usize; // lossless: at most `most`, the batch, a usize
+                Some(index)
+            }
+            None => decoding.first().copied(),
+        }
+    }
+
     /// The turn whose generation is running on the Core, if one is: it takes every step until it ends.
     pub(super) fn generating(&self, turns: &[Turn]) -> Option<usize> {
         on_core(self.engine.active(), turns.iter().map(|turn| (turn.id, !matches!(turn.phase, Phase::Waiting))))
@@ -229,6 +258,9 @@ impl Driver<'_, '_> {
     /// her oldest turn is offered.
     pub(super) fn pick(&mut self, turns: &[Turn]) -> Option<usize> {
         let most = std::num::NonZeroU64::MIN.saturating_add(self.batch.get() as u64 - 1); // the batch is non-zero, so a step moves at least one token
+        if let Some(next) = self.interleave(turns, most) {
+            return Some(next);
+        }
         // Her generation is whole: the mind on the Core mid-generation takes the next step, sized by the lane within the
         // act bound. The lane is asked to choose only when the Core is free, so it is never offered a running mind.
         if let Some(held) = self.generating(turns) {

@@ -59,7 +59,7 @@ impl Driver<'_, '_> {
 
     /// What every step does once it ran: her wait restarts, the lane hears what she moved, her time is booked by
     /// phase, and her first progress and her end are recorded.
-    fn account(&mut self, turn: &mut Turn, advanced: &Result<Advanced, TurnError>, kind: Kind, stepping: Instant) {
+    pub(super) fn account(&mut self, turn: &mut Turn, advanced: &Result<Advanced, TurnError>, kind: Kind, stepping: Instant) {
         let Kind { moved, at, switched } = kind;
         let (decoding, prefill_from) = match moved {
             Moved::Decode => (true, None),
@@ -238,7 +238,7 @@ impl Driver<'_, '_> {
 
     /// Before her token is decoded: her turn's end if it ends at this token (end of generation, a stop, her cap,
     /// her context's last position), else the token emitted and counted.
-    fn before_decode(&mut self, turn: &mut Turn, token: i32, pos: Pos, generated: usize) -> Before {
+    pub(super) fn before_decode(&mut self, turn: &mut Turn, token: i32, pos: Pos, generated: usize) -> Before {
         let held = pos.get() as usize; // u32 to usize: lossless
         let done = |generated, end| Before::Ends(Advanced::Done { tokens_generated: generated, end, held });
         if self.model.is_eog_token(token) {
@@ -276,16 +276,16 @@ impl Driver<'_, '_> {
 
 /// What a step was, for its accounting ([`Driver::account`]).
 #[derive(Clone, Copy)]
-struct Kind {
-    moved: Moved,
+pub(super) struct Kind {
+    pub(super) moved: Moved,
     /// Where the step began.
-    at: usize,
-    switched: bool,
+    pub(super) at: usize,
+    pub(super) switched: bool,
 }
 
 /// What kind of work a step did.
 #[derive(Clone, Copy)]
-enum Moved {
+pub(super) enum Moved {
     /// A token decoded.
     Decode,
     /// A prefill chunk from `from`.
@@ -295,7 +295,7 @@ enum Moved {
 }
 
 /// Before a token's decode: her turn ends here, or it goes on with this many generated.
-enum Before {
+pub(super) enum Before {
     Ends(Advanced),
     Goes(usize),
 }
