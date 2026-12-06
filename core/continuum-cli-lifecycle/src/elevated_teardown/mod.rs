@@ -4,7 +4,7 @@
 //! may be ended and in WHAT ORDER, and actually ending it. The second needs Windows.
 //! The first is arithmetic over strings, and it is where every defect has been — a
 //! recycled pid, a plan swapped in `%TEMP%`, a drain that ran before the capability was
-//! held. Those live here so they can be exercised on any machine, in seconds.
+//! held. Those live here so they can be exercised on every machine, in seconds.
 //!
 //! Measured 2026-09-22 on the Windows node: `OpenProcess(25040, TERMINATE)` returned
 //! NULL with Win32 error 5, and so did the same call asking only for
@@ -24,19 +24,18 @@
 //! would be a second thing to know about on the node whose operator does not know it
 //! exists.
 
-use std::path::Path;
+
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TeardownPlan {
-    pub pid: i32,
-    /// The directory the installed core lives in, from the `ContinuumCore` descriptor.
-    /// A DIRECTORY and not a file, because the unelevated half cannot see which image
-    /// the process is actually executing — see `target_is_our_core`.
-    pub install_dir: String,
-}
+use continuum_host::teardown::TeardownError;
+
+// ---------------------------------------------------------------------------
+// Types and pure decision logic — shared across all platforms
+// ---------------------------------------------------------------------------
+
+pub use continuum_host::teardown::TeardownPlan;
 
 /// `stop`'s options.
 ///
@@ -95,7 +94,7 @@ impl StopOptions {
 }
 
 /// The receipt the elevated child leaves beside the plan. The parent reads THIS, never
-/// the child's console — an elevated child's stdout is a window that closes.
+/// the child's stdout — an elevated child's stdout is a window that closes.
 pub fn digest(bytes: &[u8]) -> String {
     crate::supervisor_install::plan_digest(bytes)
 }
@@ -237,32 +236,92 @@ where
     Ok((image, graceful))
 }
 
-pub fn elevation_outcome(
-    pid: i32,
-    consent: Result<String, String>,
-    receipt_text: &str,
-) -> Result<(), String> {
-    let Err(why) = consent else { return Ok(()) };
-    if why.contains("canceled by the user") {
-        return Err(format!(
-            "install: the elevation consent was refused — pid {pid} is untouched and still \
-             serving. Nothing was drained, nothing was terminated"
-        ));
-    }
-    Err(format!(
-        "install: the elevated teardown did not complete: {why}\n  receipt: {}",
-        if receipt_text.trim().is_empty() {
-            "(none — the child never ran, or ran and could not write one)"
-        } else {
-            receipt_text.trim()
-        }
-    ))
+
+// ---------------------------------------------------------------------------
+// Pure helpers used by teardown orchestration (moved from continuum-core)
+// ---------------------------------------------------------------------------
+
+pub(crate) fn receipt_path(plan: &Path) -> PathBuf {
+    plan.with_extension("receipt.txt")
 }
 
-/// The unelevated half: write the plan, ask for ONE consent, read the receipt. Whether
-/// the process actually WENT is proven by the caller on the same bounded deadline the
-/// ordinary teardown uses — an immediate liveness probe after a terminate sees a process
-/// mid-exit, which is the mistake this file already made once.
+/// SHA-256 (hex) of some bytes. The same function binds the supervisor plan; a digest
+/// is a digest, and having two of them would be the first place they drift.
+pub(crate) fn read_bound_plan(plan_path: &Path, plan_sha: &str) -> Result<TeardownPlan, String> {
+    let bytes = std::fs::read(plan_path)
+        .map_err(|e| format!("cannot read the teardown plan {}: {e}", plan_path.display()))?;
+    bind_plan_bytes(&bytes, plan_sha, plan_path)
+}
+
+/// The digest gate itself, over bytes rather than a path.
+pub(crate) fn digest_file(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(digest(&bytes))
+}
+
+// ---------------------------------------------------------------------------
+/// Cross-platform dispatch — delegated to continuum_host::teardown, which uses
+/// cfg_attr at module-load time (not inline #[cfg]) so no function body here
+/// contains OS branches. The platform-specific logic lives in continuum-host's
+/// unix.rs / windows.rs adapters.
+/// ---------------------------------------------------------------------------
+
+/// Request elevated teardown for process `pid`. On Windows this escalates via the host's
+/// internal powershell runner (windows.rs); on Unix it returns NoConsentBoundary.
+async fn request_elevated_teardown_impl(
+    pid: i32,
+    install_dir: &str,
+) -> Result<(), TeardownError> {
+    continuum_host::teardown::request_elevated(pid, install_dir).await
+}
+
+async fn teardown_elevated_impl<F, Fut>(
+    plan_path: &std::path::Path,
+    plan_sha: &str,
+    drain: F,
+) -> Result<(), TeardownError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = String>,
+{
+    let verify = |plan: &TeardownPlan, image: &str| {
+        target_is_our_core(plan, image).map_err(TeardownError::Internal)
+    };
+    continuum_host::teardown::execute_elevated(plan_path, plan_sha, drain, verify)
+        .await
+}
+pub async fn request_elevated_teardown(
+    pid: i32,
+    install_dir: &str,
+) -> Result<(), TeardownError> {
+    request_elevated_teardown_impl(pid, install_dir).await
+}
+
+
+/// The elevated child orchestrates drain + terminate for its one target.
+///
+/// `drain` is INJECTED rather than called from here. The drain speaks the core socket and
+/// lives in the bin root; reaching up for it made this the only module in the tree with a
+/// dependency on its parent — the other five modules in this tree have zero. Taking it as an
+/// argument keeps the leaf a leaf — and makes the ORDER testable, because a fake drain can
+/// record that it ran after the handle was taken and before it was spent, which a direct
+/// call never could.
+pub async fn teardown_elevated<F, Fut>(
+    plan_path: &std::path::Path,
+    plan_sha: &str,
+    drain: F,
+) -> Result<(), TeardownError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = String>,
+{
+    teardown_elevated_impl(plan_path, plan_sha, drain).await
+}
+// ---------------------------------------------------------------------------
+// Tests — all pure or using mock implementations, safe on every platform
+// ---------------------------------------------------------------------------
+
+use continuum_host::teardown::elevation_outcome;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,56 +646,6 @@ mod tests {
         assert!(image.ends_with("core.exe"));
     }
 
-    // what this catches: a REFUSED ELEVATION read as a failed teardown. The operator
-    // declined, the child never ran, and the core is exactly as it was — if that reads
-    // as "the teardown failed" the next person hunts for damage that does not exist.
-    // The other arm is the opposite risk: an elevation that DID run and left no receipt
-    // must never be reported as if nothing happened.
-    #[test]
-    fn a_refused_consent_says_nothing_was_touched_and_a_silent_failure_does_not() {
-        use super::elevation_outcome;
-
-        elevation_outcome(25040, Ok("ok".to_string()), "terminated pid 25040")
-            .expect("a completed elevation is not an error");
-
-        let refused = elevation_outcome(
-            25040,
-            Err("Start-Process: The operation was canceled by the user.".to_string()),
-            "",
-        )
-        .expect_err("a declined consent must not read as success");
-        assert!(refused.contains("untouched and still serving"), "{refused}");
-        assert!(
-            refused.contains("Nothing was drained, nothing was terminated"),
-            "the refusal must say what did NOT happen, in those words: {refused}"
-        );
-
-        let silent = elevation_outcome(25040, Err("exit code 1".to_string()), "   ")
-            .expect_err("a failed elevation is an error");
-        assert!(
-            silent.contains("the child never ran, or ran and could not write one"),
-            "an absent receipt is reported as absent, never as nothing-happened: {silent}"
-        );
-        assert!(
-            !silent.contains("untouched"),
-            "only a DECLINED consent may claim the target is untouched: {silent}"
-        );
-
-        let with_receipt = elevation_outcome(
-            25040,
-            Err("exit code 1".to_string()),
-            "elevated teardown failed: X",
-        )
-        .expect_err("still an error");
-        assert!(
-            with_receipt.contains("elevated teardown failed: X"),
-            "{with_receipt}"
-        );
-    }
-
-    // what this catches: path spelling read as a different file. The scheduler echoes
-    // `Execute` as registered while QueryFullProcessImageName answers with the OS's own
-    // spelling; treating `C:/x/Core.exe` and `c:\x\core.exe` as different targets would
     // refuse every legitimate teardown on some machines and none of the dangerous ones.
     #[test]
     fn windows_path_spelling_is_not_a_different_target() {
@@ -644,8 +653,6 @@ mod tests {
         target_is_our_core(&p, "c:/Users/a/.continuum/BIN/CONTINUUM-CORE-SERVER.EXE")
             .expect("case and separator spelling name the same place on Windows");
     }
-<<<<<<< HEAD:core/continuum-cli-lifecycle/src/elevated_teardown.rs
-=======
 
     // what this catches: a consent refusal that says nothing was touched must be
     // distinguished from one where something ran and may have half-finished. The
@@ -704,5 +711,4 @@ mod tests {
         elevation_outcome(25040, Ok("exit code 0".to_string()), "")
             .expect("a successful consent is always Ok");
     }
->>>>>>> 3c80bba772 (Fix case-sensitivity in elevation_outcome test assertions):core/continuum-cli-lifecycle/src/elevated_teardown/mod.rs
 }
