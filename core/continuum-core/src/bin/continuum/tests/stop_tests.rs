@@ -152,12 +152,15 @@ async fn only_outliving_the_deadline_is_evidence_that_a_kill_did_not_take() {
                     if buf.ends_with(b"\n") { break; }
                 }
 
-                let req_str = String::from_utf8_lossy(&buf);
-                let (command, request_id): (&str, u64) = {
+                let _req_str = String::from_utf8_lossy(&buf);
+                let (command, request_id): (String, u64) = {
                     let parsed: serde_json::Value =
                         serde_json::from_slice(&buf).unwrap_or(serde_json::json!({}));
                     (
-                        parsed.get("command").and_then(|v| v.as_str()).unwrap_or(""),
+                        parsed.get("command")
+                            .and_then(|v| v.as_str())
+                            .map(String::from)
+                            .unwrap_or_default(),
                         parsed.get("requestId").and_then(|v| v.as_u64()).unwrap_or(0)
                     )
                 };
@@ -181,8 +184,7 @@ async fn only_outliving_the_deadline_is_evidence_that_a_kill_did_not_take() {
                     let len = (payload.len() as u32).to_be_bytes();
                     let _ = stream.write_all(&len).await;
                     let _ = stream.write_all(&payload).await;
-                    // For any other command: HANG — the core never exits.
-                    use std::io::{Read as _, Write as _};
+                    use std::io::Read as _;
                     let mut raw = stream.into_std().unwrap();
                     loop {
                         let mut probe = [0u8; 1];
