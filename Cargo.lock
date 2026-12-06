@@ -3798,6 +3798,7 @@ dependencies = [
  "continuum-base",
  "continuum-host",
  "parking_lot",
+ "rmp-serde",
  "serde",
  "serde_json",
  "sha2",

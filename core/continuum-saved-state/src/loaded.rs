@@ -32,8 +32,10 @@ pub enum Loaded<T> {
 pub enum CorruptCause {
     /// It exists and could not be read.
     Unreadable(std::io::ErrorKind),
-    /// It is not JSON (a torn or foreign write).
-    NotJson,
+    /// It is neither this envelope nor a JSON file from before it (a foreign write).
+    NotAnEnvelope,
+    /// It starts as this envelope and does not hold a whole one (a torn write).
+    Torn,
     /// It is an envelope of another kind.
     OtherKind,
     /// Its key is not the one asked for (a file copied or renamed by hand).
@@ -45,6 +47,21 @@ pub enum CorruptCause {
 }
 
 impl<T> Loaded<T> {
+    /// The same verdict over `f` of its value.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Loaded<U> {
+        match self {
+            Loaded::Matched(value) => Loaded::Matched(f(value)),
+            Loaded::Upgraded { value, from } => Loaded::Upgraded { value: f(value), from },
+            Loaded::Absent => Loaded::Absent,
+            Loaded::Diverged { what } => Loaded::Diverged { what },
+            Loaded::Stale { age, max_age } => Loaded::Stale { age, max_age },
+            Loaded::Newer { found, known } => Loaded::Newer { found, known },
+            Loaded::Older { found, known } => Loaded::Older { found, known },
+            Loaded::Corrupt { cause } => Loaded::Corrupt { cause },
+            Loaded::Unrooted => Loaded::Unrooted,
+        }
+    }
+
     /// The value when matched; otherwise the verdict itself, typed and without a value, for a
     /// caller that must refuse rather than start empty (it matches the variants it can act on).
     pub fn matched(self) -> Result<T, Loaded<std::convert::Infallible>> {

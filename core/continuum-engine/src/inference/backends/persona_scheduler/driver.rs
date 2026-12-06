@@ -214,7 +214,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
     // logged: at boot the probe sink may not be up yet (none of these probes reached the probe file
     // on the M5's first restore, 2026-11-19 04:03Z), and a restore that fails silently is the defect.
     let minds = match preserved.store.load(&continuum_saved_state::Singleton, &preserve::ServedModel { model: model.to_owned() }) {
-        continuum_saved_state::Loaded::Matched(minds) | continuum_saved_state::Loaded::Upgraded { value: minds, .. } => minds,
+        continuum_saved_state::Loaded::Matched(minds) | continuum_saved_state::Loaded::Upgraded { value: minds, .. } => std::sync::Arc::unwrap_or_clone(minds).0,
         continuum_saved_state::Loaded::Absent => return HashMap::new(),
         other => {
             log.warn(&format!("no preserved mind resumes: the saved minds load as {}", other.describe()));

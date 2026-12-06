@@ -1,9 +1,118 @@
 //! What an owner declares about one kind of saved state. Implemented once per kind; the trunk
 //! ([`crate::Store`]) owns placement, the envelope, validation, the verdict and its probe.
+//!
+//! Every part a kind saves writes its own bytes and reads them back ([`Encoded`]); its contract also
+//! names the field that diverged ([`Contract`]). None of these has a default: a kind that does not
+//! implement them does not compile (SAVED-STATE.md section 7).
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::time::Duration;
+
+/// Why bytes did not read back as the part that should have written them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Undecodable {
+    /// Fewer bytes than the part's layout needs.
+    Short,
+    /// Bytes past the end of the part's layout.
+    Trailing,
+    /// A positional encoding whose shape is not the part's (`positional`).
+    Shape,
+}
+
+/// Why a part could not be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Unencodable {
+    /// A part longer than its length field in the envelope holds (a key past 64 KiB, a kind name
+    /// past 255 bytes, a body past 4 GiB).
+    #[error("the {part} is {len} bytes, past what its length field holds")]
+    Oversize { part: &'static str, len: usize },
+    /// A value whose shape the positional encoding cannot express (a map keyed by a struct).
+    #[error("the value has a shape the positional encoding cannot express")]
+    Shape,
+}
+
+/// A part of a saved value that writes its own bytes and reads them back exactly.
+pub trait Encoded: Sized {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), Unencodable>;
+    fn decode(bytes: &[u8]) -> Result<Self, Undecodable>;
+}
+
+/// The facts a value is valid under, compared at load: the first field that differs, by name.
+pub trait Contract: Encoded + PartialEq {
+    fn diverged(&self, saved: &Self) -> Option<&'static str>;
+}
+
+/// A value of no bytes: a kind valid under any world, a key of one file.
+impl Encoded for () {
+    fn encode(&self, _out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        Ok(())
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Undecodable> {
+        if bytes.is_empty() { Ok(()) } else { Err(Undecodable::Trailing) }
+    }
+}
+impl Contract for () {
+    fn diverged(&self, _saved: &Self) -> Option<&'static str> {
+        None
+    }
+}
+
+/// Bytes are their own encoding: copied in, copied out, never walked.
+impl Encoded for Vec<u8> {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        out.extend_from_slice(self);
+        Ok(())
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Undecodable> {
+        Ok(bytes.to_vec())
+    }
+}
+
+impl Encoded for uuid::Uuid {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        out.extend_from_slice(self.as_bytes());
+        Ok(())
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Undecodable> {
+        uuid::Uuid::from_slice(bytes).map_err(|_| if bytes.len() < 16 { Undecodable::Short } else { Undecodable::Trailing })
+    }
+}
+
+/// A container the kind cannot implement [`Encoded`] on (a `BTreeMap`, a `Vec` of its records),
+/// written by position. The kind names it in its own `type Value`, so the choice of encoding is
+/// in its declaration. `transparent` keeps the JSON files from before the binary envelope readable
+/// by the one-release migration.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct Positional<T>(pub T);
+
+impl<T: Serialize + DeserializeOwned> Encoded for Positional<T> {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        positional::encode(&self.0, out)
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Undecodable> {
+        positional::decode(bytes).map(Positional)
+    }
+}
+
+/// A structured value written by position: MessagePack arrays, so no field name is written. A kind
+/// whose value is a tree of fields calls these from its own [`Encoded`] impl, and says so there.
+pub mod positional {
+    use super::{Undecodable, Unencodable};
+    use serde::de::DeserializeOwned;
+    use serde::Serialize;
+
+    /// Writing into a `Vec` fails only for a shape serde cannot express here: a defect of the
+    /// kind's type, which its round trip finds.
+    pub fn encode<T: Serialize>(value: &T, out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        rmp_serde::encode::write(out, value).map_err(|_| Unencodable::Shape)
+    }
+
+    pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Undecodable> {
+        rmp_serde::from_slice(bytes).map_err(|_| Undecodable::Shape)
+    }
+}
 
 /// One kind of state that outlives a process.
 pub trait SavedState {
@@ -17,13 +126,13 @@ pub trait SavedState {
     /// Whose state this is. Typed, never a formatted string.
     type Key: Key;
     /// The facts the value is valid under (model revision, engine incarnation, a cursor). Saved
-    /// with the value and compared field by field at load: a mismatch names the field. `()` for a
-    /// kind whose value holds under any world the node can be in.
-    type Contract: Serialize;
-    /// The state itself.
-    /// `Clone + Send + 'static`: the process keeps one decoded copy per key and hands each load a
-    /// clone of it (`crate::memory`).
-    type Value: Serialize + DeserializeOwned + Clone + Send + 'static;
+    /// with the value and compared at load: a mismatch names the field. `()` for a kind whose value
+    /// holds under any world the node can be in. `Serialize` only to read a JSON file from before
+    /// the binary envelope (`crate::envelope::legacy`, removed with card bf0574a4).
+    type Contract: Contract + Serialize;
+    /// The state itself. The process decodes it once per key and hands every load the same
+    /// `Arc` (`crate::memory`). `DeserializeOwned` only for the JSON migration, as above.
+    type Value: Encoded + DeserializeOwned + Send + Sync + 'static;
     /// Who places the bytes. Only [`OwnedFile`] exists in this slice.
     type Medium: Medium;
 
@@ -53,25 +162,45 @@ pub fn adopt_bare<V: DeserializeOwned>(found: u32, old: serde_json::Value) -> Op
 /// start empty.
 pub trait Rebuildable: SavedState<Value: Default> {}
 
-/// Whose state a file holds, and the file it lives in under the kind's directory.
-pub trait Key: Serialize + DeserializeOwned + PartialEq {
+/// Whose state a file holds, and the file it lives in under the kind's directory. A load compares
+/// the saved key's bytes with the asked key's encoding: nothing is decoded to check it.
+pub trait Key: Encoded + DeserializeOwned + PartialEq {
     fn file_name(&self, kind: &'static str) -> String;
 }
 
-/// The key of a kind with one value per node: its file is `<kind>.json`.
+/// The key of a kind with one value per node: its file is `<kind>.state`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Singleton;
 
-impl Key for Singleton {
-    fn file_name(&self, kind: &'static str) -> String {
-        format!("{kind}.json")
+impl Encoded for Singleton {
+    fn encode(&self, _out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        Ok(())
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Undecodable> {
+        if bytes.is_empty() { Ok(Singleton) } else { Err(Undecodable::Trailing) }
     }
 }
 
-/// A persona's (or any uuid-identified owner's) state: its file is `<uuid>.json`.
+impl Key for Singleton {
+    fn file_name(&self, kind: &'static str) -> String {
+        format!("{kind}.state")
+    }
+}
+
+/// A persona's (or any uuid-identified owner's) state: its file is `<uuid>.state`.
 impl Key for uuid::Uuid {
     fn file_name(&self, _kind: &'static str) -> String {
-        format!("{self}.json")
+        format!("{self}.state")
+    }
+}
+
+/// The JSON file a key's state lived in before the binary envelope: read once by the migration,
+/// removed when the binary file is placed (card bf0574a4).
+pub(crate) fn legacy_file_name<K: Key>(key: &K, kind: &'static str) -> String {
+    let name = key.file_name(kind);
+    match name.strip_suffix(".state") {
+        Some(stem) => format!("{stem}.json"),
+        None => name,
     }
 }
 

@@ -2,8 +2,8 @@
 //! key's lock and numbered by generation, each crossing to disk through the kind's medium (plain,
 //! or sealed under her key). Its one in-memory copy holds the envelope's own bytes.
 
-use crate::envelope::{decode, Envelope};
-use crate::kind::{Key, Medium, OwnedFile, Rebuildable, SavedState, Sealed};
+use crate::envelope::{Read, Stamp};
+use crate::kind::{legacy_file_name, Encoded, Key, Medium, OwnedFile, Rebuildable, SavedState, Sealed, Unencodable};
 use crate::kind::Retention;
 use crate::loaded::{CorruptCause, Loaded};
 use crate::memory::{File, Judged, Slot};
@@ -11,6 +11,7 @@ use continuum_base::time::EpochMs;
 use sha2::{Digest, Sha256};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// What a save wrote: the generation it placed and the digest of exactly those bytes, so a reader
@@ -30,8 +31,8 @@ pub enum SaveError {
     /// Another writer placed a newer generation since this one read: the write is refused, and
     /// the caller reads again and reapplies its change.
     StaleGeneration { read: u64, found: u64 },
-    /// The value did not encode.
-    Encode(serde_json::Error),
+    /// The value, its key or its contract did not encode.
+    Encode(Unencodable),
     /// Its medium could not place it (a seal that failed).
     Medium(crate::kind::SealError),
     /// The directory, the lock or the atomic placement failed.
@@ -107,8 +108,14 @@ impl<K: SavedState> Store<K> {
         self.dir.as_ref().map(|dir| dir.join(key.file_name(K::KIND)))
     }
 
+    /// MIGRATION, ONE RELEASE (card bf0574a4): the JSON file `key` lived in before the binary
+    /// envelope, read when its binary file is absent and removed once the binary file is placed.
+    fn legacy_path(&self, key: &K::Key) -> Option<PathBuf> {
+        self.dir.as_ref().map(|dir| dir.join(legacy_file_name(key, K::KIND)))
+    }
+
     /// The verdict on what is saved under `key`, judged against the `live` contract.
-    pub fn load(&self, key: &K::Key, live: &K::Contract) -> Loaded<K::Value> {
+    pub fn load(&self, key: &K::Key, live: &K::Contract) -> Loaded<Arc<K::Value>> {
         self.load_at_generation(key, live).0
     }
 
@@ -116,13 +123,13 @@ impl<K: SavedState> Store<K> {
     /// changes what it read and saves it back with [`Store::save_over`]. The disk is read once per
     /// key in a process's life and the verdict is probed when it changes (`crate::memory`), never
     /// on every load.
-    pub fn load_at_generation(&self, key: &K::Key, live: &K::Contract) -> (Loaded<K::Value>, u64) {
+    pub fn load_at_generation(&self, key: &K::Key, live: &K::Contract) -> (Loaded<Arc<K::Value>>, u64) {
         let path = self.path(key);
         let slot = crate::memory::slot(K::KIND, path.clone());
         let mut held = slot.lock();
         let (loaded, generation) = match path.as_deref() {
             None => (Loaded::Unrooted, 0),
-            Some(path) => judge::<K>(&mut held, &Judging { path, key, live, medium: &self.medium }),
+            Some(path) => judge::<K>(&mut held, &Judging { path, legacy: self.legacy_path(key), key, live, medium: &self.medium }),
         };
         held.report(K::KIND, path.as_deref(), &loaded, generation);
         (loaded, generation)
@@ -193,12 +200,28 @@ impl<K: SavedState> Store<K> {
             return Err(SaveError::StaleGeneration { read, found: on_disk });
         }
         let generation = on_disk.saturating_add(1);
-        let bytes = serde_json::to_vec_pretty(&Envelope::<K>::new(key, contract, value, generation, EpochMs::now().millis())).map_err(SaveError::Encode)?;
+        let stamp = Stamp { generation, saved_at_ms: EpochMs::now().millis(), build: crate::provenance::build() };
+        let bytes = crate::envelope::encode::<K>(key, contract, value, &stamp).map_err(SaveError::Encode)?;
         let placed = self.medium.to_disk(&bytes).map_err(SaveError::Medium)?;
         continuum_host::durable::write_replace(&path, &placed).map_err(SaveError::Io)?;
+        self.remove_legacy(key)?;
         // the receipt names exactly the bytes placed on disk
         let digest = Sha256::digest(&placed).iter().map(|b| format!("{b:02x}")).collect();
         Ok((Saved { generation, digest }, bytes))
+    }
+
+    /// MIGRATION, ONE RELEASE (card bf0574a4): the JSON file is gone once the binary one is placed
+    /// or the key removed, so a later life never reads it again.
+    fn remove_legacy(&self, key: &K::Key) -> Result<(), SaveError> {
+        let Some(legacy) = self.legacy_path(key) else { return Ok(()) };
+        match std::fs::remove_file(&legacy) {
+            Ok(()) => {
+                continuum_base::probe!(class = "state.migrated", kind = K::KIND, path = %legacy.display(), "the JSON file from before the binary envelope is replaced");
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(SaveError::Io(e)),
+        }
     }
 
     /// Remove what is saved under `key` (an unpin). Nothing saved is not an error.
@@ -206,6 +229,10 @@ impl<K: SavedState> Store<K> {
         let Some(path) = self.path(key) else { return Err(SaveError::Unrooted) };
         let slot = crate::memory::slot(K::KIND, Some(path.clone()));
         let mut held = slot.lock();
+        if let Err(error) = self.remove_legacy(key) {
+            held.forget();
+            return Err(error);
+        }
         match std::fs::remove_file(&path) {
             Ok(()) => {
                 held.placed(File::Missing);
@@ -237,28 +264,41 @@ impl<K: SavedState> Store<K> {
     }
 }
 
-/// What a verdict is judged on: `key`'s file at `path`, under the `live` contract, opened by `medium`.
+/// What a verdict is judged on: `key`'s file at `path` (or, absent, its JSON file from before the
+/// binary envelope at `legacy`), under the `live` contract, opened by `medium`.
 struct Judging<'a, K: SavedState> {
     path: &'a Path,
+    legacy: Option<PathBuf>,
     key: &'a K::Key,
     live: &'a K::Contract,
     medium: &'a K::Medium,
 }
 
-/// The verdict on `key`'s file at `path` under `live`, from the slot's copy when it has one: the
-/// disk is read only when this life has not read or placed the file, and the decode is reused
-/// while the live contract is the same (an aged kind's age moves, so it is judged on each load).
-fn judge<K: SavedState>(slot: &mut Slot, judging: &Judging<'_, K>) -> (Loaded<K::Value>, u64) {
-    let Judging { path, key, live, medium } = *judging;
-    let Ok(live_doc) = serde_json::to_value(live) else { // the live contract in the envelope's own shape: the refusal decode gives
+/// What reading one file found; `None` for an absent file.
+fn read_file<M: Medium>(path: &Path, medium: &M) -> Result<Option<Vec<u8>>, CorruptCause> {
+    match std::fs::read(path) {
+        Ok(placed) => medium.from_disk(placed).map(Some).map_err(|_| CorruptCause::Unopened),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(CorruptCause::Unreadable(e.kind())),
+    }
+}
+
+/// The verdict on `key`'s file under `live`, from the slot's copy when it has one: the disk is read
+/// only when this life has not read or placed the file, and the verdict (the body decoded once, held
+/// as one `Arc`) is reused while the live contract's bytes are the same (an aged kind's age moves,
+/// so it is judged on each load).
+fn judge<K: SavedState>(slot: &mut Slot, judging: &Judging<'_, K>) -> (Loaded<Arc<K::Value>>, u64) {
+    let Judging { path, legacy, key, live, medium } = judging;
+    let mut live_bytes = Vec::new();
+    if live.encode(&mut live_bytes).is_err() {
         return (Loaded::Corrupt { cause: CorruptCause::Undecodable }, 0);
-    };
+    }
     let aged = matches!(K::RETENTION, Retention::Aged { .. });
     let reused = slot
         .judged
         .as_ref()
-        .filter(|judged| !aged && judged.live == live_doc)
-        .and_then(|judged| judged.verdict.downcast_ref::<(Loaded<K::Value>, u64)>())
+        .filter(|judged| !aged && judged.live == live_bytes)
+        .and_then(|judged| judged.verdict.downcast_ref::<(Loaded<Arc<K::Value>>, u64)>())
         .cloned();
     if let Some(verdict) = reused {
         slot.hit();
@@ -268,22 +308,35 @@ fn judge<K: SavedState>(slot: &mut Slot, judging: &Judging<'_, K>) -> (Loaded<K:
         Some(_) => slot.hit(),
         None => {
             slot.disk_reads = slot.disk_reads.saturating_add(1);
-            slot.file = match std::fs::read(path) {
-                Ok(placed) => match medium.from_disk(placed) {
-                    Ok(bytes) => Some(File::Bytes(bytes)),
-                    // not copied: a file this medium cannot open is read again by the next load
-                    Err(_) => return (Loaded::Corrupt { cause: CorruptCause::Unopened }, 0),
+            let found = match read_file(path, *medium) {
+                Ok(None) => match legacy.as_deref() {
+                    Some(legacy) => read_file(legacy, *medium),
+                    None => Ok(None),
                 },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(File::Missing),
-                // not copied: an unreadable file is read again by the next load
-                Err(e) => return (Loaded::Corrupt { cause: CorruptCause::Unreadable(e.kind()) }, 0),
+                other => other,
+            };
+            slot.file = match found {
+                Ok(Some(bytes)) => Some(File::Bytes(bytes)),
+                Ok(None) => Some(File::Missing),
+                // not copied: a file that cannot be read or opened is read again by the next load
+                Err(cause) => return (Loaded::Corrupt { cause }, 0),
             };
         }
     }
     let verdict = match &slot.file {
-        Some(File::Bytes(bytes)) => decode::<K>(bytes, key, live, EpochMs::now().millis()),
+        Some(File::Bytes(bytes)) => match crate::envelope::read(bytes) {
+            Read::Binary(header) => (crate::envelope::verdict::<K>(&header, key, live, EpochMs::now().millis()), header.generation),
+            Read::Foreign => (crate::envelope::legacy::verdict::<K>(bytes, key, live), 0),
+            Read::Torn => (Loaded::Corrupt { cause: CorruptCause::Torn }, 0),
+        },
         Some(File::Missing) | None => (Loaded::Absent, 0),
     };
+    let (loaded, generation) = verdict;
+    let generation = match loaded {
+        Loaded::Corrupt { cause: CorruptCause::OtherKind } | Loaded::Older { .. } | Loaded::Upgraded { .. } => 0,
+        _ => generation,
+    };
+    let verdict = (loaded.map(Arc::new), generation);
     if matches!(verdict.0, Loaded::Corrupt { .. } | Loaded::Newer { .. } | Loaded::Older { .. }) {
         // not this build's file: never copied, so an operator's repair (removing a torn file, a
         // rollback's newer one) is read by the next load, not the next restart
@@ -291,7 +344,7 @@ fn judge<K: SavedState>(slot: &mut Slot, judging: &Judging<'_, K>) -> (Loaded<K:
         return verdict;
     }
     if !aged {
-        slot.judged = Some(Judged { live: live_doc, verdict: Box::new(verdict.clone()) });
+        slot.judged = Some(Judged { live: live_bytes, verdict: Box::new(verdict.clone()) });
     }
     verdict
 }
@@ -299,17 +352,17 @@ fn judge<K: SavedState>(slot: &mut Slot, judging: &Judging<'_, K>) -> (Loaded<K:
 impl<K: Rebuildable> Store<K> {
     /// The saved value, or an empty one the owner measures again: anything but `Matched` (already
     /// probed with what was found) starts from nothing, never from defaults read as measured.
-    pub fn load_rebuildable(&self, key: &K::Key, live: &K::Contract) -> K::Value {
+    pub fn load_rebuildable(&self, key: &K::Key, live: &K::Contract) -> Arc<K::Value> {
         self.rebuildable_at_generation(key, live).0
     }
 
     /// [`Store::load_rebuildable`] with the generation on disk, for a read-modify-write that saves
     /// back with [`Store::save_over`].
-    pub fn rebuildable_at_generation(&self, key: &K::Key, live: &K::Contract) -> (K::Value, u64) {
+    pub fn rebuildable_at_generation(&self, key: &K::Key, live: &K::Contract) -> (Arc<K::Value>, u64) {
         let (loaded, generation) = self.load_at_generation(key, live);
         match loaded.matched() {
             Ok(value) => (value, generation),
-            Err(_found_and_probed) => (K::Value::default(), generation),
+            Err(_found_and_probed) => (Arc::new(K::Value::default()), generation),
         }
     }
 

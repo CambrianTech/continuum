@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use continuum_saved_state::{OwnedFile, Retention, SaveError, SavedState, Singleton, Store};
+use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Positional, Retention, SaveError, SavedState, Singleton, Store, Undecodable, Unencodable};
 
 mod mind_files;
 pub(super) use mind_files::{HandOverError, Leaving, LeavingCheckpoint, Restored, RestoredCheckpoint};
@@ -95,6 +95,22 @@ pub(super) struct ServedModel {
     pub model: String,
 }
 
+/// Written by position; the model is its one field.
+impl Encoded for ServedModel {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        positional::encode(self, out)
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Undecodable> {
+        positional::decode(bytes)
+    }
+}
+
+impl Contract for ServedModel {
+    fn diverged(&self, saved: &Self) -> Option<&'static str> {
+        (self.model != saved.model).then_some("model")
+    }
+}
+
 /// The kind: the minds one engine preserved at its last complete stop.
 pub(super) struct PreservedMinds;
 
@@ -104,7 +120,7 @@ impl SavedState for PreservedMinds {
     const RETENTION: Retention = Retention::PerKey { bound: "one per node: the last complete generation, replaced only once a stop's every write landed" };
     type Key = Singleton;
     type Contract = ServedModel;
-    type Value = Vec<PreservedMind>;
+    type Value = Positional<Vec<PreservedMind>>;
     type Medium = OwnedFile;
 
     /// Formats 1 and 2 held her rows inside her one block file and her history inline: each becomes a
@@ -120,7 +136,7 @@ impl SavedState for PreservedMinds {
             return serde_json::from_value(serde_json::Value::Array(minds)).ok(); // disk boundary: the saved-state envelope's format-3 body
         }
         let minds: Vec<PreservedMindV2> = matches!(found, 1 | 2).then(|| serde_json::from_value(old).ok()).flatten()?; // disk boundary: the saved-state envelope's format-1/2 body
-        Some(minds.into_iter().map(|m| PreservedMind {
+        Some(Positional(minds.into_iter().map(|m| PreservedMind {
             record: m.blocks.unwrap_or_else(|| format!("{}.cpb", m.persona)), // unwrap_or_else: format 1 named no file; hers was fixed
             persona: m.persona,
             epoch: m.epoch,
@@ -130,7 +146,7 @@ impl SavedState for PreservedMinds {
             kv: None,
             tokens: Tokens::Migrating(m.held),
             checkpoint: None, // a format-1 or format-2 manifest kept no checkpoint
-        }).collect())
+        }).collect()))
     }
 }
 
@@ -273,9 +289,9 @@ impl Preserved {
     /// report the save as lost). Returns what cleanup could not do, named, never fatal: the next
     /// publish retries it.
     pub(super) fn publish(&mut self, served: &ServedModel, manifest: &[PreservedMind]) -> Result<Vec<(PathBuf, std::io::Error)>, StoreError> {
-        let manifest = manifest.to_vec();
+        let manifest = Positional(manifest.to_vec());
         self.store.save(&Singleton, served, &manifest)?;
-        self.last = manifest;
+        self.last = manifest.0;
         let unnamed = match unreferenced(&self.dir, &self.last) {
             Ok(unnamed) => unnamed,
             Err(listing) => return Ok(vec![(self.dir.clone(), listing)]),
@@ -321,8 +337,8 @@ mod tests {
         let loaded = reopened.store.load(&Singleton, &served);
         assert!(matches!(loaded, Loaded::Matched(_)), "the last manifest loads: {}", loaded.describe());
         let Loaded::Matched(loaded) = loaded else { return };
-        assert_eq!(loaded, published, "the last complete generation, unchanged");
-        assert_eq!(std::fs::read(reopened.path(&loaded[0].record)).ok().as_deref(), Some(&b"generation one"[..]), "with its own blocks");
+        assert_eq!(loaded.0, published, "the last complete generation, unchanged");
+        assert_eq!(std::fs::read(reopened.path(&loaded.0[0].record)).ok().as_deref(), Some(&b"generation one"[..]), "with its own blocks");
     }
 
     // what this catches (Codex on #6159): a resident dropped from the next manifest because this stop
@@ -357,7 +373,7 @@ mod tests {
         let loaded = refused_at.store.load(&Singleton, &served);
         assert!(matches!(loaded, Loaded::Matched(_)), "her manifest loads: {}", loaded.describe());
         let Loaded::Matched(loaded) = loaded else { return };
-        refused_at.remember(&loaded);
+        refused_at.remember(&loaded.0);
         let manifest = next_manifest(refused_at.last(), &[]);
         let unremoved = refused_at.publish(&served, &manifest).expect("test: publish"); // expect: the test's own precondition
         assert!(unremoved.is_empty(), "{unremoved:?}");
@@ -367,8 +383,8 @@ mod tests {
         let back = fits.store.load(&Singleton, &served);
         assert!(matches!(back, Loaded::Matched(_)), "her manifest loads: {}", back.describe());
         let Loaded::Matched(back) = back else { return };
-        assert_eq!(back, original, "her original history and file");
-        assert_eq!(std::fs::read(fits.path(&back[0].record)).ok().as_deref(), Some(&b"her rows at the large window"[..]), "her blocks, never deleted");
+        assert_eq!(back.0, original, "her original history and file");
+        assert_eq!(std::fs::read(fits.path(&back.0[0].record)).ok().as_deref(), Some(&b"her rows at the large window"[..]), "her blocks, never deleted");
     }
 
     // what this catches (Codex on #6159): a committed manifest reported as lost, and `last` left
@@ -414,12 +430,12 @@ mod tests {
         let id = uuid::Uuid::from_u128(7);
         let migrated = |record: String| vec![PreservedMind { persona: id, epoch: 3, basis: String::new(), genes: Vec::new(), generation: 0, record, kv: None, tokens: Tokens::Migrating(vec![1, 2]), checkpoint: None }];
         let one = serde_json::json!([{ "persona": id, "epoch": 3, "basis": "", "held": [1, 2] }]);
-        assert_eq!(PreservedMinds::upgrade(1, one), Some(migrated(format!("{id}.cpb"))));
+        assert_eq!(PreservedMinds::upgrade(1, one), Some(Positional(migrated(format!("{id}.cpb")))));
         let two = serde_json::json!([{ "persona": id, "epoch": 3, "basis": "", "held": [1, 2], "blocks": format!("{id}.abc.cpb") }]);
-        assert_eq!(PreservedMinds::upgrade(2, two), Some(migrated(format!("{id}.abc.cpb"))));
+        assert_eq!(PreservedMinds::upgrade(2, two), Some(Positional(migrated(format!("{id}.abc.cpb")))));
         // format 3 kept no checkpoint: each mind as she was, with none
         let mut three = serde_json::to_value(migrated(format!("{id}.abc.cpb"))).expect("test: a format-3 body"); // expect: the test's own precondition
         three[0].as_object_mut().expect("test: one mind").remove("checkpoint"); // expect: the test's own precondition
-        assert_eq!(PreservedMinds::upgrade(3, three), Some(migrated(format!("{id}.abc.cpb"))));
+        assert_eq!(PreservedMinds::upgrade(3, three), Some(Positional(migrated(format!("{id}.abc.cpb")))));
     }
 }

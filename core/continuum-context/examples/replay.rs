@@ -589,7 +589,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut share = 2usize;
     let mut priced: Option<f64> = None;
     // `--validate <prefill tok/s>`: compare the growing shares on one line each, priced at a
-    // measured prefill rate (the node's `state/serving-rates.json`, or a live read).
+    // measured prefill rate (the node's `state/serving-rates.state`, or a live read).
     let mut validate_tps: Option<f64> = None;
     let mut append_tps: Option<f64> = None;
     let mut reply_override: Option<u64> = None;

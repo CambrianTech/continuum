@@ -21,7 +21,7 @@ use continuum_sage::decide::cases::lane::{self, Mind, SLOTS};
 use continuum_sage::decide::cases::lane_core::{Closed, LaneCore};
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::{Decider, Measured, Unknown};
-use continuum_saved_state::{OwnedFile, Rebuildable, Retention, SavedState, Store};
+use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Rebuildable, Retention, SavedState, Store, Undecodable, Unencodable};
 
 use super::{Driver, Phase, Turn};
 
@@ -35,11 +35,35 @@ pub(super) struct LearnedLane;
 /// The facts a learned state holds under: the algorithm that learned it, on which model. `streams` is the Core's one
 /// sequence, always [`ONE_STREAM`]: the field stays in the saved contract so the lane a node learned at one stream
 /// still matches and resumes, and a state saved at any other count does not.
-#[derive(serde::Serialize)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct LaneContract {
-    algorithm: &'static str,
+    algorithm: String,
     model: String,
     streams: u32,
+}
+
+/// Written by position; a load names the first field that differs.
+impl Encoded for LaneContract {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        positional::encode(self, out)
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Undecodable> {
+        positional::decode(bytes)
+    }
+}
+
+impl Contract for LaneContract {
+    fn diverged(&self, saved: &Self) -> Option<&'static str> {
+        if self.algorithm != saved.algorithm {
+            Some("algorithm")
+        } else if self.model != saved.model {
+            Some("model")
+        } else if self.streams != saved.streams {
+            Some("streams")
+        } else {
+            None
+        }
+    }
 }
 
 /// The Core holds one sequence: what every saved lane contract says.
@@ -130,7 +154,7 @@ impl Lanes {
     pub(super) fn resume(&mut self, home: &Path, model: &str) {
         let store = Store::<LearnedLane>::at(home.join(LearnedLane::KIND)); // cold: once, at start
         let class = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, model.as_bytes());
-        let contract = LaneContract { algorithm: self.algorithm, model: model.to_owned(), streams: ONE_STREAM }; // cold: once, at start
+        let contract = LaneContract { algorithm: self.algorithm.to_owned(), model: model.to_owned(), streams: ONE_STREAM }; // cold: once, at start
         let saved = store.load_rebuildable(&class, &contract);
         if !saved.is_empty() {
             let loaded = self.core.load(&saved);
@@ -331,9 +355,9 @@ mod tests {
     #[test]
     fn the_learned_lane_keeps_every_saved_state_outcome() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
-        let live = LaneContract { algorithm: "cost-model", model: "qwen3.6-35b-a3b".to_owned(), streams: ONE_STREAM };
+        let live = LaneContract { algorithm: "cost-model".to_owned(), model: "qwen3.6-35b-a3b".to_owned(), streams: ONE_STREAM };
         // another algorithm's state: what it learned is not this one's
-        let other = LaneContract { algorithm: "linear-ucb", model: "qwen3.6-35b-a3b".to_owned(), streams: ONE_STREAM };
+        let other = LaneContract { algorithm: "linear-ucb".to_owned(), model: "qwen3.6-35b-a3b".to_owned(), streams: ONE_STREAM };
         continuum_saved_state::round_trip::every_outcome::<LearnedLane>(dir.path(), uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, live.model.as_bytes()), live, Some(other), vec![1, 2, 3]);
     }
 
