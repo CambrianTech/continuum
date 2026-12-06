@@ -135,7 +135,7 @@ impl TrackedDir {
             || std::fs::symlink_metadata(&self.path).is_ok_and(|metadata| metadata.is_file());
         if is_file_root {
             let walk = self.walk();
-            return size_tree::Refresh { total: walk, walked: walk, nodes: 1, dirty: 1, claimed: Vec::new() };
+            return size_tree::Refresh { total: walk, walked: walk, nodes: 1, dirty: 1, claimed: Vec::new(), repositories: Vec::new() };
         }
         let mut feed = self.feed.lock();
         if feed.is_none() {
@@ -154,9 +154,17 @@ impl TrackedDir {
         }
         drop(feed);
         let refresh = self.tree.refresh(claim);
-        // a citizen's Cargo target is derived wherever it is found
+        // a repository is versioned by git and its remote: kept out of backups and cloud sync whole (Joel 12-06: "I
+        // personally remove ALL repos ... This eats up everyone's iCloud"); unpushed work is protected by pushing
+        refresh.repositories.iter().filter(|root| !continuum_host::derived_dir::is_repository_excluded(root)).for_each(|root| {
+            match continuum_host::derived_dir::exclude_repository(root) {
+                Ok(()) => continuum_base::probe!(class = "disk.derived.excluded", class_name = "repository", path = %root.display(), "a repository is kept out of backups and cloud sync"),
+                Err(error) => continuum_base::probe!(class = "disk.derived.not_excluded", class_name = "repository", %error, "a repository stays visible to backups and cloud sync"),
+            }
+        });
+        // what a citizen's repositories declare derived is kept out of backups wherever the walk finds it
         refresh.claimed.iter().filter(|target| !continuum_host::derived_dir::is_excluded(&target.path))
-            .for_each(|target| Self::exclude_derived("citizen-cargo-target", &target.path));
+            .for_each(|target| Self::exclude_derived(target.derived.name(), &target.path));
         refresh
     }
 
@@ -754,6 +762,9 @@ mod tests {
         let claim = citizen_target(citizen.path());
         let again = TrackedDir::new("citizens", citizen.path().to_path_buf()).measure(Some(&claim));
         assert!(again.claimed.iter().any(|claimed| claimed.path == modules && claimed.derived == crate::system_resources::build_output::Derived::Ignored));
+        assert!(again.repositories.contains(&web), "a repository root is found, to be kept out of backups whole");
+        assert!(continuum_host::derived_dir::is_repository_excluded(&web));
+        assert!(!web.join("CACHEDIR.TAG").exists(), "no tag file in a repository's root, where git status would show it");
         // A file root is its own length; a class weighs exactly the companions it
         // declares (card 0af5d5ec, Codex review of #5080): a rotated predecessor
         // counts while its live file is absent, and a same-prefix file the class

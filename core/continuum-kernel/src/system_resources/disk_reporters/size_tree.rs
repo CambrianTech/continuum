@@ -96,13 +96,15 @@ struct NodeWalk {
     own: TreeWalk,
     subdirs: Vec<(PathBuf, TreeWalk)>,
     claimed: Vec<Claimed>,
+    /// Every repository root met (a directory holding `.git`, a directory or a worktree's file).
+    repositories: Vec<PathBuf>,
 }
 
 /// Walk `path`, skipping `skip` (its child nodes) and never following a link; a directory `claim` names is
 /// measured whole and reported apart (and still counted in `own`). A directory below the class's root counts its own
 /// entry, so that entry leaves with it when it is removed and only its node is re-walked.
 fn walk_node(path: &Path, skip: &[PathBuf], claim: Option<Claim<'_>>, counts_itself: bool) -> NodeWalk {
-    let mut found = NodeWalk { own: TreeWalk::default(), subdirs: Vec::new(), claimed: Vec::new() };
+    let mut found = NodeWalk { own: TreeWalk::default(), subdirs: Vec::new(), claimed: Vec::new(), repositories: Vec::new() };
     let Ok(entries) = std::fs::read_dir(path) else { return found };
     found.own.entries = u64::from(counts_itself);
     for entry in entries.flatten() {
@@ -117,6 +119,9 @@ fn walk_node(path: &Path, skip: &[PathBuf], claim: Option<Claim<'_>>, counts_its
             found.own.bytes = found.own.bytes.saturating_add(metadata.filter(std::fs::Metadata::is_file).map_or(0, |file| file.len()));
             continue;
         }
+        if child.join(".git").exists() {
+            found.repositories.push(child.clone());
+        }
         let below = match claim.and_then(|claim| claim(&child)) {
             Some((owner, derived)) => {
                 let walk = super::walk_tree(&child);
@@ -126,6 +131,7 @@ fn walk_node(path: &Path, skip: &[PathBuf], claim: Option<Claim<'_>>, counts_its
             None => {
                 let mut deeper = walk_node(&child, &[], claim, true);
                 found.claimed.append(&mut deeper.claimed);
+                found.repositories.append(&mut deeper.repositories);
                 deeper.own
             }
         };
@@ -144,6 +150,8 @@ pub(crate) struct Refresh {
     pub(crate) nodes: usize,
     pub(crate) dirty: usize,
     pub(crate) claimed: Vec<Claimed>,
+    /// The repository roots this pass walked into.
+    pub(crate) repositories: Vec<PathBuf>,
 }
 
 /// A class's size tree. The lock is held to mark, to take the dirty set and to store results, never across a walk.
@@ -179,9 +187,11 @@ impl SizeTree {
         let mut root = self.0.lock();
         let mut cost = TreeWalk::default();
         let mut claimed = Vec::new();
+        let mut repositories = Vec::new();
         for (path, mut walk) in walked {
             cost = add(cost, walk.own);
             claimed.append(&mut walk.claimed);
+            repositories.append(&mut walk.repositories);
             let Some(node) = root.find(&path) else { continue }; // its parent dropped it meanwhile: nothing to store
             node.own = walk.own;
             node.children.retain(|child| child.path.exists());
@@ -189,7 +199,7 @@ impl SizeTree {
         }
         let total = root.total();
         root.split(total.entries / SPLIT_SHARE);
-        Refresh { total, walked: cost, nodes: root.count(), dirty, claimed }
+        Refresh { total, walked: cost, nodes: root.count(), dirty, claimed, repositories }
     }
 }
 

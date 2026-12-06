@@ -40,6 +40,18 @@ pub fn exclude(dir: &Path) -> Result<(), NotExcluded> {
     os::exclude(dir).map_err(|source| NotExcluded::Native { path: dir.to_path_buf(), source })
 }
 
+/// Keep a whole repository out of backups and cloud sync: everything in it is versioned by git and its remote, and a
+/// copy of `.git` is the one thing a backup does worst. Only the native attribute: a tag file at a repository's root
+/// would appear in its `git status`.
+pub fn exclude_repository(root: &Path) -> Result<(), NotExcluded> {
+    os::exclude(root).map_err(|source| NotExcluded::Native { path: root.to_path_buf(), source })
+}
+
+/// Whether `root` carries the native exclusion.
+pub fn is_repository_excluded(root: &Path) -> bool {
+    os::is_excluded(root)
+}
+
 /// Whether `dir` carries the native exclusion (and the tag).
 pub fn is_excluded(dir: &Path) -> bool {
     dir.join("CACHEDIR.TAG").is_file() && os::is_excluded(dir)

@@ -14,6 +14,19 @@ const TIME_MACHINE_EXCLUSION: (&str, &[u8]) = (
     ],
 );
 
+/// iCloud Drive's exclusion (macOS 14+): a folder carrying this attribute is not synced by the file provider, so a
+/// derived tree or a repository under ~/Documents or ~/Desktop does not fill the user's iCloud.
+#[cfg(target_os = "macos")]
+const CLOUD_SYNC_EXCLUSION: (&str, &[u8]) = ("com.apple.fileprovider.ignore#P", b"1");
+
+#[cfg(target_os = "macos")]
+fn set_attribute(path: &std::ffi::CStr, (name, value): (&str, &[u8])) -> std::io::Result<()> {
+    let name = std::ffi::CString::new(name).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    // SAFETY: both strings are NUL-terminated and live across the call; value is a valid slice of its length.
+    let set = unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) };
+    if set == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
 #[cfg(target_os = "macos")]
 fn c_path(dir: &Path) -> std::io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;
@@ -22,12 +35,9 @@ fn c_path(dir: &Path) -> std::io::Result<std::ffi::CString> {
 
 #[cfg(target_os = "macos")]
 pub(super) fn exclude(dir: &Path) -> std::io::Result<()> {
-    let (name, value) = TIME_MACHINE_EXCLUSION;
     let path = c_path(dir)?;
-    let name = std::ffi::CString::new(name).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-    // SAFETY: both strings are NUL-terminated and live across the call; value is a valid slice of its length.
-    let set = unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) };
-    if set == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    set_attribute(&path, TIME_MACHINE_EXCLUSION)?;
+    set_attribute(&path, CLOUD_SYNC_EXCLUSION)
 }
 
 #[cfg(target_os = "macos")]

@@ -27,6 +27,17 @@ pub enum Derived {
     Ignored,
 }
 
+impl Derived {
+    /// Its name in a probe.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cargo => "cargo-target",
+            Self::CacheDir => "cachedir-tagged",
+            Self::Ignored => "repository-ignored",
+        }
+    }
+}
+
 /// The cachedir specification's signature, the first line of a `CACHEDIR.TAG`.
 pub(crate) const CACHEDIR_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 
@@ -51,6 +62,11 @@ pub struct Declarations(parking_lot::Mutex<HashMap<PathBuf, Rules>>);
 impl Declarations {
     /// Why `dir` is derived, if it is: its own markers first, then the rules of the repository it sits in.
     pub fn derived(&self, dir: &Path) -> Option<Derived> {
+        // a repository's own store is her history, and git's ignore rules never apply inside it (the M5 12-06: a
+        // `tags` rule claimed `.git/refs/tags`)
+        if dir.components().any(|component| component.as_os_str() == ".git") {
+            return None;
+        }
         marked(dir).or_else(|| {
             let rules = self.rules_of(dir.parent()?)?;
             let ignored = rules.iter().rev().map(|rules| rules.matched(dir, true)).find(|verdict| !verdict.is_none());
@@ -103,6 +119,7 @@ mod tests {
             path
         };
         dir(".git/info");
+        dir(".git/refs/tags");
         std::fs::write(repo.join(".gitignore"), "node_modules/\n.venv/\n/dist\nout*/\n!out-keep/\n").unwrap();
         std::fs::write(repo.join(".git/info/exclude"), "scratch-cache/\n").unwrap();
         std::fs::write(dir("web").join(".gitignore"), ".next/\n").unwrap();
@@ -113,6 +130,10 @@ mod tests {
         for work in ["build", "src", "out-keep", "web/src", "web/dist"] {
             assert_eq!(declarations.derived(&dir(work)), None, "{work} is her work");
         }
+
+        // regression for the M5 12-06: a parent rule must never claim inside a repository's own store
+        std::fs::write(repo.join(".gitignore"), "node_modules/\n.venv/\n/dist\nout*/\n!out-keep/\ntags\n").unwrap();
+        assert_eq!(Declarations::default().derived(&repo.join(".git/refs/tags")), None, "her history is never derived");
 
         let outside = root.path().join("loose/node_modules");
         std::fs::create_dir_all(&outside).unwrap();
