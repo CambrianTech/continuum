@@ -78,7 +78,7 @@ impl RebootOptions {
         // artifact and the supervisor takes it — the path the deploy consumer runs
         // unattended. Until now `--service` demanded a hand-supplied `--prebuilt`,
         // which is exactly why the 5090 ran whatever a hand last typed.
-        if options.service && !(cfg!(windows) || cfg!(target_os = "macos")) {
+        if options.service && !continuum_host::host_kind::has_service_handoff() {
             return Err("reboot --service is supported only on Windows and macOS".to_string());
         }
         if options.validate_only && (options.prebuilt.is_none() || options.service || options.force)
@@ -92,7 +92,7 @@ impl RebootOptions {
             return Err("--embedding-model requires --prebuilt and --validate-only".into());
         }
         if options.service_descriptor_sha.is_some()
-            && (!cfg!(windows)
+            && (!continuum_host::host_kind::is_windows()
                 || !options.service
                 || options.prebuilt.is_none()
                 || options.validate_only)
@@ -148,7 +148,10 @@ impl PrebuiltCore {
         // checkout the artifact anchors its own receipt; unknown/malformed
         // provenance still fails. With a checkout it must match the checkout's
         // build key (its HEAD when git cannot name the key).
-        let (expected_sha, source) = expected.unwrap_or((&build_sha, "selected prebuilt artifact"));
+        let (expected_sha, source) = match expected {
+            Some(checkout) => checkout,
+            None => (build_sha.as_str(), "selected prebuilt artifact"),
+        };
         deploy_verdict(Some(&build_sha), expected_sha, source, &path.display().to_string())?;
         Ok(Self { path, build_sha })
     }
@@ -306,7 +309,7 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
         return Ok(());
     }
     #[cfg(windows)]
-    let _install_lease = take_install_lease(&PathBuf::from(home_dir()?).join(".continuum"))?;
+    let _install_lease = take_install_lease(&continuum_core::paths::continuum_home()?)?;
     #[cfg(windows)]
     if let Some(expected) = &options.service_descriptor_sha {
         PreparedCoreService::query()
@@ -439,7 +442,13 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
         .as_ref()
         .map(|p| p.build_sha.clone())
         .or_else(git_head_short_sha);
-    let _deploy_claim = DeployClaimGuard::take(target_sha.as_deref().unwrap_or("unknown"));
+    let _deploy_claim = match target_sha.as_deref() {
+        Some(sha) => DeployClaimGuard::take(sha),
+        None => {
+            eprintln!("⚠ no build key names this deploy, so no deploy claim is published; deploy-verify still catches a stale core");
+            None
+        }
+    };
     // THE BUILD RUNS BESIDE SERVING (Joel, 2026-12-06: "Our goal is zero downtime for persona"): below the
     // foreground, before the stop, so the residents act through it and a build that fails never stops anything
     // (`deploy_build.rs`). Only the stop and the start are dark. The previous build is captured HERE, while it still

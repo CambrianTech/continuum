@@ -13,21 +13,13 @@ pub(super) static DEPLOY_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock
 /// fine with it. Only a CHILD needs `open_log_for_child` (Fable, #4233).
 pub(super) fn deploy_log_file() -> Option<std::fs::File> {
     let path = DEPLOY_LOG.get()?;
-    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+    continuum_host::durable::open_append(path).ok()
 }
 
-/// A log handle a CHILD can be handed as its stdout/stderr. NOT `.append(true)`:
-/// on Windows that opens the handle with FILE_APPEND_DATA and no FILE_WRITE_DATA,
-/// and an MSYS bash handed such a handle as its stdout exits 1 before running a
-/// line — every unattended deploy on the 5090 died in one second with an EMPTY
-/// log, "warm build exited exit code: 1" and nothing else, for a day (2026-09-19).
-/// Full write access, positioned at the end: the same append, in a handle every
-/// child accepts.
+/// A log handle a CHILD can be handed as its stdout/stderr (why it is not an append handle:
+/// `continuum_host::durable::open_for_child`).
 pub(super) fn open_log_for_child(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::io::Seek;
-    let mut file = std::fs::OpenOptions::new().create(true).write(true).open(path)?;
-    file.seek(std::io::SeekFrom::End(0))?;
-    Ok(file)
+    continuum_host::durable::open_for_child(path)
 }
 
 /// Say it on stdout AND in the log, stamped.
