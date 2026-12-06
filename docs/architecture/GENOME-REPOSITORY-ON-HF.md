@@ -60,9 +60,13 @@ registry adapter, one of many."*
   measured penalty between those bases (native gain on the donor minus translated gain on the recipient, same held-out
   tasks), with its uncertainty counted per independent task. Exploration is optimistic, never timid: an uncertain gene
   is tried *because* it is uncertain (sampled from its estimate, or ranked by its upper bound), at a weight large enough
-  to show an effect, many candidates in parallel across her work. Boldness is cheap because a mixture weight is not a
-  weight change: a bad trial costs one window and is undone by setting the weight back, so the ledger moves the mix as
-  fast as outcomes arrive. Attribution keeps it honest: weights move a few at a time and a gene is sometimes removed,
+  to show an effect, many candidates in parallel across her work. A mixture weight is not a weight change: setting it back
+  undoes a bad trial. But her held K/V was computed under her current mix, and any scale change re-prefills her whole
+  context (`reuse.rs` `Miss::Basis`; the M5 on 940c244280 re-prefilled Atlas's 95,486 tokens over a scale drift with
+  all 65,352 held tokens matching, `applied_basis.rs`). So trials are bold in number and size, and placed where her K/V
+  is new anyway: a new activity or epoch, a fresh prefix, an academy or teacher sequence of its own, never mid-context
+  on a warm one. Each outcome records the mix that issued it (credit can arrive later), and its cost separates adapter
+  bytes moved from extra prefill. Attribution keeps it honest: weights move a few at a time and a gene is sometimes removed,
   and the weights actually used are recorded with each outcome. For a gene to *build from*, the measure is the
   descendant's gain after the same small correction budget, not the parent's first score. A nonzero weight pages the
   whole adapter, so each trial records the bytes it moved and the placer admits only what fits the window.
