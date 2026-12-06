@@ -23,8 +23,6 @@ use crate::runtime;
 mod validate_embedding_model;
 pub use validate_embedding_model::*;
 mod llama_cpp_backend;
-mod block_encoder;
-pub use block_encoder::ModelEncoder;
 pub use llama_cpp_backend::{Answer, PromptText, TurnAnswer, TurnPrompt};
 mod embedding_lane;
 mod embedding_batch;

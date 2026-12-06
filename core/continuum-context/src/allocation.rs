@@ -738,4 +738,4 @@ pub fn start_shares(start: u32, sources: &[StartSource]) -> Result<Vec<u32>, Sta
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -6,13 +6,16 @@
 #![deny(clippy::await_holding_lock, clippy::significant_drop_in_scrutinee)] // clean on 2026-11-08 (#5858 CI); CI's clippy step enforces it
 
 pub mod browser_install;
+pub mod capture_file;
 pub mod confine;
 pub mod core_handoff;
 pub mod core_ipc;
 pub mod durable;
 pub mod file_identity;
 pub mod host_memory;
+pub mod installing_account;
 pub mod local_stream;
+pub mod login_shell;
 pub mod mapped_region;
 pub mod no_window;
 pub mod output_handoff;

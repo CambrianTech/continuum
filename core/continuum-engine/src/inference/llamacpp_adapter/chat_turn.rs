@@ -250,6 +250,23 @@ mod tests {
     // so every native call came back as content and the text lift kept each object argument as a string (the M5,
     // 2026-12-05: every code/edit refused, `edit_mode` a JSON string). Her recorded turn, rendered by the engine's own
     // request on the registered model, reads as her call with `edit_mode` an object and her reasoning split off.
+    /// What a request body offers the template, decoded once by its fields.
+    #[derive(Debug, Default, PartialEq, serde::Deserialize)]
+    struct Offered {
+        tools: Option<serde_json::Value>,
+        tool_choice: Option<serde_json::Value>,
+        json_schema: Option<serde_json::Value>,
+    }
+
+    impl Offered {
+        fn of(body: &serde_json::Value) -> Self {
+            match serde_json::from_value(body.clone()) {
+                Ok(offered) => offered,
+                Err(refused) => panic!("a request body decodes: {refused}"),
+            }
+        }
+    }
+
     fn recorded() -> Recorded {
         match serde_json::from_str(include_str!("../../../fixtures/chat_turn/2026-12-05-benchy-code-edit.json")) {
             Ok(recorded) => recorded,
@@ -260,33 +277,14 @@ mod tests {
     #[test]
     fn her_recorded_call_is_read_from_her_ids_on_the_registered_model() {
         let recorded = recorded();
-        let registry = match crate::model_registry::catalog::registry() {
-            Ok(registry) => registry,
-            Err(refused) => panic!("the catalog does not load: {refused:?}"),
-        };
-        // The registered model is read from the node's own store, the one every node downloads into (the
-        // production home rule), for this read only: every other test keeps its own empty home.
-        // Read while no other test's fixture is swapping the home variables.
-        let store = {
-            let _home = crate::paths::test_home::HomeGuard::preserve_blocking();
-            continuum_base::home::continuum_home()
-        };
-        let store = match store {
-            Ok(store) => store,
-            Err(refused) => panic!("no continuum home: {refused}"),
-        };
-        let Some(home) = store.parent() else { panic!("{} has no parent", store.display()) };
-        let path = crate::paths::test_home::with_test_home(home, || {
-            registry.model(&recorded.model_id).and_then(crate::model_registry::resolve_gguf_for_model)
-        });
-        let Some(path) = path else {
-            panic!("{} is registered and downloaded on every node; it is not on this one", recorded.model_id)
-        };
-        let model = match llama::Model::load_vocab(&path) {
+        // Her model's tokenizer and chat template, as fixtures every node and CI runner has: the vendored Qwen3.5
+        // vocab (Qwen3.6 shares it) and the template read from the registered Qwen3.6-35B-A3B GGUF (2026-12-06).
+        let vocab = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/llama.cpp/models/ggml-vocab-qwen35.gguf");
+        let model = match llama::Model::load_vocab(&vocab) {
             Ok(model) => model,
-            Err(refused) => panic!("{}: {refused}", path.display()),
+            Err(refused) => panic!("{}: {refused}", vocab.display()),
         };
-        let templates = llama::ChatTemplates::new(&model, None);
+        let templates = llama::ChatTemplates::new(&model, Some(include_str!("../../../fixtures/chat_turn/qwen3.6-35b-a3b.chat_template.jinja")));
         let body = thinking_request(&recorded.request, true);
         let render = match (templates, body) {
             (Ok(templates), Ok(body)) => templates.render(&body.to_string(), llama::ReasoningFormat::Auto),
@@ -347,7 +345,7 @@ mod tests {
         assert!(matches!(&body, Ok(body) if body["tool_choice"] == json!("auto")), "{body:?}");
 
         let bare = chat_request(&TextGenerationRequest::default());
-        assert!(matches!(&bare, Ok(body) if body.get("tools").is_none() && body.get("tool_choice").is_none()), "{bare:?}");
+        assert!(matches!(&bare, Ok(body) if Offered::of(body) == Offered::default()), "{bare:?}");
     }
 
     // what this catches: a caller's JSON schema refused (the M5 and the 5090, 2026-11-21: every dream
@@ -363,7 +361,7 @@ mod tests {
             ..TextGenerationRequest::default()
         };
         assert!(matches!(chat_request(&request), Ok(body) if body["json_schema"] == schema));
-        assert!(matches!(chat_request(&TextGenerationRequest::default()), Ok(body) if body.get("json_schema").is_none()));
+        assert!(matches!(chat_request(&TextGenerationRequest::default()), Ok(body) if Offered::of(&body).json_schema.is_none()));
     }
 
     // what this catches: a named tool choice silently widened to any tool (the model's own parser

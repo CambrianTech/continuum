@@ -233,11 +233,11 @@ mod tests {
     // only then is a whole start priced; an overflow always turns over.
     #[test]
     fn a_fitting_view_restores_only_when_the_next_act_would_turn_it_over() {
-        let never = || -> Result<bool, ()> { panic!("a start is priced only when the next act would overflow") };
+        let never = || -> Result<bool, std::convert::Infallible> { panic!("a start is priced only when the next act would overflow") };
         assert_eq!(turnover_due(21_000, 32_000, Some(5_000), never), Ok(Turnover::Keep), "room for the next act: keep appending");
         assert_eq!(turnover_due(21_000, 32_000, None, never), Ok(Turnover::Keep), "nothing measured yet: keep appending");
-        assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Ok::<_, ()>(true)), Ok(Turnover::Restore), "the next act overflows: restore now");
-        assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Ok::<_, ()>(false)), Ok(Turnover::Keep), "nothing to restore: keep");
+        assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Ok::<_, std::convert::Infallible>(true)), Ok(Turnover::Restore), "the next act overflows: restore now");
+        assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Ok::<_, std::convert::Infallible>(false)), Ok(Turnover::Keep), "nothing to restore: keep");
         assert_eq!(turnover_due(33_000, 32_000, Some(5_000), never), Ok(Turnover::Overflow), "over its grant: turn over");
         assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Err("mismatch")), Err("mismatch"), "a broken allocation refuses");
     }

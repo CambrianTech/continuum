@@ -692,6 +692,9 @@ pub struct Provider {
 impl Provider {
     /// Display name for logs + errors. Falls back to id when TOML omits `name`.
     pub fn display_name(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.id)
+        match &self.name {
+            Some(name) => name,
+            None => &self.id,
+        }
     }
 }

@@ -461,15 +461,6 @@ pub mod live {
         unsafe { libc::getuid() }
     }
 
-    /// An install runs as the person installing it; only its registration is privileged (`register_elevated`). Asked
-    /// before anything stops or writes, so a refused install leaves the running core as it was.
-    pub fn refuse_root() -> Result<(), String> {
-        match uid() {
-            0 => Err("run `continuum install` as yourself, not under sudo: it asks sudo for the one privileged step, and a job registered from root runs the core as root".to_string()),
-            _ => Ok(()),
-        }
-    }
-
     /// The login name of account `uid`, from the account database.
     fn account_name(uid: u32) -> Result<String, String> {
         // SAFETY: getpwuid returns NULL or a pointer to a static record valid until the next getpw* call on this
@@ -780,7 +771,7 @@ pub mod live {
         // `USER` read `root` and the core was registered to run as root over a root home (the M5, 2026-12-05 19:0xZ:
         // three launches exited 1 writing under /var/root/.continuum). The account is the process's own, never the
         // environment's.
-        refuse_root()?;
+        continuum_host::installing_account::refuse_superuser().map_err(|refused| refused.to_string())?;
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .ok_or("HOME is not set")?;

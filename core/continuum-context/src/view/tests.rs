@@ -3,6 +3,8 @@ use crate::cause::{Cause, Content, ElementId};
 use crate::fixtures::{item, Fake};
 use crate::source::Item;
 
+mod reproduction_7;
+
 fn all_full(claims: &[Claim]) -> Vec<usize> {
     claims.iter().map(|claim| claim.full).collect()
 }
@@ -799,11 +801,15 @@ fn the_settled_front_is_what_the_next_start_renders_again() -> Result<(), GrantM
 // own source to be reused (her conversation and her acts stay in their order).
 #[test]
 fn lead_with_what_held_reuses_the_previous_order_until_the_first_change() {
-    let block = |source: usize, id: &str, text: &str| Planned { source, id: SourceId::try_from(id.to_owned()).expect("a fixture id names its source"), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared };
+    let sid = |id: &str| match SourceId::try_from(id.to_owned()) {
+        Ok(id) => id,
+        Err(refused) => panic!("a fixture id names its source: {refused:?}"),
+    };
+    let block = |source: usize, id: &str, text: &str| Planned { source, id: sid(id), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared };
     let ids = |laid: &[Planned<String>]| laid.iter().map(|b| b.id.to_string()).collect::<Vec<_>>();
     let mut previous = Epoch::new(1, Vec::new());
     for (id, text) in [("wall/b", "W"), ("kanban/b", "K"), ("log/1", "one")] {
-        previous.observe(crate::epoch::Sighting { source: SourceId::try_from(id.to_owned()).expect("a fixture id names its source"), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared });
+        previous.observe(crate::epoch::Sighting { source: sid(id), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared });
     }
     let ranked_otherwise = vec![block(0, "log/1", "one"), block(1, "kanban/b", "K"), block(2, "wall/b", "W")];
     assert_eq!(ids(&lead_with_what_held(ranked_otherwise, Some(&previous))), ["wall/b", "kanban/b", "log/1"], "the old order leads");
