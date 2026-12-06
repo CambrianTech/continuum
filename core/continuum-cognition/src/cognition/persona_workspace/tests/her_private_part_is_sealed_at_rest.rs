@@ -3,7 +3,7 @@ use super::*;
 
 /// A stand-in for her mind store's seal: a keyed xor bound to the binding, enough to prove nothing
 /// private reaches disk plain and that a wrong binding does not open.
-struct XorSeal(u8);
+pub(super) struct XorSeal(pub(super) u8);
 impl continuum_saved_state::Seal for XorSeal {
     fn seal(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, continuum_saved_state::SealError> {
         let mut out = binding.to_vec();
@@ -33,11 +33,11 @@ fn her_mind_room_is_sealed_in_her_checkpoint_and_restored_whole() {
     memory.record_action_statement("I will review the PR", room);
     memory.record_action_statement("I doubt my own verdict", her_room);
 
-    let refused = save_volatile(persona, SaveReason::Seam, None, &memory);
+    let refused = save_volatile(persona, SaveReason::Seam, None, &memory, None);
     assert!(refused.is_err(), "no seal seated: her private part is refused, never written plain");
 
     crate::cognition::mind_seal::seat(persona, std::sync::Arc::new(XorSeal(0x5a)));
-    save_volatile(persona, SaveReason::Seam, None, &memory).expect("test: sealed checkpoint");
+    save_volatile(persona, SaveReason::Seam, None, &memory, None).expect("test: sealed checkpoint");
     let path = volatile_path(persona).expect("test: path");
     let dir_of = path.parent().expect("test: dir");
     let on_disk: Vec<Vec<u8>> = std::fs::read_dir(dir_of)
@@ -48,7 +48,7 @@ fn her_mind_room_is_sealed_in_her_checkpoint_and_restored_whole() {
     assert!(std::fs::read_to_string(&path).expect("test: shared").contains("I will review the PR"));
 
     memory.record_action_statement("a second private doubt", her_room);
-    save_volatile(persona, SaveReason::Seam, None, &memory).expect("test: second checkpoint");
+    save_volatile(persona, SaveReason::Seam, None, &memory, None).expect("test: second checkpoint");
     let parts = std::fs::read_dir(dir_of)
         .expect("test: list")
         .filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().contains(".private.")))
@@ -86,7 +86,7 @@ fn a_sidecar_from_the_previous_builds_is_merged_and_deleted_only_once_superseded
     let digest: [u8; 32] = { use sha2::Digest; sha2::Sha256::digest(&sealed).into() };
     let path = volatile_path(persona).expect("test: path");
     std::fs::create_dir_all(path.parent().expect("test: dir")).expect("test: dir");
-    let mut old = serde_json::to_value(&PersistedVolatile { wm: snapshot }).expect("test: old checkpoint");
+    let mut old = serde_json::to_value(&PersistedVolatile { wm: snapshot, mind: None }).expect("test: old checkpoint");
     old["wm"]["private_part"] = serde_json::to_value(digest).expect("test: digest");
     std::fs::write(&path, serde_json::to_vec(&old).expect("test: bytes")).expect("test: write");
     let sidecar = path.parent().expect("test: dir").join(format!(
@@ -108,7 +108,7 @@ fn a_sidecar_from_the_previous_builds_is_merged_and_deleted_only_once_superseded
     assert!(again.wm.action_statements.iter().any(|(_, e)| e.text.contains("a doubt from before")), "each reopen merges her private part");
     let memory = WorkingMemory::new(8);
     memory.restore(again.wm);
-    save_volatile(persona, SaveReason::Seam, None, &memory).expect("test: the checkpoint that carries it inline");
+    save_volatile(persona, SaveReason::Seam, None, &memory, None).expect("test: the checkpoint that carries it inline");
     assert!(!sidecar.exists(), "deleted once a checkpoint without it replaced the one naming it");
     let carried = load_volatile(persona).expect("test: load").expect("test: a checkpoint");
     assert!(carried.wm.action_statements.iter().any(|(_, e)| e.text.contains("a doubt from before")), "her private part, inline now");

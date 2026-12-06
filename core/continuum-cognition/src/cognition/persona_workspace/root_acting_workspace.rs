@@ -175,9 +175,10 @@ impl HerCycles {
 
 /// Her mind cycle from her template: synchronous recall (a deferred recall worker would fold dispatch completions
 /// into it as well as her live memory) and no captures.
-fn assemble_mind(mut cfg: PersonaBrainConfig) -> ResidentWorkspace {
+fn assemble_mind(mut cfg: PersonaBrainConfig, restored: Option<super::super::working_memory::VolatileSnapshot>) -> ResidentWorkspace {
     cfg.defer_recall = false;
-    let (cycle, working_memory) = assemble_workspace_cycle(cfg, None, Capture::Withheld);
+    let restored = restored.map(|wm| PersistedVolatile { wm, mind: None });
+    let (cycle, working_memory) = assemble_workspace_cycle(cfg, restored, Capture::Withheld);
     ResidentWorkspace { cycle: Arc::new(cycle), working_memory }
 }
 
@@ -287,9 +288,9 @@ impl PersonaWorkspaceRegistry {
         let _assembly = self.assembly.lock();
         let persona_id = cfg.persona_id;
         let template = cfg.clone();
-        let mind = assemble_mind(cfg.clone());
         // Assembly restores disk state; do it outside the lookup lock.
-        let restored = load_volatile(persona_id)?;
+        let mut restored = load_volatile(persona_id)?;
+        let mind = assemble_mind(cfg.clone(), restored.as_mut().and_then(|persisted| persisted.mind.take()));
         let (cycle, working_memory) = assemble_workspace_cycle(cfg, restored, Capture::Recorded);
         bind_archive(persona_id, &working_memory);
         // A resident keeps her learned tool head in her own store; a fork never does.
@@ -394,6 +395,9 @@ impl PersonaWorkspaceRegistry {
             .iter()
             .map(|(id, entry)| (*id, Arc::clone(&entry.working_memory)))
             .collect();
+        // Her mind cycle's memory rides sealed in her own checkpoint (`save_volatile`); its own lock, after cycles'.
+        let minds: std::collections::HashMap<Uuid, Arc<WorkingMemory>> =
+            self.mind_cycles.lock().iter().map(|(id, entry)| (*id, Arc::clone(&entry.working_memory))).collect();
         #[cfg(all(test, feature = "stress-tests"))]
         {
             let pause = self.checkpoint_pause.lock().take();
@@ -410,7 +414,7 @@ impl PersonaWorkspaceRegistry {
         }
         let save_one = |id: Uuid, memory: Arc<WorkingMemory>| {
             let started = std::time::Instant::now();
-            let result = save_volatile(id, reason, staged_deadline, &memory);
+            let result = save_volatile(id, reason, staged_deadline, &memory, minds.get(&id).map(|mind| mind.as_ref()));
             let (outcome, bytes, archive) = match &result {
                 Ok(Checkpointed::Written { bytes, archive }) => ("ok", *bytes, *archive),
                 Ok(Checkpointed::Unchanged { archive }) => ("unchanged", 0, *archive),
@@ -685,6 +689,9 @@ pub fn global() -> Arc<PersonaWorkspaceRegistry> {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct PersistedVolatile {
     pub(super) wm: super::super::working_memory::VolatileSnapshot,
+    /// Her mind cycle's memory, opened from her sealed private part (`load_volatile`); never written here plain.
+    #[serde(skip)]
+    pub(super) mind: Option<super::super::working_memory::VolatileSnapshot>,
 }
 
 /// Give a resident her archive, so her resident log is bounded by her view's fold edge. A failure

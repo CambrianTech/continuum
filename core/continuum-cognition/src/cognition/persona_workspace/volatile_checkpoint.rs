@@ -23,6 +23,8 @@ struct Mark {
     /// Which working memory (a respawn builds a new one, whose generation starts over).
     instance: u64,
     generation: u64,
+    /// Her mind cycle's memory, sealed in this checkpoint: which one and its generation.
+    mind: Option<(u64, u64)>,
     acting_card: Option<Uuid>,
     handoff: Option<crate::cognition::handoff::Handoff>,
 }
@@ -56,6 +58,7 @@ pub(super) fn save_volatile(
     reason: SaveReason,
     staged_deadline: Option<std::time::Instant>,
     wm: &super::super::working_memory::WorkingMemory,
+    mind: Option<&super::super::working_memory::WorkingMemory>,
 ) -> std::io::Result<Checkpointed> {
     let path = volatile_path(persona_id)?;
     // The registry checkpoint gate serializes this tick. Archive retirement reads the
@@ -89,6 +92,7 @@ pub(super) fn save_volatile(
     let mark = Mark {
         instance: wm.instance_id(),
         generation,
+        mind: mind.map(|mind| (mind.instance_id(), mind.checkpoint_generation())),
         acting_card,
         handoff: handoff.clone().map(|mut handoff| {
             handoff.written_ms = 0;
@@ -110,12 +114,17 @@ pub(super) fn save_volatile(
     let names = snapshot.reachable_handles();
     // What she did and thought in her mind room is sealed under her key (CONTINUUM-ENGINE 5.1) and
     // carried in this same file: one atomic write, no file of its own.
-    if let Some(part) = snapshot.split_private(|room| crate::cognition::mind_room::is_private_room(persona_id, room)) {
+    let part = snapshot.split_private(|room| crate::cognition::mind_room::is_private_room(persona_id, room));
+    let part = match mind.map(|mind| mind.snapshot()).filter(|mind| !mind.holds_nothing()) {
+        Some(mind) => Some(part.unwrap_or_default().with_mind(mind)),
+        None => part,
+    };
+    if let Some(part) = part {
         let plain = part.encode().map_err(std::io::Error::other)?; // sealed at once: never on disk plain
         let sealed = crate::cognition::mind_seal::seal(persona_id, PRIVATE_BINDING, &plain)?;
         snapshot.sealed_private = Some(crate::cognition::working_memory::SealedPrivate(sealed));
     }
-    let persisted = PersistedVolatile { wm: snapshot };
+    let persisted = PersistedVolatile { wm: snapshot, mind: None };
     let bytes = serde_json::to_vec(&persisted)?; // file on disk: her checkpoint, read back at her next spawn
     let before = match handles::listed(&path)? {
         Some(listed) => listed,
@@ -186,7 +195,8 @@ pub(super) fn load_volatile(persona_id: Uuid) -> std::io::Result<Option<Persiste
     // not open or decode refuses the restore: her memory is never restored without it.
     if let Some(sealed) = persisted.wm.sealed_private.take() {
         let plain = crate::cognition::mind_seal::open(persona_id, PRIVATE_BINDING, &sealed.0)?;
-        let part = crate::cognition::working_memory::PrivatePart::decode(&plain).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let mut part = crate::cognition::working_memory::PrivatePart::decode(&plain).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        persisted.mind = part.take_mind();
         persisted.wm.merge_private(part);
     }
     // MIGRATION, ONE RELEASE: a checkpoint written by 717cefbd07..40a15a9a93 named a sidecar file (JSON

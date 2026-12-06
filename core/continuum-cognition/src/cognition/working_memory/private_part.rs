@@ -33,6 +33,12 @@ pub struct PrivatePart {
     /// (`VolatileSnapshot::legacy_view`).
     #[serde(default, skip_serializing, rename = "context_view", deserialize_with = "super::derived::or_none")]
     legacy_view: Option<ContextView>,
+    /// Her mind cycle's whole memory (PRIVACY-OF-THOUGHT §7 1b: its own working memory, never her live one's): sealed
+    /// here with the rest of her private part, so her mind room's view comes back exactly at her next life. Unsaved, every
+    /// restart began that view blank and the engine re-prefilled all of it past its head (the M5, 2026-12-06 16:21Z and
+    /// 16:55Z: Aiko's, Aris's and Benchy's mind rooms, 39k-98k tokens each after a divergence ~9.7k in).
+    #[serde(default)]
+    mind: Option<Box<VolatileSnapshot>>,
 }
 
 impl VolatileSnapshot {
@@ -57,8 +63,20 @@ impl VolatileSnapshot {
             last_action,
             context_views,
             legacy_view: None,
+            mind: None,
         };
         (!part.is_empty()).then_some(part)
+    }
+
+    /// Nothing a restore would put back: a mind room she has not used carries no private part.
+    pub(crate) fn holds_nothing(&self) -> bool {
+        self.entries.is_empty()
+            && self.action_statements.is_empty()
+            && self.actions.is_empty()
+            && self.thoughts.is_empty()
+            && self.recent_results.is_empty()
+            && self.last_action.is_none()
+            && self.context_views.is_empty()
     }
 
     /// Put a private part back where [`Self::split_private`] took it from.
@@ -87,6 +105,18 @@ impl PrivatePart {
             && self.recent_results.is_empty()
             && self.last_action.is_none()
             && self.context_views.is_empty()
+            && self.mind.is_none()
+    }
+
+    /// This part carrying her mind cycle's memory.
+    pub(crate) fn with_mind(mut self, mind: VolatileSnapshot) -> Self {
+        self.mind = Some(Box::new(mind));
+        self
+    }
+
+    /// Her mind cycle's memory, taken out before the rest merges into her live memory.
+    pub(crate) fn take_mind(&mut self) -> Option<VolatileSnapshot> {
+        self.mind.take().map(|mind| *mind)
     }
 }
 
