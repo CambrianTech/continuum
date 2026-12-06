@@ -630,8 +630,21 @@ EmptyAct, Repetition, Drift ──mind/fact/*───────────�
 
 **Order, each slice deleting its wait** (Fable; each with its replay validator in §9, then a live window on the M5
 against the named baseline):
+0. **She is one object.** Today she has two owners, each in its own process-wide table keyed by her id: her parts
+   (`Resident` in `senses::RESIDENTS`, with her hands in `mind_parts::hands::linked()` and her bus in
+   `continuum_sage::mind::running()`), and her cycle with its working memory, faculties and genome
+   (`ResidentWorkspace` in the cognition registry's `cycles` and `mind_cycles`, `default_workspace_capacity.rs:669,
+   694`). So a part cannot reach her working memory except by looking her up, and a landed call's result reaches her
+   through a bare `tokio::spawn` on the kernel's JSON broadcast bus (`dispatch_listener.rs:65`) that only folds it
+   into working memory and wakes nothing. Her `Resident` owns her cycle as a field. Her working memory is a Keeper
+   that her parts are started with, and the four tables become her one entry. Each slice below needs this, because
+   every one of them is a part writing to her state.
 1. Hands not awaited: ToolResult sense appends landings by activity; delete the batch await and ceiling. First,
-   because it is the live wait that holds her act for as long as any call runs.
+   because it is the live wait that holds her act for as long as any call runs. A call released from her act by its
+   `Stalled` goes on as a handle (today's background receipt), so `is_long_running`'s hand-kept list is deleted and the
+   verb's measured history decides. A verb with no history yet has no quiet timer (`call.rs` `watch_quiet`), so the
+   call history is kept across restarts with the node's learned state, as SAGE's algorithm lifecycle requires,
+   before the ceiling goes.
 2. Perception as State: the stage runner's faculties and the Synchronous sources as SAGE parts read by revision;
    delete the tick barrier and the eval-only synchronous mode.
 3. The lane grant as an event (Codex owns the lane side), Deliberation as a part; delete the permit sleep and the
