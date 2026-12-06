@@ -16,39 +16,6 @@ pub(super) enum Polled {
 /// Event ids remembered per room to tell "seen" from "dropped" (bounded).
 pub(super) const SEEN_RING: usize = 128;
 
-/// Her perception: booted from her durable state, then owned by her senses worker on the core's
-/// one feed once her name is known (object model 5.7). Dropping it takes her off the feed.
-pub(super) struct MindFeed {
-    /// Her region, until her senses take it.
-    booted: Option<crate::persona::perception_region::PerceptionRegion>,
-    pub(super) senses: Option<crate::persona::senses::Resident>,
-}
-
-impl MindFeed {
-    pub(super) fn boot(persona: Uuid) -> Option<Self> {
-        let Some(dir) = crate::persona::senses::mind_dir(persona) else {
-            continuum_base::probe!(
-                class = "mind.feed.unbooted",
-                persona = %persona,
-                "no persistent home: her perception region cannot load her durable state"
-            );
-            return None;
-        };
-        // Turn budget 0: the awareness strip's context share is unread until the
-        // loop's Wake consumer composes it, so it reports 0 rather than a guess.
-        let mut region = crate::persona::perception_region::PerceptionRegion::boot(airc_core::PeerId::from_uuid(persona), &dir, 0);
-        // Her private continuation is never in mind-state.json; it is sealed in her mind
-        // store (PRIVACY-OF-THOUGHT.md sink 10). Restore it when no open one was saved.
-        if region.continuation().is_none() {
-            if let Some(private) = crate::persona::mind_store::sealed_continuation(persona) {
-                region.restore_private_continuation(private);
-            }
-        }
-        Some(Self { booted: Some(region), senses: None })
-    }
-}
-
-
 /// Per room: a bounded ring of the EVENT IDS forwarded, so an event the rejoin replay and
 /// the feed both carry is admitted once. Neither lamport nor "max seen" can stand in for
 /// this: a lamport is the publisher's logical clock, so a quiet human's line carries a
@@ -209,10 +176,10 @@ pub struct AircPersonaConversation {
     /// Room-turns recovered by the rejoin replay, yielded ahead of the live
     /// stream. See the epoch-reopen branch in `next_message`.
     pub(super) rejoin_backlog: std::collections::VecDeque<IncomingMessage>,
-    /// Her perception region on the core's ONE feed (EVENT-MIND.md §1b), booted at
-    /// the first membership read. `None` until then, or when her durable dir cannot
-    /// be resolved (probe `mind.feed.unbooted` says so).
-    pub(super) mind: Option<MindFeed>,
+    /// Her parts on the core's ONE feed (EVENT-MIND.md §1b), started once by her host
+    /// (`spawn_persona_service`) and handed here; `None` for a conversation no host gave
+    /// her parts, which hears nothing of her rooms (probe `mind.feed.unbooted`).
+    pub(super) mind: Option<crate::persona::senses::Resident>,
 }
 
 /// What core's membership test reads of a conversation: its subscription snapshot, and
@@ -233,6 +200,12 @@ impl AircPersonaConversation {
 impl AircPersonaConversation {
     /// Construct without contacting the daemon. The subscribe stream
     /// is built on first `next_message`; until then this is free.
+    /// Her conversation, hearing her rooms through `mind`, her running parts (`senses::boot`).
+    pub fn with_mind(mut self, mind: crate::persona::senses::Resident) -> Self {
+        self.mind = Some(mind);
+        self
+    }
+
     pub fn new(runtime: Arc<dyn AircCitizen>) -> Self {
         let own_peer_id = runtime.peer_id();
         let membership_epoch = runtime.membership_epoch();
@@ -264,37 +237,11 @@ impl AircPersonaConversation {
         impl futures::Stream<Item = Result<Arc<TranscriptEvent>, airc_lib::LiveLag>> + Send + 'static,
     > {
         use futures::StreamExt as _;
-        let persona = self.own_peer_id;
-        if self.mind.is_none() {
-            self.mind = MindFeed::boot(persona);
-        }
-        let mind = self.mind.as_mut()?;
-        // Her name, from her own runtime: the region detects "addressed to me" through
-        // `PersonaIdentity::mentions`. Never a process-wide registry lookup (a runtime held in
-        // another registry, a test's, read as nameless and her feed never started).
-        let agent_name = self.runtime.agent_name().to_string();
-        if mind.senses.is_none() {
-            if let Some(region) = mind.booted.take() {
-                // Her thread of a room reads its history through her own runtime.
-                let reader: Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader> = Arc::clone(&self.runtime) as _;
-                match crate::persona::senses::start(persona, &agent_name, region, Some(reader)) {
-                    Ok(senses) => mind.senses = Some(senses),
-                    Err(crate::persona::senses::Unstarted::Taken(taken)) => {
-                        continuum_base::probe!(class = "mind.feed.unbooted", persona = %persona, topic = taken.0.0, "her mind's calling topic already has a writer; her senses did not start");
-                        return None;
-                    }
-                    Err(crate::persona::senses::Unstarted::Reach(conflict)) => {
-                        continuum_base::probe!(class = "mind.feed.unbooted", persona = %persona, topic = conflict.topic.0, part = conflict.part, said_by = conflict.said_by, "two of her parts say one topic at different reaches; her senses did not start");
-                        return None;
-                    }
-                    Err(crate::persona::senses::Unstarted::AlreadyRunning(running)) => {
-                        continuum_base::probe!(class = "mind.feed.unbooted", persona = %persona, owner = %running.0 .0, "another owner of her mind already runs in this process; her senses did not start again");
-                        return None;
-                    }
-                }
-            }
-        }
-        let senses = mind.senses.as_ref()?.handle().clone();
+        let Some(mind) = self.mind.as_ref() else {
+            continuum_base::probe!(class = "mind.feed.unbooted", persona = %self.own_peer_id, "no host gave this conversation her parts; it hears nothing of her rooms");
+            return None;
+        };
+        let senses = mind.handle().clone();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         if !senses.tell(crate::persona::senses::Sensed::Admit(tx)).await {
             return None;

@@ -114,6 +114,8 @@ pub enum Unstarted {
     Reach(ReachConflict),
     /// Another owner of her mind already runs in this process.
     AlreadyRunning(AlreadyRunning),
+    /// She has no persistent home here, so her durable mind state cannot be read.
+    NoHome,
 }
 
 impl From<Taken> for Unstarted {
@@ -178,6 +180,26 @@ impl Drop for Resident {
 }
 
 static RESIDENTS: LazyLock<RwLock<HashMap<Uuid, Handle>>> = LazyLock::new(Default::default);
+
+/// Her parts, started once by her host: her perception region read from her durable mind state (her
+/// private continuation from her sealed store when no open one was saved), then [`start`].
+pub fn boot(
+    persona: Uuid,
+    agent_name: &str,
+    reader: Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader>,
+) -> Result<Resident, Unstarted> {
+    let dir = mind_dir(persona).ok_or(Unstarted::NoHome)?;
+    // Turn budget 0: the awareness strip's context share is unread until her Wake consumer composes it.
+    let mut region = PerceptionRegion::boot(airc_core::PeerId::from_uuid(persona), &dir, 0);
+    // Her private continuation is never in mind-state.json; it is sealed in her mind store
+    // (PRIVACY-OF-THOUGHT.md sink 10).
+    if region.continuation().is_none() {
+        if let Some(private) = crate::persona::mind_store::sealed_continuation(persona) {
+            region.restore_private_continuation(private);
+        }
+    }
+    start(persona, agent_name, region, Some(reader))
+}
 
 /// Start her parts on her own mind's bus: her thread of each room, hearing the one feed and reading
 /// a room's history through `reader` (her airc runtime; `None` where she has none here); her senses
