@@ -19,6 +19,8 @@ mod os;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fault_injection;
 
+mod append;
+pub use append::{open_append, open_for_child};
 mod staging;
 pub use staging::{fence_existing, is_staging_name, lock, lock_existing, lock_path, Lock, Staging};
 

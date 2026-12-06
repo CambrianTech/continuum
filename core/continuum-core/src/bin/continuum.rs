@@ -348,21 +348,22 @@ async fn run() -> Result<(), CliError> {
                 ));
             }
             let t = std::time::Instant::now();
-            #[cfg(windows)]
-            let out = match start(false).await {
-                Ok(()) => match verify_deployed_build(false).await {
-                    Ok(()) => Outcome::Ok("installed start path verified".into()),
-                    Err(e) => Outcome::Failed(format!("verify: {e}")),
-                },
-                Err(e) => Outcome::Failed(e),
-            };
-            #[cfg(not(windows))]
-            let out = match launch_core(&[], LaunchSource::Installed).await {
-                Ok(pid) => match verify_deployed_build(false).await {
-                    Ok(()) => Outcome::Ok(format!("pid {pid}, #194 verified")),
-                    Err(e) => Outcome::Failed(format!("verify: {e}")),
-                },
-                Err(e) => Outcome::Failed(e),
+            let out = if continuum_host::host_kind::is_windows() {
+                match start(false).await {
+                    Ok(()) => match verify_deployed_build(false).await {
+                        Ok(()) => Outcome::Ok("installed start path verified".into()),
+                        Err(e) => Outcome::Failed(format!("verify: {e}")),
+                    },
+                    Err(e) => Outcome::Failed(e),
+                }
+            } else {
+                match launch_core(&[], LaunchSource::Installed).await {
+                    Ok(pid) => match verify_deployed_build(false).await {
+                        Ok(()) => Outcome::Ok(format!("pid {pid}, #194 verified")),
+                        Err(e) => Outcome::Failed(format!("verify: {e}")),
+                    },
+                    Err(e) => Outcome::Failed(e),
+                }
             };
             let failed = matches!(out, Outcome::Failed(_));
             receipt.push("core-launch-verify", t, out);
@@ -395,14 +396,8 @@ async fn run() -> Result<(), CliError> {
                 std::process::exit(1);
             }
             println!("🖥  {url}");
-            #[cfg(target_os = "macos")]
-            {
-                let _ = std::process::Command::new("open").arg(&url).status();
-            }
-            #[cfg(target_os = "linux")]
-            {
-                let _ = std::process::Command::new("xdg-open").arg(&url).status();
-            }
+            // Best effort by design: the URL is printed above; a missing opener is not a failure.
+            let _ = continuum_host::open_url::open_url(&url);
             Ok(())
         }
         // Dry-run of the reap `reboot`/`stop` perform. Answers "what is this
