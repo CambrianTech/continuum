@@ -208,6 +208,14 @@ The **memory ceiling is the one already serving the residents**. Each active seq
 
 To verify the design, run the same resident workload under the same configured ceiling with learning idle and active. Record the resident base and context identities, peak device bytes, tile scratch, resident genome pages, paging traffic and wait times. Interrupt a multi-tile lesson with a real work turn, checkpoint, and resume after restart. Check the work turn's state and output, one committed update for the lesson, and its agreement with the uninterrupted update. Report the measured minimum tile size and bytes on each backend. These are implementation gates.
 
+### Repeated corrections under serving load
+
+Use the fitted token sequence, source boundaries and applied gene revisions recorded for the lived turn. The codec appends changes to volatile room state. A correction can reuse an immutable prefix only as far as its tokens, model, applied genes and recurrent checkpoint agree. Keep the walk's writable tail, gradients and optimizer state private. At restart, validate the checkpoint against the restored pages and revision before resuming. Count every row replayed to recover a missing or incompatible boundary.
+
+At each safe tile boundary the existing lane owner considers ready work. Size the next tile from measured time as well as available bytes, including any transfer and synchronization before another resident can progress. Charge each distinct waiting resident only for the overlap with the tile, including a cancelled tile. Track the longest wait alongside the total. A resident becoming ready just after a tile starts exercises the one-second bound even when all pages are warm. Compatible entries may share a frame when the backend reproduces their individual results and keeps each writable state isolated.
+
+Exercise a stream of successive corrections during real short- and long-context turns. Compare matched 15-minute windows with learning idle and active under the same ceiling. Record arrivals, committed corrections, oldest pending lesson, replayed rows, paging bytes, peak joint memory, resident completions and ready-to-first-progress latency. A growing backlog exposes a throughput problem even when one correction fits. Compare the paged update to the uninterrupted whole-lesson reference. Interrupt and restart with a lesson pending, verify exactly one commit, then score unseen work without teacher assistance. Record changes in task quality alongside the cost of learning.
+
 ## Where lessons come from
 
 One mechanism and three forms (THE-WHOLE-MIND §10), and each form is a part of her that offers spans of her own rows.
