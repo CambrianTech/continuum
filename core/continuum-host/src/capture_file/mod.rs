@@ -2,8 +2,9 @@
 //! pipe, a descendant that inherits the stream cannot hold the capture past its deadline, and no reader thread leaks.
 //! The bytes never persist, by the OS itself: Unix unlinks the file the moment it opens (the open handle keeps it, and an
 //! unlink that fails refuses the capture rather than writing to a named file); Windows opens it delete-on-close, so the
-//! file goes when its last handle closes, a forced exit included. What differs by OS is only that open; the read is
-//! positioned, so a surviving descendant's write offset is never moved.
+//! file goes when its last handle closes, a forced exit included. What differs by OS is only that open. The snapshot
+//! reads by position: on Unix that leaves the shared write offset alone, so a surviving descendant keeps appending;
+//! on Windows `seek_read` moves it, which is harmless only because a probe there must not fork (nothing writes on).
 
 use std::fs::File;
 use std::path::PathBuf;
