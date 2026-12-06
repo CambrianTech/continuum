@@ -97,6 +97,14 @@ The JEPA theorem depends on positive pairs being suitable observations of the sa
 
 Learned within-model rotations for quantization and on-policy distillation with low-precision experts provide separate precedents for the compression and teacher-free student experiments. A cross-model hidden-state map is insufficient evidence for direct weight editing or adapter compatibility. [SpinQuant](https://arxiv.org/abs/2405.16406) · [Inkling 2 Mini](https://thinkingmachines.ai/news/inkling-2-mini/)
 
+## Correction fidelity and the cost of returning to serving
+
+Fable ran the CPU validator on fork `87331fd65` with the Qwen3.5-0.8B Q8_0 hybrid, 64 context rows, 96 reply rows and one SGD update. Against the same reply in one graph, three windows of 40, 40 and 16 rows gave update cosine 0.9072 and norm ratio 0.799. Six 16-row windows gave 0.8495 and 0.758. Even the best scalar rescaling leaves relative errors of 42% and 53%, computed as the square root of one minus squared cosine. Correction windows therefore need a differential test of gradient propagation across boundaries. The open test on the 5090 is whether a reviewed correction improves unseen work after restart.
+
+On the 5090, 945 retained inbound KV swap receipts covered 3.53 TB. Median restore time was 400 ms and p95 was 457 ms. The 945 outbound receipts had median 20 ms and p95 26 ms. A cold-start logical prefix cache replay used a 4.80 GB KV budget derived from planner geometry and modeled 28.3% fewer inbound KV bytes. At 4.32 GB the reduction was 15.5%, with all individual restores fitting. At 4.08 GB, 173 restores exceeded the budget. This replay excludes recurrent transfers, per-layer page alignment and page-table workspace. Actual learning-page transfer costs and process memory high-water remain unmeasured.
+
+The separate ready-only 900-second runtime window recorded 12 resident and eight one-off completions, 2.53 TB copied and 255.8 seconds of switching. It recorded zero milliseconds of learning. The deployed core had SHA-256 `BFF11DAE13733A56E69059FA5FFDA0748C0B74013562DD3986DEAB478501C23B` on development base `f425fb6119`. The immutable perception-vector change and its concurrency tests are in [PR #6363](https://github.com/CambrianTech/continuum/pull/6363).
+
 ## Reproduce
 
 Use an isolated scratch directory as the working directory. Copy the adjacent replay programs there. The recorded runs used Node, ml-matrix 6.12.1, Git and the Windows Rust compiler for the isolated behavioral witness. Preserve the committed result files for comparison; scripts emit local results into their working directory.
