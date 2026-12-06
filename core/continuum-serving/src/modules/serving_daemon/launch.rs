@@ -220,7 +220,8 @@ impl ServingDaemonModule {
             let pool = engine_pool.tokens();
             let need: u64 = self.seated_needs(&model).iter().sum();
             let host = *self.host_settle.lock(); // its own statement: the guard is released before the gate and its probe
-            if let settle::LaunchGate::AwaitSettle { pool, need, settle: host } = settle::launch_gate(host, pool, need) {
+            let growth = settle::PoolGrowth::of(self.server.stream_layout(), &fit);
+            if let settle::LaunchGate::AwaitSettle { pool, need, settle: host } = settle::launch_gate(host, pool, need, growth) {
                 continuum_base::probe!(
                     target: "continuum_core::modules::serving_daemon", class = "serving.launch.await_settle",
                     model = desired.as_str(),

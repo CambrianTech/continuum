@@ -77,7 +77,7 @@ fn the_launch_never_sizes_below_the_residents_pages() {
 // settle gate (`settle::launch_gate`) and the measured host budget.
 mod boot_during_memory_settle {
     use super::super::super::launch::{launch_pool, Seated};
-    use super::super::super::settle::{launch_gate, HostSettle, LaunchGate};
+    use super::super::super::settle::{launch_gate, HostSettle, LaunchGate, PoolGrowth};
     use crate::inference::planning::serving_plan::ModelFootprint;
     use crate::inference::planning::MIN_SERVE_CTX;
     use continuum_host::host_memory::HostMemoryReading;
@@ -127,7 +127,7 @@ mod boot_during_memory_settle {
         let need: u64 = NEEDS.iter().sum();
         let returning = HostSettle::default().observe(Some(&compressed(34 * GIB))).observe(Some(&compressed(30 * GIB)));
         let at_t0 = launch_pool(Some(&fp), SETTLING, MIN_SERVE_CTX, 1, SEQUENCES, TRAINED, Seated { need, proven: None });
-        assert!(matches!(launch_gate(returning, at_t0, need), LaunchGate::AwaitSettle { .. }), "no launch below the need while memory comes back: {at_t0}");
+        assert!(matches!(launch_gate(returning, at_t0, need, PoolGrowth::WithTheHost), LaunchGate::AwaitSettle { .. }), "no launch below the need while memory comes back: {at_t0}");
 
         let proven = 247_040;
         let at_t0_proven = launch_pool(Some(&fp), SETTLING, MIN_SERVE_CTX, 1, SEQUENCES, TRAINED, Seated { need, proven: Some(proven) });
@@ -136,9 +136,33 @@ mod boot_during_memory_settle {
 
         let settled = returning.observe(Some(&compressed(30 * GIB)));
         let at_t15 = launch_pool(Some(&fp), SETTLED, GROWN_WINDOW, 2, SEQUENCES, TRAINED, Seated { need, proven: None });
-        assert_eq!(launch_gate(settled, at_t15, need), LaunchGate::Launch, "a settled host launches");
+        assert_eq!(launch_gate(settled, at_t15, need, PoolGrowth::WithTheHost), LaunchGate::Launch, "a settled host launches");
         assert!(at_t15 >= 2 * u64::from(GROWN_WINDOW), "the settled plan's pool: {at_t15}");
         assert!(NEEDS.iter().all(|&n| n <= at_t15), "every remembered need fits the launch: {at_t15}");
+    }
+
+    // what this catches: the dark start of the in-process Core (the M5, 2026-12-06 12:27Z for 13 min, and
+    // again 14:23Z on 9b7feb4f94: `serving.launch.await_settle` pool=262144 need=748305 every 5 s). Its pool
+    // is one whole window that the minds share by paging, so their summed need never fits one launch, and
+    // a host returning memory cannot grow a pool that fits or that the device bounds: it launches. Only a
+    // pool the host's RAM bounded waits for the settle; a roster keeps waiting, as before.
+    #[test]
+    fn the_core_launches_its_whole_window_while_the_host_returns_memory() {
+        use super::super::super::host_fit::{Bound, HostRoom, PoolFit};
+        use crate::inference::llama_server::StreamLayout;
+        let (pool, need) = (u64::from(TRAINED), 748_305);
+        let returning = HostSettle::default().observe(Some(&compressed(34 * GIB))).observe(Some(&compressed(30 * GIB)));
+        let whole = PoolFit::Fits { demand: pool, fit: pool };
+        let device = PoolFit::Bounded { demand: pool, fit: pool, by: Bound::Device { room: 40 * GB } };
+        for fit in [whole, device] {
+            let growth = PoolGrowth::of(StreamLayout::PersonaScheduler, &fit);
+            assert_eq!(launch_gate(returning, pool, need, growth), LaunchGate::Launch, "a pool the host cannot grow never waits: {fit:?}");
+        }
+        let by_host = PoolFit::Bounded { demand: pool, fit: 2_048, by: Bound::Host(HostRoom { available: 16 * GB, displaced: 30 * GIB, released: 0 }) };
+        let growth = PoolGrowth::of(StreamLayout::PersonaScheduler, &by_host);
+        assert!(matches!(launch_gate(returning, 2_048, need, growth), LaunchGate::AwaitSettle { .. }), "a pool the host's RAM bounded waits for the memory coming back");
+        let roster = PoolGrowth::of(StreamLayout::Roster, &whole);
+        assert!(matches!(launch_gate(returning, pool, need, roster), LaunchGate::AwaitSettle { .. }), "a roster's plan still waits for the settled reading");
     }
 }
 
