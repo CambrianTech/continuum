@@ -32,7 +32,7 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
         let other_room = Uuid::new_v4();
         let colleague = Uuid::new_v4();
         let messages = vec![
-            IncomingMessage {
+            IncomingMessage { said_from: None,
                 work: None,
                 media: Vec::new(),
                 event_id: Uuid::new_v4(),
@@ -42,7 +42,7 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
                     .into(),
                 room_id: room,
             },
-            IncomingMessage {
+            IncomingMessage { said_from: None,
                 work: None,
                 media: Vec::new(),
                 event_id: Uuid::new_v4(),
@@ -53,7 +53,7 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
                 room_id: other_room,
             },
         ];
-        let later_message = IncomingMessage {
+        let later_message = IncomingMessage { said_from: None,
             work: None,
             media: Vec::new(),
             event_id: Uuid::new_v4(),

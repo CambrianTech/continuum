@@ -88,6 +88,11 @@ pub const HEADER_COMMAND_STATUS: &str = "continuum.command.status";
 /// frame kinds (`Command` / `CommandResult`) on the addressed command bus.
 pub const HEADER_CONTINUUM_BODY_HINT: &str = "continuum.body_hint";
 
+/// airc header naming the room of the turn that said a line (the sender's activity, ACTIVITY-ROOM-PATTERNS:
+/// activity == room), stamped from the tool call's room scope. Absent when the sender has no turn behind it.
+/// Read by `IncomingMessage::wakes`: a line of hers never wakes the activity that said it.
+pub const HEADER_CONTINUUM_SAID_FROM: &str = "continuum.said_from";
+
 // ─── Typed envelopes ─────────────────────────────────────────────────
 
 /// Wire-out envelope: the substrate's "dispatch this command on your

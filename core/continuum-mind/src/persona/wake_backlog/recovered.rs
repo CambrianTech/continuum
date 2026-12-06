@@ -63,7 +63,7 @@ mod tests {
     use super::*;
 
     fn message(room: Uuid) -> IncomingMessage {
-        IncomingMessage {
+        IncomingMessage { said_from: None,
             event_id: Uuid::new_v4(),
             lamport: 1,
             peer_id: Uuid::new_v4(),

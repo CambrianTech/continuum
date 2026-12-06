@@ -180,8 +180,8 @@ pub(super) fn build_turn_burst(
     // room header; the persona's MEMORIES are injected separately by the
     // WorkspaceCycle's RecallFaculty. Other modalities (game moves, etc.) ride
     // the same seam carrying their own metadata. Built here where the item
-    // metadata is still intact. (Self-echo is safe: own posts never TRIGGER a
-    // turn — the `msg.peer_id == own` filter above — only inform context.)
+    // metadata is still intact. (Self-echo is safe: a line of hers never TRIGGERS
+    // a turn in the activity that said it — `IncomingMessage::wakes` — only informs context.)
     // Shared burst truth — the same structured turns the never-stop self-tick
     // uses. Built as `Vec<BurstTurn>` (WHO/WHEN/WHAT + the is_self attribution
     // role assignment turns on), wrapped into a `Burst` carrying both the turns

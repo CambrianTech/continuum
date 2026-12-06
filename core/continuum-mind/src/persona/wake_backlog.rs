@@ -534,7 +534,7 @@ mod tests {
     }
 
     fn line(peer: u8, lamport: u64, text: &str) -> IncomingMessage {
-        IncomingMessage {
+        IncomingMessage { said_from: None,
             work: None,
             media: Vec::new(),
             event_id: Uuid::new_v4(),
@@ -614,7 +614,7 @@ mod tests {
             Arc::new(SalienceArbiter),
         )
         .with_acting(body_with_wm(exec.clone(), admission(), wm));
-        let original = IncomingMessage {
+        let original = IncomingMessage { said_from: None,
             event_id: Uuid::new_v4(), lamport: 10, peer_id: Uuid::new_v4(),
             room_id: Uuid::new_v4(), text: "Asha, inspect this exact input".into(), work: None,
             media: vec![crate::cognition::conversation::channel_items::MediaItemRequest {

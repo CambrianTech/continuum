@@ -24,7 +24,7 @@
 //! // Happy path: one inbound, then stream end.
 //! let mut c = ScriptedConversation::new()
 //!     .with_events(vec![
-//!         Ok(Some(IncomingMessage { lamport: 1, peer_id: pid, text: "hello".into() })),
+//!         Ok(Some(IncomingMessage { said_from: None, lamport: 1, peer_id: pid, text: "hello".into() })),
 //!         Ok(None),
 //!     ]);
 //! c.prime().await?;
@@ -302,7 +302,7 @@ mod tests {
     use super::*;
 
     fn one_msg() -> IncomingMessage {
-        IncomingMessage {
+        IncomingMessage { said_from: None,
             work: None,
             media: Vec::new(),
             event_id: uuid::Uuid::nil(),

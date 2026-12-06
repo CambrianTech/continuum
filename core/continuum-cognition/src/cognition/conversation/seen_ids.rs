@@ -74,6 +74,7 @@ mod tests {
 
     fn line(peer: u8, lamport: u64, text: &str) -> IncomingMessage {
         IncomingMessage {
+            said_from: None,
             work: None,
             media: Vec::new(),
             event_id: Uuid::new_v4(),
@@ -100,6 +101,33 @@ mod tests {
         let m = line(1, 3, "once");
         assert!(!is_stale(&m, &mut seen, 0));
         assert!(is_stale(&m, &mut seen, 0));
+    }
+
+    // what this catches: her own speech either looping (a line waking the activity that said it, or
+    // a redelivery waking it twice) or a handoff to herself never arriving (every line of hers was
+    // dropped on its sender, so her work could never ask her teaching activity: the teacher design,
+    // 2026-12-06). Work asks once by name, only teaching wakes, once; the answer by name wakes work
+    // once; an echo, an unaddressed cross-post, an unstamped origin and a redelivery stay quiet.
+    #[test]
+    fn a_handoff_to_herself_wakes_the_other_activity_once_and_her_echoes_never_do() {
+        use crate::cognition::conversation::persona_identity::PersonaIdentity;
+        let kimi = PersonaIdentity::new(Uuid::from_u128(9), "Kimi");
+        let (work, teaching) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let said = |from: Option<Uuid>, into: Uuid, text: &str| IncomingMessage { said_from: from, room_id: into, peer_id: kimi.id, ..line(9, 1, text) };
+        let mut seen = SeenIds::new(8);
+        let mut woken = |m: &IncomingMessage| !is_stale(m, &mut seen, 0) && m.wakes(&kimi);
+
+        let ask = said(Some(work), teaching, "Kimi, why does this pass locally but fail after restart?");
+        assert!(woken(&ask), "the question wakes her teaching activity");
+        assert!(!woken(&ask), "its redelivery after a reconnect does not wake it again");
+        let answer = said(Some(teaching), work, "Kimi: the cache key drops the epoch; the check fails before the fix");
+        assert!(woken(&answer), "the answer wakes her work activity");
+        assert!(!woken(&answer), "once");
+
+        assert!(!woken(&said(Some(work), work, "Kimi, noting this for myself")), "a line never wakes the activity that said it");
+        assert!(!woken(&said(Some(work), teaching, "posting the log here for the room")), "an unaddressed cross-post stays quiet");
+        assert!(!woken(&said(None, teaching, "Kimi, from an unstamped sender")), "an unknown origin is never a handoff");
+        assert!(woken(&IncomingMessage { room_id: teaching, ..line(4, 1, "Kimi, a question for you") }), "anyone else is heard as before");
     }
 
     // The index must evict with the ordered ring; retained snapshots do not

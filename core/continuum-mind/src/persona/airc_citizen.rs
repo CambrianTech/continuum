@@ -244,12 +244,13 @@ pub async fn publish_text_in_room(
     airc: &airc_lib::Airc,
     room_id: Uuid,
     text: &str,
+    said_from: Option<Uuid>,
 ) -> Result<EventId, AircError> {
     airc.publish(
         publish_target_for(room_id),
         airc_protocol::FrameKind::Message,
         airc_core::Body::text(text),
-        airc_core::Headers::default(),
+        said_from_headers(airc_core::Headers::default(), said_from),
     )
     .await
     .map(|receipt| receipt.event_id)
@@ -644,4 +645,12 @@ mod tests {
         let events = reader.page_recent(0).await.expect("page_recent");
         assert!(events.is_empty());
     }
+}
+
+/// `headers` with the room of the turn that said the line, when there is one (`HEADER_CONTINUUM_SAID_FROM`).
+pub fn said_from_headers(mut headers: airc_core::Headers, said_from: Option<Uuid>) -> airc_core::Headers {
+    if let Some(from) = said_from {
+        headers.insert(continuum_airc_protocol::HEADER_CONTINUUM_SAID_FROM.to_string(), from.to_string());
+    }
+    headers
 }

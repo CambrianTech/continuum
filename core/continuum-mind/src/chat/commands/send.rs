@@ -107,6 +107,10 @@ crate::action_command! {
                 crate::persona::operator_peer::agent_runtime()
                     .filter(|rt| rt.airc().peer_id().as_uuid() == sender_id)
             });
+        // The room of the turn that said it: her tool calls are scoped to the room her turn acts in
+        // (`command_executor`, `scoped(ctx.context_id)`), and the sender is bound to the caller above, so
+        // the stamp only ever describes the sender's own line.
+        let said_from = ctx.caller.as_ref().and(ctx.context_id);
         let chat = ChatModule::from_slot(this.executor_slot.clone());
         let params = ChatSendParams {
             room_id: p.room_id,
@@ -133,7 +137,7 @@ crate::action_command! {
         // — and the miss is named in `warning`, never silent.
         match runtime {
             Some(rt) => {
-                let mut publish_err = publish_as_sender(rt.airc(), result.message_id, &params)
+                let mut publish_err = publish_as_sender(rt.airc(), result.message_id, &params, said_from)
                 .await
                 .err();
                 let is_self_peer = crate::persona::operator_peer::operator_runtime()
@@ -155,7 +159,7 @@ crate::action_command! {
                                 "self-peer subscribed on send — its scope had no membership \
                                  for a room it deliberately addressed; retrying the say",
                             );
-                            publish_err = publish_as_sender(rt.airc(), result.message_id, &params)
+                            publish_err = publish_as_sender(rt.airc(), result.message_id, &params, said_from)
                             .await
                             .err();
                         }
@@ -205,10 +209,11 @@ async fn publish_as_sender(
     airc: &airc_lib::Airc,
     message_id: Uuid,
     params: &ChatSendParams,
+    said_from: Option<Uuid>,
 ) -> Result<(), String> {
     if params.media.is_empty() {
         return crate::persona::airc_citizen::publish_text_in_room(
-            airc, params.room_id, &params.text,
+            airc, params.room_id, &params.text, said_from,
         ).await.map(|_| ()).map_err(|e| e.to_string());
     }
     let envelope: crate::routing::airc_realtime::AircRealtimeEnvelope = serde_json::from_value(
@@ -222,7 +227,7 @@ async fn publish_as_sender(
         crate::persona::airc_citizen::publish_target_for(params.room_id),
         airc_protocol::FrameKind::Message,
         crate::routing::airc_realtime_wire::body_for_envelope(&envelope)?,
-        crate::routing::airc_realtime_wire::headers_for_envelope(&envelope),
+        crate::persona::airc_citizen::said_from_headers(crate::routing::airc_realtime_wire::headers_for_envelope(&envelope), said_from),
     ).await.map(|_| ()).map_err(|e| e.to_string())
 }
 

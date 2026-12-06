@@ -74,6 +74,7 @@ pub(super) async fn resync_to_now(
     // (watch channels; positron's resync contract: reconnect RESYNCS state,
     // never replays stale events).
     let self_id = ctx.identity.peer_id.as_uuid();
+    let her = ctx.identity.persona_identity();
     let (msg, coalesced) = if admitted_retry {
         (msg, 0)
     } else {
@@ -108,7 +109,7 @@ pub(super) async fn resync_to_now(
             // scripted sources.
             let stale = crate::cognition::conversation::seen_ids::is_stale(&m, &mut *seen_ids, *high_water);
             *high_water = m.lamport.max(*high_water);
-            if stale || m.peer_id == self_id {
+            if stale || !m.wakes(&her) {
                 outcome.turns_skipped += 1;
             } else {
                 pending.observe_work(&m);
