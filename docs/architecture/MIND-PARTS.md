@@ -557,6 +557,88 @@ committed step with its memory and time, then a reviewed correction applied on a
 goal 8). Owners: Fable (engine, fork, the Learner part), Cormac (trainer and credit), Codex (the lane's learn-chunk
 step).
 
+## 8d. Her turn is dataflow, not a call stack (Joel, 2026-12-06: "build our sage mind and fix dumb sync waits")
+
+**What is built and what still waits** (fable/mind-unit, 2026-12-06). Her parts run on her bus:
+- Senses, Thread and Digest (`senses/mod.rs` `start`);
+- EmptyAct, Repetition, Curiosity and Hands (`continuum_sage::call`);
+- Settle, in shadow.
+
+Her turn does not run on them. It is still one awaited stack, from the serve loop through `drive_to_settle`,
+`settle_to_outcome`, the workspace tick, the deliberation faculty and `apply`, and back. It calls into the parts and
+waits on each answer. Every wait in it hangs whenever whatever it awaits hangs, and each hang was patched with a timer:
+
+| Wait | Where | The patch on it |
+|---|---|---|
+| perception barrier: `join_all` over every faculty's `contribute` | `workspace_cycle/tick.rs:92` | `PERCEPTION_DEADLINE` 30 s, abstain |
+| her calls: `hands.run_all(..).await`, so Hands runs them as SAGE calls but her act waits for all of them | `tool_executor/dispatch.rs:145`, `act_observe/apply.rs:291` | `TOOL_BATCH_CEILING` 30 min |
+| room input between steps: `perceive_ready().await` | `settle_to_outcome.rs:176` | `timeout_at(tick_deadline)` sized from her expected occupancy |
+| the lane: a permit future, watched by a sleep | `llm_deliberation_faculty/admission.rs:136` | `observe_wait(.., sleep(lane_bound))` |
+| the generation | `generate_response.rs:303` | `tokio::time::timeout` |
+| recall's published frame | `deferred_faculty.rs:481, 615` | 2 s and 5 s timeouts, sleeps at 422-656 |
+| the serve loop's inbox and backlog | `inbox_capacity.rs:100`, `backlog_resync.rs:88` | a recv loop and a timeout |
+
+A timer on a wait is the sync stack admitting it does not know who will answer. A part that publishes when it is
+done needs no timer: nothing waits on it, and a slow part is only behind (§4).
+
+**The design: every arrow in her turn is a topic.** The stack becomes the parts it already calls, meeting on her bus:
+
+```
+Senses / Thread / ToolResult ──mind/perceived──▶ View(activity) ──mind/view──▶ ┐
+Recall, Genome, Amygdala ─────State frames──────────────────────────────────▶ ├─▶ Settle ──mind/settle/act──▶ Deliberation
+EmptyAct, Repetition, Drift ──mind/fact/*───────────────────────────────────▶ ┘                                   │
+        ▲                                                         engine/grant (the lane, node bus) ◀── asks ───┤
+        │                                                                                                         ▼
+        └────────────── mind/acted (ActReport) ◀─────────── Deliberation ──mind/task──▶ Hands ──CallEvent──▶ ToolResult
+```
+
+- **Perception is State, never a barrier.** Recall, the genome and salience are parts that publish their newest
+  frame when their input moves. Deliberation builds her request from the newest finished frame of each, a pointer
+  read, and the frame's revision goes into the act's record. A recall that is still embedding is a frame behind,
+  never a wait. Deletes the tick's `join_all`, `PERCEPTION_DEADLINE` and `deferred_faculty`'s sleeps and timeouts.
+- **Her calls are handles; landing is a perception.** Deliberation says the act's calls on `mind/task` and its
+  `ActReport` on `mind/acted`, and is done. Hands already runs each call as a `Call`. What changes is that nothing
+  awaits `run_all`. Each `CallEvent` reaches the ToolResult sense, which appends the landing to the view of the
+  activity that made the call and raises her need at the urgency Settle gives it. Deletes `run_all`'s await,
+  `TOOL_BATCH_CEILING`, `is_long_running`, the foreground/background split and `dispatch_listener` (§8b slices 1-2,
+  finished).
+- **The lane grant is an event.** Deliberation's ask is a frame on the node's bus with her need. The lane says
+  `engine/grant { mind, epoch }` when it puts her on the Core, and her generation's tokens stream back as
+  `engine/tokens` by grant. Nothing holds a permit future, so there is no sleep watching one; waiting is her need
+  being outranked, which the lane's aging bounds (THE-LANE-ON-SAGE.md). Deletes `observe_wait`'s sleep and
+  `generate_response`'s timeout. A generation that stops producing is `engine/turn` saying so (its stop kind), never
+  a timer firing on the reader.
+- **Settle drives her, out of shadow.** Settle hears `mind/acted`, the facts, `CallEvent` landings and new
+  perceptions, and says `mind/settle/act { activity }` or `mind/settle/rest`. That is her loop: there is no
+  `settle_to_outcome` loop and no `perceive_ready` between steps, because a line that arrives mid-act is a
+  perception she already holds when Settle next decides. Its baseline policy is today's loop, proven equal on replay
+  before it acts (§8a), then the inline loop, `timeout_at` and the serve loop's inbox recv are deleted. The academy's
+  five `drive_to_settle` callers become a course activity on the same parts (her learning is her work, never a
+  second driver).
+- **Her activities are keyed state on her bus, and a handoff never leaves her.** View is one keeper per activity:
+  keyed by activity id, append-only, its blocks paged like any (§4). Attention is the keeper of which one Settle
+  acts in. When work wants her teaching activity, Deliberation in work says `mind/asked { from, to, cause }` at
+  `Reach::Her`, with `cause` the `ElementId` of the act that asked. The teaching View appends it, and Settle weighs
+  it like any perception. The answer is the same frame in reverse, carrying the asking cause, so it lands in the work
+  view linked to the question (THE-WHOLE-MIND §7). In-process it is a pointer handoff: no airc round trip to herself,
+  no echo to filter, no header to stamp. A room's other members see what she says there because the room's line is
+  exported at `Reach::Room` (§6), never because her own export comes back to her. (The `continuum.said_from` header
+  and mention rule of cc288944da were the round-trip patch, and are reverted.)
+
+**Order, each slice deleting its wait** (Fable; each with its replay validator in §9, then a live window on the M5
+against the named baseline):
+1. Perception as State: recall and genome frames read by revision; delete the tick barrier and deferred sleeps.
+2. Hands not awaited: ToolResult sense appends landings by activity; delete the batch await and ceiling.
+3. The lane grant as an event (Codex owns the lane side), Deliberation as a part; delete the permit sleep and the
+   generation timeout.
+4. Settle live after replay parity; delete `settle_to_outcome`'s loop, `timeout_at`, the serve loop's recv and
+   `backlog_resync`'s timeout. Her wake is Settle hearing a perception.
+5. Activities: View keyed by activity, Attention, `mind/asked`. The teacher handoff (IN-PROCESS-LEARNING, the
+   teaching activity) rides this slice, with no code of its own.
+
+Waits outside her turn stay out of scope here and go with their owners' rows in SAGE.md "What still moves onto it":
+the governor's region tick, the training producer's slots (Cormac), and workspace transfer's lock.
+
 ## 9. Validators
 
 Each part lands with a replay validator built from recorded sessions; today's M5 archive (`~/.continuum/archive/m5-evidence-2026-11-29/`) is the first corpus.
