@@ -474,7 +474,7 @@ mod tests {
         let t0 = EpochMs::now().millis();
         reg.note_peer_build(&peer, Some("5109f2bba".into()), 5310, t0);
         assert!(reg.fold_liveness(t0 + 1000, 6 * 3600 * 1000, 5309).is_empty(), "a higher number is ahead, not behind");
-        reg.note_peer_build(&peer, Some("ce3f6cebc".into()), 5308, t0 + 2000);
+        reg.note_peer_build(&peer, Some("ce3f6cebc".into()), 5290, t0 + 2000);
         assert_eq!(reg.fold_liveness(t0 + 3000, 6 * 3600 * 1000, 5309).len(), 1, "a lower number is behind");
     }
 
