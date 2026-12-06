@@ -264,6 +264,16 @@ asking from teaching even when Kimi authors both turns. Sealed deliberation reta
 the handoff. Only eligible room spans enter the course source. Delayed evidence belongs to the gene weights in use
 when she taught; compare the phenotype with and without the gene to estimate its contribution.
 
+At `97fb0c66a9`, live inbox admission and backlog resync both suppress self-authored messages. The incoming
+message identifies the destination room. An intentional handoff also needs the originating activity from the
+executing turn. Verify that origin on the published envelope through tool dispatch, including concurrent turns.
+An incidental cross-post to another participant leaves Kimi's own teaching activity idle.
+
+Delivery and cache residency have separate tests. At that revision `continuum_base::mind_room::stream_of` gives
+the private mind room its own stream and maps all public rooms to the persona stream. For the focus switch,
+warm a public work view, run a teaching turn in another public room, then return to work. Check the selected
+stream, retained prefix, replayed rows, private provenance and peak resident bytes across both switches.
+
 The first replay exercises delivery: one addressed question wakes the teaching activity once, one linked answer
 resumes work once, and delivery of either event again after reconnect causes no further wake. Her ordinary posts
 remain visible in history without waking their originating activity. The teaching-room implementation replaces
