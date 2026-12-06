@@ -333,7 +333,7 @@ impl PersonaBirth {
                     .role
                     .map(|r| format!("continuum-persona-{}", r.as_str()))
                     .and_then(airc_core::identity::Label::new);
-                identity.bio = bio.and_then(airc_core::identity::Label::new);
+                identity.bio = airc_core::identity::Label::new(bio);
                 identity.integrations.insert(
                     "continuum_persona_id".to_string(),
                     card.persona_id.to_string(),

@@ -56,7 +56,6 @@ pub fn roster_slot_from_card(member: &airc_lib::RoomMemberCard) -> RosterSlotVie
         let t = s.trim();
         (!t.is_empty()).then(|| t.to_string())
     };
-    let label_str = |l: Option<&airc_core::identity::Label>| l.map(|l| l.as_str());
     let display_name = identity
         .and_then(|i| non_empty(&i.name))
         .unwrap_or_else(|| provisional_sender_name(member.peer_id.as_uuid()));
@@ -77,8 +76,8 @@ pub fn roster_slot_from_card(member: &airc_lib::RoomMemberCard) -> RosterSlotVie
             .map(str::to_owned),
         last_seen_ms: member.last_seen_ms,
         pronouns: identity.and_then(|i| non_empty(&i.pronouns)),
-        role_label: identity.and_then(|i| non_empty(label_str(i.role))),
-        bio: identity.and_then(|i| non_empty(label_str(i.bio))),
+        role_label: identity.and_then(|i| i.role.as_ref().map(airc_core::identity::Label::as_str).and_then(|s| non_empty(s))),
+        bio: identity.and_then(|i| i.bio.as_ref().map(airc_core::identity::Label::as_str).and_then(|s| non_empty(s))),
         // Vitals / loadout / avatar / genes fold in by id downstream, same
         // as the member path — see the field notes on
         // the member projection the legacy roster source used.
