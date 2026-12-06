@@ -410,16 +410,17 @@ pub(crate) fn walk_tree(path: &std::path::Path) -> TreeWalk {
     walk
 }
 
-/// The citizens class claims each citizen's build output under `peers/<peer>/`, whatever its toolchain and name, by
-/// the marker its toolchain writes (`build_output`): it is measured apart, kept out of backups, and a Cargo target is
-/// charged to that citizen's own pool, while the class's total keeps it all.
-fn citizen_target(root: &std::path::Path) -> impl Fn(&std::path::Path) -> Option<(uuid::Uuid, super::build_output::Toolchain)> + Sync + '_ {
+/// The citizens class claims what is derived in each citizen's workspace under `peers/<peer>/`, as her repositories'
+/// own ignore rules and cachedir tags declare it (`build_output`), whatever the language: it is measured apart, kept
+/// out of backups, and a Cargo target is charged to that citizen's own pool, while the class's total keeps it all.
+fn citizen_target(root: &std::path::Path) -> impl Fn(&std::path::Path) -> Option<(uuid::Uuid, super::build_output::Derived)> + Sync + '_ {
+    let declarations = super::build_output::Declarations::default();
     move |dir: &std::path::Path| {
         let peer = dir.strip_prefix(root.join("peers")).ok()
             .and_then(|relative| relative.components().next())
             .and_then(|component| component.as_os_str().to_str())
             .and_then(|id| uuid::Uuid::parse_str(id).ok())?;
-        super::build_output::recognise(dir).map(|toolchain| (peer, toolchain))
+        declarations.derived(dir).map(|derived| (peer, derived))
     }
 }
 
@@ -527,9 +528,9 @@ impl Daemon for DiskUsageScanner {
             let took = began.elapsed();
             match measured {
                 Ok(refresh) => {
-                    // only a Cargo target has a custody pool (its build locks); every other toolchain's output is
+                    // only a Cargo target has a custody pool (its build locks); everything else derived is
                     // measured apart and kept out of backups by the walk, and stays charged to the citizens class
-                    for target in refresh.claimed.into_iter().filter(|target| target.toolchain == super::build_output::Toolchain::Cargo) {
+                    for target in refresh.claimed.into_iter().filter(|target| target.derived == super::build_output::Derived::Cargo) {
                         match registry::observe_citizen_target(&target.path, target.owner).await {
                             Ok(child) => child.record_walk(target.walk, took, self.started.elapsed().as_millis() as u64),
                             Err(error) => {
@@ -743,14 +744,16 @@ mod tests {
         assert_eq!(parent.bytes, walk_tree(citizen.path()).bytes,
             "parent always retains the complete charge, including failed child publication");
         assert_eq!(parent.bytes - children[0].walk.bytes, 8);
-        assert_eq!(children[0].toolchain, crate::system_resources::build_output::Toolchain::Cargo);
-        // a Node install in her JavaScript checkout is her toolchain's output too, whatever language the repo is
-        let modules = workspace.join("web/node_modules");
+        assert_eq!(children[0].derived, crate::system_resources::build_output::Derived::Cargo);
+        // whatever the language, what her repository ignores is derived: a JavaScript checkout's node_modules
+        let web = workspace.join("web");
+        std::fs::create_dir_all(web.join(".git")).unwrap();
+        std::fs::write(web.join(".gitignore"), "node_modules/\n").unwrap();
+        let modules = web.join("node_modules");
         std::fs::create_dir_all(modules.join("left-pad")).unwrap();
-        std::fs::write(modules.join(".package-lock.json"), b"{}").unwrap();
         let claim = citizen_target(citizen.path());
         let again = TrackedDir::new("citizens", citizen.path().to_path_buf()).measure(Some(&claim));
-        assert!(again.claimed.iter().any(|claimed| claimed.path == modules && claimed.toolchain == crate::system_resources::build_output::Toolchain::Node));
+        assert!(again.claimed.iter().any(|claimed| claimed.path == modules && claimed.derived == crate::system_resources::build_output::Derived::Ignored));
         // A file root is its own length; a class weighs exactly the companions it
         // declares (card 0af5d5ec, Codex review of #5080): a rotated predecessor
         // counts while its live file is absent, and a same-prefix file the class

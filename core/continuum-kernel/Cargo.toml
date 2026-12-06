@@ -59,7 +59,8 @@ futures = { workspace = true }
 dirs = { workspace = true }
 sysinfo = { workspace = true }
 arc-swap = { workspace = true }
-notify = { workspace = true }
+notify = { workspace = true } # disk_reporters::change_feed: the OS change feed dirties only the changed node of a class
+ignore = { workspace = true } # build_output: a repository's own .gitignore rules decide what in a checkout is derived, read in-process
 rayon.workspace = true
 # Test fixtures (fresh_adapter) need a temp dir; only fixture builds link it.
 tempfile = { workspace = true, optional = true }

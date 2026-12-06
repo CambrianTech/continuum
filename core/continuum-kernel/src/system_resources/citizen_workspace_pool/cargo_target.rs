@@ -10,7 +10,7 @@ pub(super) use crate::system_resources::build_output::CACHEDIR_SIGNATURE as CARG
 /// tool may write (Codex on #4528), so the Cargo adapter of `build_output` pairs it with
 /// `.rustc_info.json`, the file cargo writes at the root of every target dir it owns.
 pub(crate) fn is_cargo_target(dir: &Path) -> bool {
-    crate::system_resources::build_output::recognise(dir) == Some(crate::system_resources::build_output::Toolchain::Cargo)
+    crate::system_resources::build_output::marked(dir) == Some(crate::system_resources::build_output::Derived::Cargo)
 }
 
 /// Why a residue tree was kept. Every one of them is a refusal: a tree this pass cannot

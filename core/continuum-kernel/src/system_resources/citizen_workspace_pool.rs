@@ -598,8 +598,8 @@ fn loose_files(workspace: &Path, repos: &[PathBuf]) -> Vec<PathBuf> {
             let path = e.path();
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                // a toolchain's output, proven by its marker (`build_output`); a name alone is work
-                if super::build_output::recognise(&path).is_some() || repos.iter().any(|r| path.starts_with(r)) {
+                // outside every repository only a marker proves output (`build_output::marked`); a name alone is work
+                if super::build_output::marked(&path).is_some() || repos.iter().any(|r| path.starts_with(r)) {
                     continue;
                 }
                 stack.push(path);

@@ -3449,6 +3449,7 @@ dependencies = [
  "fs2",
  "futures",
  "futures-util",
+ "ignore",
  "inventory",
  "libc",
  "metal 0.32.0",
