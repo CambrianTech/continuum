@@ -1,8 +1,11 @@
-//! The lane on the Core: which mind's generation runs next, decided when the Core is free. One mind is
-//! on the Core at a time and keeps it, with the whole window and the whole budget, until her generation
-//! ends (Joel, 2026-12-04: "The tokens are not divided! Swap doesn't mix." "We don't do them
-//! concurrently! It's one per core so they get whole budget."); `on_core` is that rule. The Core's
-//! context holds one sequence: no step decodes two minds and nobody is bound beside her. The next mind is chosen
+//! The lane on the Core: which mind takes the next step, decided at every step with the mind on the Core
+//! offered as running beside every ready mind (Joel, 2026-12-06: SAGE accounts for every path that can make another
+//! mind wait, "100% coverage"; asked whether a running generation may be switched out, "Let the lane switch"). One
+//! mind is on the Core at a time (Joel, 2026-12-04: "Swap doesn't mix"): the Core's context holds one sequence, so no
+//! step decodes two minds. Whether she keeps the Core for her next step or another mind comes in is the lane's priced
+//! choice, recorded with what it saw; a hold the lane never saw was a wait no owner could act on (the M5, 2026-12-06:
+//! 231 `sage.decide.violated`, waits of 7-439 s behind other minds' whole turns, and no decode step in the lane's
+//! record since 2026-12-04). The next mind is chosen
 //! by a lane algorithm created by name from `continuum_sage::decide::cases::lane::algorithms` (the
 //! scheduler's configuration names it), over the lane's history, which this driver feeds as the
 //! executor: every switch, step, turn end, reuse and residency it measures. Stepping minds
@@ -249,7 +252,7 @@ impl Driver<'_, '_> {
         }
     }
 
-    /// The turn whose generation is running on the Core, if one is: it takes every step until it ends.
+    /// The turn whose generation is running on the Core, if one is: offered to the lane as running at every step.
     pub(super) fn generating(&self, turns: &[Turn]) -> Option<usize> {
         on_core(self.engine.active(), turns.iter().map(|turn| (turn.id, !matches!(turn.phase, Phase::Waiting))))
     }
@@ -261,12 +264,8 @@ impl Driver<'_, '_> {
         if let Some(next) = self.interleave(turns, most) {
             return Some(next);
         }
-        // Her generation is whole: the mind on the Core mid-generation takes the next step, sized by the lane within the
-        // act bound. The lane is asked to choose only when the Core is free, so it is never offered a running mind.
-        if let Some(held) = self.generating(turns) {
-            self.lane.tokens = self.lane.core.held_tokens(mind(&turns[held]), most) as usize; // lossless: at most `most`, the batch, itself a usize
-            return Some(held);
-        }
+        // The mind on the Core mid-generation is offered as running: continuing her is a choice the lane makes and records.
+        let running = self.generating(turns);
         let learning_waiting = self.learning.waiting_jobs();
         let lanes = &mut self.lane;
         lanes.tokens = self.batch.get();
@@ -275,6 +274,10 @@ impl Driver<'_, '_> {
         for (index, turn) in turns.iter().enumerate() {
             // her oldest turn only: an earlier turn of hers is the one offered
             if turns[..index].iter().any(|earlier| earlier.id == turn.id) {
+                continue;
+            }
+            if running == Some(index) {
+                let _seated = lanes.core.offer(mind(turn), true); // the running seat is always taken
                 continue;
             }
             if lanes.core.offer(mind(turn), false) {
@@ -291,13 +294,12 @@ impl Driver<'_, '_> {
         }
         let step = match closed {
             Closed::Decided(step) => step,
-            Closed::Undecided => return lanes.slots.first().copied(),
+            Closed::Undecided => return running.or_else(|| lanes.slots.first().copied()),
         };
         lanes.tokens = step.tokens as usize; // lossless: at most `most`, the batch, itself a usize
         match step.action {
             lane::Action::Switch(slot) => lanes.slots.get(usize::from(slot)).copied(),
-            // nobody is running when the lane is asked: there is no generation to continue
-            lane::Action::Continue => None,
+            lane::Action::Continue => running,
             // the Core holds one sequence, so this steps the first ready mind; sage's `Batch` goes with its own deletion
             lane::Action::Idle | lane::Action::Batch(_) => lanes.slots.first().copied(),
         }
@@ -308,14 +310,12 @@ impl Driver<'_, '_> {
 mod tests {
     use super::*;
 
-    // what this catches: a generation divided between minds (the M5, 2026-12-04, 49f28069d9: Aris's 48-token
-    // turns took 50 swaps and 43-50 s for 1.3 s of decode, one step of hers between each second of Aiko's).
-    // The mind on the Core mid-generation holds it whoever waits; the Core is free only with nobody on it or
-    // with her turn not begun.
+    // what this catches: the lane offered the wrong turn as running: the mind on the Core is her oldest turn, once it
+    // has begun; nobody runs with nobody on the Core or with her turn not begun.
     #[test]
-    fn the_mind_on_the_core_holds_it_until_her_generation_ends() {
+    fn the_running_turn_is_the_begun_turn_of_the_mind_on_the_core() {
         let (aiko, aris) = (PersonaId(uuid::Uuid::from_u128(1)), PersonaId(uuid::Uuid::from_u128(2)));
-        // Aris waits, Aiko is mid-generation: Aiko's turn, wherever it sits in the queue
+        // Aris waits, Aiko is mid-generation: Aiko's turn runs, wherever it sits in the queue
         assert_eq!(on_core(Some(aiko), [(aris, false), (aiko, true)].into_iter()), Some(1));
         // her oldest turn only: a later turn of hers is not the one that holds
         assert_eq!(on_core(Some(aiko), [(aiko, true), (aris, false), (aiko, false)].into_iter()), Some(0));
