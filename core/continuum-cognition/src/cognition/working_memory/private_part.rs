@@ -108,6 +108,11 @@ impl PrivatePart {
             && self.mind.is_none()
     }
 
+    /// A part holding only her mind cycle's memory: nothing else of hers was private this time.
+    pub(crate) fn of_mind(mind: VolatileSnapshot) -> Self {
+        Self { mind: Some(Box::new(mind)), ..Self::default() }
+    }
+
     /// This part carrying her mind cycle's memory.
     pub(crate) fn with_mind(mut self, mind: VolatileSnapshot) -> Self {
         self.mind = Some(Box::new(mind));

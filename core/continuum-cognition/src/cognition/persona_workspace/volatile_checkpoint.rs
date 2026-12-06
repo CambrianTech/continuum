@@ -115,9 +115,10 @@ pub(super) fn save_volatile(
     // What she did and thought in her mind room is sealed under her key (CONTINUUM-ENGINE 5.1) and
     // carried in this same file: one atomic write, no file of its own.
     let part = snapshot.split_private(|room| crate::cognition::mind_room::is_private_room(persona_id, room));
-    let part = match mind.map(|mind| mind.snapshot()).filter(|mind| !mind.holds_nothing()) {
-        Some(mind) => Some(part.unwrap_or_default().with_mind(mind)),
-        None => part,
+    let part = match (part, mind.map(|mind| mind.snapshot()).filter(|mind| !mind.holds_nothing())) {
+        (Some(part), Some(mind)) => Some(part.with_mind(mind)),
+        (None, Some(mind)) => Some(crate::cognition::working_memory::PrivatePart::of_mind(mind)),
+        (part, None) => part,
     };
     if let Some(part) = part {
         let plain = part.encode().map_err(std::io::Error::other)?; // sealed at once: never on disk plain

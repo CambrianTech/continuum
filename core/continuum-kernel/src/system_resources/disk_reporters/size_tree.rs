@@ -3,18 +3,14 @@
 //!
 //! Each node holds the bytes below its path except its child nodes'. The change feed (`change_feed`) marks the
 //! deepest node holding a changed path dirty; a pass walks only dirty nodes, so an unchanged class costs one lock and
-//! no filesystem call. A subdirectory that held more than [`SPLIT_SHARE`] of the class's entries becomes its own node
-//! from the walk that measured it, so a change under it re-walks it alone. The M5 at 010958b1bc (19:20Z): one walk of
+//! no filesystem call. A subdirectory that holds more than the square root of the class's entries becomes its own node
+//! from the walk that measured it, so a change under it re-walks it alone: about sqrt(n) nodes of about sqrt(n)
+//! entries each, no share chosen. The M5 at 010958b1bc (19:20Z): one walk of
 //! `airc-worktrees` visited 6,232,260 entries in 131.7 s to learn that almost nothing had changed.
 
 use super::TreeWalk;
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
-
-/// A subdirectory whose walk held more than one part in this many of its class's entries is measured as its own
-/// node. Ballpark (CLAUDE.md, "Ballpark math"): a few hundred nodes per class at most, each re-walked only when it
-/// changed; the share, never a byte or entry constant, so a small class stays one node and a huge one splits.
-const SPLIT_SHARE: u64 = 256;
 
 /// A directory the class's owner measures apart while walking (a citizen's build output, why it is derived,
 /// and what it held).
@@ -47,8 +43,9 @@ impl Node {
         self.children.iter().fold(self.own, |sum, child| add(sum, child.total()))
     }
 
-    fn count(&self) -> usize {
-        1 + self.children.iter().map(Node::count).sum::<usize>()
+    /// Nodes in this subtree.
+    fn count(&self) -> u64 {
+        1 + self.children.iter().map(Node::count).sum::<u64>()
     }
 
     /// The deepest node holding `changed` is dirty. A path above the root (the root itself renamed or removed)
@@ -112,7 +109,7 @@ fn walk_node(path: &Path, skip: &[PathBuf], claim: Option<Claim<'_>>, counts_its
         if skip.contains(&child) {
             continue;
         }
-        let metadata = std::fs::symlink_metadata(&child).ok().filter(|metadata| !crate::system_resources::CargoTargetPool::is_redirect(metadata));
+        let metadata = std::fs::symlink_metadata(&child).ok().filter(|metadata| !continuum_host::redirect::is_redirect(metadata));
         if !metadata.as_ref().is_some_and(std::fs::Metadata::is_dir) {
             // a file, a link or an entry gone meanwhile: one entry, and a file's length
             found.own.entries = found.own.entries.saturating_add(1);
@@ -147,7 +144,7 @@ pub(crate) struct Refresh {
     pub(crate) total: TreeWalk,
     /// What this pass walked: the entries it read are its price.
     pub(crate) walked: TreeWalk,
-    pub(crate) nodes: usize,
+    pub(crate) nodes: u64,
     pub(crate) dirty: usize,
     pub(crate) claimed: Vec<Claimed>,
     /// The repository roots this pass walked into.
@@ -198,7 +195,10 @@ impl SizeTree {
             node.subdirs_measured(walk.subdirs);
         }
         let total = root.total();
-        root.split(total.entries / SPLIT_SHARE);
+        // a subtree above the mean per node is its own node: big trees split where they are big, small ones stay whole
+        // a subtree above the square root of the class's entries is its own node: node count and node size both stay
+        // near the root, which minimises the larger of the two (more nodes cost marks, bigger nodes cost re-walks)
+        root.split(total.entries.isqrt());
         Refresh { total, walked: cost, nodes: root.count(), dirty, claimed, repositories }
     }
 }

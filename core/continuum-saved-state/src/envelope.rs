@@ -99,17 +99,23 @@ impl<'a> Cursor<'a> {
         self.0 = rest;
         Some(head)
     }
+    /// A fixed field: its width is its type's, so no length is spelled and no slice is converted.
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (head, rest) = self.0.split_first_chunk::<N>()?;
+        self.0 = rest;
+        Some(*head)
+    }
     fn u8(&mut self) -> Option<u8> {
-        self.take(1).and_then(|b| b.first().copied())
+        self.array().map(u8::from_le_bytes)
     }
     fn u16(&mut self) -> Option<u16> {
-        self.take(2).and_then(|b| b.try_into().ok()).map(u16::from_le_bytes)
+        self.array().map(u16::from_le_bytes)
     }
     fn u32(&mut self) -> Option<u32> {
-        self.take(4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes)
+        self.array().map(u32::from_le_bytes)
     }
     fn u64(&mut self) -> Option<u64> {
-        self.take(8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes)
+        self.array().map(u64::from_le_bytes)
     }
     fn run_u8(&mut self) -> Option<&'a [u8]> {
         let len = self.u8()?;

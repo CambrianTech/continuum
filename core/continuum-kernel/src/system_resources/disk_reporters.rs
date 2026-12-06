@@ -514,8 +514,11 @@ impl Daemon for DiskUsageScanner {
                 return; // IPC thread gone — the process is exiting
             }
         }
-        let dirs = TRACKED_DIRS.get().map(|registry| registry.snapshot())
-            .unwrap_or_else(|| self.dirs.clone());
+        // the registry once boot installed it (it holds the Cargo roots found since); the boot set before that
+        let dirs = match TRACKED_DIRS.get() {
+            Some(registry) => registry.snapshot(),
+            None => self.dirs.clone(),
+        };
         for dir in &dirs {
             // A tree whose last walk was expensive is not due yet: its own cost set
             // the wait ([`next_scan_delay`]). The cached size stands meanwhile.
@@ -554,7 +557,7 @@ impl Daemon for DiskUsageScanner {
                         bytes = refresh.total.bytes,
                         entries = refresh.walked.entries,
                         entries_held = refresh.total.entries,
-                        nodes = refresh.nodes as u64,
+                        nodes = refresh.nodes,
                         dirty = refresh.dirty as u64,
                         walk_ms = took.as_millis() as u64,
                         next_walk_in_s = next_scan_delay(took).as_secs(),

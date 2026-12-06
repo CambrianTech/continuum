@@ -25,8 +25,8 @@ pub(super) enum ResidueKept {
     /// remainder is swept by the next pass. Not a keep: named so a partial is never silent.
     DeleteIncomplete(String),
     /// This platform cannot move a directory while holding a lock inside it, so the
-    /// exclusion cannot span the take; the reclaim is deferred rather than raced.
-    #[cfg(not(unix))]
+    /// exclusion cannot span the take; the reclaim is deferred rather than raced
+    /// (`continuum_host::held_rename`).
     Unsupported,
 }
 
@@ -36,7 +36,6 @@ impl ResidueKept {
             Self::BuildLive(_) => "build_live",
             Self::Unreadable(_) => "unreadable",
             Self::DeleteIncomplete(_) => "delete_incomplete",
-            #[cfg(not(unix))]
             Self::Unsupported => "unsupported_platform",
         }
     }
@@ -44,7 +43,6 @@ impl ResidueKept {
         match self {
             Self::BuildLive(lock) => lock.display().to_string(),
             Self::Unreadable(e) | Self::DeleteIncomplete(e) => e.clone(),
-            #[cfg(not(unix))]
             Self::Unsupported => "no atomic move under a held lock on this platform".into(),
         }
     }
@@ -101,10 +99,8 @@ impl Drop for HeldCargoLocks {
 pub(super) fn hold_cargo_locks(target: &Path) -> Result<HeldCargoLocks, ResidueKept> {
     let mut held = Vec::new();
     for lock in cargo_locks_in(target)? {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&lock)
+        // read access is enough to take cargo's advisory lock; nothing is written
+        let file = std::fs::File::open(&lock)
             .map_err(|e| ResidueKept::Unreadable(format!("{}: {e}", lock.display())))?;
         match file.try_lock() {
             Ok(()) => held.push(file),
@@ -134,16 +130,13 @@ pub(super) const PARKED_PREFIX: &str = ".target-reclaim-";
 /// builds into a fresh `target`, where a second cargo starting at that moment would take a new
 /// lock. Two builds queued inside one rename is the whole exposure, and it costs a rebuild,
 /// never work.
-#[cfg(unix)]
 pub(super) fn take_target(target: &Path, locks: HeldCargoLocks) -> Result<(), ResidueKept> {
     let parked = target.with_file_name(format!("{PARKED_PREFIX}{}", uuid::Uuid::new_v4()));
-    std::fs::rename(target, &parked)
-        .map_err(|e| ResidueKept::Unreadable(format!("park {}: {e}", target.display())))?;
+    continuum_host::held_rename::rename_held(target, &parked).map_err(|refused| match refused {
+        continuum_host::held_rename::NotMoved::Unsupported => ResidueKept::Unsupported,
+        continuum_host::held_rename::NotMoved::Failed(e) => ResidueKept::Unreadable(format!("park {}: {e}", target.display())),
+    })?;
     drop(locks);
     std::fs::remove_dir_all(&parked).map_err(|e| ResidueKept::DeleteIncomplete(format!("{}: {e}", parked.display())))
 }
 
-#[cfg(not(unix))]
-pub(super) fn take_target(_target: &Path, _locks: HeldCargoLocks) -> Result<(), ResidueKept> {
-    Err(ResidueKept::Unsupported)
-}

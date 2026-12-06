@@ -351,15 +351,23 @@ impl CargoTargetPool {
     }
 
     pub(super) fn budget_for_volume(&self, volume: Option<&crate::system_resources::drives::DriveInfo>) -> u64 {
-        volume.map(|volume| cargo_target_budget_bytes(volume.total_bytes)).unwrap_or(self.budget_bytes)
+        match volume {
+            Some(volume) => cargo_target_budget_bytes(volume.total_bytes),
+            // the volume was not measured: the budget this pool was built with stands
+            None => self.budget_bytes,
+        }
     }
 
     pub(super) fn pressure_for_volume(&self, volume: Option<&crate::system_resources::drives::DriveInfo>) -> f64 {
         let own = self.tracked.bytes() as f64 / self.budget_for_volume(volume).max(1) as f64;
-        let volume = volume.filter(|volume| volume.total_bytes > 0)
-            .map(|volume| volume.total_bytes.saturating_sub(volume.available_bytes) as f64 / volume.total_bytes as f64)
-            .unwrap_or(0.0);
-        cache_pool_pressure(own, volume)
+        match volume.filter(|volume| volume.total_bytes > 0) {
+            Some(volume) => cache_pool_pressure(
+                own,
+                volume.total_bytes.saturating_sub(volume.available_bytes) as f64 / volume.total_bytes as f64,
+            ),
+            // an unmeasured volume claims no pressure: the pool's own fill decides
+            None => own,
+        }
     }
 
     pub fn new(tracked: Arc<TrackedDir>, budget_bytes: u64) -> Self {
@@ -508,7 +516,7 @@ impl CargoTargetPool {
         let mut current = root.to_path_buf();
         let check = |path: &Path| -> Result<std::fs::Metadata, String> {
             let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-            if Self::is_redirect(&metadata) { return Err(format!("redirected cache path: {}", path.display())); }
+            if continuum_host::redirect::is_redirect(&metadata) { return Err(format!("redirected cache path: {}", path.display())); }
             Ok(metadata)
         };
         let mut metadata = check(&current)?;
@@ -525,17 +533,6 @@ impl CargoTargetPool {
         Ok(metadata)
     }
 
-    /// A symlink, or on Windows a reparse point (junction): an entry that names another
-    /// place. One definition for the root check and the tree walk.
-    pub(crate) fn is_redirect(metadata: &std::fs::Metadata) -> bool {
-        let redirected = metadata.file_type().is_symlink();
-        #[cfg(windows)]
-        let redirected = {
-            use std::os::windows::fs::MetadataExt;
-            redirected || metadata.file_attributes() & 0x400 != 0
-        };
-        redirected
-    }
 
     /// The rung itself must be physical (its whole chain is checked); BELOW it, a link
     /// is a leaf the removal unlinks and never follows, so it is no reason to refuse the
@@ -555,7 +552,7 @@ impl CargoTargetPool {
 
     pub(super) fn validate_below(path: &Path) -> Result<(), String> {
         let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-        if !Self::is_redirect(&metadata) && metadata.is_dir() {
+        if !continuum_host::redirect::is_redirect(&metadata) && metadata.is_dir() {
             for entry in std::fs::read_dir(path).map_err(|error| error.to_string())? {
                 Self::validate_below(&entry.map_err(|error| error.to_string())?.path())?;
             }
@@ -568,7 +565,7 @@ impl CargoTargetPool {
     pub(super) fn unlink_redirect(path: &Path, root: &Path) {
         let Some(parent) = path.parent() else { return };
         if path == root || Self::owned_metadata(parent, root).is_err() { return; }
-        if std::fs::symlink_metadata(path).is_ok_and(|metadata| Self::is_redirect(&metadata))
+        if std::fs::symlink_metadata(path).is_ok_and(|metadata| continuum_host::redirect::is_redirect(&metadata))
             && std::fs::remove_file(path).is_err()
         {
             let _ = std::fs::remove_dir(path);

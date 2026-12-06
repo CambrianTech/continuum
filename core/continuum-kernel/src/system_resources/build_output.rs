@@ -91,8 +91,9 @@ impl Declarations {
         }).flatten();
         let rules = match (inherited, own) {
             (inherited, None) => inherited,
-            (inherited, Some(own)) => {
-                let mut chain = inherited.map(|rules| rules.as_ref().clone()).unwrap_or_default();
+            (None, Some(own)) => Some(Arc::new(vec![own])),
+            (Some(inherited), Some(own)) => {
+                let mut chain = inherited.as_ref().clone();
                 chain.push(own);
                 Some(Arc::new(chain))
             }

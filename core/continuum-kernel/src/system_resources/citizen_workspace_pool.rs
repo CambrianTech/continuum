@@ -546,7 +546,7 @@ fn repos_in(workspace: &Path) -> Vec<PathBuf> {
         }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for e in entries.flatten() {
-            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
                 stack.push((e.path(), depth + 1));
             }
         }
@@ -707,11 +707,11 @@ fn preserve_workspace(workspace: &Path, dropped_dir: &Path) -> Result<usize, Pre
         archived += 1;
     }
     for (repo, paths, base) in planned {
-        let name = repo
-            .strip_prefix(workspace)
-            .unwrap_or(&repo)
-            .to_string_lossy()
-            .replace('/', "_");
+        // `repos_in` found every repo by descending from `workspace`: its name is the components below it
+        let name = repo.components().skip(workspace.components().count())
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("_");
         let name = if name.is_empty() { "workspace".to_string() } else { name };
         let tar = dropped_dir.join(format!("{name}.uncommitted.tar.gz"));
         let list = dropped_dir.join(format!("{name}.files"));

@@ -101,7 +101,7 @@ async fn a_resident_bound_at_the_provisional_window_is_rehomed_to_the_served_win
     let before = local.current_binding().expect("local binding");
     let remote_before = remote.current_binding().expect("remote binding");
     let model = before.requested_model().to_string();
-    assert_eq!(before.context_window, crate::inference::planning::MIN_SERVE_CTX, "bound at the provisional window");
+    assert_eq!(before.context_window, PROVISIONAL_WINDOW, "bound at the provisional window");
     let served = 60_672;
 
     assert_eq!(registry.rehome_reason_at(root.path(), &model, |_| Some(served)), Some(RehomeReason::WindowChanged));
@@ -118,6 +118,10 @@ async fn a_resident_bound_at_the_provisional_window_is_rehomed_to_the_served_win
     assert!(Arc::ptr_eq(&after, &local.current_binding().expect("still bound")), "no store on a matching binding");
 }
 
+/// The window a resident is bound at before the served one is known: any value the served window (60,672 here)
+/// differs from, so the re-home has something to correct. Not the planner's floor; nothing here plans.
+const PROVISIONAL_WINDOW: u32 = 4_096;
+
 /// A resident's brain config: the deterministic heuristic adapter, no grounding, no hands.
 fn cfg_for(persona_id: uuid::Uuid, name: &str) -> crate::cognition::persona_workspace::PersonaBrainConfig {
     crate::cognition::persona_workspace::PersonaBrainConfig {
@@ -130,7 +134,7 @@ fn cfg_for(persona_id: uuid::Uuid, name: &str) -> crate::cognition::persona_work
         embedder: None,
         tool_executor: None,
         experience: None,
-        context_window: crate::inference::planning::MIN_SERVE_CTX,
+        context_window: PROVISIONAL_WINDOW,
         defer_recall: false,
         defer_grounding: false,
         suppress_recall: false,
