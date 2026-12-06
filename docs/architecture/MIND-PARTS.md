@@ -639,6 +639,16 @@ against the named baseline):
    into working memory and wakes nothing. Her `Resident` owns her cycle as a field. Her working memory is a Keeper
    that her parts are started with, and the four tables become her one entry. Each slice below needs this, because
    every one of them is a part writing to her state.
+   *Where she is assembled today, three places, two of them lazy:* her cycle is built at boot into the registry
+   (`supervisor/materialize_adapters.rs:594`); `spawn_persona_service` makes her conversation and hand-spawns her
+   serve loop on a tokio task (`host.rs:83`); and her conversation starts her `Resident` on its first poll
+   (`polled.rs:280`, `MindFeed::boot`). `PersonaContext` holds no cycle, so the loop looks it up.
+   *Steps:* (a) `spawn_persona_service` starts her `Resident` once, from her context and her cycle, before her
+   conversation primes, and hands it to the conversation, so `MindFeed`'s lazy boot is deleted; her parts are
+   started with her working memory, and a `Landings` Sense (a landed handle folded into her working memory, and a
+   perception that wakes her) replaces `dispatch_listener`'s spawn. (b) `PersonaContext` carries her cycle, and the
+   loop's registry lookups go. (c) The registry's `cycles` and `mind_cycles` become her `Resident`'s fields; the
+   registry keeps only her template and checkpoint, read through her. The serve loop's spawn itself goes in slice 4.
 1. Hands not awaited: ToolResult sense appends landings by activity; delete the batch await and ceiling. First,
    because it is the live wait that holds her act for as long as any call runs. A call released from her act by its
    `Stalled` goes on as a handle (today's background receipt), so `is_long_running`'s hand-kept list is deleted and the
