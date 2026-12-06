@@ -52,20 +52,20 @@ registry adapter, one of many."*
   serving pays nothing for it). The source gene keeps its identity. The translated gene gets its own content hash and a
   card naming its parent gene, the exact source and target base revisions, and the transfer method, so every mind on
   that target revision reuses it without paying the translation again.
-- **Search ranks by expected gain on the receiving mind, conservatively** (Joel: "assume the transfer isn't as good as
-  the native form by some penalty"). A transfer's prior is the donor's native gain minus the measured transfer penalty
-  between those two base revisions (penalty = native gain on the donor minus translated gain on the recipient, on the
-  same held-out tasks; gains, never raw scores). Each candidate carries predicted gain and its uncertainty, estimated
-  across independent tasks or PRs (fifty checks from one fix are one sample); search ranks by the lower bound and still
-  surfaces an uncertain, promising candidate for a cheap trial. Direct evidence in her academy overturns the prior.
-  Retrieval by cosine is only the cheap nominator; alignment error predicts the penalty only once it is shown to predict
-  behavioural loss. For a gene to *build from*, the measure is the descendant's gain after the same small correction
-  budget, not the parent's first score.
-- **Trials are continuous, through the composer's weights** (Joel: "you can trial many in a continuous fashion because
-  you control their contribution weight in a soft multiplexer"). A candidate is tried at small contribution beside the
-  genes she already mixes, never as a swap; weights are varied a few at a time and occasionally one is removed so each
-  outcome is attributable, and the weights actually used are recorded with it. A nonzero weight still pages the whole
-  adapter, so each trial records the bytes it moved and the placer admits only what fits the window.
+- **She keeps the ledger and learns her own mix, boldly** (Joel, 2026-12-06: "She can keep track of all of this
+  otherwise you're not using genes, and not using them in the right mix. It should learn and ledger to do so"; "How do you
+  rapidly learn so timidly?"). Her gene ledger is part of her, beside her genome: every gene she has tried, on which base
+  revision, at which weights, in which kind of work, with what outcome and at what cost. Her composer learns the mix from
+  it; no registry or operator decides it for her. A transfer's starting estimate is the donor's native gain minus the
+  measured penalty between those bases (native gain on the donor minus translated gain on the recipient, same held-out
+  tasks), with its uncertainty counted per independent task. Exploration is optimistic, never timid: an uncertain gene
+  is tried *because* it is uncertain (sampled from its estimate, or ranked by its upper bound), at a weight large enough
+  to show an effect, many candidates in parallel across her work. Boldness is cheap because a mixture weight is not a
+  weight change: a bad trial costs one window and is undone by setting the weight back, so the ledger moves the mix as
+  fast as outcomes arrive. Attribution keeps it honest: weights move a few at a time and a gene is sometimes removed,
+  and the weights actually used are recorded with each outcome. For a gene to *build from*, the measure is the
+  descendant's gain after the same small correction budget, not the parent's first score. A nonzero weight pages the
+  whole adapter, so each trial records the bytes it moved and the placer admits only what fits the window.
 
 ## 2. The gene card — self-describing, never hand-stamped
 
