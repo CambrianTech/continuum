@@ -205,10 +205,11 @@ pub(super) fn persona_identity_card(
         // role threading — the persona is still named, just role-less on the wire.
         role: card
             .role
+            .as_ref()
             .map(|r| r.as_str().to_string())
-            .unwrap_or_default(),
+            .and_then(airc_core::identity::Label::new),
         // The self-authored bio lives in the OPEN profile map; empty when unset.
-        bio: card.profile.get("bio").cloned().unwrap_or_default(),
+        bio: card.profile.get("bio").cloned().and_then(airc_core::identity::Label::new),
         integrations,
         // `status` (away) and `fingerprint` (pubkey-derived, computed by airc
         // tooling) are not authored here — Default leaves them empty.

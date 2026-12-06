@@ -146,12 +146,10 @@ impl ActionCommand for RoomMembers {
                         .filter(|s| !s.is_empty()),
                     role: identity
                         .as_ref()
-                        .map(|i| i.role.clone())
-                        .filter(|s| !s.is_empty()),
+                        .and_then(|i| i.role.clone().map(airc_core::identity::Label::into_string)),
                     bio: identity
                         .as_ref()
-                        .map(|i| i.bio.clone())
-                        .filter(|s| !s.is_empty()),
+                        .and_then(|i| i.bio.clone().map(airc_core::identity::Label::into_string)),
                     runtime: c.runtime,
                     availability: c.availability.map(|a| format!("{a:?}").to_lowercase()),
                     last_seen_secs_ago: now_ms.saturating_sub(c.last_seen_ms) / 1000,
