@@ -25,8 +25,8 @@ fn adopted_candidate_resolves_source_wait_without_satisfying_newer_request()
     ledger.record_refusal(request, candidate, RefusalKind::SourceAuthorization, "checks Unknown");
     ledger.save(&path)?;
     let mut restarted = super::ConsumeLedger::read(&path)?;
-    assert!(matches!(deploy_health::read(root.path(), "4a2e3a004"),
-        DeployHealth::Blocked { refusal } if refusal.kind == RefusalKind::SourceAuthorization
+    assert!(matches!(deploy_health::read(root.path(), "4a2e3a004", 0),
+        DeployHealth::Blocked { refusal, .. } if refusal.kind == RefusalKind::SourceAuthorization
             && refusal.build == candidate));
     restarted.landed(candidate);
     assert!(restarted.refusal.is_some(), "handoff is not observed adoption");
@@ -36,8 +36,8 @@ fn adopted_candidate_resolves_source_wait_without_satisfying_newer_request()
     assert_eq!(restarted.failures, ledger.failures);
     assert_eq!(restarted.resource_deferrals, ledger.resource_deferrals);
     restarted.save(&path)?;
-    assert!(matches!(deploy_health::read(root.path(), "5e01cca39"), DeployHealth::Pending { .. }));
-    assert!(matches!(deploy_health::read(root.path(), "5a765f7a1"), DeployHealth::Running));
+    assert!(matches!(deploy_health::read(root.path(), "5e01cca39", 0), DeployHealth::Pending { .. }));
+    assert!(matches!(deploy_health::read(root.path(), "5a765f7a1", 0), DeployHealth::Running));
     // Existing unrelated failure memory must not be forgiven by incident recovery.
     restarted.record_failure(request);
     restarted.record_refusal(request, candidate, RefusalKind::SourceAuthorization, "checks Unknown");
@@ -62,8 +62,8 @@ fn consumer_save_preserves_selection_and_refusal_for_health() -> Result<(), Box<
     ledger.record_refusal("abcdef1234567", "abcdef1234567", RefusalKind::CheckoutDirty, "owner edits");
     ledger.save(&path)?;
     assert_eq!(super::ConsumeLedger::read(&path)?, ledger);
-    assert!(matches!(deploy_health::read(root.path(), "123456789abcd"),
-        DeployHealth::Blocked { refusal } if refusal.kind == RefusalKind::CheckoutDirty));
+    assert!(matches!(deploy_health::read(root.path(), "123456789abcd", 0),
+        DeployHealth::Blocked { refusal, .. } if refusal.kind == RefusalKind::CheckoutDirty));
 
     let ledger = super::ConsumeLedger {
         selection: Some(DeploySelection { request: "abcdef1234567".into(), build: "7654321abcdef".into() }),
@@ -71,8 +71,8 @@ fn consumer_save_preserves_selection_and_refusal_for_health() -> Result<(), Box<
     };
     ledger.save(&path)?;
     assert_eq!(super::ConsumeLedger::read(&path)?, ledger);
-    assert!(matches!(deploy_health::read(root.path(), "123456789abcd"), DeployHealth::Pending { .. }));
-    assert!(matches!(deploy_health::read(root.path(), "7654321abcdef"), DeployHealth::Running));
+    assert!(matches!(deploy_health::read(root.path(), "123456789abcd", 0), DeployHealth::Pending { .. }));
+    assert!(matches!(deploy_health::read(root.path(), "7654321abcdef", 0), DeployHealth::Running));
 
     super::ConsumeLedger::default().save(&path)?;
     assert!(!path.exists(), "only a wholly empty ledger is retired");
