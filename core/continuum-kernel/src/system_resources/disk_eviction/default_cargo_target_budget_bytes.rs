@@ -527,7 +527,7 @@ impl CargoTargetPool {
 
     /// A symlink, or on Windows a reparse point (junction): an entry that names another
     /// place. One definition for the root check and the tree walk.
-    pub(super) fn is_redirect(metadata: &std::fs::Metadata) -> bool {
+    pub(crate) fn is_redirect(metadata: &std::fs::Metadata) -> bool {
         let redirected = metadata.file_type().is_symlink();
         #[cfg(windows)]
         let redirected = {

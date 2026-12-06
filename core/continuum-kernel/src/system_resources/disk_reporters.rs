@@ -58,6 +58,10 @@ pub struct TrackedDir {
     /// whether or not the root file itself exists (a log between rotation and
     /// reopen is all predecessor). Empty for a directory class.
     companions: &'static [&'static str],
+    /// Its size as measured nodes, re-walked only where the change feed says something changed (`size_tree`).
+    tree: size_tree::SizeTree,
+    /// The OS change feed on its root, once the root exists (`change_feed`).
+    feed: parking_lot::Mutex<Option<change_feed::ChangeFeed>>,
 }
 
 impl TrackedDir {
@@ -67,6 +71,7 @@ impl TrackedDir {
 
     /// A class rooted at one FILE plus the companion files it owns (see `companions`).
     pub fn with_companions(name: &'static str, path: PathBuf, companions: &'static [&'static str]) -> Arc<Self> {
+        let path_for_tree = path.clone();
         Arc::new(Self {
             name,
             path,
@@ -78,6 +83,8 @@ impl TrackedDir {
             walk_ms: AtomicU64::new(0),
             next_due_ms: AtomicU64::new(0),
             companions,
+            tree: size_tree::SizeTree::new(path_for_tree),
+            feed: parking_lot::Mutex::new(None),
         })
     }
 
@@ -96,6 +103,39 @@ impl TrackedDir {
 
     pub fn path(&self) -> &std::path::Path {
         &self.path
+    }
+
+    /// One event from the OS change feed on this class's root.
+    pub(crate) fn changed(&self, event: notify::Result<notify::Event>) {
+        match change_feed::classify(&event) {
+            change_feed::Change::Paths(paths) => paths.iter().for_each(|path| self.tree.mark(path)),
+            change_feed::Change::Everything => self.tree.mark_all(),
+            change_feed::Change::Nothing => {}
+        }
+    }
+
+    /// Measure what changed since the last pass. A file root (a store and its companions) is weighed whole: it is
+    /// a handful of stats. A directory class is watched from before its first walk, so no change during that walk
+    /// is missed; while its root cannot be watched (not created yet) it is walked whole each pass.
+    pub(crate) fn measure(self: &Arc<Self>, claim: Option<size_tree::Claim<'_>>) -> size_tree::Refresh {
+        let is_file_root = !self.companions.is_empty()
+            || std::fs::symlink_metadata(&self.path).is_ok_and(|metadata| metadata.is_file());
+        if is_file_root {
+            let walk = self.walk();
+            return size_tree::Refresh { total: walk, walked: walk, nodes: 1, dirty: 1, claimed: Vec::new() };
+        }
+        let mut feed = self.feed.lock();
+        if feed.is_none() {
+            match change_feed::watch(self) {
+                Ok(watching) => *feed = Some(watching),
+                Err(error) => {
+                    self.tree.mark_all();
+                    continuum_base::probe!(class = "disk.scan.unwatched", class_name = self.name, %error, "the class cannot be watched yet; it is walked whole until it can");
+                }
+            }
+        }
+        drop(feed);
+        self.tree.refresh(claim)
     }
 
     pub(crate) fn citizen(&self) -> Option<uuid::Uuid> {
@@ -197,6 +237,8 @@ impl TrackedDir {
 /// writers all use the same TrackedDir instances and scanner.
 mod registry;
 mod class_writer;
+mod change_feed;
+mod size_tree;
 mod standard;
 pub use standard::standard_tracked_dirs;
 pub use class_writer::ClassWriter;
@@ -333,55 +375,22 @@ pub(crate) fn walk_tree(path: &std::path::Path) -> TreeWalk {
     walk
 }
 
-struct CitizenTargetObservation {
-    path: PathBuf,
-    peer: uuid::Uuid,
-    walk: TreeWalk,
-}
-
-/// One inclusive citizen scan, also observing Cargo-marked derived subtrees.
-/// Names shortlist candidates; Cargo's markers establish class. Children belong
-/// to the scanner/broker only: the parent remains the single disk reporter even
-/// when publication fails, or a durable child is restored before this scan.
-fn walk_citizen_tree(root: &std::path::Path) -> (TreeWalk, Vec<CitizenTargetObservation>) {
-    fn walk(path: &std::path::Path, root: &std::path::Path, found: &mut Vec<CitizenTargetObservation>) -> TreeWalk {
-        let mut measured = TreeWalk::default();
-        let Ok(entries) = std::fs::read_dir(path) else { return measured };
-        for entry in entries.flatten() {
-            measured.entries = measured.entries.saturating_add(1);
-            let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else { continue };
-            #[cfg(windows)]
-            { use std::os::windows::fs::MetadataExt;
-              if metadata.file_attributes() & 0x400 != 0 { continue; } }
-            if metadata.file_type().is_symlink() { continue; }
-            if metadata.is_dir() {
-                let child = entry.path();
-                let name = entry.file_name();
-                let candidate = name.to_str().is_some_and(|name| name == "target" || name.starts_with("target-"));
-                let peer = child.strip_prefix(root.join("peers")).ok()
-                    .and_then(|relative| relative.components().next())
-                    .and_then(|component| component.as_os_str().to_str())
-                    .and_then(|id| uuid::Uuid::parse_str(id).ok());
-                if let Some(peer) = peer.filter(|_| candidate && super::citizen_workspace_pool::is_cargo_target(&child)) {
-                    let child_walk = walk_tree(&child);
-                    measured.entries = measured.entries.saturating_add(child_walk.entries);
-                    measured.bytes = measured.bytes.saturating_add(child_walk.bytes);
-                    found.push(CitizenTargetObservation { path: child, peer, walk: child_walk });
-                } else {
-                    let child_walk = walk(&child, root, found);
-                    measured.entries = measured.entries.saturating_add(child_walk.entries);
-                    measured.bytes = measured.bytes.saturating_add(child_walk.bytes);
-                }
-            } else { measured.bytes = measured.bytes.saturating_add(metadata.len()); }
+/// The citizens class claims each citizen's Cargo target (`peers/<peer>/.../target` or `target-*`, with both Cargo
+/// markers): it is measured apart and charged to that citizen's own pool, while the class's total keeps it.
+fn citizen_target(root: &std::path::Path) -> impl Fn(&std::path::Path) -> Option<uuid::Uuid> + Sync + '_ {
+    move |dir: &std::path::Path| {
+        let candidate = dir.file_name().and_then(|name| name.to_str()).is_some_and(|name| name == "target" || name.starts_with("target-"));
+        if !candidate {
+            return None;
         }
-        measured
+        let peer = dir.strip_prefix(root.join("peers")).ok()
+            .and_then(|relative| relative.components().next())
+            .and_then(|component| component.as_os_str().to_str())
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())?;
+        super::citizen_workspace_pool::is_cargo_target(dir).then_some(peer)
     }
-    let mut found = Vec::new();
-    let measured = walk(root, root, &mut found);
-    (measured, found)
 }
 
-/// Scanner tick — 5 minutes, and the FLOOR between two walks of one tree.
 /// Disk-class sizes move on build/download timescales, not milliseconds.
 const SCAN_INTERVAL: Duration = Duration::from_secs(300);
 
@@ -474,34 +483,39 @@ impl Daemon for DiskUsageScanner {
             }
             let class = dir.clone();
             let citizens = dir.class() == "citizens";
-            // Walk on the blocking pool — a deep tree must never stall
-            // the async runtime the substrate's minds run on. The citizens tree also
-            // observes Cargo targets; every other class weighs itself and the
-            // companions it declares (`TrackedDir::walk`, card 0af5d5ec).
+            // On the blocking pool — a deep tree must never stall the async runtime the
+            // substrate's minds run on. Only what the change feed marked is walked
+            // (`size_tree`); the citizens class also claims each citizen's Cargo target.
             let began = Instant::now();
-            let walked = tokio::task::spawn_blocking(move || {
-                if citizens { walk_citizen_tree(&class.path) } else { (class.walk(), Vec::new()) }
+            let measured = tokio::task::spawn_blocking(move || {
+                let root = class.path.clone();
+                let claim = citizen_target(&root);
+                class.measure(citizens.then_some(&claim as size_tree::Claim<'_>))
             }).await;
             let took = began.elapsed();
-            match walked {
-                Ok((walk, targets)) => {
-                    for target in targets {
-                        match registry::observe_citizen_target(&target.path, target.peer).await {
+            match measured {
+                Ok(refresh) => {
+                    for target in refresh.claimed {
+                        match registry::observe_citizen_target(&target.path, target.owner).await {
                             Ok(child) => child.record_walk(target.walk, took, self.started.elapsed().as_millis() as u64),
                             Err(error) => {
                                 tracing::warn!(%error, "citizen Cargo observation remains charged to its parent");
                             }
                         }
                     }
+                    let walk = TreeWalk { bytes: refresh.total.bytes, entries: refresh.walked.entries };
                     dir.record_walk(walk, took, self.started.elapsed().as_millis() as u64);
                     continuum_base::probe!(
                         class = "disk.scan.walk",
                         class_name = dir.name,
-                        bytes = walk.bytes,
-                        entries = walk.entries,
+                        bytes = refresh.total.bytes,
+                        entries = refresh.walked.entries,
+                        entries_held = refresh.total.entries,
+                        nodes = refresh.nodes as u64,
+                        dirty = refresh.dirty as u64,
                         walk_ms = took.as_millis() as u64,
                         next_walk_in_s = next_scan_delay(took).as_secs(),
-                        "one cache class measured — its walk's cost sets when it is measured again"
+                        "one cache class measured: only the nodes the change feed marked were walked"
                     );
                 }
                 // A walk that panicked measured nothing: the last value stands, never
@@ -670,9 +684,12 @@ mod tests {
         std::fs::write(target.join("derived"), vec![0u8; 4096]).unwrap();
         std::fs::create_dir_all(workspace.join("target-not-cargo")).unwrap();
         std::fs::write(workspace.join("target-not-cargo/work"), b"authored").unwrap();
-        let (parent, children) = walk_citizen_tree(citizen.path());
+        let citizens = TrackedDir::new("citizens", citizen.path().to_path_buf());
+        let claim = citizen_target(citizen.path());
+        let refresh = citizens.measure(Some(&claim));
+        let (parent, children) = (refresh.total, refresh.claimed);
         assert_eq!(children.len(), 1, "a target name without both Cargo markers stays work");
-        assert_eq!(children[0].peer, peer);
+        assert_eq!(children[0].owner, peer);
         assert_eq!(children[0].path, target);
         assert_eq!(parent.bytes, walk_tree(citizen.path()).bytes,
             "parent always retains the complete charge, including failed child publication");
