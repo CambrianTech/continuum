@@ -160,76 +160,6 @@ pub fn project_ledger(
         .find(|l| l.card_id == card)
 }
 
-/// Required status contains only source identity and an executable expansion route.
-/// Unbounded author text remains in the store and the optional inline rendering.
-pub fn render_reference_for_turn(l: &CardLedger, reader: uuid::Uuid) -> String {
-    format!("[ledger] {} Full saved note is expandable with work/get(card_id=\"{}\"); inline detail may yield to the conversation budget.", attribution(l, reader), l.card_id)
-}
-
-fn attribution(l: &CardLedger, reader: uuid::Uuid) -> String {
-    let relation = if l.by.is_nil() { "author unknown" }
-        else if l.by == reader { "your saved note" }
-        else { "peer handoff; not your own observation" };
-    format!("Card {} | author {} | recorded at {} Unix ms | {relation}:", l.card_id, l.by, l.at_ms)
-}
-
-/// The ledger as an attributed note her work turn opens with. The current reader
-/// distinguishes her own record from a peer handoff; neither overrides newer receipts.
-pub fn render_for_turn(l: &CardLedger, reader: uuid::Uuid) -> String {
-    const CAP: usize = 6;
-    let mut out = format!("[ledger] {}", attribution(l, reader));
-    if !l.known.is_empty() {
-        out.push_str("\n  Reported findings:");
-        for k in l.known.iter().take(CAP) {
-            out.push_str(&format!("\n   - {}", k.trim()));
-        }
-        if l.known.len() > CAP {
-            out.push_str(&format!("\n   - (+{} more)", l.known.len() - CAP));
-        }
-    }
-    if !l.hypotheses.is_empty() {
-        out.push_str("\n  Hypotheses:");
-        for h in l.hypotheses.iter().take(CAP) {
-            let mut line = format!("\n   - {}", h.claim.trim());
-            if !h.evidence_for.is_empty() {
-                line.push_str(&format!(" [for: {}]", h.evidence_for.join("; ")));
-            }
-            if !h.evidence_against.is_empty() {
-                line.push_str(&format!(" [against: {}]", h.evidence_against.join("; ")));
-            }
-            if !h.test.trim().is_empty() {
-                line.push_str(&format!(" → test: {}", h.test.trim()));
-            }
-            out.push_str(&line);
-        }
-    }
-    if !l.unknown.trim().is_empty() {
-        out.push_str(&format!("\n  Load-bearing unknown: {}", l.unknown.trim()));
-    }
-    if let Some(fix) = l.decided_fix.as_deref().filter(|f| !f.trim().is_empty()) {
-        out.push_str(&format!("\n  Decided fix: {}", fix.trim()));
-    }
-    if !l.next_test.trim().is_empty() {
-        out.push_str(&format!("\n  Proposed next test: {}", l.next_test.trim()));
-    }
-    out.push_str(
-        "\n  Use this note with the current card requirements and newer tool receipts. \
-         Reuse supported findings; reconcile conflicts or unrelated notes before acting. \
-         End this turn with work/note to record your findings for this card.",
-    );
-    out
-}
-
-/// The fact pinned when no ledger exists yet — the instruction is present on act one.
-pub fn render_absent() -> String {
-    "[ledger] No ledger exists for this card yet. Before your turn ends, write one with \
-     work/note: what you established (file:range → what it showed; test → failing assertion), \
-     the competing hypotheses each with the observation that would settle it, the one unknown \
-     the answer turns on, and the next test to run. The next turn — yours or a peer's — opens \
-     from it instead of re-orienting."
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,52 +204,5 @@ mod tests {
         let l = project_ledger(&posts, card).expect("a ledger exists");
         assert_eq!(l.unknown, "new");
         assert_eq!(project_ledger(&posts, uuid::Uuid::from_u128(9)), None);
-    }
-
-    // Regression for card 49308239: a peer's unrelated note on ddbab098 was rendered
-    // without author/time and promoted to the holder's unquestionable working memory.
-    // Preserve the handoff and next test, but expose provenance and cap the entries.
-    #[test]
-    fn the_turn_fact_attributes_handoffs_and_stays_short() {
-        let l = CardLedger {
-            card_id: uuid::Uuid::from_u128(7),
-            known: (0..10).map(|i| format!("k{i}")).collect(),
-            hypotheses: vec![LedgerHypothesis {
-                claim: "precedence bug".into(),
-                evidence_for: vec!["fixture reproduces".into()],
-                evidence_against: vec![],
-                test: "run rule test".into(),
-            }],
-            unknown: "which branch".into(),
-            next_test: "cargo test -p ruff_linter era".into(),
-            decided_fix: None,
-            at_ms: 1,
-            by: uuid::Uuid::from_u128(1),
-        };
-        let s = render_for_turn(&l, l.by);
-        assert!(s.starts_with("[ledger]"));
-        assert!(s.contains(&format!(
-            "Card {} | author {} | recorded at 1 Unix ms",
-            l.card_id, l.by
-        )));
-        assert!(s.contains("your saved note"));
-        assert!(s.contains("Proposed next test: cargo test"));
-        assert!(s.contains("(+4 more)"), "known is capped: {s}");
-        assert!(s.contains("→ test: run rule test"));
-        let handoff = render_for_turn(&l, uuid::Uuid::from_u128(2));
-        assert!(handoff.contains("peer handoff; not your own observation"));
-        assert!(!handoff.contains("your saved note"));
-        assert!(handoff.contains("newer tool receipts"));
-        assert!(handoff.contains("Proposed next test: cargo test"));
-        let unknown = render_for_turn(
-            &CardLedger {
-                by: uuid::Uuid::nil(),
-                ..l
-            },
-            uuid::Uuid::nil(),
-        );
-        assert!(unknown.contains("author unknown"));
-        assert!(!unknown.contains("your saved note"));
-        assert!(render_absent().contains("work/note"));
     }
 }

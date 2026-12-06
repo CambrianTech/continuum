@@ -13,14 +13,10 @@ async fn substrate_notices_survive_attention_and_history_pressure_once() {
     wm.record_fact("[no-deliverable] No workspace change yet.");
     wm.pin_fact("hands", "[hands] The workspace remains bound.");
     // Arbitrary ledger author text uses the source-owned expansion route.
-    use crate::experience::ledger::{CardLedger, render_for_turn, render_reference_for_turn};
-    let ledger = CardLedger {
-        card_id: Uuid::new_v4(), by: Uuid::new_v4(),
-        decided_fix: Some("large-ledger-detail ".repeat(4_000)),
-        ..Default::default()
-    };
-    let reference = render_reference_for_turn(&ledger, ledger.by);
-    wm.pin_expandable_fact("ledger", &reference, Some(render_for_turn(&ledger, ledger.by)));
+    let card_id = Uuid::new_v4();
+    let reference = format!("[ledger] Full saved note is expandable with work/get(card_id=\"{card_id}\")");
+    let detail = || format!("[ledger] Decided fix: {}", "large-ledger-detail ".repeat(4_000));
+    wm.pin_expandable_fact("ledger", &reference, Some(detail()));
 
     let faculty = LlmDeliberationFaculty::new(
         Uuid::new_v4(), "T", "You are T.", Arc::new(HeuristicInferenceAdapter::new()),
@@ -50,7 +46,7 @@ async fn substrate_notices_survive_attention_and_history_pressure_once() {
             assert_eq!(text.matches("[no-deliverable]").count(), 1, "window {window}");
             assert_eq!(text.matches("[hands]").count(), 1, "window {window}");
             assert_eq!(text.matches(crate::cognition::framing_echo::NOTICES_HEADER).count(), 1, "window {window}");
-            assert!(text.contains(&format!("work/get(card_id=\"{}\")", ledger.card_id)), "window {window}");
+            assert!(text.contains(&format!("work/get(card_id=\"{card_id}\")")), "window {window}");
         }
         assert!(sent > 0, "some window holds her notices");
         // Cormac on #5376: both sides, so a refusal path that never runs cannot pass.
@@ -62,7 +58,7 @@ async fn substrate_notices_survive_attention_and_history_pressure_once() {
     assert!(fitted.messages.iter().any(|message| message.content_text().contains("large-ledger-detail")));
     wm.pin_fact("ledger", "[ledger] No saved note remains.");
     assert!(wm.notice_details().is_empty(), "replacement retires old expandable detail");
-    wm.pin_expandable_fact("ledger", &reference, Some(render_for_turn(&ledger, ledger.by)));
+    wm.pin_expandable_fact("ledger", &reference, Some(detail()));
     wm.end_of_turn();
     assert!(wm.notice_details().is_empty(), "detail and reference share expiry");
     assert!(!wm.notices().iter().any(|notice| notice.contains("work/get")));
