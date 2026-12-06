@@ -520,7 +520,8 @@
             // the real disk classes, rooted in a temporary home, as boot registers them (minds' KV lives there)
             crate::system_resources::disk_reporters::prepare_writer_fixture().await;
             let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path.clone(), ..Default::default() }).expect("test: the model loads");
-            let window = std::num::NonZeroU32::new(u32::try_from(depth + tokens + 512).expect("test: a window fits u32")).expect("test: nonzero");
+            // BENCH_WINDOW: each mind's window (the model's full window is the live shape); else just what the turn needs
+            let window = std::num::NonZeroU32::new(env("BENCH_WINDOW").unwrap_or(u32::try_from(depth + tokens + 512).expect("test: a window fits u32"))).expect("test: nonzero"); // unwrap_or: the bench's own default
             let allocation = GenerationAllocation::new(window, streams);
             let mut state = backend.start_scheduler(allocation).expect("test: the scheduler starts");
             let settled = state.wait_for(|state| !matches!(state, crate::inference::backends::persona_scheduler::EngineState::Starting(_))).await.expect("test: the engine settles").clone();
@@ -534,14 +535,24 @@
                     format!("<|im_start|>user\nMind {mind}: {body}\nSummarize the passage in one sentence.<|im_end|>\n<|im_start|>assistant\n")
                 })
                 .collect();
-            let started = std::time::Instant::now();
-            let mut answers = Vec::with_capacity(minds);
-            for prompt in &prompts {
+            // round 1 warms each mind's context (one token); round 2, measured, appends a short tail to it and asks
+            // for a long answer: the live shape, where a turn reuses her prefix and decode dominates
+            let ids: Vec<uuid::Uuid> = (0..minds).map(|_| uuid::Uuid::new_v4()).collect();
+            let submit = |who: uuid::Uuid, text: &str, stable: Option<&str>, max: usize| {
                 let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
-                let turn = TurnPrompt { text: super::PromptText::Whole { text: prompt, stable_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: None };
-                let who = uuid::Uuid::new_v4();
-                answers.push(backend.submit_for_persona(allocation, Some(who), Some(who), turn, tokens, sampler, &[], &[]).expect("test: the turn submits"));
+                let turn = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: stable }, urgency: continuum_sage::component::Urgency::Want, request: None };
+                backend.submit_for_persona(allocation, Some(who), Some(who), turn, max, sampler, &[], &[]).expect("test: the turn submits")
+            };
+            let warm: Vec<_> = ids.iter().zip(&prompts).map(|(who, prompt)| submit(*who, prompt, Some(prompt), 1)).collect();
+            for answer in warm {
+                let _ = answer.collect().await.expect("test: a warm-up turn answers");
             }
+            let seconds: Vec<String> = prompts
+                .iter()
+                .map(|prompt| format!("{prompt}.<|im_end|>\n<|im_start|>user\nNow write a long, detailed essay about mills and rivers, at least 600 words.<|im_end|>\n<|im_start|>assistant\n"))
+                .collect();
+            let started = std::time::Instant::now();
+            let answers: Vec<_> = ids.iter().zip(prompts.iter().zip(&seconds)).map(|(who, (first, second))| submit(*who, second, Some(first), tokens)).collect();
             let mut collected = Vec::with_capacity(minds);
             for answer in answers {
                 collected.push(answer.collect().await.expect("test: a turn answers"));
