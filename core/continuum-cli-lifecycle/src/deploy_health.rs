@@ -49,13 +49,16 @@ pub enum DeployHealth {
     },
 }
 
-/// A live sample of the volume a capacity refusal named, taken by the caller through the capacity
-/// owner (`continuum_kernel::paths::artifacts::check_capacity`); this crate does not measure disks.
+/// The volume a capacity refusal named, as its owner last published it
+/// (`continuum_kernel::paths::artifacts::published_capacity`, read from the disk monitor's sample):
+/// this crate does not measure disks, and a health read never starts a sample.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "now", rename_all = "snake_case")]
 pub enum CapacityNow {
     Admits,
     Refuses { reason: String },
+    /// No published sample to judge (the monitor has not published one, or the path does not resolve).
+    Unmeasured { reason: String },
 }
 
 /// Read the existing request, consumer receipt and deploy hold. Missing evidence while a
@@ -151,8 +154,8 @@ pub fn read(root: &std::path::Path, running: &str, now_ms: u64) -> DeployHealth 
 }
 
 impl DeployHealth {
-    /// The volume to measure again, and the bytes its refusal projected: only a volume-capacity
-    /// refusal has one (a filesystem or operational refusal clears by explicit retry, never a sample).
+    /// The volume to read the published capacity of, and the bytes its refusal projected: only a
+    /// volume-capacity refusal has one (a filesystem or operational refusal clears by explicit retry).
     pub fn capacity_probe(&self) -> Option<(&std::path::Path, u64)> {
         match self {
             Self::Blocked { deferral: Some(d), .. } => Some((d.path.as_path(), d.projected_bytes)),
@@ -160,14 +163,15 @@ impl DeployHealth {
         }
     }
 
-    /// `capacity`: the caller's sample of [`Self::capacity_probe`]'s volume, taken now.
+    /// `capacity`: [`Self::capacity_probe`]'s volume as its owner last published it.
     pub fn line(&self, now_ms: u64, capacity: Option<&CapacityNow>) -> String {
         match self {
             Self::NoRequest | Self::Running => String::new(),
             Self::Blocked { refusal, .. } => {
                 let now = match capacity {
                     Some(CapacityNow::Admits) => "; the volume admits it now".to_string(),
-                    Some(CapacityNow::Refuses { reason }) => format!("; measured now: {reason}"),
+                    Some(CapacityNow::Refuses { reason }) => format!("; the volume still refuses it: {reason}"),
+                    Some(CapacityNow::Unmeasured { reason }) => format!("; the volume now: {reason}"),
                     None => String::new(),
                 };
                 format!(" · deploy blocked {}s: {}{now}", now_ms.saturating_sub(refusal.since_ms) / 1_000, refusal.receipt(now_ms))

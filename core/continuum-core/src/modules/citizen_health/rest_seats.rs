@@ -248,7 +248,7 @@ impl ServiceModule for CitizenHealthModule {
             let named: Vec<String> = stuck.iter().map(|a| a.line()).collect();
             said.push_str(&format!(" · residents stuck: {}", named.join("; ")));
         }
-        said.push_str(&deploy_now().await.line);
+        said.push_str(&deploy_now().line);
         crate::modules::grid::say_in_org_room(&said).await;
         Ok(())
     }
@@ -259,7 +259,7 @@ impl ServiceModule for CitizenHealthModule {
                 let mut h = assemble(Read::Peek);
                 h.review_queue = super::review_queue::read().await;
                 let v = verdict(&h);
-                let deploy = deploy_now().await;
+                let deploy = deploy_now();
                 CommandResult::json(&serde_json::json!({
                     // BOTH NUMBERS, because the gap between them is the diagnosis and a
                     // machine reader must not be left with the one the verdict did NOT use.
@@ -327,25 +327,20 @@ pub(super) fn last_hour_for_test() -> Option<CitizenHealth> {
 }
 
 /// The node's deploy health as said now: the consumer's receipts and the hold (`deploy_health`), and,
-/// for a volume-capacity refusal, that volume measured again through its owner, so a day-old refusal
-/// is never told as today's disk (IntelMac 2026-12-06).
+/// for a volume-capacity refusal, that volume as the disk monitor last published it, so a day-old
+/// refusal is never told as today's disk (IntelMac 2026-12-06). Reads only: no disk is sampled here.
 struct DeployNow {
     health: continuum_cli_lifecycle::deploy_health::DeployHealth,
     capacity: Option<continuum_cli_lifecycle::deploy_health::CapacityNow>,
     line: String,
 }
 
-async fn deploy_now() -> DeployNow {
-    use continuum_cli_lifecycle::deploy_health::{read, CapacityNow};
+fn deploy_now() -> DeployNow {
     let now_ms = EpochMs::now().millis();
-    let health = read(&crate::paths::continuum_root(), env!("CONTINUUM_BUILD_GIT_SHA"), now_ms);
-    let capacity = match health.capacity_probe() {
-        Some((path, projected)) => Some(match crate::paths::artifacts::check_capacity(path, projected).await {
-            Ok(()) => CapacityNow::Admits,
-            Err(refused) => CapacityNow::Refuses { reason: refused.to_string() },
-        }),
-        None => None,
-    };
+    let health = continuum_cli_lifecycle::deploy_health::read(&crate::paths::continuum_root(), env!("CONTINUUM_BUILD_GIT_SHA"), now_ms);
+    let capacity = health
+        .capacity_probe()
+        .map(|(path, projected)| crate::paths::artifacts::published_capacity(path, projected));
     let line = health.line(now_ms, capacity.as_ref());
     DeployNow { health, capacity, line }
 }
