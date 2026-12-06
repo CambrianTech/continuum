@@ -677,9 +677,14 @@ against the named baseline):
    node's other policies (`decide/policy.rs:101`, `continuum-saved-state`), and (ii) a verb with no history yet is
    watched against the node's quiet stretches over every verb (the measured prior), never a constant. A call that
    never says anything again is still a handle she holds, never a hang of her act.
-   *Validator:* a fixture verb that goes quiet past its history releases the act with `Detached`, then lands; her
-   working memory holds the landing by handle, `mind/landed` is stated once, the parcel is taken once, and a
-   restart keeps the verb's history. Live: zero `persona.act.tool_batch_hung`, and acts that issued a slow call end
+   *Validator (Codex's review of e384056a37):* a fixture verb that goes quiet past its history releases the act with
+   `Detached`, then lands; her working memory holds the landing by handle, `mind/landed` is stated once, the parcel
+   is taken once, and a restart keeps the verb's history. Replayed in both orders of `Landed` and `detached`, and for
+   cancellation, failure and `Joined`, with concurrent turns: the original handle gets exactly one result and at most
+   one wake. A clean install (empty History, no node quiet evidence) and a first silent call: the act still yields
+   and detaches through the existing owner, before the ceiling is removed. Restoring History never runs a call
+   again. Ordinary inline completion is unchanged, and `code/shell`'s non-persona socket callers are checked before
+   its RUNNING handle changes. Live: zero `persona.act.tool_batch_hung`, and acts that issued a slow call end
    at their stall, not at the call's end.
 2. Perception as State: the stage runner's faculties and the Synchronous sources as SAGE parts read by revision;
    delete the tick barrier and the eval-only synchronous mode.
