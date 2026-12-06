@@ -153,10 +153,11 @@ mod boot_during_memory_settle {
         let (pool, need) = (u64::from(TRAINED), 748_305);
         let returning = HostSettle::default().observe(Some(&compressed(34 * GIB))).observe(Some(&compressed(30 * GIB)));
         let whole = PoolFit::Fits { demand: pool, fit: pool };
-        let device = PoolFit::Bounded { demand: pool, fit: pool, by: Bound::Device { room: 40 * GB } };
-        for fit in [whole, device] {
+        let device_fit = 196_608;
+        let device = PoolFit::Bounded { demand: pool, fit: device_fit, by: Bound::Device { room: 40 * GB } };
+        for (fit, launched) in [(whole, pool), (device, device_fit)] {
             let growth = PoolGrowth::of(StreamLayout::PersonaScheduler, &fit);
-            assert_eq!(launch_gate(returning, pool, need, growth), LaunchGate::Launch, "a pool the host cannot grow never waits: {fit:?}");
+            assert_eq!(launch_gate(returning, launched, need, growth), LaunchGate::Launch, "a pool the host cannot grow never waits: {fit:?}");
         }
         let by_host = PoolFit::Bounded { demand: pool, fit: 2_048, by: Bound::Host(HostRoom { available: 16 * GB, displaced: 30 * GIB, released: 0 }) };
         let growth = PoolGrowth::of(StreamLayout::PersonaScheduler, &by_host);
