@@ -270,6 +270,11 @@ impl Default for EmbeddingCache {
 }
 
 impl EmbeddingCache {
+    #[cfg(test)]
+    pub(super) fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -466,6 +471,7 @@ pub struct CachingEmbeddingProvider {
 impl CachingEmbeddingProvider {
     /// Wrap `inner`, sharing the process-global cache — what makes the
     /// compute-once-across-personas property hold in production.
+    /// Pass the uncached backend: wrapping this same cache twice would reacquire its key gate.
     pub fn new(inner: Arc<dyn EmbeddingProvider>) -> Self {
         Self::with_cache(inner, global_embedding_cache())
     }
