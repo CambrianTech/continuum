@@ -77,6 +77,8 @@ silent_secs: number,
  */
 stale: boolean, 
 /**
- * Running a build other than this node's — behind (or ahead of) tip.
+ * How many builds (commit-count) behind this node's canary build the peer is.
+ * 0 = at or ahead of tip; > 0 = stale. `#[serde(default)]` so an older
+ * serialized node folds as 0 (= unknown, never fabricated).
  */
-behind: boolean, };
+commits_behind: number, };
