@@ -17,6 +17,7 @@ continuum-base = { workspace = true }
 continuum-flow = { workspace = true }
 continuum-sage = { workspace = true } # node-bus states and components (disk relief)
 continuum-host = { workspace = true }
+continuum-blocks = { workspace = true } # resources::topology: the regions blocks' forms live in, each a lease on this ledger
 continuum-saved-state = { workspace = true }  # the module-init record the boot's init deadline derives from
 continuum-airc-protocol = { workspace = true }
 continuum-cli-lifecycle = { workspace = true }

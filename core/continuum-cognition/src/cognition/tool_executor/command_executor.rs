@@ -33,14 +33,13 @@
 //! routes via a sharded `DashMap` registry on `&self`); this makes intra-turn
 //! concurrent too. 14 personas firing tool batches never serialize on each other.
 
-use std::borrow::Cow;
 
 use async_trait::async_trait;
-use futures::future::join_all;
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::cognition::result_store;
+use super::dispatch::{dispatch_committed, Refused};
 use super::types::{
     CallVerdict, NativeBatchOutcome, ParsedToolBatch, ToolError, ToolExecutionContext, ToolOutcome,
 };
@@ -520,15 +519,6 @@ pub(crate) fn manual_blanks_in(input: &Value) -> Vec<String> {
     out
 }
 
-/// Why a call in her batch did not run: its arguments, refused typed before dispatch, or the
-/// substrate's refusal of the dispatch itself.
-enum Refused {
-    /// The classifier held it: its generation never committed it (cut, errored, unreported, or
-    /// malformed). Never dispatched.
-    Held(crate::ai::types::CallEnding),
-    Arguments { canonical: String, refusal: crate::sdk_codegen::ArgumentsRefusal },
-    Client(ClientError),
-}
 
 #[async_trait]
 impl ToolExecutor for CommandToolExecutor {
@@ -584,108 +574,15 @@ impl ToolExecutor for CommandToolExecutor {
         // scoped view is a cheap clone over the same transport.
         let scoped = self.conn.scoped(ctx.context_id);
 
-        // Dispatch the whole batch CONCURRENTLY. Native parallel tool calls in a
-        // turn are independent; results correlate by tool_use_id so order is
-        // irrelevant. No per-call FIFO — a burst at O(batch). Each future holds
-        // its own cheap Connection clone, so they share zero mutable state beyond
-        // the lock-free executor underneath.
-        let dispatches = batch.entries().iter().map(|entry| {
-            let conn = scoped.clone();
-            async move {
-                let call = entry.call();
-                // Only a committed call is dispatched: a held one answers with why it never ran.
-                if let Disposed::Held(held) = entry {
-                    return (call.id.clone(), Err(Refused::Held(held.ending())));
-                }
-                // Tool name IS the command name. Map the underscore form some
-                // models emit (`code_read`) back to the slash form (`code/read`)
-                // — but only ALLOCATE when there's actually an underscore; the
-                // slash-native common case borrows (no memcopy).
-                let command: Cow<str> = if call.name.contains('_') {
-                    Cow::Owned(call.name.replace('_', "/"))
-                } else {
-                    Cow::Borrowed(call.name.as_str())
-                };
-                // Value-native dispatch: the input is already a Value, so go
-                // through execute_value — no to_value/from_value round-trip. The
-                // one clone is the genuine borrowed→owned boundary copy (we must
-                // own it to stamp the scope). No per-call timing guard here: it
-                // would allocate on every call (TimingGuard is not a no-op when
-                // logging is off), and dispatch latency is already captured by the
-                // executor's command_completed event + measured by the load harness.
-                // THE MANUAL'S BLANK IS NOT A VALUE — refused here, once, for every verb.
-                // The manual says "emit this SHAPE; every `<replace-with-…>` is a blank you
-                // fill in" and small tiers copy the block: `code/edit <replace-with-string>`
-                // (Kimi, 5090, 2026-09-16), `work/release({"card_id":"<string>"})` ×12 in
-                // a turn (09-14), sixty-four-zero artifact hashes on work/submit ×56 in a
-                // day (M5, 09-16). Each verb refused in its own words and she tried again.
-                // One seam names the FIELD and what belongs in it, and never dispatches.
-                let canonical = crate::ai::tool_dialect::resolve_wire_name(&call.name);
-                let accepted = match super::arguments::accept_before_dispatch(&canonical, &call.input) {
-                    Ok(accepted) => accepted,
-                    Err(refusal) => {
-                        continuum_base::probe!(
-                            class = "tool.call.arguments_refused",
-                            persona = %ctx.persona_name,
-                            command = %canonical,
-                            refusal = %refusal,
-                            "a tool call's arguments did not decode as its command's params — refused before it ran"
-                        );
-                        return (call.id.clone(), Err(Refused::Arguments { canonical, refusal }));
-                    }
-                };
-                // Ok carries the command a wrapped call redirected to, so its own projector reads it.
-                let outcome: Result<(Value, Option<&'static str>), Refused> = match manual_blanks_in(&call.input) {
-                    // A reported note is answered here, before the router: never a command path to
-                    // permission-check or resolve, and her teacher text is the whole result.
-                    _ if is_reported_sentinel(&call.name) => Err(Refused::Client(ClientError::Refused {
-                        command: call.name.clone(),
-                        outcome: None,
-                        reason: format!("reported, not run: {}", call.input),
-                        refusal: None,
-                    })),
-                    blanks if !blanks.is_empty() => {
-                        continuum_base::probe!(
-                            class = "tool.call.manual_blank",
-                            persona = %ctx.persona_name,
-                            command = %command,
-                            fields = %blanks.join(","),
-                            "a tool call carried the manual's placeholder as a value — refused before dispatch"
-                        );
-                        Err(Refused::Client(ClientError::Refused {
-                            command: command.to_string(),
-                            outcome: None,
-                            refusal: None,
-                            reason: format!(
-                                "you sent the manual's blank as a value for {}: the example block is a \
-                                 SHAPE, and `<replace-with-…>` / a run of zeros marks a field YOU fill \
-                                 from your own work (a real path, a real id from the board, the sha256 of \
-                                 your patch). Nothing was run. Put the real value there — or omit the \
-                                 field where the verb says it derives it — and call again.",
-                                blanks
-                                    .iter()
-                                    .map(|f| format!("`{f}`"))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ),
-                        }))
-                    }
-                    _ => {
-                        conn.commands()
-                            .execute_value(accepted.redirect.unwrap_or(command.as_ref()), accepted.input.into_owned()) // unwrap_or: no redirect = the call runs as she named it
-                            .await
-                            .map(|value| (value, accepted.redirect))
-                            .map_err(Refused::Client)
-                    }
-                };
-                (call.id.clone(), outcome)
-            }
-        });
+        // Every committed call runs on her hands (MIND-PARTS §8b): each a SAGE call with a handle and a lifecycle her
+        // parts hear on `mind/task`, all of them at once, and the same act already running joins that call instead of
+        // running twice. A mind no Resident runs here (a harness, an eval) has no hands: its calls are awaited as the
+        // same dispatch, directly. Results correlate by tool_use_id, never position.
+        let outcomes = dispatch_committed(batch, &scoped, ctx).await?;
 
         // Filled by the Ok arm below, correlated by tool_use_id (never position).
         let mut verdicts: Vec<CallVerdict> = Vec::with_capacity(batch.len());
-        let results = join_all(dispatches)
-            .await
+        let results = outcomes
             .into_iter()
             // Each result is its call's: zipped, never indexed, so a result can never lack one.
             .zip(batch.entries().iter().map(Disposed::call))
@@ -816,6 +713,21 @@ impl ToolExecutor for CommandToolExecutor {
                             (reason.clone(), persona_tool_error(attempted, reason))
                         }
                         Refused::Client(other) => (other.to_string(), persona_tool_error(attempted, other.to_string())),
+                        Refused::Panicked { verb } => {
+                            let raw = format!("{verb} failed while it ran (its run panicked); nothing else stopped");
+                            (raw.clone(), persona_tool_error(attempted, raw))
+                        }
+                        Refused::Joined { to } => {
+                            let raw = format!(
+                                "this exact call is already running as call {to}; it did not run a second time, and its \
+                                 result reaches you when that call lands"
+                            );
+                            (raw.clone(), persona_tool_error(attempted, raw))
+                        }
+                        Refused::Taken { verb } => {
+                            let raw = format!("{verb} ended but its result went to another request (a substrate defect)");
+                            (raw.clone(), persona_tool_error(attempted, raw))
+                        }
                     };
                     // A refusal is a wall in her hands; it must reach the probe stream,
                     // not only her. Kimi's own ledger showed work/create ✗×6 on

@@ -14,7 +14,7 @@ blocks is [THE-LANE-ON-SAGE.md](THE-LANE-ON-SAGE.md).
 - [Tiers and topology](#tiers-and-topology)
 - [Regions and blocks](#regions-and-blocks)
 - [Links and transfers](#links-and-transfers)
-- [The Streamer](#the-streamer)
+- [The pager](#the-pager)
 - [A mind's memory: the first consumer](#a-minds-memory-the-first-consumer)
 - [Other copies of us](#other-copies-of-us)
 - [The grid](#the-grid)
@@ -46,7 +46,7 @@ Built (`core/continuum-blocks`, the fork's persona storage):
 | `Region` and `Backing` (device, host, mapped file); `Block<K>` and `Pin` | `region.rs`, `block.rs` |
 | `Link<K>::start` returning a `Transfer`; `Completion` (`landed`, `settle`); a `Transfer` dropped unlanded waits for the device | `link.rs` |
 | The `Mapping` link (host tier to flash) and `Exchange` (two blocks trading regions: the pointer switch) | `link.rs` |
-| The `Streamer`, a SAGE component: holds, feeds and lands blocks; a block held again mid-move never takes the old move's landing | `streamer.rs` |
+| The pager, a leaf of `Readiness` (THE-LANE-ON-SAGE.md, "Readiness"): holds, moves and lands blocks, the most pressed mind first; a block held again mid-move never takes the old move's landing | `pager.rs` |
 | When a move starts, learned: the `prefetch` use case | `continuum-sage/src/decide/cases/prefetch.rs`, simulated in `slice/room.rs` |
 | A mind's KV storage over her own mapped file, viewed by the Core's stream; custody by rename at stop and restart | fork `llama-persona-storage.cpp`, `llama_persona_storage_attach` (`llama.h`); `preserve.rs` |
 | Her recurrent state the same way: a switch is a pointer on hybrids too (Qwen3.6-35B-A3B: 3.16 ms to 0.01 ms) | fork `llama-persona-recurrent-storage.cpp`, `llama-persona-view.cpp` |
@@ -74,6 +74,60 @@ frame-numbered state so a reader sees how stale a number is:
 - **Our share against everything else**, so another process's pressure shows as a shrinking budget, not as our
   misses. A budget that grows is an input too: blocks move back up ahead of use, in steps, re-measured between.
 
+**Given less at any tier, at any time** (Joel, 2026-12-02: "adapt to the memory we've been given. Deal with being
+given less at any tier at any time, always measured, not assumed or only at launch. Monitored. Someone could start or
+stop a game"). Every block (CONTINUUM-ENGINE §6: a message, a result, her span, its tokens, its embedding, the KV
+over a run of them) is bound to its tier and lives while held, so drops, moves and deletes follow from the budget
+alone, with nothing to call:
+- the budget per tier is the resource board's live reading (`resources/board`: capacity, other processes' bytes,
+  ours, available), re-read on every poll, never a launch-time number; a person starting a game shows as other
+  processes' bytes rising and our available falling at the next poll;
+- a shrinking budget demotes the coldest blocks of that tier one tier down, chosen from each block's own read state
+  and expected read, until the tier fits; nothing is recomputed (each form moves with its block) and nothing is lost
+  (only a block whose last holder let go ends); a block of hers the lane needs next is the last to go;
+- a growing budget (the game stops) promotes blocks back up in steps, re-measured between, soonest read first;
+- an embedding, a tokenization or a prefill is therefore done once per block and revision, whatever the memory does.
+
+**Gate: the game scenario** (replayed, then live). A recorded window of residents working; at a set moment another
+process takes most of the fastest tier, holds it, then lets it go. Passes when: no form is made twice (encoder
+calls per block per revision stay one), no block a holder still holds is lost, the lane's worst wait stays within its
+bound while the budget falls, and the blocks come back up before their predicted reads after it returns.
+
+**Blocks of blocks: a tree** (Joel, 2026-12-02: "Usually it's trees so like blocks of blocks of blocks. That's how
+information works everywhere."). A block's children are blocks. One node kind serves every level: a form's extent, a
+message, an act, an activity, a mind, the node; a sequence is a block whose children are in order, and shared prefix
+KV is the same tree keyed by prefix (a child shared by many parents is held by each, alive while any holds it). What
+each level adds is only its difference: a leaf owns bytes in a form; an inner block owns the region its children's
+small forms are packed into (what an OS calls a slab) and the sum of their history, cost and worth. The pager moves a
+subtree as one transfer at whatever level its worth says: an activity's block when she switches activity, a mind's
+when she is swapped, a single large leaf (her KV) alone. A child larger than its parent's region is its own region.
+A child's death returns its extent to its parent; a parent with no live children returns its region and tells its
+own parent.
+
+The tree is also the prediction context (Joel, 2026-12-02: "The data from like a block of a file for example or a
+group of them are all the same directory, in the same activity and so on up. So they typically move together. And it
+gives the prediction context"). Data placed together is used together: a file's blocks under its file, files under
+their directory, directories under her activity, activities under her. A read is evidence about its siblings and its
+ancestors' other children, so an expectation (`expect`) propagates down from the ancestor a read lands in, weighted by
+how that ancestor's children have historically been read together; a block's worth includes its ancestors' path as
+features, so the learned policy predicts by where a block lives, not only by its own history.
+
+Shared across minds, and compressed by sharing (Joel, 2026-12-02: "It'll be shared across persona or the
+predictions could. Gives you compression ideas"). The tree is content-addressed, so it is a DAG: a file, a directory,
+a tool's schema read by several minds is one block held by each of their parents, made, encoded and embedded once for
+all of them. A new revision of a file shares every unchanged child with the old one, so an edit costs only its
+changed blocks, never a re-read or re-embed of the whole. Predictions split the same way: how a subtree's children
+are read together is a property of the content, learned once and held on the shared block as a prior; each mind
+holds only her difference from it, as her genome holds her difference from the base. A pattern one mind taught the
+shared block predicts for every mind that reaches it.
+
+A move of a subtree keeps the rules every move keeps (Codex's review, 2026-12-02): the region stays a claim on the
+one grant owner, never a private pool; the destination is published to readers only after the transfer's fence; the
+source stays pinned and valid until its last reader lets go; and a returned extent carries a generation, so a stale
+handle can never read a later tenant's bytes. Each move records bytes moved against bytes its children were then
+read for: a hot child pulling a mostly cold parent across tiers shows as a low ratio, and the pager's answer is to
+move that child alone, one level down the tree.
+
 ## Regions and blocks
 
 ```rust
@@ -84,9 +138,61 @@ pub struct Pin<'b>(..);                                                // while 
 ```
 
 A block's key is its consumer's type (a mind, a model shard, an expert, a gene), never an enum in the floor crate,
-which would make it depend on the crates above it. A block is pinned while device work reads it. Some blocks are
-held by their owner and never placed: a seated learner's shadow and optimizer state stay put for the whole seat,
-counted against the tier's budget.
+which would make it depend on the crates above it. A block is pinned while device work reads it, and only then.
+Nothing is reserved for a phase of work: a gene's learning state (its shadow adapter and its optimizer moments,
+keyed by the gene) is an ordinary block, streamed to the device ahead of the steps her labelled rows ride, pinned
+while one reads it, and demoted when none is due, exactly as her KV is (MIND-PARTS §8c; Joel, 2026-11-30: "streamed
+in not reserved").
+
+### Every block carries its life (Joel, 2026-12-05)
+
+"The memory blocks themselves must encapsulate info such as usage history, paging history, encoding/decoding and
+pointers etc so nothing can ever be done twice or thrown away when it's needed." A context block already does
+(`continuum-context` `MemoryBlock`: its forms, reads, history and worth, CONTINUUM-ENGINE §6); the floor `Block` did
+not, so the engine's own memory (her KV storage, its device view, a graph slot, a recorded command stream, the compute
+workspace) was made, moved and freed by code that knew nothing of its past. The life moves down into this crate, once,
+and every block has it:
+
+```rust
+pub trait Form: Copy + Eq + Hash + Debug + Send + Sync + 'static { const ALL: &'static [Self]; fn slot(self) -> usize; }
+pub struct Life<F: Form> { reads: Reads<F>, history: History<F> }   // on every Block<K, F>
+// history entries: Born, Read(F), Expected(F), Made(F) { took, bytes }, Moved { from, to, bytes, took }, Let(F), Died
+```
+
+- **Forms are the consumer's enum, never the floor's.** Context: bytes, tokens, embedding. Her KV: her rows (the mapped
+  file) and the device's view of them (the wrapper a backend builds over the mapping). A gene: adapter, optimizer
+  moments. A recorded step: its encoded command stream. Each form's making is measured into its block's history.
+- **Nothing is done twice.** A form, once made, is reached through its block; remaking it is a lookup that finds it.
+  A consumer never makes a form outside its block and never frees one: it lets go of its hold, and the block keeps
+  the form until the controller lets it go.
+- **Nothing needed is thrown away.** Only the controller lets a form go or moves a block, ranking by the worth each
+  block computes from its own life (remake cost over bytes, discounted by its next read); demotion goes one tier
+  down, and only the bottom tier deletes.
+- **Thrash is a measured fact.** Every move lands in its block's history with its way (in toward its reader, or out),
+  whether it reused the bytes where they lie or copied them, its bytes, host time and the device's own time once the
+  copies land, so a block brought in and sent out again with no read between is a counted thrash (`Paging`,
+  `Block::paged`, `Block::moves`). The policy's price for evicting it includes the return it will cost, so hysteresis
+  comes from history, never from a constant.
+- **A mind's KV records the same life** (Codex, 2026-12-05). Her rows live in the engine's memory, not a `Block`'s
+  region, so her tier's blocks carry the record itself (`continuum_blocks::Paging`, continuum-persona-llama
+  `unified_tier/paging.rs`). The scheduler owns who runs; each bind and retire it asks for lands in her record: a hot
+  handoff on a device that views her storage (the M5) is a reused move of 0 bytes, an eviction and a restore on a device
+  that copies (CUDA) are copied moves by their bytes, each direction counted on its own side with the decode steps
+  that read her between. Her lived routing while she is away is charged to her (`Blocks::held`,
+  `llama_persona_routing_bytes`). Probe: `persona.blocks.moved`.
+- **One controller, not serial.** Blocks tell their watcher each change (`Watch`); the controller reads the latest
+  state from the blocks on its own worker. Its decision is a `decide` use case. Moves run in parallel on the movers.
+  Only the tier ledger's accounting is one owner's serial work (SHARED-RESOURCES.md, "One authority"). The engine
+  thread reads a published table and never waits for a decision.
+- **A consumer writes only its difference:** its key, its forms, how each form is made from the one it was born in,
+  and optionally its parent in the tree. Reads, history, worth, paging, pins, persistence (the durable lifecycle
+  below) and moving with her when she swaps come with the block.
+
+Order: (1) the life moves from `continuum-context` into this crate, generic over `Form`, the context block a consumer
+of it, test counts unchanged; (2) `Block` carries it and every placement change records `Moved`; (3) her KV storage
+becomes a block whose device view is a form, so binding, unbinding and stopping never rebuild or free it outside the
+controller; (4) graph slots and recorded encode streams become forms of the step's block, kept per mind across a
+switch.
 
 ## Links and transfers
 
@@ -110,20 +216,22 @@ before its fence waits for the device (settle), so no freed memory is ever still
 | `DirectIo` | a host tier and cold | one unbuffered sequential stream on an IO worker, aligned to the drive | proposed |
 | `Staged` | VRAM and flash or cold | a mapping or direct read into pinned memory, then DMA: two links as one transfer | proposed |
 
-## The Streamer
+## The pager
 
-The one component that moves blocks (RAGE's streaming system):
+The one part that moves blocks (RAGE's streaming system), a leaf of `continuum_sage::readiness::Readiness`: the parent hears
+the lane's horizon, puts the most pressed mind first, measures each move's rate (bytes a second) and publishes her
+readiness; the pager says only what a mind's block needs, how one move starts, and how a fence lands it.
 
 | Hears | Says | Need |
 |---|---|---|
-| `Demand` (each consumer's forecast: who steps next, an expert router's routing, the hot tier's plan), memory pressure, completions | `Placements` (state: every block's tier and whether it is moving), `Moved` (events) | Urgent when a forecast block will not land in time; Want under pressure; Content otherwise |
+| the lane's `Horizon` (who steps soon, with her slack; an expert router's routing and the hot tier's plan are the next forecasts), memory pressure, completions | a readiness `Table` (state: each mind ready, preparing with an estimate, or refused) | Urgent when a forecast block will not land in time; Want under pressure; Content otherwise |
 
 Its law, once, at every rung:
 - a block is promoted early enough to land before its use: lead time is bytes over the measured link rate;
 - under a tier's budget the fastest tier keeps the soonest-needed blocks, and the coldest is demoted one tier:
   demotion, never deletion; only the bottom tier deletes, and only what its owner allows;
 - a pinned block never moves; a moving block moves again only after its completion;
-- transfers run on the Streamer's workers; the engine thread reads `Placements` and never waits on a move, and a
+- transfers run on the pager's worker; the engine thread reads its table and never waits on a move, and a
   block not resident when needed is a counted miss;
 - when a move starts is a `decide` use case (`prefetch`), never a fixed lead: start now, or a learned margin before
   need, or only at need, scored both ways (late: the lane waited; wasted: moved and parked again unused). In the
@@ -131,7 +239,7 @@ Its law, once, at every rung:
   at park, 68.0 s learned.
 
 The law is a `decide::Policy`, so placement shares the decide module's records, replay and checkpointed learning
-with every other decision, and a new law is tried against recorded history without changing the Streamer.
+with every other decision, and a new law is tried against recorded history without changing the pager.
 
 ## A mind's memory: the first consumer
 
@@ -162,10 +270,136 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
   `DeviceRoom` and `CoreRoom` deleted), so her rows move through the stream's own memory by the existing copy path.
   Step 2, proposed: that copy made pinned, asynchronous and fenced as above.
 
+**Proposed (Joel, 2026-12-05): the stream's K/V is address space, committed on touch.** A mind's window is her address
+space, the model's whole window on every node, exactly as a process's is on a CPU core (THE-LANE-ON-SAGE, the table's
+first two rows): memory never sizes it, it decides which of her pages are resident. Today the context allocates the
+stream's own K/V for the whole window up front, one physical buffer per layer: idle on unified memory while a mind's
+mapped storage is bound (her file is sparse, so the OS already commits it on touch), and on a discrete device the
+whole window in VRAM whether she holds 4k or 200k (IntelMac's 4B: 262,144 x 32,768 B = 8 GiB on a 4 GiB Radeon, so
+it could not hold its window at all). The fix is the OS's own:
+- **Reserve, then commit.** Each layer's K and V for the stream are a reserved virtual range of the whole window;
+  physical pages are committed only for rows written. Attention already reads only the used cells (`n_kv`), so a
+  reserved, uncommitted tail is never touched by a kernel.
+- **Who commits:** the cache's slot search knows the row a step will write; committing the next chunk ahead of that
+  row is the pager's work between steps (as `llama_persona_grow_tokens` grows her history ahead of need), never on the
+  decode path. Committed bytes are the engine's holding on the authority; a parked mind's committed pages are what
+  demotes under pressure, coldest first.
+- **Per memory, one adapter each, never a branch in the cache:**
+  - unified (Apple): the stream's own K/V wraps an anonymous reserve-only mapping (`mmap` with no backing commit,
+    viewed by the device without a copy), so its idle buffer costs no memory; her storage stays her sparse file;
+  - CUDA: `cuMemAddressReserve` for the window, `cuMemCreate` + `cuMemMap` per granule as rows are written, unmapped
+    when she parks (her used rows already move to her pinned host block); ggml-cuda's VMM pool is the existing owner
+    of this mechanism, extended rather than copied;
+  - Metal on a discrete GPU (IntelMac's AMD): no device virtual memory. Open: the measured choice between device
+    buffers grown in granules (a growth is one block transfer, fenced, between steps) and the cold prefix of her rows
+    in host-visible memory the device reads over the bus. Both are measured on the Radeon before either is built.
+- **Validator:** a 262,144-window context on the 4B at 0, 4k and 64k used rows reports committed bytes equal to the
+  used rows' K/V within one granule, on the M5 and the 5090; decode tokens equal to the fully-allocated control.
+
 **Proposed: the compute workspace is a block.** A backend's shared compute buffer (serving's graphs and a learner's
 graph run in it) is a block keyed by its allocator generation and backing allocation, its size its region's size.
 Its growth is consumed from a prepared claim at the scheduler's admission callback, never asked on the engine thread
 (the claim and its law are placement's).
+
+## One durable-block lifecycle (proposed, Joel 2026-11-30: "the checkpoints really might use the same SAGE memory/cache and lifecycle system as the others")
+
+A mind's KV at a stop is the only memory whose save and restore are whole: identity stamped (owner, epoch, layout,
+generation; the fork's record), checked before use (exact lengths; a typed refusal leaves the files where they are
+and she starts cold), handed over in order (settle, write, fence, msync, rename, the manifest published last as the
+commit), named by intent (the manifest says what to restore), and mapped for as long as native code views it
+(`P/preserve/mind_files.rs`, `unified_tier.rs` `Blocks::hand_over`/`restore`, `kv_home.rs`). Everything learning saves
+repeats part of that by hand and misses the rest (survey of 2026-11-30 at d1b6d581f3, `P` = the persona scheduler):
+- four formats that share no code: the saved-state envelope, the fork's record header, the gene block's `contopt2`
+  header (`gene_block.rs`), and a generation's `manifest.json` plus the gguf binding;
+- a generation's `adapter.gguf` and `optimizer.gguf` written straight into its directory, unstaged, unsynced, never
+  renamed: a torn directory is told only by a missing manifest, and eviction deletes torn and superseded alike;
+- `optimizer.gguf` written and never read; `<generation>/optimizer.block` read (`P/driver/learning.rs` gene_block) and
+  never written, so a seat from a generation always starts its optimizer fresh;
+- fresh or restore chosen by whether a copy found a file;
+- cleanup by suffix list (`preserve.rs` unreferenced), name patterns (`in_place/evict.rs`, `cleaner.rs`), `Drop` with an
+  `owned` flag, and release; the preserved directory, live KV files and `.opt` files have no eviction decision, and
+  a crash leaves `.opt` files nothing removes;
+- the saved-state digest returned on save and never checked on load; no checksum on any KV or token file.
+
+**The lifecycle, one owner in `continuum-blocks`, extracted from the stop path, not designed beside it:**
+- *Stamp*: every durable block carries one identity (owner, epoch or generation, layout fingerprint, size), the
+  fork's record header generalized; the gene block's own header goes.
+- *Intent*: Fresh, Restore or HandedOver, named by the manifest that owns the block, never inferred from a file.
+- *Restore*: the whole block checked before anything maps or resizes it, or a typed refusal with the file unchanged.
+- *Handover*: settle the device, flush (msync), fence, rename into the generation, publish the manifest last. A
+  generation is a set of blocks handed over together, exactly a mind's stop: her adapter and her optimizer state for
+  a gene, her record, KV and tokens for a mind.
+- *Cleanup*: what no published manifest names is reclaimed, under one disk-eviction decision; a torn generation (no
+  manifest) is reclaimed as torn, never mistaken for superseded.
+
+**Moving memory is parallel workers' work, never the engine thread's** (Joel, 2026-11-30: "a parallelized worker
+problem, which is how we built the others"). The engine thread only fences: it settles the device and hands the
+block's handle over, then steps on. Flush, clone or rename, the manifest's publish, the sweep, promotion and demotion
+(madvise, prefetch) run on movers, SAGE parts using `Ctx::off`/`run` in parallel across blocks, each saying Landed or
+Failed as an event. Only a reader of a block still in flight waits, on that block's fence: a step that labels her rows
+waits on her gene block's promotion, scheduled ahead on the lane's horizon like her KV. Today's checkpoint (settle,
+the gguf writes, flush, copy, all on the engine thread) is the first thing this replaces.
+
+**A mind's state is a history, like a git repository or Time Machine** (Joel, 2026-12-01: "preserve her mind's state
+for resume later, and allow rollback if we need in time"; "like a mind state github repo or apple Time Machine
+rollback"). Today her working memory is one file overwritten every ~22 s (33-39 ms for ~1.1 MB of JSON on the M5,
+2026-12-01), so there is exactly one saved state and no way back. The lifecycle above, kept as history:
+- *Objects:* every durable block (her memory, view, thoughts, a KV range, a gene's adapter and optimizer) is named by
+  the hash of its bytes; a private block (CONTINUUM-ENGINE 5.1) is sealed under her key and hashed sealed.
+- *Commits:* a generation is a manifest of her blocks' hashes with its parent generation, the build, the moment and
+  why it was taken (a stop, a period, a lesson committed), published last; a generation with no manifest is torn and
+  never read.
+- *Dedup:* a generation shares every unchanged block with its parent (a copy-on-write clone where the filesystem has
+  one); a save writes only what changed.
+- *Checkout:* resume is her newest complete generation; rollback is any earlier one, by time or by why ("before the
+  gene of 04:30", "before the 04:38 restart").
+- *Branch:* trying something (a new gene, an exam) is a line from a generation, kept or dropped at no cost.
+- *Thinning:* one retention decision, Time Machine's: every generation for an hour, hourly for a day, daily for a
+  month; a block no kept generation names is reclaimed.
+- *Replication:* a copy of her mind elsewhere on the grid is blocks and manifests, private ones still sealed.
+- *Provenance is forge-alloy's* (Joel, 2026-12-01: "use forge alloy cause it already handles provenance and signing";
+  "Merkle chain"): a generation is one link of her mind's alloy chain, a `mind-state` domain registered beside
+  `llm-forge` (forge-alloy domains: one file, the universal core unchanged). Its link hash is SHA-256 over the Merkle
+  root of its block hashes and the previous link's hash, signed with her identity key (forge-alloy
+  `AttestationSignature`, `self-attested`; ML-DSA once her identity carries a post-quantum key). The Rust crate
+  carries the chain, canonical signing and the domain; none of it in Python.
+- *Her mind checksum travels with her identity:* the head of her chain is stamped on everything she does (an airc work
+  claim, note, submit or review, a commit trailer, a PR), so the state behind any PR or card is named exactly: rewind
+  her to it, step through her history, or let her think back to it.
+- *A team is the chains of every party* (Joel, 2026-12-01: "works for teams entirely. All the parties as they work"):
+  residents, the agents working beside them and their operators each carry a chain head on their airc identity, so
+  an exchange between two parties (a review, a handoff, a merge) names both heads, and the team's work is one graph
+  across their chains: who knew what when each decision was made.
+- *Her parts are in it, not only her steps* (Joel, 2026-12-01: "develop the mind more efficiently as we go here and
+  observe its components in addition to her steps"): each SAGE part's latest state on her bus (Repetition, EmptyAct,
+  Settle, her lane and residency) is a block of the generation, so a link shows what every part said when she acted,
+  and a change to a part is judged by replaying her links through the new part.
+- *Minds think from one another:* a link's shared blocks are addressable by hash, so a mind in a room can open a
+  teammate's shared state at a named link (the context behind her PR, her plan before the review) and think from it;
+  private blocks stay sealed to their owner.
+- *The chain is her curriculum:* each link records why it was taken (a decision, an error solved, a review, a
+  restart), so the moments worth dreaming about, synthesizing from and training on are selected from her own history
+  as it happens, and a fault is debugged by stepping her through the links around it.
+The volatile checkpoint, the engine's preserved KV and tokens, gene generations and her view become blocks in her one
+history instead of four formats with their own sweeps.
+
+**No encoding a reader does not need** (Joel, 2026-11-30: "avoid any needless tokenization or serialization at all
+costs; think of why you even need it"). A block's bytes stay its consumer's layout from where they live to where they
+are read; an encoding exists only at a boundary outside us that demands one (a gene published off the node). So:
+- her adapter's A/B tensors are a mapped block like her optimizer state, and a generation is a clone of her blocks:
+  no `adapter.gguf` re-encode per checkpoint; gguf only when a gene is published;
+- `optimizer.gguf` is deleted (written, never read); the optimizer block's file is the state;
+- a generation's identity is the binary stamp above, not `manifest.json`; the saved-state JSON envelope moves to it
+  too; text is rendered only for a reader that displays it;
+- a lesson from her own turns names a span of her token history, never her turns re-rendered with her template and
+  re-tokenized; text and a tokenizer only for a credit whose tokens she never held;
+- already right: her prefill's labels are a span of her prompt's shared tokens; a stop's tokens file is raw i32.
+
+Order: the first live committed continuous step first (Cormac's continuous seat, card e9bc43cf). Then the lifecycle is
+extracted from `preserve`/`mind_files` into `continuum-blocks`, a mind's stop moves onto it unchanged (its validators
+the gate), and a gene's generation and the gene block move onto it, deleting `contopt2`, `optimizer.gguf`'s orphan
+write, the bespoke sweeps and the inferred intent. Owners: Fable (the lifecycle, a mind's stop, the gene block),
+Cormac (a generation as a handover, the trainer's sweeps).
 
 ## Other copies of us
 
@@ -202,13 +436,13 @@ otherwise her tokens travel and she is prefilled there, named as a cold start.
 - Every link: a block moved there and back is byte-identical, at 80% or more of the tier's measured rate.
 - A mind's memory: parked to flash and back, she continues byte-identically to her isolated control
   (`test-persona-blocks --test-core`); a stop and restore at 30k and 130k restores in under 10 ms.
-- The Streamer: a captured `Demand` trace replayed, misses and moved bytes counted; a law changes only if it beats the
+- The pager: a captured horizon trace replayed, misses and moved bytes counted; a law changes only if it beats the
   current one on the same trace.
 - Live: misses and bytes moved per hour, and `busy_permille` (THE-LANE-ON-SAGE.md).
 
 ## The order
 
-Built: the block layer, the Mapping and Exchange links, the Streamer and its learned start, a mind's KV and
+Built: the block layer, the Mapping and Exchange links, the pager (a `Readiness` leaf) and its learned start, a mind's KV and
 recurrent state over her own file. Next, one PR each, each deleting what it replaces:
 
 | Slice | Owner | Gate |
@@ -220,7 +454,7 @@ recurrent state over her own file. Next, one PR each, each deleting what it repl
 | The hot tier's models as blocks; its private copier deleted | Codex | load from flash at the drive's rate |
 | llama-server's page IO onto `Mapping`, or deleted with the HTTP lanes | Codex | no `fread` of a page body |
 | Genes and experts as blocks | Cormac (genes), the expert pager's owner | page-in at the link's rate |
-| `PressureBroker`'s eviction folded into the Streamer; pools that moved bytes deleted | Fable, Codex | no `evict_at_least` on a tier the Streamer owns |
+| `PressureBroker`'s eviction folded into the pager; pools that moved bytes deleted | Fable, Codex | no `evict_at_least` on a tier the pager owns |
 
 ## Open questions
 

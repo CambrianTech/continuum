@@ -14,15 +14,21 @@
 //! and either way returns `FinishReason::ToolUse` + `tool_calls`. Never hardcoded
 //! to one model — the protocol is a per-adapter property.
 //!
-//! The two pure pieces (TDD'd here, called by the adapter):
+//! The pure pieces (called by the adapter):
 //!   - [`render_tool_instructions`] — the prompt block injected when offering tools.
-//!   - [`parse_tool_call`] — extract the model's JSON tool call from messy output.
+//!   - [`CallReader`] — the one reader of calls written in her text: format leaves report what
+//!     they find, the reader types each argument by the offered tool's schema.
 
 use serde::Deserialize;
 use serde_json::Value;
-use uuid::Uuid;
 
-use crate::{NativeToolSpec, ToolCall};
+use crate::NativeToolSpec;
+#[cfg(test)]
+use crate::ToolCall;
+
+mod reader;
+pub use reader::{spelled_names, spells_a_call, CallReader, Spelled, Spelling};
+use reader::TextArguments;
 
 mod resolve_name;
 mod without_calls;

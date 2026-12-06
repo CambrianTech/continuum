@@ -32,11 +32,12 @@ use crate::component::{Need, Urgency};
 
 pub mod lane;
 pub mod control;
-pub mod device;
+
 pub mod room;
 pub mod sim;
 pub mod trace;
 pub mod tuner;
+
 
 use control::Control;
 use tuner::Tuner;
@@ -486,7 +487,7 @@ pub(crate) mod tests {
     use super::sim::{simulate, Day, MindLoad, Workload};
     use std::num::NonZeroU64;
     use super::*;
-    use crate::slice::device::Unified;
+    use crate::frame::device::Unified;
     /// The lane's own tests decode only (their minds' prompts are 0), on the M5's measured prefill.
     const M5: Unified = Unified::M5_AT_64K;
     const CHUNK: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
@@ -511,7 +512,7 @@ pub(crate) mod tests {
     // mind's next step comes inside the bound, and switching stays near what the wall allows.
     #[test]
     fn equal_minds_take_turns_inside_the_bound() {
-        let load = Workload { minds: ['a', 'b', 'c'].map(|m| decoding(m, Urgency::Want, Duration::ZERO)).to_vec(), switch: ENGINE.switch, chunk: CHUNK };
+        let load = Workload { minds: ['a', 'b', 'c'].map(|m| decoding(m, Urgency::Want, Duration::ZERO)).to_vec(), switch: ENGINE.switch, chunk: CHUNK, width: std::num::NonZeroU32::MIN };
         let (report, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(60) });
         for mind in ['a', 'b', 'c'] {
             assert!((report.share[&mind] - 1.0 / 3.0).abs() < 0.02, "{mind} got {:.3} of the engine", report.share[&mind]);
@@ -543,7 +544,7 @@ pub(crate) mod tests {
         // rises a minute in, urgent b gets twice a over the rest.
         let mut b = decoding('b', Urgency::Content, Duration::ZERO);
         b.changes = vec![(Duration::from_secs(60), need(Urgency::Urgent))];
-        let load = Workload { minds: vec![decoding('a', Urgency::Want, Duration::ZERO), b], switch: ENGINE.switch, chunk: CHUNK };
+        let load = Workload { minds: vec![decoding('a', Urgency::Want, Duration::ZERO), b], switch: ENGINE.switch, chunk: CHUNK, width: std::num::NonZeroU32::MIN };
         let (before, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(60) });
         let ratio = before.share[&'a'] / before.share[&'b'];
         assert!((ratio - 2.0).abs() < 0.25, "want got {ratio:.2}x of content");
@@ -588,6 +589,7 @@ pub(crate) mod tests {
             minds: vec![decoding('a', Urgency::Want, Duration::ZERO), decoding('b', Urgency::Want, Duration::from_secs(60))],
             switch: ENGINE.switch,
             chunk: CHUNK,
+            width: std::num::NonZeroU32::MIN,
         };
         let (report, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(70) });
         assert!(report.worst_wait.get(&'a').is_some_and(|w| *w <= Duration::from_secs(1)), "a waited {:?}", report.worst_wait.get(&'a'));

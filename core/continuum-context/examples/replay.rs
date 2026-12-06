@@ -79,6 +79,8 @@ mod allocate;
 mod epoch;
 #[path = "replay/sediment.rs"]
 mod sediment;
+#[path = "replay/perceived.rs"]
+mod perceived;
 use continuum_context::view::View;
 
 struct Captured {
@@ -311,7 +313,7 @@ struct Cut {
 fn standing(text: &str) -> Option<String> {
     let first = text.trim_start().lines().next()?;
     let standing = first.starts_with("[work turn]")
-        || first.starts_with("[Your own time]")
+        || first.starts_with("[Presence]")
         || first.starts_with("[context]")
         || first.starts_with("[now ");
     standing.then(|| first.chars().take(120).collect())
@@ -575,6 +577,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if args.iter().any(|arg| arg == "--act-price") {
         return price::main(args.into_iter().filter(|arg| arg != "--act-price").collect());
+    }
+    if args.iter().any(|arg| arg == "--perceived") {
+        return perceived::main(args.into_iter().filter(|arg| arg != "--perceived").collect());
     }
     if args.iter().any(|arg| arg == "--allocate") {
         return allocate::main(args.into_iter().filter(|arg| arg != "--allocate").collect());

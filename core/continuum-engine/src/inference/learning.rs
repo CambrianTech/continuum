@@ -83,6 +83,17 @@ pub struct Measure {
     /// and sizes the workspace at the whole rendered lesson, the most a reply on it can be. A later,
     /// longer lesson is [`StepOutcome::TooLong`].
     pub sized_for: Lesson,
+    /// Which of her genes the seat trains: her own prefill trains her continuous seat, a credit lesson its trait.s.
+    pub kind: SeatKind,
+}
+
+/// Which of her genes a seat trains (MIND-PARTS §8c): one shadow trains per step, and the step says which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatKind {
+    /// Her own self gene: her prefill rows learn into it as she serves.
+    Continuous,
+    /// A trait.s gene: the credit lessons of that trait learn into it.
+    Trait,
 }
 
 /// The most a seat's optimizer and workspace may lease of each kind: what the resource authority
@@ -188,6 +199,8 @@ pub enum Said {
     Seat { seat: SeatId, state: SeatState },
     Step { seat: SeatId, step: StepId, outcome: StepOutcome },
     Generation { seat: SeatId, outcome: GenerationOutcome },
+    /// Her continuous seat committed optimizer steps as she served: `steps` in all on this engine.
+    Committed { seat: SeatId, steps: u64 },
 }
 
 /// Where a seat stands.

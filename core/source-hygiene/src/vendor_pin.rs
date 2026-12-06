@@ -51,6 +51,29 @@ mod tests {
         );
     }
 
+    // what this catches: a pin on a fork commit that still holds merge conflict markers. The 12-04 sync left 13 in
+    // ggml-cuda and tools/server; Metal never compiles them, so the M5 built green while every CUDA and Windows build
+    // of the pin failed (sage #188, #6334's Windows binaries on 2026-12-06).
+    #[test]
+    fn the_pinned_engine_holds_no_conflict_markers() {
+        let root = repo_root();
+        let fork = root.join("core/vendor/llama.cpp");
+        let out = std::process::Command::new("git")
+            .args(["grep", "-lE", "^(<<<<<<<|>>>>>>>) ", "HEAD", "--", "."])
+            .current_dir(&fork)
+            .output()
+            .expect("git grep");
+        // exit 1 is git grep's "no match"; anything past it means the fork is not checked out
+        match out.status.code() {
+            Some(1) => {}
+            Some(0) => panic!(
+                "the pinned llama.cpp holds conflict markers; move the pin to a commit that resolves them:\n{}",
+                String::from_utf8_lossy(&out.stdout)
+            ),
+            _ => eprintln!("{} is not a checked-out fork — nothing to check", fork.display()),
+        }
+    }
+
     // what this catches: the pin moving to an engine that no longer parses `tail_tools` while
     // the core still offers a mind's learned tool head to every lane that reports the pinned
     // build (`llama_server::engine_features`): her tail verbs would arrive as text, not calls.

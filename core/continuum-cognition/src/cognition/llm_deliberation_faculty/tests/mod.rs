@@ -22,14 +22,13 @@ use super::verdict::*;
 
 use crate::ai::heuristic_adapter::HeuristicInferenceAdapter;
 
-// what this catches: her INITIATIVE turn (holding nothing, offered by her own heartbeat)
-// going out as a message turn: the message surface and the PASS allowance, so she could
-// talk about work but never do it. It must take exactly a work turn's surface, reason and
-// ACT kind without being a deliverable turn. That her core hands keep the verbs of choosing and
+// what this catches: a turn with no deliverable (her own, whatever woke her) going out as a message
+// turn: the message surface and the PASS allowance, so she could talk about work but never do it
+// (THE-WHOLE-MIND law 9: one turn). It takes exactly a deliverable turn's surface, reason and ACT kind. That her core hands keep the verbs of choosing and
 // doing her own work is checked on the real registry's declarations (core's
 // `the_real_registry_declares_her_own_work_as_core_hands`).
 #[test]
-fn an_initiative_turn_takes_a_work_turns_hands_and_act_kind() {
+fn every_turn_takes_the_same_hands_and_act_kind_deliverable_or_not() {
     let window = 65_536;
     let faculty = LlmDeliberationFaculty::new(
         uuid::Uuid::new_v4(),
@@ -41,11 +40,10 @@ fn an_initiative_turn_takes_a_work_turns_hands_and_act_kind() {
     .with_tools(vec![super::test_support::read_tool()]);
     let room = crate::identity::ActivityRoom::mint();
     let work = super::test_support::writing_workspace(room, 0, true);
-    let mut initiative = super::test_support::writing_workspace(room, 0, false);
-    initiative.initiative = true;
-    assert!(!initiative.workspace_deliverable, "an initiative is not a deliverable turn");
-    assert_eq!(faculty.turn_kind(&initiative), faculty.turn_kind(&work), "the act allowance");
-    let (i, w) = (faculty.prompt_view(&initiative).tools, faculty.prompt_view(&work).tools);
+    let own = super::test_support::writing_workspace(room, 0, false);
+    assert!(!own.workspace_deliverable, "her own turn is not a deliverable turn");
+    assert_eq!(faculty.turn_kind(&own), faculty.turn_kind(&work), "the act allowance");
+    let (i, w) = (faculty.prompt_view(&own).tools, faculty.prompt_view(&work).tools);
     assert_eq!((i.reason, i.specs), (w.reason, w.specs), "one surface for every kind of turn");
 }
 

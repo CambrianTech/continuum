@@ -172,6 +172,8 @@ impl LlmDeliberationFaculty {
         // Her destination refused the tail her learned head promised: rebuilt once on the
         // activity's own surface, so she is never offered a verb she cannot call.
         let mut tail_refused = false;
+        // her act follows her last generated turn until the engine says her stream moved (`generated_turn.rs`)
+        let mut following = true;
         // Her newest result was refit once at a refusal's measured density
         // (`verdict/newest_refit.rs`): a second refusal parks, never resends.
         let mut newest_refit_sent = false;
@@ -196,9 +198,6 @@ impl LlmDeliberationFaculty {
         // every retry. Exact measured progress is required too. No accepted cognition
         // is replayed, and no working-memory or RAG source is re-read or refilled.
         let (view, resp) = loop {
-            if let Some(error) = &view.protocol_error {
-                return Some(Contribution::deliberation_fault(error.clone()));
-            }
             // The one budget broke (`prompt/budget.rs` probed each claim): never sent.
             if let Some(fault) = &view.budget_fault {
                 return Some(Contribution::deliberation_fault(fault.clone()));
@@ -330,11 +329,15 @@ impl LlmDeliberationFaculty {
             // Where her next act stops matching THIS prompt: the engine checkpoints there and her
             // page keeps it, so the next act resumes past everything she already read.
             request.view_messages = view.resumes_at();
+            // Where her next start stops matching: her checkpoint for an act that resumes after a turnover.
+            request.settled_messages = view.settled_at();
             // The allowance belongs to THIS view, refreshed on every refit: the template
             // is built once, and a template's `max_tokens` from an earlier plan would
             // bound the reply to a window the prompt no longer leaves.
             request.max_tokens = Some(allowance);
             let (terms, output_room) = self.dispatch_terms(kind, &view, calibration, (fit_window, rendered_lease), &request);
+            let written_under = super::super::generated_turn::surface(&request);
+            let terms = if following { self.follow_generated(crate::cognition::context_streams::activity::of_step(ws), binding.adapter.capabilities().follows_generation(), &mut request, terms) } else { terms };
             sent_reasoning_budget = terms.think.budget().map(|think| think.0);
             let allocation = view.allocation.clone().map(|allocation| crate::ai::provenance::AllocationReceipt { output_room, ..allocation });
             let estimated_prompt_tokens = view.estimated_prompt_tokens;
@@ -422,6 +425,7 @@ impl LlmDeliberationFaculty {
                         newest_refit_sent = true;
                         rejected_prompt_tokens = Some(estimated_prompt_tokens);
                         rejected_measured_tokens = Some(requested);
+                        request_template = None;
                         view = refit;
                         continue;
                     }
@@ -441,6 +445,7 @@ impl LlmDeliberationFaculty {
                         // the measured price, so her view's own allocation collapses oldest first.
                         Err(_) if !view_rerendered_at_measured_price => {
                             view_rerendered_at_measured_price = true;
+                            request_template = None;
                             self.prompt_view_with_visual_feedback(ws, fit_window, calibration, visual.as_ref())
                         }
                         Err(error) => {
@@ -471,6 +476,7 @@ impl LlmDeliberationFaculty {
                     act_hold = crate::capacity::window_grant::hold_for_act(self.persona_id); // None: none published, priced at the refusal's own count
                     rendered_lease = act_hold.as_ref().map(crate::capacity::window_grant::ActHold::lease);
                     fit_window = rendered_lease.map_or(current, |lease| lease.tokens); // map_or: the refusal's own count when no lease is published
+                    request_template = None;
                     view = self.prompt_view_with_visual_feedback(ws, fit_window, calibration, visual.as_ref());
                 }
                 Err(crate::ai::inference_error::InferenceError::GrantChanged { rendered, current }) => {
@@ -486,7 +492,13 @@ impl LlmDeliberationFaculty {
                         "the engine her request reaches cannot count it: re-priced at its estimate"
                     );
                     calibration = calibration.behind(crate::ai::provenance::PromptAdmission::Estimated);
+                    request_template = None;
                     view = self.prompt_view_with_visual_feedback(ws, fit_window, calibration, visual.as_ref());
+                }
+                Err(crate::ai::inference_error::InferenceError::ContinuationLost(lost)) if following => {
+                    continuum_base::probe!(class = "delib.act.follow_lost", persona = %self.persona_name, lost = %lost, "her stream no longer ends with her last turn: her whole prompt is sent");
+                    self.generated_lost(crate::cognition::context_streams::activity::of_step(ws));
+                    following = false;
                 }
                 Err(crate::ai::inference_error::InferenceError::TailToolsUnreachable { model }) if !tail_refused => {
                     continuum_base::probe!(
@@ -513,7 +525,8 @@ impl LlmDeliberationFaculty {
                         response.timing.as_ref(),
                         &response.model,
                     );
-                    self.view_served(&view); // her tail joins her view as judged: the next prompt extends this one
+                    self.view_served(crate::cognition::context_streams::activity::of_step(ws), &mut view); // her tail joins her view of this activity as judged: the next prompt extends this one
+                    self.turn_generated(crate::cognition::context_streams::activity::of_step(ws), written_under, &response); // her turn joins it as she wrote it
                     break (view, response);
                 }
             }
@@ -576,9 +589,7 @@ impl LlmDeliberationFaculty {
             let measured = self.working_set.as_ref().and_then(|reg| {
                 reg.record_emission(
                     self.persona_id,
-                    resp.usage.output_tokens,
-                    reasoning_tokens,
-                    stop,
+                    crate::cognition::working_set::MeasuredEmission::new(resp.usage.output_tokens, reasoning_tokens, stop),
                     ws.now_ms.unwrap_or(0), // JUSTIFIED unwrap_or: unstamped cycle still measures honestly (registry keeps peaks, not a time series)
                 )
             });
@@ -620,8 +631,8 @@ impl LlmDeliberationFaculty {
         if let Some(wm) = &self.working_memory {
             if crate::cognition::prompt_assembly::looks_like_silence_token(&resp.text) {
                 wm.record_fact("chose silence — said nothing to the room");
-            } else if let Some(reasoning) = &resp.reasoning {
-                wm.record(reasoning);
+            } else if let Some(occurrence) = resp.reasoning.as_deref().and_then(|reasoning| wm.record(reasoning, ws.activity_room_id)) {
+                self.thought_generated(crate::cognition::context_streams::activity::of_step(ws), occurrence); // in her view already, as her turn
             }
         }
 
@@ -793,10 +804,9 @@ impl LlmDeliberationFaculty {
             )));
         }
 
-        // Did she choose to act? Two shapes, both → `Decision::Act`:
-        //  (a) the adapter returned a native tool-use turn (FinishReason::ToolUse);
-        //  (b) the model emitted a tool call as JSON in its prose (small models that
-        //      ignore the native tool channel) — strictly better than dropping it.
+        // Did she choose to act? Her calls arrive on the response, read once by the provider
+        // (`inference::native_tool_calls::settle`): the engine's own, or the ones she wrote in her
+        // text, typed by the tools she was offered. Nothing here parses her text to find a call.
         if !self.tools.is_empty() {
             // A ToolUse finish with no calls carries none to run: it falls to the prose path below.
             if let (FinishReason::ToolUse, Some(mut calls)) = (&resp.finish_reason, resp.tool_calls.clone()) {
@@ -812,19 +822,6 @@ impl LlmDeliberationFaculty {
                 if !calls.is_empty() {
                     return Some(self.act_verdict(calls, &resp, ws.activity_room_id));
                 }
-            }
-            if let Some(mut call) = crate::ai::json_in_prompt_tools::parse_tool_call(&resp.text) {
-                if let Some(v) = self.yield_verdict(std::slice::from_ref(&call)) {
-                    return Some(v);
-                }
-                // Same wire-dialect mapping as the native path above (#159): a model
-                // that narrates `write_file(…)` / `list_files(…)` — its trained
-                // OpenHands vocabulary — must resolve to `code/write` / `code/list`,
-                // not silently no-op as an unknown name. The text-lift path skipped
-                // this, so narrated snake_case verbs died while the SAME name in a
-                // native tool_call worked. One mapping, both paths.
-                crate::ai::tool_dialect::normalize_call(&mut call);
-                return Some(self.act_verdict(vec![call], &resp, ws.activity_room_id));
             }
             // #159 fail-loud: she emitted the native `[TOOL_CALLS]` marker but named no
             // valid tool — `[recall]`/`[action]` are receipt vocabulary she MIMICS as a
@@ -906,7 +903,7 @@ impl LlmDeliberationFaculty {
                 }
                 if let Some(reasoning) = resp.reasoning.as_deref() {
                     if let Some(mut call) =
-                        crate::ai::json_in_prompt_tools::parse_tool_calls(reasoning)
+                        crate::ai::json_in_prompt_tools::read_calls(reasoning, self.tools.iter())
                             .into_iter()
                             .last()
                     {

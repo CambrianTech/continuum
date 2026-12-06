@@ -22,15 +22,6 @@ use crate::cognition::generate_recipe::types::{
 use crate::cognition::generate_recipe::validator::validate_recipe_structure;
 use crate::ai::adapter::{generate_text, global_registry};
 
-/// Default temperature for recipe generation. Mirrors TS `temperature: 0.4`
-/// at line 51 — low enough to keep the JSON well-formed, high enough to
-/// allow creative pipeline choices.
-const DEFAULT_TEMPERATURE: f32 = 0.4;
-
-/// Default provider when caller doesn't specify. Mirrors TS
-/// `provider = 'anthropic'` default at line 29.
-const DEFAULT_PROVIDER: &str = "anthropic";
-
 /// Resolve the model to generate with: the caller's explicit choice, else the
 /// provider's `default_model` from THE model registry — the one hand-authored
 /// source (#74/#77). An unknown provider (or one with no declared default) is
@@ -50,11 +41,11 @@ fn resolve_model_id(provider_id: &str, model: Option<String>) -> Result<String, 
     })
 }
 
-/// Orchestrator request — extends `RecipeGenerationRequest` with optional
-/// per-call provider/model/temperature overrides. Carrier for what the
-/// TS path passes via `genParams`. This IS the typed params of
-/// `cognition/generate-recipe` (the whole `{ request, provider?, model?,
-/// temperature? }` payload deserializes into it), so it carries the full wire
+/// Orchestrator request — extends `RecipeGenerationRequest` with the caller's
+/// provider and temperature (REQUIRED: no default stands in) and an optional model
+/// (absent = the provider's registry default, resolved loud). This IS the typed
+/// params of `cognition/generate-recipe` (the whole `{ request, provider, model?,
+/// temperature }` payload deserializes into it), so it carries the full wire
 /// derive set + camelCase serde.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -64,12 +55,10 @@ fn resolve_model_id(provider_id: &str, model: Option<String>) -> Result<String, 
 )]
 pub struct GenerateRecipeOrchestratorParams {
     pub request: RecipeGenerationRequest,
-    #[ts(optional)]
-    pub provider: Option<String>,
+    pub provider: String,
     #[ts(optional)]
     pub model: Option<String>,
-    #[ts(optional)]
-    pub temperature: Option<f32>,
+    pub temperature: f32,
 }
 
 /// Run AI-driven recipe generation. Pure async, no global state mutation.
@@ -103,7 +92,7 @@ pub async fn generate_recipe_with_ai(
 
     let (system_prompt, user_prompt) = build_prompts(&request);
 
-    let provider_id = provider.as_deref().unwrap_or(DEFAULT_PROVIDER).to_string();
+    let provider_id = provider;
     let model_id = resolve_model_id(&provider_id, model)?;
 
     let inference_request = TextGenerationRequest {
@@ -122,7 +111,7 @@ pub async fn generate_recipe_with_ai(
         system_prompt: None,
         model: Some(model_id),
         provider: Some(provider_id),
-        temperature: Some(temperature.unwrap_or(DEFAULT_TEMPERATURE)),
+        temperature: Some(temperature),
         // Model owns its length (None → adapter forwards no ceiling). A full
         // RecipeDefinition's JSON envelope bounds the output, not a const of ours.
         max_tokens: None,
@@ -135,6 +124,7 @@ pub async fn generate_recipe_with_ai(
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,
@@ -208,16 +198,6 @@ mod tests {
         assert!(resolve_model_id("unknown-provider", None)
             .unwrap_err()
             .contains("unknown-provider"));
-    }
-
-    /// What this catches: the default temperature stays at the documented
-    /// value. Drift here changes generation behavior silently (higher temp →
-    /// more creative + more malformed-JSON failures). max_tokens is no longer
-    /// pinned: the model owns its generation length (the adapter forwards no
-    /// ceiling), so there's no const to drift.
-    #[test]
-    fn generation_constants_pinned_to_ts_defaults() {
-        assert!((DEFAULT_TEMPERATURE - 0.4).abs() < 1e-6);
     }
 
     /// What this catches: unique_id_override applies cleanly. The TS path

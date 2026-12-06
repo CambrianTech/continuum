@@ -1,0 +1,102 @@
+//! Each mind's paging record (continuum-blocks `Paging`, UNIFIED-PAGING "Every block carries its life"): every bind and
+//! retire the tier performs lands in her own record, which way, whether her rows were reused in place or copied, host
+//! and device time, and how many decode steps read her between moves. A hot handoff on a device that views her storage
+//! (the M5: her mapped file is the stream) records a reused move of 0 bytes; a device that copies (CUDA on the 5090)
+//! records an eviction and a restore by their bytes. The scheduler owns who runs; this records what each transition
+//! actually did, so the controller reads residency churn apart from decode stalls (Codex, 2026-12-05).
+
+use std::time::Duration;
+
+use continuum_blocks::{Carried, Moving, Placement, TierKind, Way};
+use continuum_persona_engine::persona::MindId;
+use continuum_persona_engine::residency::{By, Direction, Landed, Traffic};
+
+use super::{Blocks, Stream, UnifiedTier};
+
+/// What a mind holds of her own beside her KV, charged to her: her lived routing while she is not bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    pub routing_bytes: usize,
+}
+
+impl Blocks {
+    /// Her moves on this tier, with their cost per direction.
+    pub fn paging(&self) -> &continuum_blocks::Paging {
+        &self.paging
+    }
+
+    /// What she holds of her own beside her KV.
+    pub fn held(&self) -> Held {
+        Held { routing_bytes: self.native.routing_bytes() }
+    }
+}
+
+impl UnifiedTier<'_, '_> {
+    /// A decode step read the mind bound on `stream`.
+    pub(super) fn stepped(&mut self, stream: Stream) {
+        if let Some(steps) = usize::try_from(stream.seq()).ok().and_then(|at| self.stream_steps.get_mut(at)) {
+            *steps += 1;
+        }
+    }
+
+    /// The steps that read `stream`'s mind since her last move, counted from zero again.
+    pub(super) fn steps_since_move(&mut self, stream: Stream) -> u64 {
+        usize::try_from(stream.seq()).ok().and_then(|at| self.stream_steps.get_mut(at)).map_or(0, std::mem::take)
+    }
+
+    /// Where her rows lie while bound: the memory the device reads, which on a unified device is the same memory as
+    /// her storage.
+    fn device(&mut self) -> TierKind {
+        if llama::PersonaBlocks::storage_viewable(self.ctx) { TierKind::Unified } else { TierKind::Vram }
+    }
+
+    /// Record one move the tier just made in her record.
+    pub(super) fn record_move(&mut self, mind: MindId, blocks: &Blocks, direction: Direction, by: By, traffic: Traffic, landed: &Landed, took: Duration, reads: u64) {
+        let device = Placement::Resident(self.device());
+        // moved by pointer her rows never leave the memory the device reads; copied they go to the fork's host rows
+        let parked = match by {
+            By::Pointer => device,
+            By::Copy => Placement::Resident(TierKind::Ram),
+        };
+        let (from, to, way) = match direction {
+            Direction::In => (parked, device, Way::In),
+            Direction::Out => (device, parked, Way::Out),
+        };
+        let (carried, bytes) = match by {
+            By::Pointer => (Carried::Reused, 0),
+            By::Copy => (Carried::Copied, traffic.kv_bytes.saturating_add(traffic.rs_bytes)),
+        };
+        let paging = &blocks.paging;
+        paging.reads(reads);
+        paging.moved(Moving { from, to, way, carried, bytes, took });
+        for time in landed.iter().flatten() {
+            let way = match time.direction {
+                Direction::In => Way::In,
+                Direction::Out => Way::Out,
+            };
+            paging.device_landed(way, time.device);
+        }
+        let total = paging.total();
+        continuum_base::probe!(
+            class = "persona.blocks.moved",
+            key = ?mind.persona,
+            way = ?way,
+            carried = ?carried,
+            bytes = bytes,
+            took = ?took,
+            reads = reads,
+            into_moves = total.into.moves,
+            into_reused = total.into.reused,
+            into_bytes = total.into.bytes,
+            into_device = ?total.into.device,
+            out_moves = total.out.moves,
+            out_reused = total.out.reused,
+            out_bytes = total.out.bytes,
+            out_device = ?total.out.device,
+            unread = total.unread,
+            thrashes = total.thrashes,
+            routing_bytes = blocks.held().routing_bytes,
+            "a mind's blocks moved: a hot handoff reuses her rows, an eviction or restore copies them"
+        );
+    }
+}

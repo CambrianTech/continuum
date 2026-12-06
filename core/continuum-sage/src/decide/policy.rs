@@ -6,7 +6,7 @@ use super::use_case::UseCase;
 
 /// Which policy decided, and the revision of its parameters (a learned policy's checkpoint; a fixed
 /// one's 0), so a record says exactly what made each choice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct PolicyId {
     pub name: &'static str,
     pub parameters: u64,
@@ -64,6 +64,13 @@ pub trait Policy<U: UseCase>: Send {
     /// takes the first and names the refusal.
     fn choose(&mut self, situation: &U::Situation, admissible: &[U::Action]) -> Choice;
 
+    /// A decision was just issued (its record holds the situation, the verdict and who chose; no outcome yet). A policy
+    /// that tracks its open decisions (selection's trials) registers it here, so an outcome that is late or never comes is
+    /// a gap, never a decision that did not happen (Codex on 272b20102a). A policy that does not track ignores it.
+    fn issued(&mut self, record: &Record<U>) {
+        let _ = record;
+    }
+
     /// Learn from a closed record, at the moment its outcome became known. A policy that does not
     /// learn ignores it.
     fn learn(&mut self, record: &Record<U>) {
@@ -83,6 +90,12 @@ pub trait Policy<U: UseCase>: Send {
     fn set_param(&mut self, name: &'static str, value: Param) -> Result<(), Refused> {
         let _ = value;
         Err(Refused::Unknown(name))
+    }
+
+    /// How many verdicts it has reached on what serves (selection's promotions and retirements; none for a policy that
+    /// does not select): a change is the moment its owner keeps what it learned, so a winner is never lost to a crash.
+    fn verdicts(&self) -> u64 {
+        0
     }
 
     /// Its learned state as bytes (appended to `into`), so a restart resumes what it learned.

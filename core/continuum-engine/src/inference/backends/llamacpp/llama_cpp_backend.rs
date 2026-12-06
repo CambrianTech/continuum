@@ -1,16 +1,34 @@
 use super::*;
 use crate::ai::inference_error::InferenceError;
 
-/// A turn's prompt and the head of it her next act will hold unchanged (her view, without the
-/// generation prompt), which the engine checkpoints her at. `None` for a turn with no view.
+/// A turn's prompt: its text, how much her mind needs it and which request it is.
 #[derive(Debug, Clone, Copy)]
 pub struct TurnPrompt<'a> {
-    pub text: &'a str,
-    pub stable_prefix: Option<&'a str>,
+    pub text: PromptText<'a>,
     /// How much her mind needs this turn: the Core ranks waiting turns by it.
     pub urgency: continuum_sage::component::Urgency,
     /// The submitted request's id, carried into the engine's transitions.
     pub request: Option<&'a str>,
+}
+
+/// What an act sends the engine as her prompt.
+#[derive(Debug, Clone, Copy)]
+pub enum PromptText<'a> {
+    /// Her whole prompt, rendered, and the head of it her next act will hold unchanged (her view, without the
+    /// generation prompt), which the engine checkpoints her at; `None` for a turn with no view.
+    Whole { text: &'a str, stable_prefix: Option<&'a str> },
+    /// Only what follows `generation` (one of hers her stream ends with): `tail`, rendered by the model's own
+    /// template from her turn's end. Her stream's tokens through that generation are never re-encoded.
+    After { generation: crate::inference::llama_server::GenerationKey, tail: &'a str },
+}
+
+impl<'a> PromptText<'a> {
+    /// The text this act renders (the whole prompt, or the tail alone).
+    pub fn text(self) -> &'a str {
+        match self {
+            Self::Whole { text, .. } | Self::After { tail: text, .. } => text,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -66,7 +84,7 @@ impl LlamaCppBackend {
 
         Ok(Self {
             embedding_lane: super::embedding_lane::EmbeddingLane::new(),
-            held_views: super::super::persona_scheduler::HeldViews::default(),
+            held_views: Arc::default(),
             chat: OnceLock::new(),
             model: Arc::new(model),
             config,
@@ -333,6 +351,7 @@ impl LlamaCppBackend {
         // Sample-until-done loop, single-seq, no scheduler, with the sampler the provider built for
         // her turn. EOG / max_tokens / stop-sequence are the three exit conditions.
         let mut output = String::new();
+        let mut ids: Vec<i32> = Vec::with_capacity(max_tokens);
         let mut pos = n_past;
         let mut tokens_generated = 0usize;
         // Sample at -1 = "last logits in last batch" — same convention
@@ -349,6 +368,7 @@ impl LlamaCppBackend {
             }
             let piece = self.model.token_to_piece(token);
             output.push_str(&piece);
+            ids.push(token);
             tokens_generated += 1;
             // Stop sequence early-exit — same end-of-output trim shape
             // as the scheduler path.
@@ -382,12 +402,13 @@ impl LlamaCppBackend {
             prompt_tokens: usize::from(n_past),
             reused_tokens: 0,
             generated: tokens_generated,
+            held: pos.get() as usize, // u32 to usize: lossless; where her undecoded last token would have gone
             prefill,
             decode: elapsed.saturating_sub(prefill),
             elapsed,
             end,
         };
-        Ok(Answer { text: output, facts })
+        Ok(Answer { text: output, ids, facts })
     }
 
     pub fn model_id(&self) -> &str {
@@ -479,11 +500,13 @@ impl LlamaCppBackend {
                     SchedulerConfig {
                         model: self.config.model_path.display().to_string(),
                         n_ctx: total_n_ctx,
+                        streams: allocation.streams(),
                         n_batch: self.config.n_batch,
                         n_ubatch: self.config.n_ubatch,
                         type_k: self.config.type_k,
                         type_v: self.config.type_v,
                         lane_algorithm: self.config.lane_algorithm,
+                        lane_capture: self.config.lane_capture.clone(),
                     },
                 ),
             )
@@ -512,15 +535,15 @@ impl LlamaCppBackend {
         &self,
         allocation: GenerationAllocation,
         persona_id: Option<uuid::Uuid>,
+        stream: Option<uuid::Uuid>,
         turn: TurnPrompt<'_>,
         max_tokens: usize,
         sampler: llama::TurnSampler,
         stop_sequences: &[&str],
         active_loras: &[crate::inference::backends::persona_scheduler::Gene],
-    ) -> Result<TurnAnswer, String> {
+    ) -> Result<TurnAnswer, InferenceError> {
         let gen_start = Instant::now();
-        let prompt = turn.text;
-        let prompt_len_chars = prompt.len();
+        let prompt_len_chars = turn.text.text().len();
 
         // Channel for streaming tokens back from the scheduler.
         let (response_tx, response_rx) = tokio::sync::mpsc::unbounded_channel::<TokenEvent>();
@@ -557,29 +580,44 @@ impl LlamaCppBackend {
         };
 
         // Tokenized here, on this act's own thread, so the engine thread never tokenizes.
-        let (prompt, view_end) = self.held_views.prepare(&self.model, persona_id, prompt, turn.stable_prefix)?;
+        let ((prompt, view_end), continues) = match turn.text {
+            PromptText::Whole { text, stable_prefix } => (self.held_views.prepare(&self.model, stream, text, stable_prefix)?, None),
+            PromptText::After { generation, tail } => {
+                let stream = stream.ok_or_else(|| InferenceError::Protocol("a continuation names no stream to continue".into()))?;
+                let (tokens, seam) = self.held_views.after(&self.model, stream, generation, tail)?.map_err(InferenceError::ContinuationLost)?;
+                ((tokens, Some(seam)), Some(seam))
+            }
+        };
         let prompt_tokens = prompt.len();
+        // her strand is recorded once her act is answered, for an act that follows it
+        let strand = stream.zip(turn.request).map(|(stream, request)| {
+            let act = super::super::persona_scheduler::Strand { stream, generation: crate::inference::llama_server::GenerationKey::of(request), prompt_tokens };
+            (Arc::clone(&self.held_views), act)
+        });
         let req = GenerationRequest {
             prompt,
             view_end,
+            continues,
             max_tokens,
             sampler,
             stop_sequences: stop_sequences.iter().map(|s| s.to_string()).collect(),
             active_loras: resolved_loras,
             response_tx,
             persona_id,
+            stream,
             urgency: turn.urgency,
             request: turn.request.map(super::super::persona_scheduler::RequestId::new),
             submitted: Instant::now(),
         };
 
         if let Err(refused) = self.scheduler(allocation)?.enqueue(req) {
-            return Err(refused.to_string());
+            return Err(InferenceError::Transient(refused.to_string()));
         }
         continuum_base::probe!(
             class = "persona.engine.enqueued",
             request = ?turn.request,
             persona = ?persona_id,
+            stream = ?stream,
             prompt_tokens = prompt_tokens,
             since_submit = ?gen_start.elapsed(),
             "a turn was handed to the scheduler"
@@ -593,6 +631,7 @@ impl LlamaCppBackend {
             stops: stop_sequences.iter().map(|s| s.to_string()).collect(),
             decode: Arc::new(move |ids| model.pieces_text(ids)),
             max_tokens,
+            strand,
         })
     }
 }
@@ -610,6 +649,9 @@ pub struct TurnAnswer {
     decode: Decode,
     /// The most tokens the answer can hold: its id buffer is sized to this once.
     max_tokens: usize,
+    /// Where her stream is kept once she is answered, and this act's place in it (`HeldViews::answered`); `None` for
+    /// a turn with no stream or no request id.
+    strand: Option<(Arc<super::super::persona_scheduler::HeldViews>, super::super::persona_scheduler::Strand)>,
 }
 
 /// The answer's text from its `ids`, decoded once, with any trailing stop sequence trimmed (Emit
@@ -632,6 +674,9 @@ fn answer_text(ids: &[i32], decode: &Decode, stops: &[String]) -> Result<String,
 #[derive(Debug, Clone)]
 pub struct Answer {
     pub text: String,
+    /// The ids she wrote, whose pieces spell `text` (and may run past it: a trimmed stop, a character cut at her
+    /// cap). Her render's parser matches a template's markers by id, so it reads these, never `text` alone.
+    pub ids: Vec<i32>,
     pub facts: TurnFacts,
 }
 
@@ -662,14 +707,18 @@ impl TurnAnswer {
                         facts.elapsed.as_millis(),
                         self.prompt_chars
                     ));
+                    if let Some((views, act)) = &self.strand {
+                        views.answered(*act, &ids, facts.held);
+                    }
                     let text = answer_text(&ids, &self.decode, &self.stops).map_err(|refused| InferenceError::Protocol(refused.to_string()))?;
-                    return Ok(Answer { text, facts });
+                    return Ok(Answer { text, ids, facts });
                 }
                 Some(TokenEvent::Exceeded(exceeded)) => {
                     // The Core's own numbers outrank any window cached from a plan: her caller
                     // refits to them, never resends this request.
                     return Err(refit_to(exceeded));
                 }
+                Some(TokenEvent::ContinuationLost(lost)) => return Err(InferenceError::ContinuationLost(lost)),
                 Some(TokenEvent::Error(e)) => {
                     return Err(InferenceError::Transient(format!("scheduler error: {e}")));
                 }
@@ -702,7 +751,7 @@ mod tests {
         let (refusal, events) = tokio::sync::mpsc::unbounded_channel();
         let exceeded = crate::inference::backends::persona_scheduler::Exceeded { prompt_tokens: 24_202, capacity: 24_320 };
         assert!(refusal.send(TokenEvent::Exceeded(exceeded)).is_ok());
-        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: Vec::new(), decode: fake_decode(), max_tokens: 0 };
+        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: Vec::new(), decode: fake_decode(), max_tokens: 0, strand: None };
         let refused = answer.collect().await;
         assert!(
             matches!(refused, Err(InferenceError::ContextExceeded { requested: 24_202, available: 24_320 })),
@@ -738,9 +787,9 @@ mod tests {
             assert!(tell.send(TokenEvent::Token(id)).is_ok());
         }
         let zero = std::time::Duration::ZERO;
-        let facts = TurnFacts { prompt_tokens: 0, reused_tokens: 0, generated: 7, prefill: zero, decode: zero, elapsed: zero, end: crate::inference::backends::persona_scheduler::TurnEnd::Stopped };
+        let facts = TurnFacts { prompt_tokens: 0, reused_tokens: 0, generated: 7, held: 7, prefill: zero, decode: zero, elapsed: zero, end: crate::inference::backends::persona_scheduler::TurnEnd::Stopped };
         assert!(tell.send(TokenEvent::Done(facts)).is_ok());
-        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: vec!["zz".into()], decode, max_tokens: 16 };
+        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: vec!["zz".into()], decode, max_tokens: 16, strand: None };
         let answer = answer.collect().await.expect("test: the answer ends");
         assert_eq!(answer.text, "hello", "decoded from every id, its trailing stop trimmed");
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1, "one decode for the whole answer");

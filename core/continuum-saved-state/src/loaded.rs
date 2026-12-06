@@ -40,6 +40,8 @@ pub enum CorruptCause {
     OtherKey,
     /// The envelope is whole but its contract or value does not decode at this format.
     Undecodable,
+    /// Its medium could not give the envelope back (a sealed file that does not open under her key).
+    Unopened,
 }
 
 impl<T> Loaded<T> {

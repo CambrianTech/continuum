@@ -392,7 +392,7 @@ pub(super) fn tip_age_secs(repo: &Path, tip: &str) -> u64 {
 /// [`PREPARING_LOCK`] and is skipped whatever its age: an earlier download can outlast a later one
 /// (Codex on #5868). Nothing else needs them: the reboot copies the
 /// core into the supervisor's slot, and a rollback restores the slot's previous binary
-/// (`dark_build::PreviousCore`), never a cached archive. A preparation newer than `keep_dir` may
+/// (`deploy_build::PreviousCore`), never a cached archive. A preparation newer than `keep_dir` may
 /// still be in flight, so it stays for its own writer to verify or remove.
 pub(super) fn prune_ci_cores(root: &Path, keep_dir: &Path) {
     let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();

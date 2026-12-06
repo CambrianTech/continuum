@@ -646,24 +646,11 @@ impl OpenAICompatibleAdapter {
         // Assemble native tool calls from the streamed fragments.
         // Glass-boxed from Asha's capture (#334): Devstral emitted `write_file` whose `file_path` ran
         // away into a repeating token block; the call's fate is decided in the one shared assembler.
-        let mut tool_calls: Option<Vec<ToolCall>> =
-            crate::inference::native_tool_calls::assemble(acc_tools, finish_reason.generation_end());
-
-        // UNIVERSAL text-format tool-call fallback. When no NATIVE tool_calls came
-        // back, scan the model's TEXT for `{"tool_call": {...}}` envelopes and lift
-        // them into the canonical ToolUse shape — so the agent loop executes them
-        // EXACTLY like native calls. Run REGARDLESS of declared protocol: the base
-        // model picks the surface format (and a "native" gateway sometimes still
-        // emits the call as content), so the adapter stays flexible and never lets a
-        // persona's hands go dead over a formatting mismatch. Robust to malformed
-        // siblings + multiple calls + ``` fences (see json_in_prompt_tools). A LoRA
-        // can tighten the model to native later; this is the floor that always works.
-        if tool_calls.as_ref().map_or(true, |t| t.is_empty()) {
-            let parsed = super::super::json_in_prompt_tools::parse_tool_calls(&text);
-            if !parsed.is_empty() {
-                finish_reason = FinishReason::ToolUse;
-                tool_calls = Some(parsed);
-            }
+        let native = crate::inference::native_tool_calls::assemble(acc_tools, finish_reason.generation_end());
+        let had_native = native.is_some();
+        let tool_calls = crate::inference::native_tool_calls::settle(native, &text, &request);
+        if tool_calls.is_some() && !had_native {
+            finish_reason = FinishReason::ToolUse;
         }
 
         let content_blocks = crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());

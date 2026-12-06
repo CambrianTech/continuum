@@ -345,11 +345,10 @@ impl InferenceHandleStore {
             last_used_ms: session.last_used_ms.load(Ordering::Relaxed),
             generation_count: session.generation_count.load(Ordering::Relaxed),
             has_system_prompt: session.system_prompt.is_some(),
-            active_adapter_count: session
-                .active_adapters
-                .as_ref()
-                .map(|a| a.len())
-                .unwrap_or(0),
+            active_adapter_count: match &session.active_adapters {
+                Some(adapters) => adapters.len(),
+                None => 0,
+            },
         })
     }
 
@@ -440,6 +439,7 @@ mod tests {
             tools: None,
             tail_tools: None,
             view_messages: None,
+            settled_messages: None,
             tool_choice: None,
             response_format: None,
             active_adapters: None,

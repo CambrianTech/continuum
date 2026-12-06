@@ -51,7 +51,7 @@ pub enum Gate<A> {
 }
 
 /// Why a decision was deferred: which condition, measured against what it needs.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct Deferred {
     pub condition: &'static str,
     pub have: f64,

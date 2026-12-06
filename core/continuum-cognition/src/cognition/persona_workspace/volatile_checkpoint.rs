@@ -23,11 +23,21 @@ struct Mark {
     /// Which working memory (a respawn builds a new one, whose generation starts over).
     instance: u64,
     generation: u64,
+    /// Her mind cycle's memory, sealed in this checkpoint: which one and its generation.
+    mind: Option<(u64, u64)>,
     acting_card: Option<Uuid>,
     handoff: Option<crate::cognition::handoff::Handoff>,
 }
 
 /// The mark of each persona's last written checkpoint, one row per resident.
+/// MIGRATION, ONE RELEASE: each persona's sidecar file her restored memory merged, deleted only once a checkpoint
+/// that carries her private part inline has replaced the one naming it (Cormac on #6334, 6fd550ebdc: deleted at
+/// load, a crash before her first save left a checkpoint naming a file that was gone, and every respawn refused her).
+fn superseded_sidecars() -> &'static parking_lot::Mutex<std::collections::HashMap<Uuid, std::path::PathBuf>> {
+    static SIDECARS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<Uuid, std::path::PathBuf>>> = std::sync::OnceLock::new();
+    SIDECARS.get_or_init(Default::default)
+}
+
 fn last_marks() -> &'static parking_lot::Mutex<std::collections::HashMap<Uuid, Mark>> {
     static MARKS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<Uuid, Mark>>> = std::sync::OnceLock::new();
     MARKS.get_or_init(Default::default)
@@ -48,6 +58,7 @@ pub(super) fn save_volatile(
     reason: SaveReason,
     staged_deadline: Option<std::time::Instant>,
     wm: &super::super::working_memory::WorkingMemory,
+    mind: Option<&super::super::working_memory::WorkingMemory>,
 ) -> std::io::Result<Checkpointed> {
     let path = volatile_path(persona_id)?;
     // The registry checkpoint gate serializes this tick. Archive retirement reads the
@@ -81,6 +92,7 @@ pub(super) fn save_volatile(
     let mark = Mark {
         instance: wm.instance_id(),
         generation,
+        mind: mind.map(|mind| (mind.instance_id(), mind.checkpoint_generation())),
         acting_card,
         handoff: handoff.clone().map(|mut handoff| {
             handoff.written_ms = 0;
@@ -93,26 +105,55 @@ pub(super) fn save_volatile(
     let mut snapshot = wm.snapshot();
     snapshot.handoff = handoff;
     snapshot.acting_card = acting_card;
-    let persisted = PersistedVolatile { wm: snapshot };
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no checkpoint file", path.display())));
     };
-    let bytes = serde_json::to_vec(&persisted)?; // file on disk: her checkpoint, read back at her next spawn
     // The list beside it never names fewer handles than the checkpoint on disk: the old one's and
-    // this one's before the replace, this one's alone after (`spill::checkpoint_handles`).
-    let names = named_handles(&persisted);
+    // this one's before the replace, this one's alone after (`spill::checkpoint_handles`). Her whole
+    // memory names them, private part included.
+    let names = snapshot.reachable_handles();
+    // What she did and thought in her mind room is sealed under her key (CONTINUUM-ENGINE 5.1) and
+    // carried in this same file: one atomic write, no file of its own.
+    let part = snapshot.split_private(|room| crate::cognition::mind_room::is_private_room(persona_id, room));
+    let part = match mind.map(|mind| mind.snapshot()).filter(|mind| !mind.holds_nothing()) {
+        Some(mind) => Some(part.unwrap_or_default().with_mind(mind)),
+        None => part,
+    };
+    if let Some(part) = part {
+        let plain = part.encode().map_err(std::io::Error::other)?; // sealed at once: never on disk plain
+        let sealed = crate::cognition::mind_seal::seal(persona_id, PRIVATE_BINDING, &plain)?;
+        snapshot.sealed_private = Some(crate::cognition::working_memory::SealedPrivate(sealed));
+    }
+    let persisted = PersistedVolatile { wm: snapshot, mind: None };
+    let bytes = serde_json::to_vec(&persisted)?; // file on disk: her checkpoint, read back at her next spawn
     let before = match handles::listed(&path)? {
         Some(listed) => listed,
         // No list yet (a checkpoint from before lists): the old checkpoint's own handles.
         None => read_volatile(&path).ok().flatten().map(|old| named_handles(&old)).unwrap_or_default(), // JUSTIFIED: an unreadable old checkpoint names nothing a restore could reach
     };
-    handles::write(&path, &before.union(&names).cloned().collect())?;
+    // The list is rewritten only when the handles it names change: two staged writes per checkpoint
+    // were file churn even when nothing moved (Joel 2026-12-01, the fsevents incident).
+    let list_moves = before != names;
+    if list_moves {
+        handles::write(&path, &before.union(&names).cloned().collect())?;
+    }
     // Staged beside it in her held directory, synced, and renamed over it: a reader sees the last
     // checkpoint or this one, never half, and the placement survives power loss.
-    let mut staging = continuum_host::durable::Staging::new(&continuum_host::confine::open_root(dir)?)?;
+    let root = continuum_host::confine::open_root(dir)?;
+    let mut staging = continuum_host::durable::Staging::new(&root)?;
     staging.write_all(&bytes)?;
     staging.replace(std::path::Path::new(name))?;
-    handles::write(&path, &names)?;
+    // the checkpoint just placed carries her private part inline: the sidecar it superseded goes now, never before
+    if let Some(file) = superseded_sidecars().lock().remove(&persona_id) {
+        match std::fs::remove_file(&file) {
+            Ok(()) => continuum_base::probe!(class = "persona.volatile.sidecar_migrated", persona = %persona_id, "her private part moved from its sidecar file into her checkpoint"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if list_moves {
+        handles::write(&path, &names)?;
+    }
     last_marks().lock().insert(persona_id, mark);
     Ok(Checkpointed::Written { bytes: bytes.len(), archive })
 }
@@ -126,17 +167,78 @@ pub(super) fn named_handles(persisted: &PersistedVolatile) -> std::collections::
     persisted.wm.reachable_handles()
 }
 
+/// MIGRATION, ONE RELEASE: write the handle list beside a checkpoint written before lists existed, from the
+/// checkpoint's own handles, under the lock its saves take. Installed into the result store at boot
+/// (`checkpoint_handles::list_with`), which calls it the first time eviction meets such a checkpoint.
+pub(super) fn list_unlisted_checkpoint(path: &std::path::Path) -> std::io::Result<()> {
+    let _lock = checkpoint_adoption::lock_checkpoint(path, true)?;
+    if handles::listed(path)?.is_some() {
+        return Ok(()); // a save listed it while this waited for the lock
+    }
+    let Some(old) = read_volatile(path)? else { return Ok(()) }; // gone since it was seen: it protects nothing
+    let named = named_handles(&old);
+    handles::write(path, &named)?;
+    continuum_base::probe!(class = "persona.volatile.handles_listed", checkpoint = %path.display(), handles = named.len(), "a checkpoint from before handle lists now has its list");
+    Ok(())
+}
+
 /// Load the previous life's volatile tier under the same owner lock as saves
 /// and adoption. Only an absent checkpoint permits a fresh resident; inability
 /// to read or decode an existing one must reach the registration caller.
 pub(super) fn load_volatile(persona_id: Uuid) -> std::io::Result<Option<PersistedVolatile>> {
-    load_volatile_at(&volatile_path(persona_id)?)
+    let path = volatile_path(persona_id)?;
+    let _lock = checkpoint_adoption::lock_checkpoint(&path, true)?;
+    let Some(mut persisted) = read_volatile(&path)? else {
+        return Ok(None);
+    };
+    // Her private part, opened under her seal and put back where it was taken from. A part that will
+    // not open or decode refuses the restore: her memory is never restored without it.
+    if let Some(sealed) = persisted.wm.sealed_private.take() {
+        let plain = crate::cognition::mind_seal::open(persona_id, PRIVATE_BINDING, &sealed.0)?;
+        let mut part = crate::cognition::working_memory::PrivatePart::decode(&plain).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        persisted.mind = part.take_mind();
+        persisted.wm.merge_private(part);
+    }
+    // MIGRATION, ONE RELEASE: a checkpoint written by 717cefbd07..40a15a9a93 named a sidecar file (JSON
+    // inside the seal). Read it and merge it; it is deleted once her next checkpoint, which carries it inline,
+    // has replaced this one (`save_volatile`). A checkpoint that names none leaves no sidecar of its own: any
+    // beside it is one a crash left between that replacement and its deletion.
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no checkpoint file", path.display())));
+    };
+    let Some(sidecar) = persisted.wm.private_sidecar.take() else {
+        remove_orphan_sidecars(dir, name)?;
+        return Ok(Some(persisted));
+    };
+    {
+        let file = dir.join(sidecar.file_name(name));
+        let sealed = std::fs::read(&file)?;
+        let plain = crate::cognition::mind_seal::open(persona_id, PRIVATE_BINDING, &sealed)?;
+        let part: crate::cognition::working_memory::PrivatePart =
+            serde_json::from_slice(&plain).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?; // disk boundary: the one-release sidecar's format
+        persisted.wm.merge_private(part);
+        superseded_sidecars().lock().insert(persona_id, file);
+    }
+    Ok(Some(persisted))
 }
 
-pub(super) fn load_volatile_at(path: &std::path::Path) -> std::io::Result<Option<PersistedVolatile>> {
-    let _lock = checkpoint_adoption::lock_checkpoint(path, true)?;
-    read_volatile(path)
+/// Delete the sidecar files beside checkpoint `name` in `dir` (`<checkpoint>.private.<sha256>`): called only for a
+/// checkpoint that names none, so each is one its replacement superseded.
+fn remove_orphan_sidecars(dir: &std::path::Path, name: &std::ffi::OsStr) -> std::io::Result<()> {
+    let mut prefix = name.to_os_string();
+    prefix.push(".private.");
+    let prefix = prefix.as_encoded_bytes();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name().as_encoded_bytes().starts_with(prefix) {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
+
+/// What her seal binds her checkpoint's private part to, so it never opens as any other state of hers.
+pub(super) const PRIVATE_BINDING: &[u8] = b"volatile-checkpoint/private";
 
 fn read_volatile(path: &std::path::Path) -> std::io::Result<Option<PersistedVolatile>> {
     let bytes = match std::fs::read(path) {

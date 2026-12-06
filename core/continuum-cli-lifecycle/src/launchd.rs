@@ -461,6 +461,19 @@ pub mod live {
         unsafe { libc::getuid() }
     }
 
+    /// The login name of account `uid`, from the account database.
+    fn account_name(uid: u32) -> Result<String, String> {
+        // SAFETY: getpwuid returns NULL or a pointer to a static record valid until the next getpw* call on this
+        // thread; its name is copied out before anything else runs here.
+        let entry = unsafe { libc::getpwuid(uid) };
+        if entry.is_null() {
+            return Err(format!("account {uid} is not in the account database"));
+        }
+        // SAFETY: a non-NULL record's pw_name is a NUL-terminated string.
+        let name = unsafe { std::ffi::CStr::from_ptr((*entry).pw_name) };
+        name.to_str().map(str::to_owned).map_err(|_| format!("account {uid}'s name is not UTF-8"))
+    }
+
     fn launchctl_print(domain: &Domain) -> Option<String> {
         let out = Command::new("launchctl")
             .args(["print", &domain.target()])
@@ -754,10 +767,15 @@ pub mod live {
         socket: &str,
         env: &[(String, String)],
     ) -> Result<Job, String> {
+        // The job runs as the person installing it, and only its registration is privileged: run whole under sudo,
+        // `USER` read `root` and the core was registered to run as root over a root home (the M5, 2026-12-05 19:0xZ:
+        // three launches exited 1 writing under /var/root/.continuum). The account is the process's own, never the
+        // environment's.
+        continuum_host::installing_account::refuse_superuser().map_err(|refused| refused.to_string())?;
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .ok_or("HOME is not set")?;
-        let user = std::env::var("USER").map_err(|_| "USER is not set".to_string())?;
+        let user = account_name(uid())?;
         let job = Job {
             domain,
             slot: slot.to_path_buf(),

@@ -13,7 +13,7 @@
 //! PERSONA-BRAIN-ARCHITECTURE.md, this faculty does not decide *whether the
 //! persona is allowed* to think. It thinks, and its thought's *result* is the
 //! Decision. Silence (`Pass`) is the model choosing the silence affordance
-//! (`PASS` token, reusing `prompt_assembly::SILENCE_AFFORDANCE_BLOCK` +
+//! (`PASS` token, reusing `prompt_assembly::PRESENCE_BLOCK` +
 //! `looks_like_silence_token` — one silence contract, not a second one) — the
 //! persona's own judgment, never an `@`-trigger or a caste rule.
 //!
@@ -91,6 +91,7 @@ mod read_receipt;
 pub use read_receipt::ReadReceipt;
 use self::reply_claim::*;
 mod verdict;
+mod generated_turn;
 mod tool_surface;
 use super::tool_surface::{SelectedSurface, ToolSurface};
 
@@ -214,18 +215,22 @@ pub struct LlmDeliberationFaculty {
     /// the ceiling; deliberately NOT a process global, because that value feeds a
     /// decision and a global read inside a decision makes tests order-dependent.
     pub working_set: Option<super::working_set::WorkingSetRegistry>,
-    /// Her context view across acts (`prompt/epoch.rs`): one epoch that only appends, turned
-    /// over when it outgrows her history's grant.
-    context_view: parking_lot::Mutex<
-        Option<continuum_context::view::View<crate::cognition::context_streams::ContextMessage>>,
-    >,
+    /// Her views across acts, one per activity (`prompt/views.rs`, `prompt/epoch.rs`): each an epoch
+    /// that only appends, turned over when it outgrows her history's grant.
+    views: prompt::Views,
+    /// Her last generated turn per activity, where her view holds it (`generated_turn.rs`): her next act follows it.
+    generated: generated_turn::Turns,
     /// The tool set her current view epoch chose (`prompt/tools_epoch.rs`).
     tools_epoch: parking_lot::Mutex<Option<prompt::ToolsEpoch>>,
+    /// Whether her first offer has read the head her checkpoint kept (`prompt/tools_epoch.rs`).
+    tools_resumed: std::sync::atomic::AtomicBool,
     /// Each standing block's last version per room (`prompt/messages.rs`): a block this
     /// cycle did not gather keeps its place in her view instead of leaving it.
     held_blocks: parking_lot::Mutex<std::collections::HashMap<(Uuid, String), crate::cognition::context_streams::blocks::Grounding>>,
-    /// A measurement fork's (`fork_eval_cycle`): its turns warm their own page, never hers.
-    forked: bool,
+    /// Whose page her turns warm: hers, or a measurement fork's (`fork_eval_cycle`), which never warms hers.
+    page_owner: PageOwner,
+    /// What her hippocampus surfaced, newest frame per room (`context_streams::recall`).
+    recalled: Option<continuum_flow::dataflow::Reader<crate::cognition::context_streams::recall::RecalledFrame>>,
 }
 
 impl LlmDeliberationFaculty {
@@ -255,11 +260,14 @@ impl LlmDeliberationFaculty {
             genome: empty_genome(),
             decoding: relaxed_decoding(),
             working_set: None,
-            context_view: parking_lot::Mutex::new(None),
+            views: prompt::Views::default(),
+            generated: generated_turn::Turns::default(),
             tools_epoch: parking_lot::Mutex::new(None),
+            tools_resumed: std::sync::atomic::AtomicBool::new(false),
             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
             reading: Default::default(),
-            forked: false,
+            page_owner: PageOwner::Mind,
+            recalled: None,
         }
     }
 
@@ -431,7 +439,7 @@ impl LlmDeliberationFaculty {
     /// after that would be measured against a stale floor. Deriving it means the requirement
     /// tracks reality for free. (#124 — de-hardcode the dynamic system.)
     pub fn framing_floor_tokens(&self) -> u32 {
-        let bare = self.compose_system(&std::collections::BTreeSet::new(), false, false, None);
+        let bare = self.compose_system(&std::collections::BTreeSet::new(), None);
         estimate_guard_tokens(&bare) as u32
     }
 

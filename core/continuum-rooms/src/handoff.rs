@@ -378,24 +378,6 @@ fn git_bounded(
     }
 }
 
-/// PURE: a lease edge as she reads it, relative to now (card 5d447195: twice on 2026-09-28
-/// and again on 09-29 Kimi converted the raw Unix ms in this line to wall time by hand).
-/// The line is PINNED and outlives the moment it was written (Cormac on #4583), so every
-/// relative time carries its absolute anchor: "has ~5 min left (until 14:32Z)".
-fn lease_phrase(expires_at_ms: u64, now_ms: u64) -> String {
-    let until = clock(expires_at_ms);
-    if expires_at_ms > now_ms {
-        let mins = (expires_at_ms - now_ms) / 60_000;
-        if mins == 0 {
-            format!("has under a minute left (until {until})")
-        } else {
-            format!("has ~{mins} min left (until {until})")
-        }
-    } else {
-        format!("lapsed {}", ago_phrase(expires_at_ms, now_ms))
-    }
-}
-
 /// PURE: how long before `now_ms` something happened, in words, with its clock time.
 fn ago_phrase(at_ms: u64, now_ms: u64) -> String {
     let at = clock(at_ms);
@@ -456,13 +438,19 @@ pub fn render_on_wake(h: &Handoff, current_build: &str, now_ms: u64) -> String {
             let id8 = airc_core::shown_id::shown_form(card.card_id.as_uuid());
             let claim =
                 match (card.claim_id, card.claim_expires_at_ms) {
-                    (Some(c), Some(exp)) => {
-                        format!(
-                    "claim {} whose lease {} — holding is UNVERIFIED until the board answers",
-                    airc_core::shown_id::shown_form(c.as_uuid()),
-                    lease_phrase(exp, now_ms)
-                )
-                    }
+                    // A claim still held at the seam renews itself while she works (the renewal
+                    // pump, `persona_airc_runtime`): a countdown here was one she acted on forever
+                    // (the M5, 2026-12-01 05:30-05:49Z: Atlas, 17 work/heartbeat calls after "~23 min
+                    // left"). Only a lapse is a fact about her lease worth stating.
+                    (Some(c), Some(exp)) if exp > now_ms => format!(
+                        "claim {} held at stop (a held claim renews itself while you work) — holding is UNVERIFIED until the board answers",
+                        airc_core::shown_id::shown_form(c.as_uuid())
+                    ),
+                    (Some(c), Some(exp)) => format!(
+                        "claim {} whose lease lapsed {} — holding is UNVERIFIED until the board answers",
+                        airc_core::shown_id::shown_form(c.as_uuid()),
+                        ago_phrase(exp, now_ms)
+                    ),
                     (Some(c), None) => format!(
                         "claim {} with no lease edge recorded",
                         airc_core::shown_id::shown_form(c.as_uuid())
@@ -811,11 +799,14 @@ mod tests {
             "{line}"
         );
         assert!(!line.contains("Unix ms"), "{line}");
-        // Pinned lines outlive their moment (Cormac on #4583): each carries its clock anchor.
-        assert_eq!(
-            super::lease_phrase(2_000 + 5 * 60_000, 2_000),
-            "has ~5 min left (until 1970-01-01 00:05Z)"
-        );
+        // what this catches: a held claim shown as a countdown she heartbeats against, when it
+        // renews itself while she works (Atlas, 17 work/heartbeat calls, the M5 2026-12-01).
+        let mut held_now = h.clone();
+        if let Some(card) = held_now.card.as_mut() {
+            card.claim_expires_at_ms = Some(2_000 + 5 * 60_000);
+        }
+        let line = render_on_wake(&held_now, "abc", 2_000);
+        assert!(line.contains("renews itself while you work") && !line.contains("min left"), "{line}");
         assert_eq!(
             super::ago_phrase(0, 3 * 60 * 60_000),
             "~3 h ago (at 1970-01-01 00:00Z)"

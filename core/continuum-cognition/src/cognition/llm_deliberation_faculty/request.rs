@@ -84,12 +84,25 @@ pub(super) fn output_allowance(
     }
 }
 
+/// Whose page a faculty's turns warm: the mind's ONE page, or a measurement fork's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageOwner {
+    Mind,
+    Fork,
+}
+
 impl LlmDeliberationFaculty {
     /// This faculty thinks for a measurement FORK of the mind (an eval exam beside her):
     /// its turns warm their own page per room and never queue behind her act
     /// (`slots::PageKey::Fork`). Set only by `fork_eval_cycle`.
     pub fn forked(mut self) -> Self {
-        self.forked = true;
+        self.page_owner = PageOwner::Fork;
+        self
+    }
+
+    /// Her hippocampus's frames: what it surfaced, read as her view's recall Collection.
+    pub(crate) fn with_recalled(mut self, recalled: continuum_flow::dataflow::Reader<crate::cognition::context_streams::recall::RecalledFrame>) -> Self {
+        self.recalled = Some(recalled);
         self
     }
 
@@ -97,7 +110,7 @@ impl LlmDeliberationFaculty {
     /// Must agree with the engine's `SlotClass::page_key` over [`Self::turn_purpose`].
     pub(super) fn page(&self, room: Uuid) -> Option<crate::inference::slots::PageKey> {
         use crate::inference::slots::PageKey;
-        if self.forked {
+        if self.page_owner == PageOwner::Fork {
             PageKey::fork(self.persona_id, room)
         } else {
             PageKey::mind(self.persona_id)
@@ -110,11 +123,11 @@ impl LlmDeliberationFaculty {
         use crate::inference::request_body::{
             ACT_PURPOSE, DELIBERATION_PURPOSE, FORK_ACT_PURPOSE, FORK_DELIBERATION_PURPOSE,
         };
-        match (kind, self.forked) {
-            (TurnKind::Act, false) => ACT_PURPOSE,
-            (TurnKind::Pass, false) => DELIBERATION_PURPOSE,
-            (TurnKind::Act, true) => FORK_ACT_PURPOSE,
-            (TurnKind::Pass, true) => FORK_DELIBERATION_PURPOSE,
+        match (kind, self.page_owner) {
+            (TurnKind::Act, PageOwner::Mind) => ACT_PURPOSE,
+            (TurnKind::Pass, PageOwner::Mind) => DELIBERATION_PURPOSE,
+            (TurnKind::Act, PageOwner::Fork) => FORK_ACT_PURPOSE,
+            (TurnKind::Pass, PageOwner::Fork) => FORK_DELIBERATION_PURPOSE,
         }
     }
 
@@ -167,7 +180,8 @@ impl LlmDeliberationFaculty {
                     replay_of: None,
                     thread: None,
                 },
-                &request,
+                // What a capture may keep: her private blocks projected away (CONTINUUM-ENGINE 5.1).
+                &self.projected_for_capture(crate::cognition::context_streams::activity::of_step(ws), &request),
             )
         });
         // #169 STREAMING: when THIS turn carries a token sink (a live Speak the caller
@@ -392,6 +406,7 @@ impl LlmDeliberationFaculty {
             tools,
             tail_tools: None,
             view_messages: None,
+            settled_messages: None,
             tool_choice: None,
             response_format: None,
             // The genes her blocks run under (wait-free read; `genome_slot`): what she holds

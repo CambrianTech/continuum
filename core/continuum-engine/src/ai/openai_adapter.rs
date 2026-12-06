@@ -32,7 +32,7 @@ use super::registry_bridge::models_for_provider_via_registry;
 use super::types::{
     ActiveAdapterRequest, EmbeddingInput, EmbeddingRequest, EmbeddingResponse,
     FinishReason, GenerationTiming, HealthState, HealthStatus, ModelInfo, TextGenerationRequest,
-    TextGenerationResponse, ToolCall, UsageMetrics,
+    TextGenerationResponse, UsageMetrics,
 };
 
 /// Runtime-resolved config carried by each `OpenAICompatibleAdapter`

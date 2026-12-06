@@ -135,9 +135,9 @@ use start::*;
 #[path = "continuum/stop.rs"]
 mod stop;
 use stop::*;
-#[path = "continuum/dark_build.rs"]
-mod dark_build;
-use dark_build::*;
+#[path = "continuum/deploy_build.rs"]
+mod deploy_build;
+use deploy_build::*;
 #[cfg(test)]
 #[path = "continuum/tests.rs"]
 mod tests;

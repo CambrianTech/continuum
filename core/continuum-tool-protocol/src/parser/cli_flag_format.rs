@@ -4,7 +4,7 @@ impl ToolCallFormat for CliFlagFormat {
     fn id(&self) -> &'static str {
         "cli-flag"
     }
-    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<Spelled> {
         let mut out = Vec::new();
         let lines: Vec<&str> = text.lines().collect();
         let mut i = 0usize;
@@ -100,11 +100,7 @@ impl ToolCallFormat for CliFlagFormat {
             if args.is_empty() {
                 continue; // bare tool-name line stays speech (≥1-arg precedent)
             }
-            out.push(ToolCall {
-                id: format!("jip-{}", Uuid::new_v4()),
-                name: name.to_string(),
-                input: serde_json::Value::Object(args),
-            });
+            out.push(Spelled::new(name, Spelling::Text(args)));
         }
         out
     }
@@ -211,8 +207,8 @@ pub(super) fn unclosed_triple_quote(s: &str) -> bool {
 
 /// Parse the CLI-flag argument grammar for [`CliFlagFormat`]. `None` = this is
 /// words, not a call (unparseable remainder, or a template-marker value).
-pub(super) fn cli_flag_args(s: &str, tool: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let mut map = serde_json::Map::new();
+pub(super) fn cli_flag_args(s: &str, tool: &str) -> Option<TextArguments> {
+    let mut map = TextArguments::new();
     let mut rest = s.trim();
     // ONE bare quoted positional → the tool's live-observed default key.
     if rest.starts_with('"') && !rest.starts_with("\"\"\"") {
@@ -227,7 +223,7 @@ pub(super) fn cli_flag_args(s: &str, tool: &str) -> Option<serde_json::Map<Strin
             "code/read" => "file_path",
             _ => return None,
         };
-        map.insert(key.into(), serde_json::Value::String(value.to_string()));
+        map.insert(key.into(), value.to_string());
         return Some(map);
     }
     while !rest.is_empty() {
@@ -281,7 +277,7 @@ pub(super) fn cli_flag_args(s: &str, tool: &str) -> Option<serde_json::Map<Strin
             // braces stay legal: shell brace-expansion is real syntax.)
             return None;
         }
-        map.insert(key.to_string(), serde_json::Value::String(value));
+        map.insert(key.to_string(), value);
         rest = tail.trim_start();
     }
     Some(map)
@@ -302,7 +298,7 @@ impl ToolCallFormat for FencedCallFormat {
     fn id(&self) -> &'static str {
         "fenced-call"
     }
-    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<Spelled> {
         let mut out = Vec::new();
         let mut rest = text;
         while let Some(open) = rest.find("```") {
@@ -351,7 +347,7 @@ impl ToolCallFormat for FencedCallFormat {
 /// the code/list command:" + a fence containing exactly `code/list` — real
 /// tool, real intent, zero args; refusing that lift over missing parens would
 /// be pedantry the model can't perceive.
-pub(super) fn lift_sole_paren_call(span: &str, resolve_name: ResolveName) -> Option<ToolCall> {
+pub(super) fn lift_sole_paren_call(span: &str, resolve_name: ResolveName) -> Option<Spelled> {
     // The documented DISCOVERY PAIR are the only bare identifiers that lift
     // without a slash (same exception BbcodeCall carries): the [unfulfilled]
     // fact and the wake briefing point lost personas at `list_commands`, so
@@ -361,11 +357,7 @@ pub(super) fn lift_sole_paren_call(span: &str, resolve_name: ResolveName) -> Opt
     let span = span.trim();
     let Some(paren) = span.find('(') else {
         if is_discovery(span) {
-            return Some(ToolCall {
-                id: format!("jip-{}", Uuid::new_v4()),
-                name: span.to_string(),
-                input: serde_json::Value::Object(serde_json::Map::new()),
-            });
+            return Some(Spelled::new(span, Spelling::none()));
         }
         // Bare zero-arg form: the entire span is one slash-token tool name.
         let ok = span.contains('/')
@@ -378,11 +370,7 @@ pub(super) fn lift_sole_paren_call(span: &str, resolve_name: ResolveName) -> Opt
             && span
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '/' || c == '-');
-        return ok.then(|| ToolCall {
-            id: format!("jip-{}", Uuid::new_v4()),
-            name: span.to_string(),
-            input: serde_json::Value::Object(serde_json::Map::new()),
-        });
+        return ok.then(|| Spelled::new(span, Spelling::none()));
     };
     let name = span[..paren].trim();
     // A no-slash name lifts ONLY when the live alias registry resolves it to a
@@ -405,11 +393,7 @@ pub(super) fn lift_sole_paren_call(span: &str, resolve_name: ResolveName) -> Opt
         return None;
     }
     let args = paren_call_args(&span[paren + 1..span.len() - 1])?;
-    Some(ToolCall {
-        id: format!("jip-{}", Uuid::new_v4()),
-        name: name.to_string(),
-        input: serde_json::Value::Object(args),
-    })
+    Some(Spelled::new(name, args))
 }
 
 /// A model that NAMES the tool in prose and puts ONLY the bare arguments in a JSON
@@ -433,7 +417,7 @@ impl ToolCallFormat for NarratedBareArgsFormat {
     fn id(&self) -> &'static str {
         "narrated-bare-args"
     }
-    fn parse(&self, text: &str, _resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, _resolve_name: ResolveName) -> Vec<Spelled> {
         let mut out = Vec::new();
         for f in fenced_blocks(text) {
             if !(f.lang.is_empty() || f.lang == "json") {
@@ -457,11 +441,7 @@ impl ToolCallFormat for NarratedBareArgsFormat {
             let Some(tool) = backticked_tool_token(&narration) else {
                 continue;
             };
-            out.push(ToolCall {
-                id: format!("jip-{}", Uuid::new_v4()),
-                name: tool,
-                input: serde_json::Value::Object(map),
-            });
+            out.push(Spelled::new(tool, Spelling::Json(serde_json::Value::Object(map))));
         }
         out
     }
@@ -501,7 +481,7 @@ impl ToolCallFormat for EnvelopeFormat {
     fn id(&self) -> &'static str {
         "envelope"
     }
-    fn parse(&self, text: &str, _resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, _resolve_name: ResolveName) -> Vec<Spelled> {
         scan_objects(text, |obj| {
             serde_json::from_str::<ToolCallEnvelope>(obj)
                 .ok()
@@ -525,7 +505,7 @@ impl ToolCallFormat for XmlParameterFormat {
     fn id(&self) -> &'static str {
         "xml-parameter"
     }
-    fn parse(&self, text: &str, _resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, _resolve_name: ResolveName) -> Vec<Spelled> {
         const OPEN: &str = "<function=";
         const CLOSE: &str = "</function>";
         let mut out = Vec::new();
@@ -549,12 +529,8 @@ impl ToolCallFormat for XmlParameterFormat {
                 && name
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || "/_-.".contains(c));
-            if let Some(input) = xml_parameters(body).filter(|_| name_ok) {
-                out.push(ToolCall {
-                    id: format!("jip-{}", Uuid::new_v4()),
-                    name: name.to_string(),
-                    input: serde_json::Value::Object(input),
-                });
+            if let Some(values) = xml_parameters(body).filter(|_| name_ok) {
+                out.push(Spelled::new(name, Spelling::Text(values)));
             }
             rest = next;
         }
@@ -562,15 +538,15 @@ impl ToolCallFormat for XmlParameterFormat {
     }
 }
 
-/// The arguments of one XML-dialect call. `None` when a parameter tag is malformed
-/// (no key, no close), so a half-written call is never run with half its arguments.
-/// A value that is a JSON number, boolean or null keeps that type (`timeout_ms` is a
-/// number); anything else is text, so a file body that happens to be JSON is written
-/// as the text it is. One newline directly inside each tag is layout, not content.
-pub(super) fn xml_parameters(body: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+/// The arguments of one XML-dialect call, each the text she wrote: the reader types it by the
+/// declared property (`timeout_ms` a number, `edit_mode` an object, a file body that happens to be
+/// JSON the text it is when `content` is declared a string). `None` when a parameter tag is
+/// malformed (no key, no close), so a half-written call is never run with half its arguments.
+/// One newline directly inside each tag is layout, not content.
+pub(super) fn xml_parameters(body: &str) -> Option<TextArguments> {
     const OPEN: &str = "<parameter";
     const CLOSE: &str = "</parameter>";
-    let mut map = serde_json::Map::new();
+    let mut map = TextArguments::new();
     let mut rest = body;
     while let Some(open) = rest.find(OPEN) {
         let after = &rest[open + OPEN.len()..];
@@ -589,15 +565,7 @@ pub(super) fn xml_parameters(body: &str) -> Option<serde_json::Map<String, serde
         let close = value.find(CLOSE)?;
         let raw = value[..close].strip_prefix('\n').unwrap_or(&value[..close]);
         let raw = raw.strip_suffix('\n').unwrap_or(raw);
-        let typed = match serde_json::from_str::<serde_json::Value>(raw.trim()) {
-            Ok(
-                v @ (serde_json::Value::Number(_)
-                | serde_json::Value::Bool(_)
-                | serde_json::Value::Null),
-            ) => v,
-            _ => serde_json::Value::String(raw.to_string()),
-        };
-        map.insert(key.to_string(), typed);
+        map.insert(key.to_string(), raw.to_string());
         rest = &value[close + CLOSE.len()..];
     }
     Some(map)
@@ -611,7 +579,7 @@ impl ToolCallFormat for TaggedFormat {
     fn id(&self) -> &'static str {
         "tagged"
     }
-    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<Spelled> {
         let mut out = Vec::new();
         let mut rest = text;
         while let Some(open) = rest.find("<tool_call>") {
@@ -649,7 +617,7 @@ impl ToolCallFormat for BareFormat {
     fn id(&self) -> &'static str {
         "bare"
     }
-    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<Spelled> {
         scan_objects(text, |obj| {
             let value: serde_json::Value = serde_json::from_str(obj).ok()?;
             let fields = value.as_object()?;

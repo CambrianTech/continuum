@@ -33,6 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         optimizer: Optimizer::AdamW { learning_rate: 1e-4, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 },
         recompute: false,
         walk: Walk::default(),
+        storage: None,
     };
     let mut learner = Learner::new(&mut ctx);
     for (reply, lesson) in pairs {

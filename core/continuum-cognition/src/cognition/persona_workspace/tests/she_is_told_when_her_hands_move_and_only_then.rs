@@ -143,7 +143,7 @@ use super::*;
         // the ambient root is None. The periodic checkpoint runs.
         woke.note_claim_gone(believed, crate::cognition::working_memory::ClaimGone::Unknown);
         assert_eq!(acting_card_of(persona), None, "fixture premise: hands unheld");
-        save_volatile(persona, SaveReason::Seam, None, &woke).unwrap();
+        save_volatile(persona, SaveReason::Seam, None, &woke, None).unwrap();
         let persisted = load_volatile(persona).unwrap().expect("checkpoint written");
         assert_eq!(persisted.wm.acting_card, Some(believed), "the unanswered belief is carried, not settled by forgetting");
         // Second restart: the comparison is still pending.
@@ -152,7 +152,7 @@ use super::*;
         assert_eq!(again.peek_restored_acting_card(), Some(believed));
         // The board answers: consumed. The next checkpoint stamps the ambient root (None here).
         again.take_restored_acting_card();
-        save_volatile(persona, SaveReason::Seam, None, &again).unwrap();
+        save_volatile(persona, SaveReason::Seam, None, &again, None).unwrap();
         let settled = load_volatile(persona).unwrap().expect("checkpoint written");
         assert_eq!(settled.wm.acting_card, None, "answered beliefs are not resurrected");
     }
@@ -165,6 +165,7 @@ use super::*;
     pub(super) fn a_persisted_checkpoint_names_its_result_handles_before_restore() {
         let checkpoint_of = |memory: &WorkingMemory| PersistedVolatile {
             wm: memory.snapshot(),
+            mind: None,
         };
         let saved = |handle: &str| crate::ai::types::ResultCustody::Whole { handle: handle.into() };
         // A result that collapsed out of the ring is referenced by its POINTER.
@@ -202,12 +203,12 @@ use super::*;
         let path = volatile_path(persona).unwrap();
         let first = WorkingMemory::new(8);
         first.record_receipt_typed(&[], "a saved result", None, saved("0123456789abcdef"));
-        save_volatile(persona, SaveReason::Seam, None, &first).unwrap();
+        save_volatile(persona, SaveReason::Seam, None, &first, None).unwrap();
         let listed = crate::cognition::result_store::checkpoint_handles::listed(&path).unwrap().unwrap_or_default();
         assert!(listed.contains("0123456789abcdef"), "the first checkpoint's handle is listed beside it: {listed:?}");
         let second = WorkingMemory::new(8);
         second.record_receipt_typed(&[], "another saved result", None, saved("fedcba9876543210"));
-        save_volatile(persona, SaveReason::Seam, None, &second).unwrap();
+        save_volatile(persona, SaveReason::Seam, None, &second, None).unwrap();
         let protected = crate::cognition::result_store::checkpoint_handles::protected(persona).unwrap();
         assert!(protected.contains("fedcba9876543210") && !protected.contains("0123456789abcdef"), "the list follows the checkpoint that landed: {protected:?}");
     }
@@ -223,6 +224,7 @@ use super::*;
         memory.record_receipt(text);
         let snapshot = PersistedVolatile {
             wm: memory.snapshot(),
+            mind: None,
         };
         let bytes = serde_json::to_vec(&snapshot).expect("test: actual snapshot serializes");
         let path = root.join(persona.to_string()).join("volatile.json");
@@ -243,7 +245,7 @@ use super::*;
         let memory = WorkingMemory::new(8);
         memory.record_receipt("different previous lifetime");
         memory.record_receipt("higher sequence is not a selection policy");
-        save_volatile(persona, SaveReason::Seam, None, &memory).unwrap();
+        save_volatile(persona, SaveReason::Seam, None, &memory, None).unwrap();
         let destination = volatile_path(persona).unwrap();
         let original = std::fs::read(&destination).unwrap();
         let (source, selected) =
@@ -484,7 +486,7 @@ use super::*;
         let memory = super::super::super::working_memory::WorkingMemory::new(8);
         let receipt = "review complete: the caller keeps its room membership";
         memory.record_receipt(receipt);
-        save_volatile(persona, SaveReason::Seam, None, &memory).unwrap();
+        save_volatile(persona, SaveReason::Seam, None, &memory, None).unwrap();
         assert_eq!(
             volatile_path(persona).unwrap(),
             home.path()
@@ -568,26 +570,65 @@ use super::*;
     // restore her scratchpad nor publish over her current action receipt.
     // what this catches: a turn in her mind room running on her LIVE cycle, sharing its
     // working memory with her public turns (PRIVACY-OF-THOUGHT.md §4, build step 2), or her
-    // mind cycle reaching the volatile checkpoint and so landing on disk in plaintext.
+    // mind cycle checkpointed as a resident of its own, on disk outside her sealed private part.
     #[tokio::test]
     pub(super) async fn her_mind_room_runs_on_its_own_cycle_never_checkpointed() {
         let home = tempfile::tempdir().unwrap();
         let _native = crate::paths::NativeHomeOverride::install(home.path());
         let registry = PersonaWorkspaceRegistry::new();
         let her = Uuid::new_v4();
-        let live = registry.register_from_cfg(cfg_for(her)).expect("live cycle");
+        let cycles = registry.register_from_cfg(cfg_for(her)).expect("her cycles");
         let mind_room = crate::cognition::mind_room::mind_room_id(her);
-        let mind = registry.cycle_for_room(&her, mind_room).expect("her mind cycle");
-        assert!(!Arc::ptr_eq(&live, &mind), "her mind room runs on its own cycle");
-        assert!(
-            Arc::ptr_eq(&mind, &registry.cycle_for_room(&her, mind_room).expect("again")),
-            "one mind cycle, reused"
-        );
-        assert!(
-            Arc::ptr_eq(&live, &registry.cycle_for_room(&her, Uuid::new_v4()).expect("public")),
-            "every other room runs on her live cycle"
-        );
+        let mind = cycles.for_room(mind_room);
+        assert!(!Arc::ptr_eq(cycles.live(), &mind), "her mind room runs on its own cycle");
+        assert!(Arc::ptr_eq(&mind, &cycles.for_room(mind_room)), "one mind cycle, reused");
+        assert!(Arc::ptr_eq(cycles.live(), &cycles.for_room(Uuid::new_v4())), "every other room runs on her live cycle");
         assert_eq!(registry.checkpoint_volatile_all().len(), 1, "only her live cycle is checkpointed");
+    }
+
+    // what this catches: her mind cycle's memory, and so her mind room's view, lost at a restart. Unsaved, the engine
+    // re-prefilled her mind room past its head at every boot (the M5, 2026-12-06 16:21Z and 16:55Z: 39k-98k tokens a
+    // mind after a divergence ~9.7k in). It comes back sealed in her one checkpoint, into her mind cycle only: never her
+    // live memory, never plain on disk.
+    #[tokio::test]
+    pub(super) async fn her_mind_room_comes_back_after_a_restart_sealed_and_only_there() {
+        let home = tempfile::tempdir().unwrap();
+        let _native = crate::paths::NativeHomeOverride::install(home.path());
+        let her = Uuid::new_v4();
+        crate::cognition::mind_seal::seat(her, Arc::new(super::her_private_part_is_sealed_at_rest::XorSeal(0x2c)));
+        let mind_room = crate::cognition::mind_room::mind_room_id(her);
+        let thought = "a doubt only my mind room holds";
+        let first = PersonaWorkspaceRegistry::new();
+        let cycles = first.register_from_cfg(cfg_for(her)).expect("her cycles");
+        let mind_memory = || first.mind_cycles.lock().get(&her).map(|entry| Arc::clone(&entry.working_memory)).expect("her mind cycle");
+        mind_memory().record_action_statement(thought, mind_room);
+        assert!(first.flush_volatile_all().iter().all(|(_, saved)| saved.is_ok()), "her checkpoint is written");
+        drop(cycles);
+        let on_disk: Vec<u8> = walkdir_bytes(home.path());
+        assert!(!on_disk.windows(thought.len()).any(|w| w == thought.as_bytes()), "nothing of her mind room plain at rest");
+
+        let next = PersonaWorkspaceRegistry::new();
+        let _cycles = next.register_from_cfg(cfg_for(her)).expect("her cycles again");
+        let held = |memory: &WorkingMemory| memory.snapshot().action_statements.iter().any(|(_, entry)| entry.text.contains(thought));
+        let mind = next.mind_cycles.lock().get(&her).map(|entry| Arc::clone(&entry.working_memory)).expect("her mind cycle");
+        assert!(held(&mind), "her mind room's memory is restored into her mind cycle");
+        let live = next.cycles.lock().get(&her).map(|entry| Arc::clone(&entry.working_memory)).expect("her live cycle");
+        assert!(!held(&live), "and never into her live memory");
+    }
+
+    fn walkdir_bytes(root: &std::path::Path) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                match path.is_dir() {
+                    true => dirs.push(path),
+                    false => out.extend(std::fs::read(&path).unwrap_or_default()),
+                }
+            }
+        }
+        out
     }
 
     #[tokio::test]
@@ -657,7 +698,7 @@ use super::*;
             std::fs::read(volatile_path(persona).unwrap()).unwrap(),
             checkpoint
         );
-        assert!(!Arc::ptr_eq(&old_cycle, &current));
+        assert!(!Arc::ptr_eq(old_cycle.live(), current.live()));
         drop((old_cycle, current, fork, adapter_fork, registry));
         tokio::task::yield_now().await;
         assert_eq!(
@@ -675,7 +716,7 @@ use super::*;
         let persona = Uuid::new_v4();
         let memory = WorkingMemory::new(8);
         memory.record_receipt("resident-only scratchpad");
-        save_volatile(persona, SaveReason::Seam, None, &memory).unwrap();
+        save_volatile(persona, SaveReason::Seam, None, &memory, None).unwrap();
         let before = std::fs::read(volatile_path(persona).unwrap()).unwrap();
         let mut cfg = cfg_for(persona);
         cfg.defer_recall = true;
@@ -731,4 +772,18 @@ use super::*;
             .wm
             .last_action
             .is_some());
+    }
+
+    // what this catches (Codex on 303ef29327): a private turn whose hands hold a card in another room
+    // resolved to that card's room, so its acts and settlement landed in a shared activity while its
+    // thoughts stayed private. The step's activity has one owner: a turn in her mind room is her
+    // private activity whatever her hands hold, so everything the step records is hers alone.
+    #[tokio::test]
+    pub(super) async fn a_private_turn_is_her_mind_room_whatever_her_hands_hold() {
+        let her = Uuid::new_v4();
+        let card = Uuid::new_v4();
+        let context = crate::identity::hands_context::HandsContext::for_claim(her, card, Uuid::new_v4());
+        crate::cognition::persona_workspace::acting_hands::note_acting_card_in(her, Some(context), card);
+        let mind = crate::cognition::mind_room::mind_room_id(her);
+        assert_eq!(crate::cognition::persona_workspace::activity_room_for(her, Some(context), mind).await, mind);
     }

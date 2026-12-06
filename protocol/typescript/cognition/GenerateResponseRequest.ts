@@ -19,18 +19,18 @@ context: AIDecisionContext,
  */
 model?: string, 
 /**
- * Sampling temperature.
+ * Sampling temperature: REQUIRED, the host's choice for this turn (no default stands in).
  */
-temperature?: number, 
+temperature: number, 
 /**
  * Max tokens to generate.
  */
 maxTokens?: number, 
 /**
- * Hard cap on how long PR-2's async composer waits before
- * returning timeout.
+ * Hard cap on how long the generation waits before returning timeout: REQUIRED, the
+ * host's bound for this turn (it knows the engine's load; no ceiling stands in).
  */
-timeoutMs?: number, 
+timeoutMs: number, 
 /**
  * Rust-owned admission policy for this generation: REQUIRED, the host's resource limits for
  * it (no local default stands in for them: a sized constant here was a consumer sizing
