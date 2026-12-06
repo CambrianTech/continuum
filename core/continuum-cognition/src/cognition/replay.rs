@@ -618,7 +618,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let persona = Uuid::new_v4();
         let room = crate::identity::ActivityRoom::mint();
-        let update = Arc::new(IncomingMessage { said_from: None,
+        let update = Arc::new(IncomingMessage {
             work: None,
             media: Vec::new(),
             event_id: Uuid::new_v4(),

@@ -216,7 +216,7 @@ mod tests {
     use crate::persona::obligation::{open, record, test_store_executor};
 
     fn trigger(room: Uuid, text: &str) -> IncomingMessage {
-        IncomingMessage { said_from: None,
+        IncomingMessage {
             event_id: Uuid::new_v4(),
             lamport: 3,
             peer_id: Uuid::new_v4(),

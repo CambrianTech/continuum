@@ -11,7 +11,7 @@ use crate::persona::obligation::*;
 use crate::persona::training_producer::substrate_connection;
 
 fn trigger(room: Uuid, text: &str) -> IncomingMessage {
-    IncomingMessage { said_from: None,
+    IncomingMessage {
         event_id: Uuid::new_v4(),
         lamport: 3,
         peer_id: Uuid::new_v4(),

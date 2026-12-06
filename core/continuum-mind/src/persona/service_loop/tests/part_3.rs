@@ -371,7 +371,7 @@ fn test_obligations(hosted: &HostedPersona) -> crate::persona::obligation::Oblig
         // wasn't called first. Substitutes the bespoke
         // UnprimedConversation per [[test-fixtures-are-system-primitives]].
         let mut conversation = ScriptedConversation::new()
-            .with_events(vec![Ok(Some(IncomingMessage { said_from: None,
+            .with_events(vec![Ok(Some(IncomingMessage {
                 work: None,
                 media: Vec::new(),
                 event_id: uuid::Uuid::nil(),
@@ -412,7 +412,7 @@ fn test_obligations(hosted: &HostedPersona) -> crate::persona::obligation::Oblig
         let hosted = hosted_with_heuristic(persona_peer);
 
         let mut conversation = ScriptedConversation::new().with_events(vec![
-            Ok(Some(IncomingMessage { said_from: None,
+            Ok(Some(IncomingMessage {
                 work: None,
                 media: Vec::new(),
                 event_id: uuid::Uuid::nil(),

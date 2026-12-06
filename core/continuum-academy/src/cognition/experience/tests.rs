@@ -532,7 +532,7 @@
 
         let room = Uuid::new_v4();
         let colleague = Uuid::new_v4();
-        let update = |lamport: u64, room_id: Uuid, text: &str| IncomingMessage { said_from: None,
+        let update = |lamport: u64, room_id: Uuid, text: &str| IncomingMessage {
             work: None,
             media: Vec::new(),
             event_id: Uuid::new_v4(),

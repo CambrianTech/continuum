@@ -376,9 +376,8 @@ pub(super) async fn serve_persona_loop_inner(
         // The burst INCLUDES the persona's OWN prior posts, ATTRIBUTED by name — a
         // mind must see what IT said to follow context and avoid repeating itself.
         // The self-talk loop is prevented upstream, not by hiding own posts: a
-        // line of hers never TRIGGERS a turn in the activity that said it
-        // (`IncomingMessage::wakes`, asked where lines arrive), so including own posts
-        // purely as read-context is safe.
+        // persona's own message never TRIGGERS a turn (the `msg.peer_id == own`
+        // filter above), so including own posts purely as read-context is safe.
         let spoken = match run_turn_cycle(
             ctx,
             conversation,

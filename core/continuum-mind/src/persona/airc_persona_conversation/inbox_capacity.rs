@@ -354,13 +354,8 @@ pub(super) fn perceptual_from_event(event: &TranscriptEvent) -> Result<IncomingM
     {
         return Err("work_presence");
     }
-    let said_from = event
-        .headers
-        .get(continuum_airc_protocol::HEADER_CONTINUUM_SAID_FROM)
-        .and_then(|from| Uuid::parse_str(from).ok());
     Ok(IncomingMessage {
-        said_from,
-        work: None,
+    work: None,
         media: turn.media,
         event_id: event.event_id.as_uuid(),
         lamport: event.lamport,
@@ -454,10 +449,9 @@ impl AircPersonaConversation {
                 "a typed work fact admitted as perception"
             );
         }
-        // Skip a line she said in this same activity (`IncomingMessage::wakes`), matched on
-        // the RESOLVED sender so a self-authored chat_transcript is caught too — not just a
-        // self `say()` (whose transport peer is us). A line she said from another of her
-        // activities (her work asking her teaching activity) is perceived like anyone's.
+        // Skip our own turn, matched on the RESOLVED sender so a
+        // self-authored chat_transcript is caught too — not just
+        // a self `say()` (whose transport peer is us).
         //
         // PROBED, because this drop was SILENT and that cost a whole round
         // (2026-08-17). `benchmark/dispatch` authored `@Atlas (to you)`
@@ -469,12 +463,7 @@ impl AircPersonaConversation {
         // speech — but a message vanishing without a trace is how a structural
         // failure reads as "the citizen chose not to work"
         // ([[an-absence-is-an-unfinished-measurement]]).
-        // her name unknown (her runtime not registered): none of her lines is a handoff
-        let wakes = match super::polled::her(self.own_peer_id) {
-            Some(her) => message.wakes(&her),
-            None => message.peer_id != self.own_peer_id,
-        };
-        if !wakes {
+        if message.peer_id == self.own_peer_id {
             continuum_base::probe!(
                 class = "persona.inbound.skipped_self_authored",
                 persona = %self.own_peer_id,

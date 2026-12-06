@@ -125,28 +125,6 @@ use super::*;
             event(peer, Some(body), headers)
         }
 
-        // what this catches: the room her line was said from lost on the wire, so a handoff to herself
-        // (work asking her teaching activity, the teacher design 2026-12-06) is dropped as an echo, or a
-        // line arriving with no stamp read as a handoff. The header `chat/send` stamps decodes into
-        // `said_from`, and the one rule wakes her teaching room for it but never the room it was said in.
-        #[test]
-        fn the_room_she_said_it_from_survives_the_wire_and_decides_her_wake() {
-            let kimi = PeerId::from_u128(9);
-            let her = crate::cognition::conversation::persona_identity::PersonaIdentity::new(kimi.as_uuid(), "Kimi");
-            let work = Uuid::from_u128(1);
-            let stamped = |from| crate::persona::airc_citizen::said_from_headers(Headers::new(), from);
-            let asked = perceptual_from_event(&event(kimi, Some(Body::text("Kimi, why does it fail after restart?")), stamped(Some(work))))
-                .expect("her line is a room turn");
-            assert_eq!(asked.said_from, Some(work), "the stamp decodes");
-            assert_ne!(asked.room_id, work, "it arrived in another room of hers");
-            assert!(asked.wakes(&her), "so it wakes the activity it was handed to");
-            let echo = perceptual_from_event(&event(kimi, Some(Body::text("Kimi, noted")), stamped(Some(asked.room_id)))).expect("a room turn");
-            assert!(!echo.wakes(&her), "said in the room it arrived in: an echo");
-            let unstamped = perceptual_from_event(&event(kimi, Some(Body::text("Kimi, no stamp")), Headers::new())).expect("a room turn");
-            assert_eq!(unstamped.said_from, None);
-            assert!(!unstamped.wakes(&her), "an unstamped line of hers is never a handoff");
-        }
-
         // what this catches: a peer's plain-text say() is perceived and
         // attributed to its transport peer_id — the direct path must keep
         // working (persona↔persona was never broken).

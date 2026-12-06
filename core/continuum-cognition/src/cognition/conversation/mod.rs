@@ -66,23 +66,9 @@ pub struct IncomingMessage {
     /// EVENT-MIND.md: measured 2026-10-04, a PASS on her own card reached her node
     /// and was dropped as `non_chat_schema`; nothing on her board could wake her.
     pub work: Option<room_event::RoomWork>,
-    /// The room of the turn that said it, when its author stamped one: which of her activities spoke
-    /// (ACTIVITY-ROOM-PATTERNS: activity == room). `None` from a sender that does not stamp it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub said_from: Option<Uuid>,
 }
 
 impl IncomingMessage {
-    /// Whether this line may wake `her` turn in the room it arrived in: someone else said it, or she
-    /// handed it to herself on purpose: said from another of her activities (her work asking her
-    /// teaching activity, its answer back) and addressed to her by name. A line never wakes the
-    /// activity that said it, and her incidental posts elsewhere stay quiet, so her own speech is never
-    /// a loop; an unstamped origin is never a handoff. Redelivery is the event id's (`seen_ids`). Both
-    /// places her lines arrive (live and the resync drain) ask this.
-    pub fn wakes(&self, her: &persona_identity::PersonaIdentity) -> bool {
-        self.peer_id != her.id || (self.said_from.is_some_and(|from| from != self.room_id) && her.mentions(&self.text))
-    }
-
     pub fn render_content(&self) -> String {
         if let Some(work) = &self.work {
             return room_event::render_room_work(work, self.peer_id);

@@ -91,7 +91,7 @@ impl AttentionEvent {
             return None;
         }
         let perception = match crate::cognition::conversation::room_event::room_work_from_event(&event) {
-            Ok(Some(work)) => Ok(IncomingMessage { said_from: None,
+            Ok(Some(work)) => Ok(IncomingMessage {
                 event_id: event.event_id.as_uuid(), lamport: event.lamport,
                 peer_id: event.peer_id.as_uuid(), room_id: event.room_id.as_uuid(),
                 text: String::new(), media: Vec::new(), work: Some(work),
@@ -126,7 +126,14 @@ pub(super) fn signal_if_directed(own: uuid::Uuid, attention: &AttentionEvent) {
     // flag for every non-citizen line, so a holder parked in a lane wait yielded
     // to an agent status line that the loop head then declined — 13 work turns
     // abandoned in 9 ms in half an hour (`delib.gate.yielded_to_directed`).
-    let mentioned = her(own).is_some_and(|me| me.mentions(&message.text));
+    let registry = crate::persona::PersonaAircRuntimeRegistry::try_global();
+    let mentioned = registry
+        .as_ref()
+        .and_then(|r| r.get(own))
+        .map(|rt| {
+            crate::cognition::conversation::persona_identity::PersonaIdentity::new(own, rt.agent_name().to_string())
+        })
+        .is_some_and(|me| me.mentions(&message.text));
     let sender_is_human = crate::cognition::room_directory::is_human_peer(peer);
     if crate::cognition::workspace::TurnAttention::for_message(mentioned, sender_is_human)
         .requires_priority()
@@ -442,12 +449,4 @@ impl AircPersonaConversation {
         }));
         self.inbox = Some(rx);
     }
-}
-
-/// Her identity as the airc runtime registry holds it (her id and the name she is addressed by); `None`
-/// while her runtime is not registered.
-pub(super) fn her(own: uuid::Uuid) -> Option<crate::cognition::conversation::persona_identity::PersonaIdentity> {
-    crate::persona::PersonaAircRuntimeRegistry::try_global()
-        .and_then(|r| r.get(own))
-        .map(|rt| crate::cognition::conversation::persona_identity::PersonaIdentity::new(own, rt.agent_name().to_string()))
 }

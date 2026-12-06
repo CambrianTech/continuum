@@ -56,7 +56,7 @@ async fn capacity_park_keeps_new_input_and_stop_reachable() {
     use crate::cognition::workspace::{PromptCapacityError, TurnAttention};
     use crate::persona::wake_backlog::PendingInput;
     let ctx = hosted_with_heuristic(Uuid::new_v4());
-    let original = IncomingMessage { said_from: None,
+    let original = IncomingMessage {
         event_id: Uuid::new_v4(),
         lamport: 1,
         peer_id: Uuid::new_v4(),
@@ -123,7 +123,7 @@ async fn capacity_park_observes_semantic_board_change_before_trigger_filter() {
     use crate::cognition::conversation::seen_ids::SeenIds;
     let ctx = hosted_with_heuristic(Uuid::new_v4());
     let room = Uuid::new_v4();
-    let original = IncomingMessage { said_from: None,
+    let original = IncomingMessage {
         event_id: Uuid::new_v4(), lamport: 1, peer_id: Uuid::new_v4(), room_id: room,
         text: "retained required input".into(), work: None, media: Vec::new(),
     };
@@ -156,7 +156,7 @@ async fn capacity_park_observes_semantic_board_change_before_trigger_filter() {
     ] {
         pending.settle(&original, engram, TurnAttention::HumanOpportunity, &refusal);
         pending.settle_self(room, &refusal);
-        let board = IncomingMessage { said_from: None,
+        let board = IncomingMessage {
             event_id: Uuid::new_v4(), lamport: water + 1, peer_id: original.peer_id,
             room_id: room, text: String::new(), media: Vec::new(),
             work: Some(work),
@@ -180,7 +180,7 @@ async fn capacity_ready_self_waits_without_spinning_during_quiescence() {
     use crate::persona::wake_backlog::PendingInput;
     let ctx = hosted_with_heuristic(Uuid::new_v4());
     let room = Uuid::new_v4();
-    let input = IncomingMessage { said_from: None,
+    let input = IncomingMessage {
         event_id: Uuid::new_v4(), lamport: 1, peer_id: Uuid::new_v4(), room_id: room,
         text: "new required payload".into(), work: None, media: Vec::new(),
     };
