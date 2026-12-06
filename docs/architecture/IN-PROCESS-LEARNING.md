@@ -200,7 +200,7 @@ The persona persists as she moves from work to a course, a dream, and back. A ro
 
 | Activity | What the participants do | What the learner retains |
 |---|---|---|
-| Course | A teacher persona demonstrates in the shared room and the student attempts the task. Each acts with its own identity and sequence. On the same base their turns use the same resident weights. | The student's capture references the demonstration she perceived, her attempt, and its provenance. Practice and exam tasks keep distinct identities. |
+| Course | The student practises in the course room. When she needs help, she can take the teaching role herself or ask another participant. Each activity has its own view. Turns on the same loaded base share its weights. | The student's capture references the demonstration she perceived, her attempt, and its provenance. Practice and exam tasks keep distinct identities. |
 | Dream | Her hippocampus recalls eligible engrams and varies an experience. She can try a different act inside the dream. | The dream carries its source engram handles and its own outcome. An imagined result cannot establish that a real tool succeeded. |
 | Return to work | She resumes her work activity under her stable genes. | An unseen task with a verifiable outcome tests whether the candidate helped. A dream or course completion alone cannot establish transfer. |
 
@@ -242,6 +242,34 @@ so it learns through the same capture and the same sources.
 The node keeps no trainer. The trainer's journal holds accepted examples not yet learned (784 rows for Kimi's
 code/owner on the 5090). Each pending row migrates once into a capture and is offered by a course-room source, with
 the count per mind shown to Joel before the journal is deleted.
+
+### Teaching as an activity
+
+Kimi can learn directly from work she perceives, an authoritative correction, an existing course target or a dream.
+Teaching is useful when the target is missing or ambiguous, or when someone asks for an explanation or new practice.
+For example, if Joel supplies the corrected act, the correction source can offer its rows immediately. If a check
+fails for an unknown reason, Kimi can bring the failure to her teaching activity for investigation.
+
+The recipe opens or resumes a concrete AIRC activity room. `academy` and `academy/benchmarks` are parent URIs;
+a benchmark runs in its own room, such as `academy/benchmarks/<benchmark>`. The recipe's participant role,
+instructions, scoped retrieval and tools give Kimi a teaching view. Her composer weights genes from what she
+perceives there. She keeps one persona history, genome, placer and lane. Other admitted participants can join
+through the room. Switching focus pages the needed state under the existing ceiling. Measure the bytes moved and
+time to resume the student view separately from the time spent researching.
+
+The work turn addresses a question to the teaching activity. During her teaching turn Kimi can inspect the revision,
+review and CI evidence, run a check, and reply to the originating turn. A proposed executable correction earns its
+evidence when the check fails before the fix and passes afterward. The activity identity and Cause links distinguish
+asking from teaching even when Kimi authors both turns. Sealed deliberation retains its private provenance across
+the handoff. Only eligible room spans enter the course source. Delayed evidence belongs to the gene weights in use
+when she taught; compare the phenotype with and without the gene to estimate its contribution.
+
+The first replay exercises delivery: one addressed question wakes the teaching activity once, one linked answer
+resumes work once, and delivery of either event again after reconnect causes no further wake. Her ordinary posts
+remain visible in history without waking their originating activity. The teaching-room implementation replaces
+`LivedExpansionSynthesizer` and its question/answer text-pair path in the same change. The behavioral gate is a
+fresh, unassisted task after restart under the resident memory ceiling, compared with the same base without the
+learned gene. See [room patterns](ACTIVITY-ROOM-PATTERNS.md) and [the whole mind](THE-WHOLE-MIND.md).
 
 ## A lesson in frames
 
