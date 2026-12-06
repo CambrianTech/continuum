@@ -583,18 +583,6 @@ fn uncommitted_paths(repo: &Path) -> Result<Vec<String>, PreserveFailed> {
     Ok(paths)
 }
 
-/// Directory names whose contents are DERIVED — rebuilt from the project by definition,
-/// never a citizen's unsaved work. Everything not in this list is treated as work.
-const DERIVED_DIRS: [&str; 7] = [
-    "target",
-    "node_modules",
-    ".venv",
-    "venv",
-    "__pycache__",
-    "dist",
-    "build",
-];
-
 /// Files in the workspace that belong to NO repository — the shape the first cut lost
 /// entirely (Astra's review: "omits untracked/binary/ROOT work"). A note a citizen left
 /// beside her checkouts is work; a build artifact is not.
@@ -608,11 +596,10 @@ fn loose_files(workspace: &Path, repos: &[PathBuf]) -> Vec<PathBuf> {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for e in entries.flatten() {
             let path = e.path();
-            let name = e.file_name().to_string_lossy().to_string();
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                if DERIVED_DIRS.contains(&name.as_str()) || repos.iter().any(|r| path.starts_with(r))
-                {
+                // a toolchain's output, proven by its marker (`build_output`); a name alone is work
+                if super::build_output::recognise(&path).is_some() || repos.iter().any(|r| path.starts_with(r)) {
                     continue;
                 }
                 stack.push(path);

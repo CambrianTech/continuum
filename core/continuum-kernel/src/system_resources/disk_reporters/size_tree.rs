@@ -16,16 +16,17 @@ use std::path::{Path, PathBuf};
 /// changed; the share, never a byte or entry constant, so a small class stays one node and a huge one splits.
 const SPLIT_SHARE: u64 = 256;
 
-/// A directory the class's owner measures apart while walking (a citizen's Cargo target, charged to its own pool),
-/// with what it held.
+/// A directory the class's owner measures apart while walking (a citizen's build output, which toolchain wrote it,
+/// and what it held).
 pub(crate) struct Claimed {
     pub(crate) path: PathBuf,
     pub(crate) owner: uuid::Uuid,
+    pub(crate) toolchain: crate::system_resources::build_output::Toolchain,
     pub(crate) walk: TreeWalk,
 }
 
-/// Which directories met in a walk the class claims, and for whom.
-pub(crate) type Claim<'a> = &'a (dyn Fn(&Path) -> Option<uuid::Uuid> + Sync);
+/// Which directories met in a walk the class claims, for whom, and which toolchain wrote them.
+pub(crate) type Claim<'a> = &'a (dyn Fn(&Path) -> Option<(uuid::Uuid, crate::system_resources::build_output::Toolchain)> + Sync);
 
 /// One measured part of the tree.
 struct Node {
@@ -117,9 +118,9 @@ fn walk_node(path: &Path, skip: &[PathBuf], claim: Option<Claim<'_>>, counts_its
             continue;
         }
         let below = match claim.and_then(|claim| claim(&child)) {
-            Some(owner) => {
+            Some((owner, toolchain)) => {
                 let walk = super::walk_tree(&child);
-                found.claimed.push(Claimed { path: child.clone(), owner, walk });
+                found.claimed.push(Claimed { path: child.clone(), owner, toolchain, walk });
                 TreeWalk { bytes: walk.bytes, entries: walk.entries.saturating_add(1) }
             }
             None => {

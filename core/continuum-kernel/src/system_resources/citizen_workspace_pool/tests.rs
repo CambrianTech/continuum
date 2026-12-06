@@ -145,6 +145,14 @@
         let workspace = tmp.path().join("workspace");
         std::fs::create_dir_all(workspace.join("target/debug")).expect("mkdir derived");
         std::fs::write(workspace.join("target/debug/huge.o"), vec![0u8; 2048]).expect("write derived");
+        std::fs::write(workspace.join("target/CACHEDIR.TAG"), format!("{CARGO_CACHEDIR_SIGNATURE}\n")).expect("cargo tag");
+        std::fs::write(workspace.join("target/.rustc_info.json"), b"{}").expect("cargo marker");
+        std::fs::create_dir_all(workspace.join("web/node_modules/left-pad")).expect("mkdir node install");
+        std::fs::write(workspace.join("web/node_modules/.package-lock.json"), b"{}").expect("npm marker");
+        std::fs::write(workspace.join("web/node_modules/left-pad/index.js"), b"module.exports=1").expect("dependency");
+        // regression for the name-only list (12-06): her files in a directory merely NAMED build are work
+        std::fs::create_dir_all(workspace.join("build")).expect("mkdir her build notes");
+        std::fs::write(workspace.join("build/plan.md"), b"how I mean to build it\n").expect("write plan");
         std::fs::write(workspace.join("NOTES.md"), b"what I was in the middle of\n").expect("write note");
         std::fs::create_dir_all(workspace.join("scratch")).expect("mkdir scratch");
         std::fs::write(workspace.join("scratch/repro.py"), b"print(1)\n").expect("write scratch");
@@ -157,6 +165,8 @@
         assert!(names.contains("NOTES.md"), "her note is preserved: {names}");
         assert!(names.contains("scratch/repro.py"), "her scratch script is preserved: {names}");
         assert!(!names.contains("huge.o"), "build output is not archived: {names}");
+        assert!(!names.contains("left-pad"), "a Node install is not archived: {names}");
+        assert!(names.contains("build/plan.md"), "a directory named build is not proof of build output: {names}");
     }
 
     fn residue(n: u128, bytes: u64, last_active_ms: u64) -> BuildResidue {

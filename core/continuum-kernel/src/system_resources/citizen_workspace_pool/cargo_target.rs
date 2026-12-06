@@ -3,16 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
-/// The cachedir-spec signature cargo writes as the first line of `CACHEDIR.TAG`. Generic to
-/// the spec, so [`is_cargo_target`] pairs it with a cargo-only file.
-pub(super) const CARGO_CACHEDIR_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+/// The cachedir-spec signature cargo writes as the first line of `CACHEDIR.TAG`; one owner, in `build_output`.
+pub(super) use crate::system_resources::build_output::CACHEDIR_SIGNATURE as CARGO_CACHEDIR_SIGNATURE;
 
 /// Is `dir` a tree cargo wrote? The cachedir signature alone is a GENERIC cache marker any
-/// tool may write (Codex on #4528), so it must sit beside `.rustc_info.json`, the file cargo
-/// writes at the root of every target dir it owns.
+/// tool may write (Codex on #4528), so the Cargo adapter of `build_output` pairs it with
+/// `.rustc_info.json`, the file cargo writes at the root of every target dir it owns.
 pub(crate) fn is_cargo_target(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join("CACHEDIR.TAG")).is_ok_and(|t| t.starts_with(CARGO_CACHEDIR_SIGNATURE))
-        && dir.join(".rustc_info.json").is_file()
+    crate::system_resources::build_output::recognise(dir) == Some(crate::system_resources::build_output::Toolchain::Cargo)
 }
 
 /// Why a residue tree was kept. Every one of them is a refusal: a tree this pass cannot
