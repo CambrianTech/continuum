@@ -390,18 +390,8 @@ pub(super) async fn running_build_sha() -> Option<String> {
     .ok()?;
     reply.get("buildSha").and_then(|v| v.as_str()).map(str::to_string)
 }
-pub(super) async fn running_build_sha() -> Option<String> {
-    let reply = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        connection()
-            .commands()
-            .execute_value("ping", Value::Object(Default::default())),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    reply.get("buildSha").and_then(|v| v.as_str()).map(str::to_string)
-}
+
+/// The deploy worktree path:
 
 /// The deploy worktree path: `<continuum>/cache/deploy-checkout`. This is where the consumer
 /// checks out code for deployment — a detached worktree created by `git worktree add --detach`,
