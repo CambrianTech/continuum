@@ -59,7 +59,7 @@ async fn rehome_requires_a_readable_local_assignment() {
     let _native = crate::paths::NativeHomeOverride::install(root.path());
     let registry = PersonaWorkspaceRegistry::new();
     let id = Uuid::new_v4();
-    let cycle = registry.register_from_cfg(cfg_for(id, "Ivar")).expect("resident");
+    let cycle = registry.register_from_cfg(cfg_for(id, "Ivar")).expect("resident").live().clone();
     let (original, original_model) = cycle.current_model_route().expect("binding");
     let airc = crate::identity::citizen_path::citizen_home_path(root.path(), crate::identity::citizen_path::CitizenKind::Persona, "Ivar");
     let home = crate::cognition::home::PersonaHome::from_root(airc.parent().expect("parent").to_path_buf());
@@ -93,8 +93,8 @@ async fn a_resident_bound_at_the_provisional_window_is_rehomed_to_the_served_win
     let root = tempfile::tempdir().expect("root");
     let _native = crate::paths::NativeHomeOverride::install(root.path());
     let registry = PersonaWorkspaceRegistry::new();
-    let local = registry.register_from_cfg(cfg_for(Uuid::new_v4(), "Aiko")).expect("local resident");
-    let remote = registry.register_from_cfg(cfg_for(Uuid::new_v4(), "Kira")).expect("remote resident");
+    let local = registry.register_from_cfg(cfg_for(Uuid::new_v4(), "Aiko")).expect("local resident").live().clone();
+    let remote = registry.register_from_cfg(cfg_for(Uuid::new_v4(), "Kira")).expect("remote resident").live().clone();
     let airc = crate::identity::citizen_path::citizen_home_path(root.path(), crate::identity::citizen_path::CitizenKind::Persona, "Kira");
     let home = crate::cognition::home::PersonaHome::from_root(airc.parent().expect("parent").to_path_buf());
     PersonaModelOverride::new_remote("remote/model", None, 1, Uuid::new_v4().to_string()).write(&home).expect("remote override");

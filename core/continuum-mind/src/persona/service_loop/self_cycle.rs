@@ -292,11 +292,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
     .for_turn(composed.turn_id);
     // A continuation naming her mind room lands here as `tick_room`: it runs on her MIND
     // cycle, with its own working memory (PRIVACY-OF-THOUGHT.md §4).
-    let Some(cycle) = crate::cognition::persona_workspace::global()
-        .cycle_for_room(&ctx.identity.peer_id.as_uuid(), tick_room)
-    else {
-        return Momentum::Rest; // no cycle registered (shouldn't happen) — nothing to run
-    };
+    let cycle = ctx.cycles.for_room(tick_room);
     // Addressing PERCEPTION, not a silence directive. The old framing asserted "no one
     // addressed you just now" unconditionally and told her to "stay silent (PASS)" —
     // but a self-tick fires on ANY external change, which may BE a message that named

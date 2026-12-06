@@ -6,7 +6,7 @@ use super::*;
 fn test_obligations(hosted: &HostedPersona) -> crate::persona::obligation::Obligations {
     crate::persona::obligation::Obligations::new(
         &crate::persona::obligation::test_store_executor(),
-        hosted.identity.peer_id.as_uuid(),
+        hosted.cycles.clone(),
         &hosted.identity.agent_name,
     )
 }
@@ -83,6 +83,7 @@ fn test_obligations(hosted: &HostedPersona) -> crate::persona::obligation::Oblig
             // adjusts the prompt wording, this fixture stays
             // honest about what the test exercises.
             system_prompt: super::super::super::supervisor::build_persona_system_prompt("Paige"),
+            cycles: crate::persona::obligation::test_resident(persona_id),
         }
     }
 

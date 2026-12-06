@@ -594,20 +594,23 @@ pub async fn materialize_adapters(
             crate::cognition::persona_workspace::global().register_from_cfg(brain_cfg)
         })
         .await;
-        let failure = match registration {
-            Ok(Ok(_)) => None,
-            Ok(Err(error)) => Some(error),
-            Err(error) => Some(std::io::Error::other(error)),
+        let refused = match registration {
+            Ok(Ok(cycles)) => Ok(cycles),
+            Ok(Err(error)) => Err(error),
+            Err(error) => Err(std::io::Error::other(error)),
         };
-        if let Some(source) = failure {
-            out.push(Err(SupervisorError::WorkspaceRegistration {
-                slot_index,
-                role: plan.role,
-                persona_id: identity.peer_id.as_uuid(),
-                source,
-            }));
-            continue;
-        }
+        let cycles = match refused {
+            Ok(cycles) => cycles,
+            Err(source) => {
+                out.push(Err(SupervisorError::WorkspaceRegistration {
+                    slot_index,
+                    role: plan.role,
+                    persona_id: identity.peer_id.as_uuid(),
+                    source,
+                }));
+                continue;
+            }
+        };
 
         out.push(Ok(PersonaContext {
             role: plan.role,
@@ -617,6 +620,7 @@ pub async fn materialize_adapters(
             runtime,
             cognition: Arc::new(cognition),
             system_prompt,
+            cycles,
         }));
     }
     out

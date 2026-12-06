@@ -575,18 +575,12 @@ use super::*;
         let _native = crate::paths::NativeHomeOverride::install(home.path());
         let registry = PersonaWorkspaceRegistry::new();
         let her = Uuid::new_v4();
-        let live = registry.register_from_cfg(cfg_for(her)).expect("live cycle");
+        let cycles = registry.register_from_cfg(cfg_for(her)).expect("her cycles");
         let mind_room = crate::cognition::mind_room::mind_room_id(her);
-        let mind = registry.cycle_for_room(&her, mind_room).expect("her mind cycle");
-        assert!(!Arc::ptr_eq(&live, &mind), "her mind room runs on its own cycle");
-        assert!(
-            Arc::ptr_eq(&mind, &registry.cycle_for_room(&her, mind_room).expect("again")),
-            "one mind cycle, reused"
-        );
-        assert!(
-            Arc::ptr_eq(&live, &registry.cycle_for_room(&her, Uuid::new_v4()).expect("public")),
-            "every other room runs on her live cycle"
-        );
+        let mind = cycles.for_room(mind_room);
+        assert!(!Arc::ptr_eq(cycles.live(), &mind), "her mind room runs on its own cycle");
+        assert!(Arc::ptr_eq(&mind, &cycles.for_room(mind_room)), "one mind cycle, reused");
+        assert!(Arc::ptr_eq(cycles.live(), &cycles.for_room(Uuid::new_v4())), "every other room runs on her live cycle");
         assert_eq!(registry.checkpoint_volatile_all().len(), 1, "only her live cycle is checkpointed");
     }
 
@@ -657,7 +651,7 @@ use super::*;
             std::fs::read(volatile_path(persona).unwrap()).unwrap(),
             checkpoint
         );
-        assert!(!Arc::ptr_eq(&old_cycle, &current));
+        assert!(!Arc::ptr_eq(old_cycle.live(), current.live()));
         drop((old_cycle, current, fork, adapter_fork, registry));
         tokio::task::yield_now().await;
         assert_eq!(

@@ -738,7 +738,7 @@ impl PersonaSpawnSupervisor {
             .quiesced_flag(persona_id)
             .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))); // An unregistered service starts with a clear quiescence flag.
         // Her obligation store (card 920619c5), on the same wired executor her hands use.
-        let obligations = crate::persona::obligation::Obligations::new(executor, persona_id, &agent_name);
+        let obligations = crate::persona::obligation::Obligations::new(executor, ctx.cycles.clone(), &agent_name);
         let handle = match spawn_persona_service(
             ctx,
             ServeOptions {
