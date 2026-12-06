@@ -644,4 +644,65 @@ mod tests {
         target_is_our_core(&p, "c:/Users/a/.continuum/BIN/CONTINUUM-CORE-SERVER.EXE")
             .expect("case and separator spelling name the same place on Windows");
     }
+<<<<<<< HEAD:core/continuum-cli-lifecycle/src/elevated_teardown.rs
+=======
+
+    // what this catches: a consent refusal that says nothing was touched must be
+    // distinguished from one where something ran and may have half-finished. The
+    // operator declining RunAs is the common case, and it has to say "nothing was
+    // drained" verbatim so nobody panics about data loss.
+    #[test]
+    fn a_refused_consent_says_nothing_was_touched_and_a_silent_failure_does_not() {
+        // Canceled by user: nothing touched at all.
+        let consent = Err("Access is denied. \r\nThe operation was canceled by the user.".to_string());
+        let result = elevation_outcome(25040, consent.clone(), "")
+            .expect_err("a canceled consent must be a TeardownError::ConsentRefused");
+        match &result {
+            TeardownError::ConsentRefused(msg) => assert!(
+                msg.to_lowercase().contains("nothing was drained"),
+                "the refusal must say nothing was touched: {msg}"
+            ),
+            other => panic!("expected ConsentRefused, got {:?}", other),
+        }
+
+        // Canceled by user with a receipt present.
+        let result = elevation_outcome(25040, consent.clone(), "elevated teardown: drained (durable) and terminated pid 25040")
+            .expect_err("a canceled consent with receipt is still ConsentRefused");
+        match &result {
+            TeardownError::ConsentRefused(msg) => assert!(
+                msg.to_lowercase().contains("nothing was drained"),
+                "must say nothing touched even when a partial receipt exists: {msg}"
+            ),
+            other => panic!("expected ConsentRefused, got {:?}", other),
+        }
+
+        // Not canceled — some other failure (timeout, elevation error). The receipt is included.
+        let consent = Err("The system cannot find the file specified.".to_string());
+        let result = elevation_outcome(25040, consent, "elevated teardown: drained (durable) and terminated pid 25040")
+            .expect_err("a non-cancel error is still ConsentRefused but names the receipt");
+        match &result {
+            TeardownError::ConsentRefused(msg) => assert!(
+                msg.to_lowercase().contains("did not complete"),
+                "non-cancel must name partial failure: {msg}"
+            ),
+            other => panic!("expected ConsentRefused, got {:?}", other),
+        }
+
+        // No receipt at all.
+        let consent = Err("unknown PowerShell error".to_string());
+        let result = elevation_outcome(25040, consent, "")
+            .expect_err("no receipt is noted in the message");
+        match &result {
+            TeardownError::ConsentRefused(msg) => assert!(
+                msg.to_lowercase().contains("none — the child never ran"),
+                "empty receipt must be stated plainly: {msg}"
+            ),
+            other => panic!("expected ConsentRefused, got {:?}", other),
+        }
+
+        // Successful consent (Ok): nothing to report.
+        elevation_outcome(25040, Ok("exit code 0".to_string()), "")
+            .expect("a successful consent is always Ok");
+    }
+>>>>>>> 3c80bba772 (Fix case-sensitivity in elevation_outcome test assertions):core/continuum-cli-lifecycle/src/elevated_teardown/mod.rs
 }
