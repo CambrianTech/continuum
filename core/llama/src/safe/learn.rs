@@ -30,6 +30,8 @@ pub use memory::{MemoryRole, MemoryRow};
 mod shadow;
 pub use shadow::{FreshGeometry, ShadowMeasure};
 mod lesson;
+mod walk;
+pub use walk::{WalkUnit, Walked, Walking};
 mod storage;
 pub use storage::{Flushed, OptimizerBlock, OptimizerStorage, OptimizerStore};
 

@@ -23,7 +23,8 @@ impl Learner<'_, '_> {
         params.static_admission_data = std::ptr::null_mut();
         params.workspace_admission = None;
         params.workspace_admission_data = std::ptr::null_mut();
-        params.walk_exact = false;
+        // exact, so a lesson longer than one window can walk ([`super::Walking`]); the per-step lesson never reads it
+        params.walk_exact = true;
         // her optimizer state in her gene's block when she has one (`storage.rs`), else native code allocates it
         if let Some(store) = &shadow.storage {
             params.static_storage = Some(super::storage::give);
