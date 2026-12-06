@@ -200,13 +200,21 @@ The persona persists as she moves from work to a course, a dream, and back. A ro
 
 | Activity | What the participants do | What the learner retains |
 |---|---|---|
-| Course | A teacher persona demonstrates in the shared room and the student attempts the task. Each acts with its own identity and sequence. On the same base their turns use the same resident weights. | The student's capture references the demonstration she perceived, her attempt, and its provenance. Practice and exam tasks keep distinct identities. |
+| Course | The student practises in the course room. When she needs help, she can take the teaching role herself or ask another participant. Each activity has its own view. Turns on the same loaded base share its weights. | The student's capture references the demonstration she perceived, her attempt, and its provenance. Practice and exam tasks keep distinct identities. |
 | Dream | Her hippocampus recalls eligible engrams and varies an experience. She can try a different act inside the dream. | The dream carries its source engram handles and its own outcome. An imagined result cannot establish that a real tool succeeded. |
 | Return to work | She resumes her work activity under her stable genes. | An unseen task with a verifiable outcome tests whether the candidate helped. A dream or course completion alone cannot establish transfer. |
 
 The **memory ceiling is the one already serving the residents**. Each active sequence has a cost. The placer decides which pages stay warm, including the teacher's when the teacher takes a turn. The student's genome holds the shadow, optimizer pages and walk cursor by handle. The next tile borrows scratch from the serving arena for its frame. Her lived routing, K/V and recurrent state identify the computation the tile must reproduce. A switch back to work yields at a tile boundary and preserves her progress. When the smallest exact tile cannot fit alongside higher-priority serving pages, the lesson stays pending.
 
 To verify the design, run the same resident workload under the same configured ceiling with learning idle and active. Record the resident base and context identities, peak device bytes, tile scratch, resident genome pages, paging traffic and wait times. Interrupt a multi-tile lesson with a real work turn, checkpoint, and resume after restart. Check the work turn's state and output, one committed update for the lesson, and its agreement with the uninterrupted update. Report the measured minimum tile size and bytes on each backend. These are implementation gates.
+
+### Repeated corrections under serving load
+
+Use the fitted token sequence, source boundaries and applied gene revisions recorded for the lived turn. The codec appends changes to volatile room state. A correction can reuse an immutable prefix only as far as its tokens, model, applied genes and recurrent checkpoint agree. Keep the walk's writable tail, gradients and optimizer state private. At restart, validate the checkpoint against the restored pages and revision before resuming. Count every row replayed to recover a missing or incompatible boundary.
+
+At each safe tile boundary the existing lane owner considers ready work. Size the next tile from measured time as well as available bytes, including any transfer and synchronization before another resident can progress. Charge each distinct waiting resident only for the overlap with the tile, including a cancelled tile. Track the longest wait alongside the total. A resident becoming ready just after a tile starts exercises the one-second bound even when all pages are warm. Compatible entries may share a frame when the backend reproduces their individual results and keeps each writable state isolated.
+
+Exercise a stream of successive corrections during real short- and long-context turns. Compare matched 15-minute windows with learning idle and active under the same ceiling. Record arrivals, committed corrections, oldest pending lesson, replayed rows, paging bytes, peak joint memory, resident completions and ready-to-first-progress latency. A growing backlog exposes a throughput problem even when one correction fits. Compare the paged update to the uninterrupted whole-lesson reference. Interrupt and restart with a lesson pending, verify exactly one commit, then score unseen work without teacher assistance. Record changes in task quality alongside the cost of learning.
 
 ## Where lessons come from
 
@@ -242,6 +250,44 @@ so it learns through the same capture and the same sources.
 The node keeps no trainer. The trainer's journal holds accepted examples not yet learned (784 rows for Kimi's
 code/owner on the 5090). Each pending row migrates once into a capture and is offered by a course-room source, with
 the count per mind shown to Joel before the journal is deleted.
+
+### Teaching as an activity
+
+Kimi can learn directly from work she perceives, an authoritative correction, an existing course target or a dream.
+Teaching is useful when the target is missing or ambiguous, or when someone asks for an explanation or new practice.
+For example, if Joel supplies the corrected act, the correction source can offer its rows immediately. If a check
+fails for an unknown reason, Kimi can bring the failure to her teaching activity for investigation.
+
+The recipe opens or resumes a concrete AIRC activity room. `academy` and `academy/benchmarks` are parent URIs;
+a benchmark runs in its own room, such as `academy/benchmarks/<benchmark>`. The recipe's participant role,
+instructions, scoped retrieval and tools give Kimi a teaching view. Her composer weights genes from what she
+perceives there. She keeps one persona history, genome, placer and lane. Other admitted participants can join
+through the room. Switching focus pages the needed state under the existing ceiling. Measure the bytes moved and
+time to resume the student view separately from the time spent researching.
+
+The work turn addresses a question to the teaching activity. During her teaching turn Kimi can inspect the revision,
+review and CI evidence, run a check, and reply to the originating turn. A proposed executable correction earns its
+evidence when the check fails before the fix and passes afterward. The activity identity and Cause links distinguish
+asking from teaching even when Kimi authors both turns. Sealed deliberation retains its private provenance across
+the handoff. Only eligible room spans enter the course source. Delayed evidence belongs to the gene weights in use
+when she taught; compare the phenotype with and without the gene to estimate its contribution.
+
+At `97fb0c66a9`, live inbox admission and backlog resync both suppress self-authored messages. The incoming
+message identifies the destination room. An intentional handoff also needs the originating activity from the
+executing turn. Verify that origin on the published envelope through tool dispatch, including concurrent turns.
+An incidental cross-post to another participant leaves Kimi's own teaching activity idle.
+
+Delivery and cache residency have separate tests. At that revision `continuum_base::mind_room::stream_of` gives
+the private mind room its own stream and maps all public rooms to the persona stream. For the focus switch,
+warm a public work view, run a teaching turn in another public room, then return to work. Check the selected
+stream, retained prefix, replayed rows, private provenance and peak resident bytes across both switches.
+
+The first replay exercises delivery: one addressed question wakes the teaching activity once, one linked answer
+resumes work once, and delivery of either event again after reconnect causes no further wake. Her ordinary posts
+remain visible in history without waking their originating activity. The teaching-room implementation replaces
+`LivedExpansionSynthesizer` and its question/answer text-pair path in the same change. The behavioral gate is a
+fresh, unassisted task after restart under the resident memory ceiling, compared with the same base without the
+learned gene. See [room patterns](ACTIVITY-ROOM-PATTERNS.md) and [the whole mind](THE-WHOLE-MIND.md).
 
 ## A lesson in frames
 
