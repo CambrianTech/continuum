@@ -392,7 +392,6 @@ pub(super) async fn running_build_sha() -> Option<String> {
 }
 
 /// The deploy worktree path: `<continuum>/cache/deploy-checkout`. This is where the consumer
-/// The deploy worktree path: `<continuum>/cache/deploy-checkout`. This is where the consumer
 /// checks out code for deployment — a detached worktree created by `git worktree add --detach`,
 /// never the tracked main tree. The main checkout stays clean so agents' edits are preserved.
 pub(super) fn deploy_worktree_path() -> Option<PathBuf> {
