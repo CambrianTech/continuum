@@ -62,6 +62,9 @@ pub struct TrackedDir {
     tree: size_tree::SizeTree,
     /// The OS change feed on its root, once the root exists (`change_feed`).
     feed: parking_lot::Mutex<Option<change_feed::ChangeFeed>>,
+    /// Holds only what the core re-creates, so it is kept out of backups and indexers
+    /// (`continuum_host::derived_dir`); a class that can hold a resident's work never is.
+    derived: bool,
 }
 
 impl TrackedDir {
@@ -69,11 +72,21 @@ impl TrackedDir {
         Self::with_companions(name, path, &[])
     }
 
+    /// A class holding only what the core re-creates (a build target, a cache, a download, a probe): kept out of
+    /// backups and indexers once its root exists.
+    pub fn derived(name: &'static str, path: PathBuf) -> Arc<Self> {
+        Self::build(name, path, &[], true)
+    }
+
     /// A class rooted at one FILE plus the companion files it owns (see `companions`).
     pub fn with_companions(name: &'static str, path: PathBuf, companions: &'static [&'static str]) -> Arc<Self> {
-        let path_for_tree = path.clone();
+        Self::build(name, path, companions, false)
+    }
+
+    fn build(name: &'static str, path: PathBuf, companions: &'static [&'static str], derived: bool) -> Arc<Self> {
         Arc::new(Self {
             name,
+            tree: size_tree::SizeTree::new(path.clone()),
             path,
             bytes: AtomicU64::new(0),
             citizen: parking_lot::RwLock::new(None),
@@ -83,8 +96,8 @@ impl TrackedDir {
             walk_ms: AtomicU64::new(0),
             next_due_ms: AtomicU64::new(0),
             companions,
-            tree: size_tree::SizeTree::new(path_for_tree),
             feed: parking_lot::Mutex::new(None),
+            derived,
         })
     }
 
@@ -127,7 +140,12 @@ impl TrackedDir {
         let mut feed = self.feed.lock();
         if feed.is_none() {
             match change_feed::watch(self) {
-                Ok(watching) => *feed = Some(watching),
+                Ok(watching) => {
+                    *feed = Some(watching);
+                    if self.is_derived() {
+                        Self::exclude_derived(self.name, &self.path);
+                    }
+                }
                 Err(error) => {
                     self.tree.mark_all();
                     continuum_base::probe!(class = "disk.scan.unwatched", class_name = self.name, %error, "the class cannot be watched yet; it is walked whole until it can");
@@ -135,7 +153,19 @@ impl TrackedDir {
             }
         }
         drop(feed);
-        self.tree.refresh(claim)
+        let refresh = self.tree.refresh(claim);
+        // a citizen's Cargo target is derived wherever it is found
+        refresh.claimed.iter().filter(|target| !continuum_host::derived_dir::is_excluded(&target.path))
+            .for_each(|target| Self::exclude_derived("citizen-cargo-target", &target.path));
+        refresh
+    }
+
+    /// Keep a derived root out of backups and indexers: once per class per process, where its root is first watched.
+    fn exclude_derived(class_name: &'static str, root: &std::path::Path) {
+        match continuum_host::derived_dir::exclude(root) {
+            Ok(()) => continuum_base::probe!(class = "disk.derived.excluded", class_name, path = %root.display(), "kept out of backups and indexers"),
+            Err(error) => continuum_base::probe!(class = "disk.derived.not_excluded", class_name, %error, "a derived root stays visible to backups and indexers"),
+        }
     }
 
     pub(crate) fn citizen(&self) -> Option<uuid::Uuid> {
@@ -165,6 +195,11 @@ impl TrackedDir {
     /// ungoverned while two boot lines claimed otherwise.
     pub fn class(&self) -> &'static str {
         self.name
+    }
+
+    /// Whether this class holds only what the core re-creates (`TrackedDir::derived`, or any Cargo target).
+    pub(crate) fn is_derived(&self) -> bool {
+        self.derived || CARGO_TARGET_CLASSES.contains(&self.name)
     }
 
     /// The cache-class name. `path` and `bytes` already had accessors;
@@ -546,6 +581,21 @@ mod tests {
     // examples (partition.json beside request.json) that nobody has trained. No tracked class may
     // contain a persona's job directories, so no pool's eviction can delete them; one that is
     // added must first decide what happens to parked examples (move them, or skip such dirs).
+    // what this catches: a derived class (kept out of backups) that contains, or sits inside, a class that holds a
+    // resident's work or identity: that work would silently stop being backed up
+    #[test]
+    fn no_derived_class_overlaps_a_class_that_holds_work() {
+        let dirs = standard_tracked_dirs(std::path::Path::new("/h"), std::path::Path::new("/h/.continuum"));
+        let work = ["citizens", "worktrees", "airc-worktrees", "personas", "state", "genome-models", "training-demand", "airc-store", "persona-blocks", "decisions"];
+        for derived in dirs.iter().filter(|dir| dir.is_derived()) {
+            for kept in dirs.iter().filter(|dir| work.contains(&dir.class())) {
+                assert!(!kept.is_derived(), "{} holds work and is marked derived", kept.class());
+                assert!(!kept.path().starts_with(derived.path()) && !derived.path().starts_with(kept.path()),
+                    "derived {} overlaps {}", derived.class(), kept.class());
+            }
+        }
+    }
+
     #[test]
     fn no_tracked_class_contains_a_persona_job_directory() {
         let home = std::path::Path::new("/h");
