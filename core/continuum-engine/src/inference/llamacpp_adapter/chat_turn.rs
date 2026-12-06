@@ -22,7 +22,7 @@ use crate::inference::sse_stream::StreamToolAccum;
 
 /// Why her turn could not go through the model's chat handling.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ChatTurnError {
+pub enum ChatTurnError {
     #[error(transparent)]
     Refused(#[from] llama::ChatRefusal),
     /// The model's own tool-choice parser takes a mode; a named tool is not forced through it yet.
@@ -107,7 +107,7 @@ pub(super) fn chat_request(request: &TextGenerationRequest) -> Result<Value, Cha
 
 /// Her request with the turn's thinking term: off only when the turn states a zero think budget, so
 /// the template renders no thinking for it; otherwise the template's default, on.
-pub(super) fn thinking_request(request: &TextGenerationRequest, thinking: bool) -> Result<Value, ChatTurnError> {
+pub fn thinking_request(request: &TextGenerationRequest, thinking: bool) -> Result<Value, ChatTurnError> {
     let mut body = chat_request(request)?;
     body["enable_thinking"] = json!(thinking);
     Ok(body)

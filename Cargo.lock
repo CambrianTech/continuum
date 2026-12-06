@@ -2798,6 +2798,7 @@ dependencies = [
  "continuum-persona-engine",
  "continuum-rooms",
  "continuum-sage",
+ "llama",
  "parking_lot",
  "rmp-serde",
  "serde",
@@ -3673,6 +3674,7 @@ dependencies = [
 name = "continuum-persona-engine"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "futures",
  "serde",
  "thiserror 2.0.18",

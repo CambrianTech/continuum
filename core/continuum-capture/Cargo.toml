@@ -32,5 +32,10 @@ test-fixtures = ["continuum-kernel/test-fixtures"]
 stress-tests = []
 
 [dev-dependencies]
+llama = { workspace = true } # the S5 replay loads a model's vocabulary and template (examples/shared_prefix.rs)
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }
 tempfile = { workspace = true }
+
+[[example]]
+name = "shared_prefix"
+required-features = ["test-fixtures"]

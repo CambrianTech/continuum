@@ -351,6 +351,7 @@ ts-rs = { version = "12.0", features = ["serde-json-impl"] }
 # Compression and hashing
 flate2 = "1.0"
 sha2 = "0.10"
+blake3 = "1.8" # block-chain keys of shared prefixes (CONTINUUM-ENGINE §6, S5)
 
 # Thread-safe primitives
 lazy_static = "1.5"

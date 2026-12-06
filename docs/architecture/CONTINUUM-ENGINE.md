@@ -1167,6 +1167,32 @@ exact reuse, and only where a replay shows answer quality equal to full recomput
 the index, and report shared tokens per act, prefill saved, and cells held against the sum of per-mind cells.
 Then live: prefix reuse, act time, and resident memory before and after, on the M5.
 
+**Measured: residents share their head, and only their head.** The index is `SharedBlocks`
+(`continuum-persona-engine/src/residency/shared_blocks.rs`); the validator is
+`continuum-capture/examples/shared_prefix.rs`. The validator renders each captured call with serving's own body
+(`thinking_request`) and the GGUF's template, tokenizes it as serving does, and attaches the calls in submission
+order. On the M5 captures (2026-12-06; 107 calls of Aiko, Atlas and Benchy over 1.2 h; the fourth resident's
+retained log was empty), sharing at 16, 64 and 256-token blocks gives:
+
+- **Little extra reuse.** It adds 1.3% of prompt tokens on top of 70% own reuse: the first act of two minds found
+  another's head resident.
+- **Fresher prefill.** Fresh tokens fall 4.3%, about 12 s of prefill at 1480 tok/s.
+- **Fewer cells.** Cells at peak fall 8.3%.
+
+Their prompts agree for 9,184 tokens (34.9k chars: tool schemas and doctrine) and part at the persona's name. With
+the name masked, the system turn is identical to its end (36.7k chars, about 9.7k tokens), and what follows is each
+mind's own conversation. So between residents, S5 pays off in three places, and the larger sharing belongs to
+lessons:
+
+1. **Each cold attach** (restart, epoch start, eviction) skips its ~9.2k-token head, about 6 s at the M5's prefill
+   rate.
+2. **The head is held once** instead of once a mind.
+3. **The name moves after the common doctrine**, which extends the head by ~500 tokens.
+
+A student shares a lesson's whole head, and a teacher studying her own work shares her history up to the lesson.
+Those come from rendered lesson rows, not captured calls. Their replay is the next gate before the fork's paged
+layout.
+
 ### An item carries its form; text is decoded only when asked for
 
 **Proposed (Joel, 2026-12-02: "Design your memory and/or rag objects to only decode when asked for, or mark them
