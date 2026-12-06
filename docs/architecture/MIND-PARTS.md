@@ -525,15 +525,18 @@ graph, arena, lease, measure or admission. Each concern keeps its one owner:
    rows cosine 0.849 and norm 0.76. So a lesson longer than one window (a reviewed correction) walks exactly: its
    windows forward with recurrent checkpoints, then backward last to first, each window's gradient carried into the
    earlier windows' K/V and state, one commit (the exact walk, chunking-invariant by `test-walk-exact` case 2).
-   *The lesson plans its windows by logic, never as a stream of disjoint pieces* (Joel, 2026-12-05: "your windows
-   need to figure out via logic to group not be a gazillion disjoint pieces"). Every window costs a checkpoint, a
-   recompute and a carried gradient, so the plan is the fewest windows: each holds the most rows its measured cost
-   per labelled row fits in the room the lane can grant, its edges at the reply's own structure (a turn, a tool call,
-   a result) so a window is one coherent piece, and adjacent short pieces merge. A window is priced by its forward
-   and its reverse together, entry and return movement included, so no forward runs that its reverse cannot fit;
-   one structural piece larger than the largest feasible window keeps its identity across bounded continuations
-   (Codex, 01:07Z). The plan is made once per lesson
-   from measurement and changes only when the measured room does; the lane grants a planned window whole
+   *How a lesson's rows group into windows is the memory system's decision, learned* (Joel, 2026-12-05: "your windows
+   need to figure out via logic to group not be a gazillion disjoint pieces"; "the memory system can figure out this
+   optimization and learn it if good"). The lesson only declares what it is: its pieces (a turn, a tool call, a
+   result: the edges where a window may end) and its rows. Grouping is a `decide` use case beside `prefetch` and
+   `chunk` (UNIFIED-PAGING.md, "The law is a `decide::Policy`"): the choices are groupings of those pieces (merge
+   neighbours, or continue one piece too large for any feasible window under one identity), each priced by its
+   forward and reverse together with entry and return movement, so no forward runs that its reverse cannot fit
+   (Codex, 01:07Z). Every window's receipt (rows decoded and trained, time on the Core, the wait it caused, bytes
+   moved) scores the choice both ways, and the policy learns from those records and their replay; a new grouping
+   law is kept only when it measures better, never a fixed rule. The fork walks any windows exactly
+   (`llama_opt_learn_windows`, fork 368d55f48: uneven 37/120/180/220 cosine 0.9996 against equal tiles' 0.9995),
+   so grouping changes only cost, never the step. The lane grants a decided window whole
    (`LessonGrant {mind, window, phase: Forward | Reverse}`) or withholds it, and never cuts it into per-step rows.
    The engine reports context, forward and trained rows and the window's cost per grant, which feeds the next plan;
    it never sizes or refuses a lesson. Her live newest rows group the same way: one window of her own step's rows,
