@@ -219,6 +219,11 @@ pub struct AircPersonaConversation {
     /// the first membership read. `None` until then, or when her durable dir cannot
     /// be resolved (probe `mind.feed.unbooted` says so).
     pub(super) mind: Option<MindFeed>,
+    /// Consecutive stream-death events since last successful reconnection.
+    /// Each terminal `None` from the subscribe stream increments this; a
+    /// successful re-subscription resets it. When it exceeds MAX_STREAM_DEATH,
+    /// we treat the ending as truly terminal (airc-lib wire fault, not transient).
+    pub(super) stream_death_count: u32,
 }
 
 /// What core's membership test reads of a conversation: its subscription snapshot, and
@@ -257,6 +262,7 @@ impl AircPersonaConversation {
             initial_watermark: None,
             rejoin_backlog: std::collections::VecDeque::new(),
             mind: None,
+            stream_death_count: 0,
         }
     }
 

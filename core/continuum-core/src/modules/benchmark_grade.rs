@@ -70,6 +70,9 @@ impl ServiceModule for BenchmarkGradeModule {
         // THE VERDICT LAW on the tick (card 52842311): verdicts on file settle the
         // cards the board left open — review-parked parents, unpulled review cards.
         crate::modules::verdict_board::reconcile_verdicted().await;
+        // RECONCILER: review-state cards with no submission are unresolvable — nobody can
+        // claim them. Move them back to Open so they re-enter the normal flow (card 4a9fda3f).
+        crate::modules::verdict_board::reconcile_review_cards_without_submissions().await;
         Ok(())
     }
 

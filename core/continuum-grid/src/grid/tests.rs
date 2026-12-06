@@ -445,7 +445,7 @@ mod registry_integration {
                 resident_alarms: Vec::new(),
                 silent_secs: 0,
                 stale: false,
-                behind: false,
+                commits_behind: 0,
             });
             registry.save_to_disk().unwrap();
         }
@@ -489,7 +489,7 @@ mod registry_integration {
             resident_alarms: Vec::new(),
             silent_secs: 0,
             stale: false,
-            behind: false,
+            commits_behind: 0,
         });
 
         // Storage node
@@ -512,7 +512,7 @@ mod registry_integration {
             resident_alarms: Vec::new(),
             silent_secs: 0,
             stale: false,
-            behind: false,
+            commits_behind: 0,
         });
 
         let compute_nodes = registry.nodes_with_capability("compute");
@@ -551,9 +551,8 @@ mod registry_integration {
             resident_alarms: Vec::new(),
             silent_secs: 0,
             stale: false,
-            behind: false,
+            commits_behind: 0,
         });
-
         assert_eq!(
             registry.get("node-1").unwrap().trust_level,
             TrustLevel::Blocked
@@ -595,9 +594,8 @@ mod registry_integration {
             resident_alarms: Vec::new(),
             silent_secs: 0,
             stale: false,
-            behind: false,
+            commits_behind: 0,
         });
-
         assert!(registry.get("removeme").is_some());
         let removed = registry.remove("removeme");
         assert!(removed.is_some());
@@ -700,9 +698,8 @@ mod router_integration {
             resident_alarms: Vec::new(),
             silent_secs: 0,
             stale: false,
-            behind: false,
+            commits_behind: 0,
         });
-
         // Router: Mac with no GPU
         let router = GridRouter::new(false, 0);
         (router, registry)

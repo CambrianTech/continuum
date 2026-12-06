@@ -310,7 +310,7 @@ pub async fn handle_pair(state: &Arc<GridState>, params: Value) -> Result<Comman
         resident_alarms: Vec::new(),
         silent_secs: 0,
         stale: false,
-        behind: false,
+        commits_behind: 0,
     };
 
     state.registry.register_node(node);

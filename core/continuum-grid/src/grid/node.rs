@@ -231,9 +231,12 @@ pub struct GridNode {
     /// Heard nothing for longer than the fleet's silence threshold — treat as DOWN.
     #[serde(default)]
     pub stale: bool,
-    /// Running a build other than this node's — behind (or ahead of) tip.
+    /// How many builds (commit-count) behind this node's canary build the peer is.
+    /// 0 = at or ahead of tip; > 0 = stale. `#[serde(default)]` so an older
+    /// serialized node folds as 0 (= unknown, never fabricated).
     #[serde(default)]
-    pub behind: bool,
+    #[ts(type = "number")]
+    pub commits_behind: u64,
 }
 
 /// A node discovered during transport-level discovery (before trust assignment).
