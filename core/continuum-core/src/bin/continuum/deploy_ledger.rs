@@ -390,3 +390,83 @@ pub(super) async fn running_build_sha() -> Option<String> {
     .ok()?;
     reply.get("buildSha").and_then(|v| v.as_str()).map(str::to_string)
 }
+pub(super) async fn running_build_sha() -> Option<String> {
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        connection()
+            .commands()
+            .execute_value("ping", Value::Object(Default::default())),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    reply.get("buildSha").and_then(|v| v.as_str()).map(str::to_string)
+}
+
+/// The deploy worktree path: `<continuum>/cache/deploy-checkout`. This is where the consumer
+/// checks out code for deployment — a detached worktree created by `git worktree add --detach`,
+/// never the tracked main tree. The main checkout stays clean so agents' edits are preserved.
+pub(super) fn deploy_worktree_path() -> Option<PathBuf> {
+    continuum_core::paths::continuum_home()
+        .map(|home| home.join("cache/deploy-checkout"))
+}
+
+/// Ensure a detached worktree exists at [`deploy_worktree_path`] for the given `tip`.
+/// Creates it via `git worktree add --detach` from `repo`, or refreshes an existing one
+/// if the tip changed. Returns the worktree path (which is always [`deploy_worktree_path`]).
+pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, String> {
+    let worktree = deploy_worktree_path()
+        .ok_or_else(|| "deploy-consume: no continuum home to create the deploy worktree".to_string())?;
+
+    // Check if a valid worktree already exists for this tip.
+    if worktree.is_dir() {
+        // Verify it's actually a git worktree and points at the right commit.
+        let head = std::process::Command::new("git")
+            .current_dir(&worktree)
+            .args(continuum_git::submodules::NO_RECURSION)
+            .args(["rev-parse", "--short", "HEAD"])
+            .output()
+            .ok();
+        if let Some(out) = head.and_then(|o| o.status.success().then_some(o)) {
+            let current_head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            // Compare short SHA (7+ chars is enough for equality check).
+            let tip_short = &tip[..=10];
+            if current_head == tip_short || current_head.starts_with(tip) {
+                return Ok(worktree);
+            }
+        }
+        // Existing worktree points at a different commit — remove it to recreate.
+        let _ = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(["worktree", "remove", "--force"])
+            .arg(&worktree)
+            .output();
+    }
+
+    // Create the detached worktree.
+    let status = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(["worktree", "add", "--detach", "-b", &format!("deploy-{tip}"), "-q"])
+        .arg(&worktree)
+        .arg(tip)
+        .status()
+        .map_err(|e| format!("git worktree add failed: {e}"))?;
+    if !status.success() {
+        return Err("deploy-consume: cannot create the deploy worktree at {}; check git logs"
+            .to_string(),
+        );
+    }
+
+    // Align submodules in the new worktree (they share `.git/modules` with the main repo,
+    // but the working trees need to be initialized).
+    continuum_git::submodules::align(&worktree, &|args: &[&str]| {
+        std::process::Command::new("git")
+            .current_dir(&worktree)
+            .args(continuum_git::submodules::NO_RECURSION)
+            .args(args)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    })?;
+
+    Ok(worktree)
+}

@@ -322,6 +322,9 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
             // submodules, the reboot), so a failure in any of them is charged to it, never
             // to the tip (Astra review of #5011).
             let mut selected: Option<String> = None;
+            // The deploy worktree — never the main checkout. Created fresh for this tip,
+            // shared across passes so a superseded request can retry without re-cloning.
+            let worktree = ensure_deploy_worktree(&repo, &tip)?;
             let attempt = async {
                 // The deploy claim, from BEFORE the checkout to the handoff (Fable on #4702).
                 // The CI wait below can run for hours, and without a claim nothing marks
@@ -331,17 +334,25 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                 // the same claim for this pid, and its guard releases it at the handoff.
                 let _claim = DeployClaimGuard::take(&tip);
                 git_in(&repo, &["fetch", "--quiet", "origin"])?;
-                git_in(&repo, &["checkout", "--quiet", "--detach", &tip])?;
+                // The worktree is already created by `ensure_deploy_worktree` above with this tip,
+                // so no checkout needed — the worktree IS detached at the right commit.
                 // A checkout moves gitlinks, not submodule trees: every present submodule
                 // checkout follows the tip's pin, registered or not, and none is cloned
                 // (2026-09-27 #4437; card a1e1af51, enrico's unregistered engine checkout).
-                continuum_git::submodules::align(&repo, &|args| git_in(&repo, args))?;
+                continuum_git::submodules::align(&worktree, &|args: &[&str]| {
+                    std::process::Command::new("git")
+                        .current_dir(&worktree)
+                        .args(continuum_git::submodules::NO_RECURSION)
+                        .args(args)
+                        .output()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                })?;
                 // The dark build locates tools/scripts/start-server.sh by walking UP FROM
                 // THE CWD, and a scheduled task starts in System32 — the same wall the
                 // Macs' launchd tracker hit ("under launchd the cwd is /; continuum reboot
-                // then finds no source"). The consumer knows the repo; it stands in it.
-                std::env::set_current_dir(&repo)
-                    .map_err(|e| format!("deploy-consume: cannot enter {}: {e}", repo.display()))?;
+                // then finds no source"). The consumer knows the worktree.
+                std::env::set_current_dir(&worktree)
+                    .map_err(|e| format!("deploy-consume: cannot enter {}: {e}", worktree.display()))?;
                 let service = consumer_uses_service(std::env::consts::OS);
                 // Only a verified CI artifact reaches the handoff. Missing or rejected
                 // artifacts refuse this attempt before touching the running core.
@@ -367,11 +378,18 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                 let prebuilt = match ci_core {
                     CiCore::Built { core, key } => {
                         if key != newest_key {
-                            // An older published core: stand the checkout on ITS commit, so
+                            // An older published core: stand the worktree on ITS commit, so
                             // the reboot's build-sha check and deploy-verify compare like with
                             // like. The next pass moves on toward the tip.
-                            git_in(&repo, &["checkout", "--quiet", "--detach", &key])?;
-                            continuum_git::submodules::align(&repo, &|args| git_in(&repo, args))?;
+                            git_in(&worktree, &["checkout", "--quiet", "--detach", &key])?;
+                            continuum_git::submodules::align(&worktree, &|args: &[&str]| {
+                                std::process::Command::new("git")
+                                    .current_dir(&worktree)
+                                    .args(continuum_git::submodules::NO_RECURSION)
+                                    .args(args)
+                                    .output()
+                                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                            })?;
                             deploy_note(&format!(
                                 "deploy-consume: {key} is the newest core CI has published (the request is {tip}); deploying it now"
                             ));
@@ -385,10 +403,13 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                     CiCore::Superseded(new_tip) => return Ok(PassEnd::Superseded(new_tip)),
                 };
                 let preparation_path = prebuilt.clone();
-                let companion_result = install_ci_companions(&repo, &prebuilt).await;
+                // install_ci_companions runs `install-llama-server.sh` from the working tree
+                // (non-Windows). The worktree has its submodules aligned, so scripts that need
+                // llama.cpp find it there.
+                let companion_result = install_ci_companions(&worktree, &prebuilt).await;
                 deploy_note(&format!(
                     "▶ deploy-consume: {} — reboot into {deployed}{} --prebuilt (the CI build)",
-                    repo.display(),
+                    worktree.display(),
                     if service { " --service" } else { "" }
                 ));
                 // A downloaded core lives in the artifact cache; launchd execs only its slot,

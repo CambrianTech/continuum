@@ -268,4 +268,12 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
             "bf0574a4: one file per node, one row per (base, chunk) ever trained; nothing to \
              evict, only the upgrade seam to retire",
         ),
+        // The deploy consumer's detached worktree: re-creatable by construction. Owner:
+        // age-based sweep — old worktrees are harmless since deploys create fresh ones.
+        (
+            "deploy-checkout",
+            "31ac055d: age-based sweep of stale deploy worktrees (older than the newest \
+             deployed tip); no risk deleting a working checkout because the consumer \
+             creates its own on each pass and cleans up after itself",
+        ),
 ];
