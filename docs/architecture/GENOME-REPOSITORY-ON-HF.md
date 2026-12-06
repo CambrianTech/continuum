@@ -65,8 +65,11 @@ registry adapter, one of many."*
   context (`reuse.rs` `Miss::Basis`; the M5 on 940c244280 re-prefilled Atlas's 95,486 tokens over a scale drift with
   all 65,352 held tokens matching, `applied_basis.rs`). So trials are bold in number and size, and placed where her K/V
   is new anyway: a new activity or epoch, a fresh prefix, an academy or teacher sequence of its own, never mid-context
-  on a warm one. Each outcome records the mix that issued it (credit can arrive later), and its cost separates adapter
-  bytes moved from extra prefill. Attribution keeps it honest: weights move a few at a time and a gene is sometimes removed,
+  on a warm one. Each outcome resolves to the decision that produced the work (the gene revisions and applied weights of
+  that window), never to her mix when the outcome arrives; a review, CI result or student gain hours later stays pending
+  until it lands. So she has two speeds: the mix changes as fast as the lane and memory allow, while confidence grows at
+  the pace of independent outcomes; the academy is where she repeats a case, reverses an ordering or removes a gene to
+  learn which contribution mattered. Each cost separates adapter bytes moved from extra prefill. Attribution keeps it honest: weights move a few at a time and a gene is sometimes removed,
   and the weights actually used are recorded with each outcome. For a gene to *build from*, the measure is the
   descendant's gain after the same small correction budget, not the parent's first score. A nonzero weight pages the
   whole adapter, so each trial records the bytes it moved and the placer admits only what fits the window.
