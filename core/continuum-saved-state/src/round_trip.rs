@@ -106,8 +106,10 @@ where
     let envelope = serde_json::json!({ "kind": K::KIND, "format": K::FORMAT, "generation": 9, "key": key, "contract": live, "value": *value });
     assert!(behind(&legacy, envelope.to_string().as_bytes()));
     assert_eq!(store.load(&key, &live), Loaded::Upgraded { value: Arc::clone(&value), from: K::FORMAT }, "{kind}: a JSON envelope from before the binary one is adopted, said so");
-    assert!(store.save(&key, &live, &value).is_ok());
-    assert!(!legacy.exists(), "{kind}: the JSON file is removed once the binary one is placed");
+    assert!(!legacy.exists(), "{kind}: the load itself writes the binary file and removes the JSON one");
+    assert_eq!(store.load(&key, &live), Loaded::Matched(Arc::clone(&value)), "{kind}: the next load reads the binary file");
+    restart(dir);
+    assert_eq!(store.load(&key, &live), Loaded::Matched(Arc::clone(&value)), "{kind}: and so does the next life");
     assert!(std::fs::remove_file(&path).is_ok());
     let bare = serde_json::to_value(&*value).unwrap_or_default(); // unwrap_or_default: a value that is not JSON upgrades from nothing, which the assert below names
     assert!(behind(&legacy, bare.to_string().as_bytes()));
@@ -115,7 +117,11 @@ where
         Some(_) => assert_eq!(store.load(&key, &live), Loaded::Upgraded { value: Arc::clone(&value), from: 0 }, "{kind}: a file from before the envelope is adopted, said so"),
         None => assert_eq!(store.load(&key, &live), Loaded::Older { found: 0, known: K::FORMAT }, "{kind}: a file from before the envelope is never read as matched"),
     }
-    assert!(std::fs::remove_file(&legacy).is_ok());
+    for left in [&legacy, &path] {
+        if left.exists() {
+            assert!(std::fs::remove_file(left).is_ok());
+        }
+    }
     restart(dir);
 
     if let Some(other) = other {

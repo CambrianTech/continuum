@@ -127,11 +127,26 @@ impl<K: SavedState> Store<K> {
         let path = self.path(key);
         let slot = crate::memory::slot(K::KIND, path.clone());
         let mut held = slot.lock();
-        let (loaded, generation) = match path.as_deref() {
+        let (loaded, mut generation) = match path.as_deref() {
             None => (Loaded::Unrooted, 0),
             Some(path) => judge::<K>(&mut held, &Judging { path, legacy: self.legacy_path(key), key, live, medium: &self.medium }),
         };
         held.report(K::KIND, path.as_deref(), &loaded, generation);
+        // An upgraded value is written in the current format at once, so a kind that saves rarely (a
+        // pin, written only when an operator pins) finishes its migration on its first load, not at
+        // a save that may never come. A failed write is probed and the next load upgrades again.
+        if let Loaded::Upgraded { value, .. } = &loaded {
+            match self.place(key, live, value, Some(0)) {
+                Ok((saved, bytes)) => {
+                    held.placed(File::Bytes(bytes));
+                    generation = saved.generation;
+                }
+                Err(error) => {
+                    held.forget();
+                    continuum_base::probe!(class = "state.save.failed", kind = K::KIND, path = ?path, %error, "an upgraded value was not rewritten; the next load upgrades it again");
+                }
+            }
+        }
         (loaded, generation)
     }
 
