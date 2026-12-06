@@ -103,6 +103,8 @@ struct Seed {
     /// acts ran after the note, so `next_test` may be stale (Kimi's #4).
     rooted_at_ms: Option<u64>,
     ledger: Option<CardLedger>,
+    /// The newest ledger she wrote for each card in this life: a note that says the same again publishes nothing.
+    noted: HashMap<Uuid, CardLedger>,
     obligations: Vec<airc_lib::WorkCard>,
 }
 
@@ -131,7 +133,15 @@ pub fn note_held(persona: Uuid, room: Option<Uuid>, card: &airc_lib::WorkCard, n
 
 /// She wrote a ledger (`work/note`): kept whole so the seam never re-reads the wall.
 pub fn note_ledger(persona: Uuid, ledger: &CardLedger) {
-    with_seed(persona, |s| s.ledger = Some(ledger.clone()));
+    with_seed(persona, |s| {
+        s.ledger = Some(ledger.clone());
+        s.noted.insert(ledger.card_id, ledger.clone());
+    });
+}
+
+/// When she already wrote a ledger saying the same about the same card in this life, the time she wrote it.
+pub fn noted_already(persona: Uuid, ledger: &CardLedger) -> Option<u64> {
+    with_seed(persona, |s| s.noted.get(&ledger.card_id).filter(|noted| noted.says_the_same(ledger)).map(|noted| noted.at_ms))
 }
 
 /// The focus owner released the card hands; retained notes keep their own identity.
@@ -578,6 +588,21 @@ mod tests {
             at_ms,
             by: Uuid::from_u128(1),
         }
+    }
+
+    // what this catches (the M5 2026-12-06 21:50Z: Aris re-posted the same ledgers for three cards every ~9 s): a
+    // note saying what her last note on the card said published again, a changed note refused, or one card's note
+    // standing in for another's in a cycle across cards.
+    #[test]
+    fn a_note_saying_the_same_about_a_card_is_known_and_a_changed_one_is_not() {
+        let me = Uuid::from_u128(102);
+        let other_card = CardLedger { card_id: Uuid::from_u128(8), ..ledger(1_500) };
+        assert_eq!(noted_already(me, &ledger(1_000)), None, "nothing noted yet");
+        note_ledger(me, &ledger(1_000));
+        note_ledger(me, &other_card);
+        assert_eq!(noted_already(me, &ledger(9_000)), Some(1_000), "the same thought, later, across a cycle of cards");
+        let changed = CardLedger { next_test: "read the review".into(), ..ledger(9_000) };
+        assert_eq!(noted_already(me, &changed), None, "a new next test is new");
     }
 
     // what this catches: the record carries the WHOLE card and ledger the turn stamped (never a
