@@ -74,7 +74,7 @@ impl RebootOptions {
                 }
             }
         }
-        // `--service` alone (2026-09-19, card 82af11f5): the build produces the
+        // `--service` alone (2026-09-19, card 82af11f5): the dark build produces the
         // artifact and the supervisor takes it — the path the deploy consumer runs
         // unattended. Until now `--service` demanded a hand-supplied `--prebuilt`,
         // which is exactly why the 5090 ran whatever a hand last typed.
@@ -317,7 +317,7 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
     let socket = socket_path();
     // With a hand-supplied artifact the supervisor is prepared NOW, while the old core
     // still serves (its loader + provenance checked before anything stops). Without
-    // one, it is prepared right after the build below — same check, the artifact
+    // one, it is prepared right after the dark build below — same check, the artifact
     // simply comes from the build instead of a hand.
     let mut service = match (options.service, prebuilt.as_ref()) {
         (true, Some(candidate)) if !options.stage_prebuilt => Some(PreparedCoreService::prepare(candidate, &socket).await?),
@@ -431,7 +431,7 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
             old.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",")
         );
     }
-    // Publish the claim before teardown and hold it through the build and the swap
+    // Publish the claim before teardown and hold it through the dark build and the swap
     // (until this function returns), so a concurrent `continuum <verb>` refuses instead of
     // autostarting the pre-swap installed image and stealing the socket (the DEPLOY
     // MISMATCH measured 2026-08-17).
@@ -440,10 +440,13 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
         .map(|p| p.build_sha.clone())
         .or_else(git_head_short_sha);
     let _deploy_claim = DeployClaimGuard::take(target_sha.as_deref().unwrap_or("unknown"));
-    // THE BUILD RUNS BESIDE SERVING (Joel, 2026-12-06: "Our goal is zero downtime for persona"): below the
-    // foreground, before the stop, so the residents act through it and a build that fails never stops anything
-    // (`deploy_build.rs`). Only the stop and the start are dark. The previous build is captured HERE, while it still
-    // serves: a failure after the stop (staging, the Windows engine, a launch) puts it back.
+    // THE BUILD RUNS DARK (Joel, 2026-10-24: "No. Take down serving while building."). The
+    // warm build beside a serving core is gone: on unified memory the compiler and the
+    // residents' KV share one pool, and no gate taken at start follows either of them for
+    // the length of a build (the M5's Metal OOM, 2026-10-23). Serving stops gracefully, the
+    // build takes the whole machine at cargo's own job count, and a build that fails puts
+    // the previous core back, so a broken tree never leaves the node dark. The previous
+    // build is captured HERE, while it still serves; a node with no way back refuses now.
     let build_script = if requested_source_build { locate_start_script().ok() } else { None };
     if options.service && requested_source_build && build_script.is_none() {
         return Err("reboot --service: no --prebuilt artifact and no source tree to build one; the running core stands".into());
@@ -542,25 +545,6 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
     let _prebuilt_startup = if !requested_source_build && !options.service {
         Some(supervisor_install::maintenance::StartupPermit::acquire(&continuum_core::paths::continuum_home()?).await?)
     } else { None };
-    if let Some(script) = &build_script {
-        let mut cmd = std::process::Command::new(locate_bash()?);
-        cmd.arg(script);
-        apply_core_runtime_env(&mut cmd)?;
-        if let CliSelfBuild::Skip { .. } = cli_self_build(std::env::consts::OS) {
-            cmd.env("CONTINUUM_SKIP_SELF_BUILD", running_cli_image());
-        }
-        println!("▶ building beside serving: the residents keep acting, the build runs below the engine (build-only pass of {})", script.display());
-        let building = std::time::Instant::now();
-        let artifact = build_beside_serving(cmd).await?;
-        // A shared checkout can advance while Cargo is reading it. A binary reporting
-        // either endpoint is not proof of a coherent source tree (2026-10-01).
-        let after = git_head_short_sha();
-        continuum_cli_lifecycle::deploy_provenance::source_build_verdict(
-            target_sha.as_deref(), after.as_deref(), &artifact.build_sha,
-        )?;
-        println!("✓ build validated beside serving in {}s: {} (build {})", building.elapsed().as_secs(), artifact.path.display(), artifact.build_sha);
-        prebuilt = Some(artifact);
-    }
     let mut dark = DarkWindow::start();
     if let Err(failed) = stop_with_authority(true, options.operator_present).await {
         #[cfg(windows)]
@@ -599,6 +583,26 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
             }
             false => None,
         };
+        let mut built = None;
+        if let Some(script) = &build_script {
+            let mut cmd = std::process::Command::new(locate_bash()?);
+            cmd.arg(script);
+            apply_core_runtime_env(&mut cmd)?;
+            if let CliSelfBuild::Skip { .. } = cli_self_build(std::env::consts::OS) {
+                cmd.env("CONTINUUM_SKIP_SELF_BUILD", running_cli_image());
+            }
+            println!("▶ building dark: serving is stopped, the build takes the whole machine (build-only pass of {})", script.display());
+            let artifact = build_dark(cmd).await?;
+            // A shared checkout can advance while Cargo is reading it. A binary reporting
+            // either endpoint is not proof of a coherent source tree (2026-10-01).
+            let after = git_head_short_sha();
+            continuum_cli_lifecycle::deploy_provenance::source_build_verdict(
+                target_sha.as_deref(), after.as_deref(), &artifact.build_sha,
+            )?;
+            dark.built();
+            println!("✓ dark build validated: {} (build {})", artifact.path.display(), artifact.build_sha);
+            built = Some(artifact);
+        }
         #[cfg(windows)]
         if let Some((repo, (original, engine))) = &prepared_engine {
             if PreparedCoreService::query().await?.description != *original {
@@ -614,16 +618,20 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
                 "$ErrorActionPreference='Stop'; . '{repo_arg}/tools/scripts/lib/windows-service.ps1'; . '{repo_arg}/tools/scripts/lib/win-modules.ps1'; Get-CoreEngineDrift -Directory '{directory}' -Requirement (Get-CoreEngineRequirement -RepoRoot '{repo_arg}')"
             )).await?;
             if !drift.is_empty() {
-                return Err(format!("prepared engine changed while the core was stopped: {drift}").into());
+                return Err(format!("prepared engine changed during the dark build: {drift}").into());
             }
-            let candidate = prebuilt
+            let candidate = built
                 .as_ref()
+                .or(prebuilt.as_ref())
                 .ok_or("engine handoff requires a verified Core artifact")?;
             PrebuiltCore::prepare(&candidate.path).await?;
             // Registration can fail even after Task Scheduler accepted the new engine
             // (Windows install, 2026-09-28). Register-CoreServiceRelease validates and
             // registers, but never launches; a failure here restarts the previous core.
             PreparedCoreService::register_engine(repo, original, engine).await?;
+        }
+        if let Some(artifact) = built {
+            prebuilt = Some(artifact);
         }
         // A built artifact is STAGED into the slot the supervisor is bound to, then prepared:
         // the supervisor validates the exact artifact path in its descriptor, and a build lands

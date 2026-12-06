@@ -66,12 +66,12 @@ async fn build_receipts_are_bounded_owned_and_fail_closed() {
         "-c",
         "printf '%s\\n' /misleading/core > \"$CONTINUUM_BUILD_RECEIPT\"; exit 23",
     ]);
-    let error = build_beside_serving(failed).await.unwrap_err();
+    let error = build_dark(failed).await.unwrap_err();
     assert!(error.contains("the build exited"), "{error}");
 
     let mut missing = std::process::Command::new(locate_bash().unwrap());
     missing.args(["-c", "exit 0"]);
-    assert!(build_beside_serving(missing)
+    assert!(build_dark(missing)
         .await
         .unwrap_err()
         .contains("did not report one absolute native artifact path"));
@@ -87,11 +87,11 @@ async fn build_receipts_are_bounded_owned_and_fail_closed() {
             "receipt-fixture",
         ])
         .arg(&unusable);
-    let error = build_beside_serving(reported).await.unwrap_err();
+    let error = build_dark(reported).await.unwrap_err();
     assert!(error.contains("--build-sha"), "{error}");
 }
 
-// what this catches: a deploy's way back resolved from a path guess instead of the
+// what this catches: a dark build's way back resolved from a path guess instead of the
 // process that is serving. The rollback copy must be the file the running pid exec'd, or a
 // failed build restarts something other than what was serving (or nothing).
 #[cfg(unix)]
