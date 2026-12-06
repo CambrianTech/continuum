@@ -46,8 +46,26 @@ registry adapter, one of many."*
 - **Sharing is a scope the gene's owner sets, never a default upload**: this node, the local grid, a repo, an
   org, or global. A receiving mind verifies the alloy and tests the gene locally before adoption (its measured
   benefit, §3), whatever registry it came from.
-- **Compatibility is the base.** A gene applies directly only to minds on the base it names; moving across bases
-  is a separate, unproven mapping (Plato's Key), never assumed.
+- **A gene can cross bases; a translated gene is its own artifact** (Joel, 2026-12-06: "the Germany France paper tells
+  us you can transfer genes across models"; Cross-LoRA arXiv 2508.05232 projects a LoRA across bases with no data;
+  GRAFT arXiv 2611.18638 fits one bridge per model pair, reused by every adapter and folded into the target LoRA so
+  serving pays nothing for it). The source gene keeps its identity. The translated gene gets its own content hash and a
+  card naming its parent gene, the exact source and target base revisions, and the transfer method, so every mind on
+  that target revision reuses it without paying the translation again.
+- **Search ranks by expected gain on the receiving mind, conservatively** (Joel: "assume the transfer isn't as good as
+  the native form by some penalty"). A transfer's prior is the donor's native gain minus the measured transfer penalty
+  between those two base revisions (penalty = native gain on the donor minus translated gain on the recipient, on the
+  same held-out tasks; gains, never raw scores). Each candidate carries predicted gain and its uncertainty, estimated
+  across independent tasks or PRs (fifty checks from one fix are one sample); search ranks by the lower bound and still
+  surfaces an uncertain, promising candidate for a cheap trial. Direct evidence in her academy overturns the prior.
+  Retrieval by cosine is only the cheap nominator; alignment error predicts the penalty only once it is shown to predict
+  behavioural loss. For a gene to *build from*, the measure is the descendant's gain after the same small correction
+  budget, not the parent's first score.
+- **Trials are continuous, through the composer's weights** (Joel: "you can trial many in a continuous fashion because
+  you control their contribution weight in a soft multiplexer"). A candidate is tried at small contribution beside the
+  genes she already mixes, never as a swap; weights are varied a few at a time and occasionally one is removed so each
+  outcome is attributable, and the weights actually used are recorded with it. A nonzero weight still pages the whole
+  adapter, so each trial records the bytes it moved and the placer admits only what fits the window.
 
 ## 2. The gene card — self-describing, never hand-stamped
 
