@@ -26,23 +26,6 @@ pub struct PersonaRefusal {
     pub io: Option<IoFailure>,
 }
 
-/// `llama_persona_move::unsupported`: the memory or its device has no such move.
-const STATUS_UNSUPPORTED: i32 = 1;
-
-impl PersonaRefusal {
-    /// The memory or its device has no such move (as opposed to refusing this one).
-    pub fn unsupported(&self) -> bool {
-        self.status == STATUS_UNSUPPORTED
-    }
-}
-
-/// What a mind's own storage holds of its device's memory (`llama_persona_storage_held`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct StorageHeld {
-    pub device_bytes: usize,
-    pub rows_away: u32,
-}
-
 /// The step of a persona file write or read the OS refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IoStep {
@@ -235,27 +218,6 @@ impl PersonaBlocks {
     pub fn storage_viewable(ctx: &mut Context<'_>) -> bool {
         // SAFETY: `ctx` is a live context; the fork only reads its layout and device.
         unsafe { sys::llama_persona_storage_viewable(ctx.as_ptr()) }
-    }
-
-    /// Her KV storage in the device's own memory, her whole window reserved as address space and memory
-    /// committed only under the rows she writes (the fork's ggml-backend-reserve.h). Where the device
-    /// cannot reserve, the refusal is [`PersonaRefusal::unsupported`]: never allocated whole.
-    pub fn reserve_storage(&mut self, ctx: &mut Context<'_>) -> Result<(), PersonaRefusal> {
-        // SAFETY: both pointers are live; the fork refuses whole and leaves her blocks as they were.
-        status(unsafe { sys::llama_persona_storage_reserve(ctx.as_ptr(), self.ptr.as_ptr()) })
-    }
-
-    /// Give back the device memory under her rows from `keep` on while she is parked: those rows wait in
-    /// her host rows and her next bind commits and uploads exactly them. The fork synchronizes `ctx` first.
-    pub fn demote_storage(&mut self, ctx: &mut Context<'_>, keep: u32) -> Result<(), PersonaRefusal> {
-        // SAFETY: both pointers are live; the fork refuses while she is bound.
-        status(unsafe { sys::llama_persona_storage_demote(ctx.as_ptr(), self.ptr.as_ptr(), keep) })
-    }
-
-    /// The device bytes her storage holds now, and how many of her rows wait in host memory.
-    pub fn storage_held(&self) -> StorageHeld {
-        // SAFETY: `self.ptr` is live; the fork only reads her blocks.
-        unsafe { StorageHeld { device_bytes: sys::llama_persona_storage_held(self.ptr.as_ptr()), rows_away: sys::llama_persona_storage_rows_away(self.ptr.as_ptr()) } }
     }
 
     /// Bind blocks that have never been saved (no owner stamp yet) as sequence `seq`: a new mind whose

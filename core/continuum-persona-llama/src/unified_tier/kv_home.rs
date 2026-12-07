@@ -19,11 +19,11 @@ const MAPPING_GRANULE: usize = 64 * 1024;
 pub enum KvHome {
     /// Each mind's KV is a block over her own file in this instance's directory, under its lease (other copies
     /// of us on the node never map there), where the device can view host memory (unified memory, the CPU).
-    /// Where it cannot (a discrete GPU), her storage is the device's own memory reserved as address space for
-    /// her whole window, committed only under the rows she writes, and the stream views it the same way: a
-    /// switch is a pointer, and memory decides only which of her rows are resident (the 5090, 2026-11-27: whole
-    /// stream-sized storage per mind oversubscribed the card; 2026-12-07: copying rows in and out at every
-    /// switch was the thrash). A device that cannot reserve moves her rows by copy through the stream's own.
+    /// Where it cannot (a discrete GPU), she has no storage of her own: while bound her rows live in the stream's
+    /// own memory, the one physical backing the context already holds, and they move out and back by copy. No
+    /// mind ever holds device memory of her own for her life (the 5090, 2026-11-27: every resumed mind's
+    /// stream-sized reservation beside the stream's own oversubscribed the card; Codex's review: the bound
+    /// mind's place is the stream's own backing).
     Mapped { instance: continuum_blocks::Instance },
     /// The fork's own memory, moved by copy (a context that is not the Core's shape; examples).
     Native,
@@ -32,8 +32,6 @@ pub enum KvHome {
 /// A mind's KV memory, held beside her fork blocks and dropped after them.
 pub(super) enum KvMemory {
     Native,
-    /// The device's memory, reserved for her window and committed on touch (the fork holds it in her blocks).
-    Reserved,
     /// Her mapped file. `owned` while it is this core's (in its instance directory: it goes with her); not while a
     /// restore verifies a file still at the path a manifest names, nor once a stop has handed it over (either way
     /// it is the next start's, and is never removed here).
@@ -43,7 +41,7 @@ pub(super) enum KvMemory {
 impl KvMemory {
     /// Whether she has storage of her own the stream can view.
     pub(super) fn held(&self) -> bool {
-        matches!(self, Self::Mapped { .. } | Self::Reserved)
+        matches!(self, Self::Mapped { .. })
     }
 
     /// The bytes her mapping takes for `bytes` of storage: whole pages.

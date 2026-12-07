@@ -217,9 +217,9 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     }
 
     /// Her KV memory: a block over her own file, attached so the stream views it, where this node's
-    /// device can view host memory. Where it cannot (a discrete GPU), the device's memory reserved for her
-    /// window and committed on touch, viewed the same way; a device that cannot reserve moves her rows by copy
-    /// through the stream's own (UNIFIED-PAGING.md, "A mind's memory").
+    /// device can view host memory. Where it cannot (a discrete GPU), none of her own: bound, her rows are
+    /// the stream's own memory, and they move out and back by copy, so the context's one backing is the
+    /// only device memory any mind uses (UNIFIED-PAGING.md, "A mind's memory").
     fn kv_memory(&mut self, mind: MindId, native: &mut PersonaBlocks) -> Result<KvMemory, TierRefusal> {
         let KvHome::Mapped { instance } = &mut self.home else { return Ok(KvMemory::Native) };
         let dir = instance.dir().to_path_buf();
@@ -230,11 +230,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             return Ok(KvMemory::Native);
         }
         if !PersonaBlocks::storage_viewable(self.ctx) {
-            return match native.reserve_storage(self.ctx) {
-                Ok(()) => Ok(KvMemory::Reserved),
-                Err(refusal) if refusal.unsupported() => Ok(KvMemory::Native),
-                Err(refusal) => Err(self::native(mind, "the fork refused her reserved KV storage", refusal)),
-            };
+            return Ok(KvMemory::Native);
         }
         let path = dir.join(live_name(mind));
         let (memory, at, len) = KvMemory::mapped(mind, path, bytes).map_err(|_| refused(mind, "her KV file could not be mapped"))?;
