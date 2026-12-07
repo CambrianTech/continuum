@@ -27,6 +27,8 @@ pub use llama_cpp_backend::{Answer, PromptText, TurnAnswer, TurnPrompt};
 mod embedding_lane;
 mod embedding_batch;
 mod learn_port;
+mod model_encoder;
+pub use model_encoder::ModelEncoder;
 pub(crate) use embedding_batch::{ContextBytes, EmbedWindow, EmbeddingBatch, NO_TRAINED_CONTEXT};
 
 #[cfg(test)]

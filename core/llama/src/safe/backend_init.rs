@@ -734,9 +734,19 @@ impl Model {
     /// only to the longest piece seen, so a caller rendering every token allocates only then. A
     /// control token's piece is empty (rendered without special text).
     pub fn piece_into<'b>(&self, token: i32, buf: &'b mut Vec<u8>) -> Result<&'b [u8], RenderRefused> {
+        self.piece_rendered(token, buf, false)
+    }
+
+    /// [`Self::piece_into`] with a control token's own text (`<|im_end|>`): the bytes `tokenize` with special
+    /// tokens parsed reads back as the same id, so a block decodes to the bytes it was born from.
+    pub fn special_piece_into<'b>(&self, token: i32, buf: &'b mut Vec<u8>) -> Result<&'b [u8], RenderRefused> {
+        self.piece_rendered(token, buf, true)
+    }
+
+    fn piece_rendered<'b>(&self, token: i32, buf: &'b mut Vec<u8>, special: bool) -> Result<&'b [u8], RenderRefused> {
         let vocab = unsafe { sys::llama_model_get_vocab(self.ptr.as_ptr()) };
         let render = |buf: &mut Vec<u8>| unsafe {
-            sys::llama_token_to_piece(vocab, token, buf.as_mut_ptr() as *mut c_char, buf.len().min(i32::MAX as usize) as i32, 0, false)
+            sys::llama_token_to_piece(vocab, token, buf.as_mut_ptr() as *mut c_char, buf.len().min(i32::MAX as usize) as i32, 0, special)
         };
         let written = rendered(render(buf), buf, render)?;
         Ok(&buf[..written])
