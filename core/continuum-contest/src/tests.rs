@@ -1,6 +1,7 @@
 use super::assign::{Assigner, Seed};
 use super::differentiator::{Comparison, Differentiator, Needs, Sequential, Side};
 use super::history::{Assigned, Attempted, Entry, History, Imported, Journal, Returned};
+use super::measure::Observed::{self, Measured};
 use super::measure::{Direction, Kind, Measure, Measures};
 use super::trial::{Attempt, ContestantId, Island, Regime, Trial, TrialId};
 
@@ -76,16 +77,16 @@ fn a_crash_restores_every_open_trial_and_attempt_exactly_and_an_outcome_is_accep
     assert_eq!(history.attempt(run(id(1), 0, HOME)), Attempted::Accepted);
     assert_eq!(history.attempt(run(id(2), 0, HOME)), Attempted::Accepted);
     assert_eq!(history.attempt(run(id(9), 0, HOME)), Attempted::Unknown, "no attempt at a trial never assigned");
-    assert_eq!(history.returned(run(id(1), 0, HOME), [0.4, 2.0]), Returned::Accepted);
+    assert_eq!(history.returned(run(id(1), 0, HOME), Measured([0.4, 2.0])), Returned::Accepted);
 
     let mut history = History::<Memory, 2>::recover(history.into_journal()); // the crash: only the journal survives
     let open = history.trial(id(2)).cloned();
     assert_eq!(open.map(|record| (record.trial, record.runs.len(), record.closed)), Some((trial(2, b), 1, None)), "restored exactly, its attempt still open");
-    assert_eq!(history.returned(run(id(2), 0, HOME), [0.9, 1.0]), Returned::Accepted, "its late outcome lands after the restart");
-    assert_eq!(history.returned(run(id(2), 0, HOME), [0.1, 9.0]), Returned::Duplicate, "a duplicate changes nothing");
-    assert_eq!(history.returned(run(id(7), 0, HOME), [0.1, 9.0]), Returned::Unknown, "nor one for a trial never assigned");
+    assert_eq!(history.returned(run(id(2), 0, HOME), Measured([0.9, 1.0])), Returned::Accepted, "its late outcome lands after the restart");
+    assert_eq!(history.returned(run(id(2), 0, HOME), Measured([0.1, 9.0])), Returned::Duplicate, "a duplicate changes nothing");
+    assert_eq!(history.returned(run(id(7), 0, HOME), Measured([0.1, 9.0])), Returned::Unknown, "nor one for a trial never assigned");
     let replayed = History::<Memory, 2>::recover(history.into_journal());
-    assert_eq!(replayed.settled(b).collect::<Vec<_>>(), vec![[0.9, 1.0]], "and a second restart replays the same");
+    assert_eq!(replayed.settled(b).collect::<Vec<_>>(), vec![Measured([0.9, 1.0])], "and a second restart replays the same");
 }
 
 // what this catches (Codex's grid case, 2026-11-28): a lease expiring mid-replay double-counted, or its late result
@@ -100,11 +101,11 @@ fn a_retried_case_is_one_trial_with_both_attempts_and_a_late_disagreement_is_sur
         assert_eq!(history.assign(trial(seq, a)), Assigned::Accepted);
         assert_eq!(history.attempt(run(id(seq), 0, HOME)), Attempted::Accepted, "the 5090 starts it");
         assert_eq!(history.attempt(run(id(seq), 1, PEER)), Attempted::Accepted, "its lease expires; the M5 retries it");
-        assert_eq!(history.returned(run(id(seq), 1, PEER), [0.5, 3.0]), Returned::Accepted, "the retry closes the trial");
+        assert_eq!(history.returned(run(id(seq), 1, PEER), Measured([0.5, 3.0])), Returned::Accepted, "the retry closes the trial");
     }
-    assert_eq!(history.returned(run(id(1), 0, HOME), [0.5, 3.0]), Returned::Agreed, "the late first result agrees");
-    assert_eq!(history.returned(run(id(2), 0, HOME), [0.7, 2.0]), Returned::Disagreed { closed: [0.5, 3.0], late: [0.7, 2.0] });
-    assert_eq!(history.settled(a).collect::<Vec<_>>(), vec![[0.5, 3.0], [0.5, 3.0]], "each trial counted once, by the attempt that closed it");
+    assert_eq!(history.returned(run(id(1), 0, HOME), Measured([0.5, 3.0])), Returned::Agreed, "the late first result agrees");
+    assert_eq!(history.returned(run(id(2), 0, HOME), Measured([0.7, 2.0])), Returned::Disagreed { closed: Measured([0.5, 3.0]), late: Measured([0.7, 2.0]) });
+    assert_eq!(history.settled(a).collect::<Vec<_>>(), vec![Measured([0.5, 3.0]), Measured([0.5, 3.0])], "each trial counted once, by the attempt that closed it");
     let surfaced: Vec<_> = history.disagreements().collect();
     assert_eq!(surfaced.len(), 1);
     assert_eq!((surfaced[0].closed_by, surfaced[0].late), (run(id(2), 1, PEER), run(id(2), 0, HOME)), "both attempts, both nodes and hardware");
@@ -121,16 +122,16 @@ fn evidence_that_migrates_home_counts_once() {
     for seq in [1, 2] {
         assert_eq!(home.assign(trial(seq, a)), Assigned::Accepted);
         assert_eq!(home.attempt(run(id(seq), 0, HOME)), Attempted::Accepted);
-        assert_eq!(home.returned(run(id(seq), 0, HOME), [0.4, 1.0 + seq as f64]), Returned::Accepted);
+        assert_eq!(home.returned(run(id(seq), 0, HOME), Measured([0.4, 1.0 + seq as f64])), Returned::Accepted);
     }
     let mut peer = History::<Memory, 2>::recover(Memory::default());
     assert_eq!(peer.import(home.records()), Imported { trials: 2, attempts: 2, outcomes: 2, disagreements: 0 });
     let theirs = TrialId { island: PEER, seq: 1 };
     assert_eq!(peer.assign(Trial { id: theirs, ..trial(1, a) }), Assigned::Accepted);
     assert_eq!(peer.attempt(run(theirs, 0, PEER)), Attempted::Accepted);
-    assert_eq!(peer.returned(run(theirs, 0, PEER), [0.6, 4.0]), Returned::Accepted);
+    assert_eq!(peer.returned(run(theirs, 0, PEER), Measured([0.6, 4.0])), Returned::Accepted);
     assert_eq!(peer.attempt(run(id(1), 1, PEER)), Attempted::Accepted, "the peer re-ran a home trial");
-    assert_eq!(peer.returned(run(id(1), 1, PEER), [0.4, 2.0]), Returned::Agreed);
+    assert_eq!(peer.returned(run(id(1), 1, PEER), Measured([0.4, 2.0])), Returned::Agreed);
 
     let back = home.import(peer.records());
     assert_eq!(back, Imported { trials: 1, attempts: 2, outcomes: 2, disagreements: 0 }, "only what the peer added comes home: its own trial, and its re-run of a home trial");
@@ -143,7 +144,7 @@ fn evidence_that_migrates_home_counts_once() {
 #[test]
 fn an_arm_without_observations_is_insufficient_evidence_never_a_verdict() {
     let rule = Sequential::new(0.05, 4, 64).expect("test: a supported rule"); // expect: the test's own constants
-    let some = vec![[0.5, 1.0]; 8];
+    let some = vec![Measured([0.5, 1.0]); 8];
     assert_eq!(<Sequential as Differentiator<Served, 2>>::compare(&rule, &[], &some), Comparison::Undecided(Needs::Observations { of: Side::A }));
     assert_eq!(<Sequential as Differentiator<Served, 2>>::compare(&rule, &some, &[]), Comparison::Undecided(Needs::Observations { of: Side::B }));
     assert_eq!(<Sequential as Differentiator<Served, 2>>::compare(&rule, some.split_at(2).0, &some), Comparison::Undecided(Needs::Look { observations: 4 }), "before the first look");
@@ -194,7 +195,7 @@ fn an_a_a_race_over_a_whole_shortlist_keeps_its_false_promotion_budget() {
         let mut pending: Vec<(TrialId, usize, [f64; 2])> = Vec::new();
         let mut order: [Vec<TrialId>; 4] = Default::default();
         let mut closed = std::collections::HashMap::new();
-        let mut settled: [Vec<[f64; 2]>; 4] = Default::default();
+        let mut settled: [Vec<Observed<2>>; 4] = Default::default();
         let mut judged = vec![0usize; pairs.len()]; // looks already evaluated, per pair
         let mut promoted = false;
         let mut assigned = 0;
@@ -217,10 +218,10 @@ fn an_a_a_race_over_a_whole_shortlist_keeps_its_false_promotion_budget() {
             if pending.iter().any(|(other, other_arm, _)| *other_arm == arm && *other < done) {
                 inversions += 1; // a later trial of this arm closed while an earlier one is still open
             }
-            assert_eq!(history.returned(run(done, 0, HOME), outcome), Returned::Accepted);
+            assert_eq!(history.returned(run(done, 0, HOME), Measured(outcome)), Returned::Accepted);
             closed.insert(done, outcome);
             while let Some(next) = order[arm].get(settled[arm].len()).and_then(|id| closed.get(id)) {
-                settled[arm].push(*next);
+                settled[arm].push(Measured(*next));
             }
             if let Some(gap) = order[arm].get(settled[arm].len()) {
                 assert!(!closed.contains_key(gap), "settled stops at the first open trial");
@@ -265,8 +266,8 @@ fn a_sequential_rule_refuses_what_it_cannot_calibrate() {
 #[test]
 fn between_looks_the_answer_is_the_last_looks() {
     let rule = Sequential::new(0.05, 8, 64).expect("test: a supported rule"); // expect: the test's own constants
-    let a: Vec<[f64; 2]> = (0..40).map(|i| [0.5, 1.0 + f64::from(i % 3)]).collect();
-    let b: Vec<[f64; 2]> = (0..40).map(|i| [0.5, 1.0 + f64::from(i % 3) + if i >= 8 { 5.0 } else { 0.0 }]).collect();
+    let a: Vec<Observed<2>> = (0..40).map(|i| Measured([0.5, 1.0 + f64::from(i % 3)])).collect();
+    let b: Vec<Observed<2>> = (0..40).map(|i| Measured([0.5, 1.0 + f64::from(i % 3) + if i >= 8 { 5.0 } else { 0.0 }])).collect();
     let at = |n: usize| <Sequential as Differentiator<Served, 2>>::compare(&rule, a.split_at(n).0, b.split_at(n).0);
     assert!((8..16).all(|n| at(n) == at(8)), "between the first and second look, the first look's answer");
     assert_eq!(at(15), Comparison::Undecided(Needs::Look { observations: 16 }));
@@ -286,16 +287,16 @@ fn an_import_a_reimport_and_a_reopen_agree_with_the_origin_on_what_closed_a_tria
     assert_eq!(origin.assign(trial(1, a)), Assigned::Accepted);
     assert_eq!(origin.attempt(first_registered), Attempted::Accepted);
     assert_eq!(origin.attempt(retry), Attempted::Accepted);
-    assert_eq!(origin.returned(retry, b), Returned::Accepted, "the M5's retry returns first and closes it");
-    assert_eq!(origin.returned(first_registered, late_a), Returned::Disagreed { closed: b, late: late_a });
+    assert_eq!(origin.returned(retry, Measured(b)), Returned::Accepted, "the M5's retry returns first and closes it");
+    assert_eq!(origin.returned(first_registered, Measured(late_a)), Returned::Disagreed { closed: Measured(b), late: Measured(late_a) });
 
     let agree = |history: &History<Memory, 2>, label: &str| {
         let record = history.trial(id(1)).cloned();
         assert_eq!(record.as_ref().and_then(|record| record.closed).map(|closed| closed.by), Some(retry), "{label}: the same closing attempt");
-        assert_eq!(history.settled(a).collect::<Vec<_>>(), vec![b], "{label}: the same settled outcome");
+        assert_eq!(history.settled(a).collect::<Vec<_>>(), vec![Measured(b)], "{label}: the same settled outcome");
         let disagreed: Vec<_> = history.disagreements().collect();
         assert_eq!(disagreed.len(), 1, "{label}: one disagreement");
-        assert_eq!((disagreed[0].closed_by, disagreed[0].closed, disagreed[0].late, disagreed[0].differed), (retry, b, first_registered, late_a), "{label}: with both attempts");
+        assert_eq!((disagreed[0].closed_by, disagreed[0].closed, disagreed[0].late, disagreed[0].differed), (retry, Measured(b), first_registered, Measured(late_a)), "{label}: with both attempts");
     };
     agree(&origin, "the origin");
     let mut fresh = History::<Memory, 2>::recover(Memory::default());
@@ -305,4 +306,26 @@ fn an_import_a_reimport_and_a_reopen_agree_with_the_origin_on_what_closed_a_tria
     agree(&fresh, "after a re-import");
     let reopened = History::<Memory, 2>::recover(fresh.into_journal());
     agree(&reopened, "the importer's journal reopened");
+}
+
+// what this catches (Codex, 2026-11-29): a finished outcome that could not be measured read as pending (blocking every
+// later comparison) or dropped (hiding an adverse case). Unmeasured is terminal: it closes its trial and the settled
+// prefix passes it. Missingness is compared first: an arm whose measured values look better but which leaves a third of
+// its outcomes unmeasured is worse.
+#[test]
+fn an_unmeasured_outcome_is_terminal_and_its_missingness_is_compared_first() {
+    let a = contestant("a");
+    let mut history = History::<Memory, 2>::recover(Memory::default());
+    for seq in [1, 2] {
+        assert_eq!(history.assign(trial(seq, a)), Assigned::Accepted);
+        assert_eq!(history.attempt(run(id(seq), 0, HOME)), Attempted::Accepted);
+    }
+    assert_eq!(history.returned(run(id(1), 0, HOME), Observed::Unmeasured), Returned::Accepted, "an unmeasured outcome closes its trial");
+    assert_eq!(history.returned(run(id(2), 0, HOME), Measured([0.5, 1.0])), Returned::Accepted);
+    assert_eq!(history.settled(a).collect::<Vec<_>>(), vec![Observed::Unmeasured, Measured([0.5, 1.0])], "the settled prefix passes it");
+
+    let rule = Sequential::new(0.05, 8, 64).expect("test: a supported rule"); // expect: the test's own constants
+    let ours: Vec<Observed<2>> = (0..32).map(|_| Measured([0.5, 1.0])).collect();
+    let theirs: Vec<Observed<2>> = (0..32).map(|i| if i % 3 == 0 { Observed::Unmeasured } else { Measured([0.5, 9.0]) }).collect();
+    assert_eq!(<Sequential as Differentiator<Served, 2>>::compare(&rule, &ours, &theirs), Comparison::Worse, "leaving a third unmeasured loses, whatever the rest measure");
 }

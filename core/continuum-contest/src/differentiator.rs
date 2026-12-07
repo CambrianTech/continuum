@@ -7,7 +7,7 @@
 //! budget, so looking after every outcome never promotes by chance (Codex, 2026-11-28: "repeated 2-SE peeks are not a
 //! calibrated verdict").
 
-use super::measure::{Measure, Measures};
+use super::measure::{Measure, Measures, Observed};
 
 /// What a comparison of `a` with `b` found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +40,7 @@ pub enum Side {
 
 /// Compares two contestants' outcomes, each in the order their trials were assigned.
 pub trait Differentiator<O: Measures<N>, const N: usize> {
-    fn compare(&self, a: &[[f64; N]], b: &[[f64; N]]) -> Comparison;
+    fn compare(&self, a: &[Observed<N>], b: &[Observed<N>]) -> Comparison;
 }
 
 /// Ordered measurements, each against its spread, at looks fixed in advance.
@@ -71,7 +71,8 @@ impl Sequential {
     /// The least first look: two observations each, the fewest a spread is estimated from.
     pub const LEAST_WARMUP: u64 = 2;
 
-    pub fn new(alpha: f64, warmup: u64, window: u64) -> Result<Self, Unsupported> {
+    /// A `const fn`, so a use case declares its rule as a constant and an unsupported one fails at compile time.
+    pub const fn new(alpha: f64, warmup: u64, window: u64) -> Result<Self, Unsupported> {
         if warmup < Self::LEAST_WARMUP {
             return Err(Unsupported::Warmup { asked: warmup });
         }
@@ -120,16 +121,43 @@ impl Running {
     }
 }
 
-fn summary<const N: usize>(declared: &[Measure; N], outcomes: &[[f64; N]], measure: usize) -> Running {
+/// How often an arm's outcomes were measured: one for each measured, zero for each left unmeasured. Compared first, as a
+/// bound kept or broken, so missingness is never imputed nor dropped: an arm that leaves more unmeasured loses on that.
+fn measured_rate<const N: usize>(outcomes: &[Observed<N>]) -> Running {
     let mut running = Running::default();
     for outcome in outcomes {
-        running.add(declared[measure].oriented(outcome[measure]));
+        running.add(f64::from(u8::from(matches!(outcome, Observed::Measured(_)))));
     }
     running
 }
 
+/// One declared measurement over the outcomes that were measured.
+fn summary<const N: usize>(declared: &[Measure; N], outcomes: &[Observed<N>], measure: usize) -> Running {
+    let mut running = Running::default();
+    for outcome in outcomes {
+        if let Observed::Measured(values) = outcome {
+            running.add(declared[measure].oriented(values[measure]));
+        }
+    }
+    running
+}
+
+/// Whether `theirs` differs from `ours` beyond the threshold: `Some(true)` when theirs is better.
+fn differs(ours: &Running, theirs: &Running, threshold: Option<f64>) -> Option<bool> {
+    let difference = theirs.mean - ours.mean;
+    if difference == 0.0 || ours.n == 0 || theirs.n == 0 {
+        return None;
+    }
+    let error = (ours.variance_of_mean() + theirs.variance_of_mean()).sqrt();
+    let significant = match threshold {
+        Some(threshold) => error == 0.0 || difference.abs() / error > threshold,
+        None => false, // a budget too small to represent at this look: nothing here can be significant
+    };
+    significant.then_some(difference > 0.0)
+}
+
 impl<O: Measures<N>, const N: usize> Differentiator<O, N> for Sequential {
-    fn compare(&self, a: &[[f64; N]], b: &[[f64; N]]) -> Comparison {
+    fn compare(&self, a: &[Observed<N>], b: &[Observed<N>]) -> Comparison {
         if a.is_empty() {
             return Comparison::Undecided(Needs::Observations { of: Side::A });
         }
@@ -143,31 +171,21 @@ impl<O: Measures<N>, const N: usize> Differentiator<O, N> for Sequential {
         // exactly the first `look` of each, so a comparison asked again before the next look is the same comparison
         let first = look as usize;
         let (Some(a), Some(b)) = (a.get(..first), b.get(..first)) else { return Comparison::Undecided(Needs::Look { observations: look }) };
-        // look k spends alpha / 2^(k+1) (so every look together spends alpha), split evenly over the measurements
-        let Some(measures) = std::num::NonZeroUsize::new(N) else { return Comparison::Alike }; // nothing measured, nothing to tell apart
-        let spent = self.alpha / 2f64.powi(k as i32 + 1) / measures.get() as f64;
-        // a budget too small to represent at this look: nothing here can be significant
+        // look k spends alpha / 2^(k+1) (so every look together spends alpha), split evenly over missingness and the
+        // declared measurements
+        let spent = self.alpha / 2f64.powi(k as i32 + 1) / (N + 1) as f64;
         let threshold = normal_quantile(1.0 - spent / 2.0);
-        for measure in 0..N {
-            let (ours, theirs) = (summary(&O::DECLARED, a, measure), summary(&O::DECLARED, b, measure));
-            let difference = theirs.mean - ours.mean;
-            if difference == 0.0 {
-                continue;
-            }
-            let error = (ours.variance_of_mean() + theirs.variance_of_mean()).sqrt();
-            let significant = match threshold {
-                Some(threshold) => error == 0.0 || difference.abs() / error > threshold,
-                None => false,
-            };
-            if significant {
-                return if difference > 0.0 { Comparison::Better } else { Comparison::Worse };
+        let verdict = differs(&measured_rate(a), &measured_rate(b), threshold)
+            .or_else(|| (0..N).find_map(|measure| differs(&summary(&O::DECLARED, a, measure), &summary(&O::DECLARED, b, measure), threshold)));
+        match verdict {
+            Some(true) => Comparison::Better,
+            Some(false) => Comparison::Worse,
+            None if look >= self.window => Comparison::Alike,
+            None => {
+                let next = self.looks().find(|next| *next > look).unwrap_or(look); // unwrap_or: the window's own look is the last
+                Comparison::Undecided(Needs::Look { observations: next })
             }
         }
-        if look >= self.window {
-            return Comparison::Alike;
-        }
-        let next = self.looks().find(|next| *next > look).unwrap_or(look); // unwrap_or: the window's own look is the last
-        Comparison::Undecided(Needs::Look { observations: next })
     }
 }
 
