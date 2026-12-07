@@ -2,8 +2,8 @@
 //! reads and writes, and the OS pager moves them between memory and the drive (UNIFIED-PAGING.md, the
 //! `Mapping` link). Demoting a region writes its dirty pages back and lets the OS drop them; promoting
 //! asks the OS to read it ahead. Nothing is copied by the caller and nothing is encoded: the file's
-//! bytes are the region's bytes. What differs by OS is the four calls (map, flush, release, prefetch);
-//! the contract is here once.
+//! bytes are the region's bytes. What differs by OS is the five calls (extend, map, flush, release,
+//! prefetch); the contract is here once.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -29,7 +29,8 @@ unsafe impl Sync for MappedRegion {}
 
 impl MappedRegion {
     /// Map `len` bytes of the file at `path`, created if absent and extended to `len` if shorter (the
-    /// extension is sparse: no byte is written, and an untouched page costs neither memory nor drive).
+    /// extension is sparse on every OS: no byte is written, and an untouched page costs neither memory nor
+    /// drive; a volume that cannot hold a sparse file refuses the extension rather than allocating it).
     pub fn create(path: &Path, len: usize) -> io::Result<Self> {
         if len == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a mapped region of zero bytes"));
@@ -49,7 +50,7 @@ impl MappedRegion {
 
     fn over(file: File, len: usize) -> io::Result<Self> {
         if file.metadata()?.len() < len as u64 {
-            file.set_len(len as u64)?;
+            os::extend(&file, len as u64)?;
         }
         let (map, base) = os::map(&file, len)?;
         Ok(Self { base, len, map, file })
@@ -130,6 +131,27 @@ mod tests {
         let reopened = MappedRegion::create(&path, len).expect("test: reopened");
         assert!(reopened.as_slice().iter().enumerate().all(|(i, &b)| b == (i % 251) as u8), "the file holds the region's bytes");
         assert!(MappedRegion::create(&dir.path().join("none"), 0).is_err(), "zero bytes is refused");
+    }
+
+    // what this catches (Codex, 2026-12-07, NTFS: an untouched 64 MiB region, named or scratch, had 64 MiB
+    // allocated on the drive before a byte was mapped): an extension that is not sparse. Physical allocation is
+    // read from the file system, never inferred from the file's length.
+    #[test]
+    fn an_untouched_region_allocates_nothing_and_a_touch_allocates_only_its_page() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let len = 64 * 1024 * 1024;
+        let named = MappedRegion::create(&dir.path().join("mind.kv"), len).expect("test: a named region");
+        let scratch = MappedRegion::scratch(dir.path(), len).expect("test: a scratch region");
+        for region in [named, scratch] {
+            let mut region = region;
+            let before = os::allocated(&region.file).expect("test: allocation before touch");
+            assert!(before < len as u64 / 64, "untouched: {before} bytes allocated of {len}");
+            region.as_mut_slice()[len - 1] = 0xA5;
+            region.flush().expect("test: flush");
+            let after = os::allocated(&region.file).expect("test: allocation after touch");
+            assert!(after > before && after < len as u64 / 64, "one touched page: {after} bytes allocated of {len}");
+            assert_eq!(region.as_slice()[len - 1], 0xA5, "the touched byte reads back");
+        }
     }
 
     // what this catches (Codex, 2026-11-25, Windows: a rename with another mapping holder outstanding):
