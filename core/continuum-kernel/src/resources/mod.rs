@@ -183,6 +183,7 @@ pub mod placement;
 pub mod throughput_class;
 pub mod throughput_lease;
 pub mod topology;
+pub mod disk_capacity;
 
 pub use broker::{
     ResourceAdmissionReport, ResourceBroker, ResourceBrokerConfig, ResourceDemand,

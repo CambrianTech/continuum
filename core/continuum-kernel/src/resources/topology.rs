@@ -76,6 +76,12 @@ fn lease(kind: ResourceKind, bytes: u64) -> LeaseRequest {
     LeaseRequest { consumer_id: BLOCKS_CONSUMER_ID.to_owned(), kind, bytes, ttl_ms: u64::MAX, reclaim_policy: ReclaimPolicy::Pinned }
 }
 
+/// Where the flash tier's nameless scratch files are made on this node: the one place, read by the regions that make
+/// them and by the board's disk axis that counts their drive (`DiskCapacitySource`).
+pub fn flash_dir() -> PathBuf {
+    crate::paths::continuum_root().join("cache").join("blocks")
+}
+
 /// The node's regions for blocks' forms.
 pub struct Topology {
     daemon: Arc<ResourceDaemon>,

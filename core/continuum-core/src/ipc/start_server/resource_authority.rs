@@ -176,6 +176,10 @@ pub(super) fn build_model_catalog_and_resource_daemon(
             }
         }
 
+        // the drive blocks' forms are backed on: every region holds its backing there for its life
+        capacity_sources.push(Arc::new(continuum_kernel::resources::disk_capacity::DiskCapacitySource::new(
+            continuum_kernel::resources::topology::flash_dir(),
+        )));
         crate::resources::ResourceDaemon::start(
             capacity_sources,
             Vec::new(),

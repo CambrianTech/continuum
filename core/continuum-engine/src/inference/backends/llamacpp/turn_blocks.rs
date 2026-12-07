@@ -50,8 +50,7 @@ impl TurnBlocks {
     /// host memory (`Ram`) whatever the device; a region the board cannot keep in memory goes to the flash scratch.
     pub fn of(model: Arc<Model>) -> Result<Self, TurnBlockRefused> {
         let daemon = continuum_kernel::resources::ResourceDaemon::global().ok_or(TurnBlockRefused::NoBoard)?;
-        let flash = continuum_kernel::paths::continuum_root().join("cache").join("blocks");
-        let regions = Arc::new(continuum_kernel::resources::topology::Topology::new(daemon, continuum_blocks::TierKind::Ram, flash));
+        let regions = Arc::new(continuum_kernel::resources::topology::Topology::new(daemon, continuum_blocks::TierKind::Ram, continuum_kernel::resources::topology::flash_dir()));
         Self::with(model, regions)
     }
 
