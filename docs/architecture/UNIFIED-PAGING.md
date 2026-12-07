@@ -327,9 +327,11 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
     it writes; the governor charges and places them and returns the span. Unified returns a span the device views;
     Dedicated a host span, copied through the staging ring the governor owns. The fork reads and writes at the span.
   - **Holder declares, governor asks.** Each holder registers its handle with its own requirements, the
-    STAGE-CONTRACT `Lever { least, most, left }` and `cost(unit)`. The governor may call `reduce(key, to)` on the
-    holder, only within what the holder declared (never below `least`), so an ask is a negotiation the holder
-    already agreed to: never a lockout or a refusal. The holder complies; it never picks who gives back.
+    STAGE-CONTRACT `Lever { least, most, left }` and `cost(unit)`. The governor calls `resize(key, to)` on the
+    holder, only within what the holder declared (`least..=most`), so an ask is a negotiation the holder already
+    agreed to: never a lockout or a refusal. The holder complies; it never picks who gives back. Both ways (Joel:
+    "systems that only reduce trend to smallest"): when room returns (a mind leaves, a game ends, a node joins) the
+    governor offers growth toward `most`, measured after warm-up against the incumbent size and kept only if better.
   - **Holder to governor.** The governor holds each mind's mover handle and calls park, restore and evict on its
     own decision; consumers never decide when, the fork never decides where.
   What it deletes: `llama_persona_storage_bytes` and the attach-once-at-window-size, the fork's last private
