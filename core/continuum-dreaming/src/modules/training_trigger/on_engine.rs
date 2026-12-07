@@ -38,7 +38,7 @@ pub(crate) enum OnEngineError {
     /// The training journal refused (the durable store's own failures are text).
     #[error("the training journal: {0}")]
     Journal(String),
-    /// A counted read of her examples: rows.iter().map(|row| row.examples as usize).sum(), signature }; // as: a row's count fits a usize on every 64-bit target this builds fors failed (card d1e5675c).
+    /// The learner could not read the journal's example counts.
     #[error("her rows: {0}")]
     Rows(#[from] super::durable::JournalRead),
     #[error("its memory was not leased: {0}")]
@@ -478,7 +478,7 @@ impl TrainingTriggerState {
             let seats = self.on_engine.seats.lock();
             super::in_place::in_flight(key, seats.iter().map(|(id, held)| (&held.key, id.0, held.signature.as_ref())))
         };
-        let pending = Pending { row: &first, examples: rows.iter().map(|row| row.examples as usize).sum(), signature }; // as: a u32 fits a usize on every target this builds for
+        let pending = Pending { row: &first, examples: rows.iter().map(|row| row.examples as usize).sum(), signature }; // The supported 64-bit targets can represent each u64 count.
         let Decision::Learn(Decided { policy, signature, generation }) = decide(self, key, pending, &in_flight).await.map_err(OnEngineError::Journal)? else {
             return Ok(());
         };
