@@ -37,13 +37,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut learner = Learner::new(&mut ctx);
     for (reply, lesson) in pairs {
-        let ShadowMeasure { optimizer, workspace } = learner.measure(&shadow, reply, lesson)?;
+        let tile = NonZeroU32::new(512.min(reply.get())).ok_or("a reply of no rows")?;
+        let ShadowMeasure { optimizer, workspace } = learner.cost(&shadow, tile, reply, lesson)?;
         let sum = |rows: &[llama::MemoryRow], role: MemoryRole| rows.iter().filter(|row| row.role == role).map(|row| row.bytes).sum::<u64>();
         println!(
-            "reply {reply:>6} lesson {lesson:>6}: optimizer {:>14} B, workspace required {:>16} B, held {:>14} B",
+            "reply {reply:>6} lesson {lesson:>6}: optimizer {:>14} B, workspace required {:>16} B, held {:>14} B, growth {:>14} B, walk host {:>14} B",
             sum(&optimizer, MemoryRole::OptimizerStatic),
             sum(&workspace, MemoryRole::SharedComputeRequired),
             sum(&workspace, MemoryRole::SharedComputeHeld),
+            sum(&workspace, MemoryRole::SharedComputeGrowth),
+            sum(&workspace, MemoryRole::WalkHost),
         );
     }
     Ok(())

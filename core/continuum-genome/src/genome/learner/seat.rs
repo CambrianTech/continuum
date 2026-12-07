@@ -229,12 +229,8 @@ pub fn lease_memory_within(authority: &Authority, reserve: &[LeaseGuard], consum
     use crate::inference::learning::MemoryRole;
     let (held, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.role == MemoryRole::SharedComputeHeld);
     let mut leases = Vec::new();
-    for (kind, resource, host) in [(LeaseKind::Vram, ResourceKind::Vram, false), (LeaseKind::Ram, ResourceKind::Ram, true)] {
-        let bytes = rows
-            .iter()
-            .filter(|row| row.host == host)
-            .try_fold(0u64, |sum, row| sum.checked_add(row.bytes))
-            .ok_or_else(|| SeatRefusal::Unleased("the measured rows overflow a byte count".into()))?;
+    for (kind, resource) in [(LeaseKind::Vram, ResourceKind::Vram), (LeaseKind::Ram, ResourceKind::Ram)] {
+        let bytes = crate::inference::learning::leased(&rows, resource).ok_or_else(|| SeatRefusal::Unleased("the measured rows overflow a byte count".into()))?;
         if bytes == 0 {
             continue;
         }
