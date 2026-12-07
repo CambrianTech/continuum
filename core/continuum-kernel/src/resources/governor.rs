@@ -386,9 +386,9 @@ impl ResourceGovernor {
         self.ledger.prioritize(ask, priority);
     }
 
-    /// The law's shrink asks due for this authority's leases (the ledger's `shrinks_due`).
-    pub fn shrinks_due(&mut self, out: &mut Vec<super::ledger::ShrinkDue>) {
-        self.ledger.shrinks_due(out);
+    /// The law's resizes due for this authority's leases, shrinks and offers of room (the ledger's `resizes_due`).
+    pub fn resizes_due(&mut self, shrinks: &mut Vec<super::ledger::ShrinkDue>, grows: &mut Vec<super::ledger::GrowDue>) {
+        self.ledger.resizes_due(shrinks, grows);
     }
 
     /// The live lease by id, from the ledger the board is built from (card 26df).

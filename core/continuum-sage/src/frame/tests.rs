@@ -532,13 +532,13 @@ mod placed {
         arbiter.act(&Act::Prepare { ask: holder, generation: Generation(1), needs: vec![Need { place: (), amount: Bytes(800) }] });
         assert!(arbiter.consume(holder, (), Bytes(800)), "the holder spends what it was granted");
         arbiter.act(&Act::Commit(holder));
-        arbiter.act(&Act::Elastic { ask: holder, place: (), floor: Bytes(200), priority: 5 });
+        arbiter.act(&Act::Elastic { ask: holder, place: (), floor: Bytes(200), want: Bytes(200), priority: 5 });
         let mut entry = entry(1);
         entry.ask(&mut arbiter, Bytes(600), 1);
         assert_eq!(entry.standing(&arbiter), Some(Standing::Waiting));
         assert_eq!(arbiter.standing(holder), Some(Standing::Granted { revision: 1 }), "priority 1 outranks no holding");
         entry.ask(&mut arbiter, Bytes(600), 9);
         assert_eq!(entry.standing(&arbiter), Some(Standing::Waiting), "the same ask, still waiting: nothing unwound");
-        assert!(matches!(arbiter.standing(holder), Some(Standing::AskedToShrink { revision: 1, to }) if to.0 <= 400), "{:?}", arbiter.standing(holder));
+        assert!(matches!(arbiter.standing(holder), Some(Standing::AskedToResize { revision: 1, to }) if to.0 <= 400), "{:?}", arbiter.standing(holder));
     }
 }

@@ -36,7 +36,7 @@ fn the_account_reconciles_through_carve_shrink_a_move_in_flight_and_release() {
     check(&l, 6_000, "carved: bytes moved between leases, none placed or freed");
     l.shrink("reserve", 1_000).expect("test: shrunk");
     check(&l, 5_000, "shrunk");
-    l.make_elastic("reserve", Elastic { floor: 0, priority: 1 }).expect("test: elastic");
+    l.make_elastic("reserve", Elastic { floor: 0, want: 0, priority: 1 }).expect("test: elastic");
     let Ok(Asked::Waiting { ask, .. }) = l.ask(&req("serving", ResourceKind::Vram, 7_500, ReclaimPolicy::Pinned), "turn", 2) else {
         panic!("test: the turn waits")
     };

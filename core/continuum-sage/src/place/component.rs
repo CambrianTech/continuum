@@ -63,8 +63,9 @@ pub enum Act<P, Q> {
     Forget(AskId),
     /// A place's room, as the authority measures it.
     Room { place: P, capacity: Q, budget: Q },
-    /// Its committed holding on `place` can run on `floor`, at `priority`: the law may ask it to shrink.
-    Elastic { ask: AskId, place: P, floor: Q, priority: u8 },
+    /// Its committed holding on `place` runs on `floor` up to `want`, at `priority`: the law may ask it to
+    /// shrink toward its floor when a higher wait needs room, and offer it room toward its want when none does.
+    Elastic { ask: AskId, place: P, floor: Q, want: Q, priority: u8 },
     /// Its waiting ask's priority, as the law measures it (temperature, age): it may now ask lower
     /// holdings to shrink.
     Prioritize { ask: AskId, priority: u8 },
@@ -84,9 +85,10 @@ pub enum Status<P, Q> {
     Unknown { place: P },
     Stale,
     Refused(Refusal),
-    /// Committed, and asked to shrink to `to` on `place` so a higher wait fits: it releases the rest
-    /// after its own fence and says [`Act::Shrunk`].
-    Shrink { place: P, to: Q },
+    /// Committed, and asked to resize to `to` on `place`. Below what it holds: a higher wait needs the rest, which
+    /// it releases after its own fence and says [`Act::Shrunk`]. Above: room offered and already charged to it; it
+    /// takes what it can use and gives back the rest by [`Act::Shrunk`], declaring its want anew.
+    Resize { place: P, to: Q },
 }
 
 /// One owner's asks, as the placer publishes them: (its sequence, where it stands).

@@ -15,8 +15,8 @@ use crate::place::{Act, AskId, Asks, Domain, Generation, Need, Owner, PlacerCore
 pub enum Standing<Q> {
     /// Granted at this capacity revision: the entry may run; custody is held until it is spent.
     Granted { revision: u64 },
-    /// Granted at `revision`, and asked to shrink to `to` so a higher wait fits (a holding the law outranks).
-    AskedToShrink { revision: u64, to: Q },
+    /// Granted at `revision`, and asked to resize to `to`: shrink so a higher wait fits, or grow into room no wait needs.
+    AskedToResize { revision: u64, to: Q },
     /// Waiting for room: a booking on the placer's grant.
     Waiting,
     /// Above what the place could ever give, every movable holding moved.
@@ -74,7 +74,7 @@ impl<D: Domain> Arbiter<D> {
                 let now = match status {
                     // a grant keeps the revision it happened at however often it is read again
                     Status::Granted(_) | Status::Committed => Standing::Granted { revision: self.granted_at(ask) },
-                    &Status::Shrink { to, .. } => Standing::AskedToShrink { revision: self.granted_at(ask), to },
+                    &Status::Resize { to, .. } => Standing::AskedToResize { revision: self.granted_at(ask), to },
                     Status::Waiting { .. } => Standing::Waiting,
                     &Status::Never { need, capacity, .. } => Standing::Never { need, capacity },
                     &Status::Refused(refusal) => Standing::Refused(refusal),
@@ -94,7 +94,7 @@ impl<D: Domain> Arbiter<D> {
     /// When the ask was granted: the revision recorded at its grant, or this one when it is granted now.
     fn granted_at(&self, ask: AskId) -> u64 {
         match self.standing(ask) {
-            Some(Standing::Granted { revision } | Standing::AskedToShrink { revision, .. }) => revision,
+            Some(Standing::Granted { revision } | Standing::AskedToResize { revision, .. }) => revision,
             _ => self.revision,
         }
     }

@@ -736,11 +736,14 @@
         answer: ReclaimOutcome,
     }
 
-    impl crate::resources::ShrinkHolder for Answering {
+    impl crate::resources::Holder for Answering {
         fn shrink(&self, due: &crate::resources::ShrinkDue) -> ReclaimOutcome {
             let due = due.clone();
             self.asked.lock().expect("test: the holder's log").push(due); // expect: the test's own lock
             self.answer.clone()
+        }
+        fn grow(&self, due: &crate::resources::GrowDue) -> crate::resources::Grown {
+            crate::resources::Grown { now: due.to } // shrink-only holders: never offered (their want is their floor)
         }
     }
 
@@ -758,12 +761,12 @@
         let daemon = ResourceDaemon::start(vec![src], vec![], config);
         let seat = daemon.acquire_guarded(&req("learning:her", 600, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the seat fits");
         let holder = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 0, status: ReclaimStatus::Deferred, detail: None } });
-        let registered: Arc<dyn crate::resources::ShrinkHolder> = holder.clone();
-        daemon.hold_elastic(&seat, crate::resources::Elastic { floor: 0, priority: 10 }, registered).expect("test: the seat is elastic");
+        let registered: Arc<dyn crate::resources::Holder> = holder.clone();
+        daemon.hold_elastic(&seat, crate::resources::Elastic { floor: 0, want: 0, priority: 10 }, registered).expect("test: the seat is elastic");
         let Ok(Ask::Waiting { ticket: mut turn, .. }) = daemon.ask(&req("serving", 700, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
         turn.prioritize(200);
-        daemon.deliver_shrinks();
-        daemon.deliver_shrinks();
+        daemon.deliver_resizes();
+        daemon.deliver_resizes();
         let asked = holder.asked.lock().expect("test: the holder's log").clone(); // expect: the test's own lock
         assert_eq!(asked.len(), 1, "asked once, never again for the same target");
         assert_eq!((asked[0].held, asked[0].to), (600, 300), "asked to give back exactly what the turn lacks");
@@ -788,9 +791,9 @@
         let Ok(Ask::Waiting { ticket: turn, .. }) = daemon.ask(&req("serving", 700, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
         turn.prioritize(200); // the turn outranks before the seat is elastic: nothing to ask yet
         let holder = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 0, status: ReclaimStatus::Deferred, detail: None } });
-        let registered: Arc<dyn crate::resources::ShrinkHolder> = holder.clone();
-        daemon.hold_elastic(&seat, crate::resources::Elastic { floor: 0, priority: 10 }, registered).expect("test: the seat is elastic");
-        daemon.deliver_shrinks();
+        let registered: Arc<dyn crate::resources::Holder> = holder.clone();
+        daemon.hold_elastic(&seat, crate::resources::Elastic { floor: 0, want: 0, priority: 10 }, registered).expect("test: the seat is elastic");
+        daemon.deliver_resizes();
         let asked = holder.asked.lock().expect("test: the holder's log").clone(); // expect: the test's own lock
         assert_eq!(asked.len(), 1, "the waiting turn's shrink reached the new holder, once");
         assert_eq!((asked[0].held, asked[0].to), (600, 300));
@@ -804,12 +807,54 @@
         let daemon = ResourceDaemon::start(vec![src], vec![], config);
         let window = daemon.acquire_guarded(&req("embed", 600, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the window fits");
         let holder = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 300, status: ReclaimStatus::Partial, detail: None } });
-        daemon.hold_elastic(&window, crate::resources::Elastic { floor: 100, priority: 10 }, holder).expect("test: elastic");
+        daemon.hold_elastic(&window, crate::resources::Elastic { floor: 100, want: 100, priority: 10 }, holder).expect("test: elastic");
         let Ok(Ask::Waiting { ticket: mut turn, .. }) = daemon.ask(&req("serving", 700, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
         turn.prioritize(200);
-        daemon.deliver_shrinks();
+        daemon.deliver_resizes();
         assert_eq!(window.bytes(), 300, "given back at once: the lease shrank");
         assert!(turn.granted().is_some(), "and the turn is granted from it");
+    }
+
+    /// A holder of `held` bytes that takes half of any room offered, and counts the offers.
+    struct TakesHalf {
+        held: u64,
+        offers: std::sync::Mutex<Vec<crate::resources::GrowDue>>,
+    }
+
+    impl crate::resources::Holder for TakesHalf {
+        fn shrink(&self, due: &crate::resources::ShrinkDue) -> ReclaimOutcome {
+            ReclaimOutcome::released(due.held - due.to)
+        }
+        fn grow(&self, due: &crate::resources::GrowDue) -> crate::resources::Grown {
+            self.offers.lock().expect("test: the holder's log").push(due.clone()); // expect: the test's own lock
+            crate::resources::Grown { now: self.held + (due.to - self.held) / 2 }
+        }
+    }
+
+    // what this catches (Joel, 2026-12-07: "Systems that only reduce usually trend to smallest"): a law that only
+    // shrinks. Room no wait needs is offered to an elastic lease toward its want, charged to it first; what its
+    // holder does not take comes back and its want drops to what it took, so it is not offered again; a higher
+    // wait still asks it back.
+    #[tokio::test]
+    async fn room_no_wait_needs_is_offered_and_what_is_not_taken_comes_back() {
+        let src = Arc::new(MockCapacitySource::new(ResourceKind::Vram, 1_000));
+        let config = DaemonConfig { tick_interval: Duration::from_secs(3600), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } };
+        let daemon = ResourceDaemon::start(vec![src], vec![], config);
+        let window = daemon.acquire_guarded(&req("embed", 300, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the window fits");
+        let free = vram_free(&daemon).expect("test: vram is told");
+        let holder = Arc::new(TakesHalf { held: 300, offers: std::sync::Mutex::new(Vec::new()) });
+        daemon.hold_elastic(&window, crate::resources::Elastic { floor: 100, want: 300 + free, priority: 10 }, holder.clone()).expect("test: elastic");
+        daemon.deliver_resizes();
+        let offers = holder.offers.lock().expect("test: the holder's log").clone(); // expect: the test's own lock
+        assert_eq!(offers.iter().map(|offer| offer.to).collect::<Vec<_>>(), vec![300 + free], "offered all the room, once");
+        let took = 300 + free / 2;
+        assert_eq!(window.bytes(), took, "charged what it took, no more");
+        assert_eq!(vram_free(&daemon), Some(free - free / 2), "what it did not take came back");
+        let Ok(Ask::Waiting { ticket: mut turn, .. }) = daemon.ask(&req("serving", 1_000 - 100, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
+        turn.prioritize(200);
+        daemon.deliver_resizes();
+        assert_eq!(window.bytes(), 100, "a higher wait asks it back down to its floor");
+        assert!(turn.granted().is_some());
     }
 
     /// A holder that gives back half of what it is asked the first time, then the rest.
@@ -817,7 +862,7 @@
         asked: std::sync::Mutex<Vec<crate::resources::ShrinkDue>>,
     }
 
-    impl crate::resources::ShrinkHolder for HalfThenRest {
+    impl crate::resources::Holder for HalfThenRest {
         fn shrink(&self, due: &crate::resources::ShrinkDue) -> ReclaimOutcome {
             let mut asked = self.asked.lock().expect("test: the holder's log"); // expect: the test's own lock
             let gap = due.held - due.to;
@@ -825,6 +870,9 @@
             let due = due.clone();
             asked.push(due);
             ReclaimOutcome { freed_bytes: freed, status: ReclaimStatus::Partial, detail: None }
+        }
+        fn grow(&self, due: &crate::resources::GrowDue) -> crate::resources::Grown {
+            crate::resources::Grown { now: due.to } // shrink-only holders: never offered (their want is their floor)
         }
     }
 
@@ -841,13 +889,13 @@
         let second = daemon.acquire_guarded(&req("embed:b", 400, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the second fits");
         let partial = Arc::new(HalfThenRest { asked: std::sync::Mutex::new(Vec::new()) });
         let whole = Arc::new(GivesItsGap { asked: std::sync::Mutex::new(Vec::new()) });
-        let (partial_holder, whole_holder): (Arc<dyn crate::resources::ShrinkHolder>, Arc<dyn crate::resources::ShrinkHolder>) = (partial.clone(), whole.clone());
-        daemon.hold_elastic(&first, crate::resources::Elastic { floor: 0, priority: 10 }, partial_holder).expect("test: elastic");
-        daemon.hold_elastic(&second, crate::resources::Elastic { floor: 0, priority: 10 }, whole_holder).expect("test: elastic");
+        let (partial_holder, whole_holder): (Arc<dyn crate::resources::Holder>, Arc<dyn crate::resources::Holder>) = (partial.clone(), whole.clone());
+        daemon.hold_elastic(&first, crate::resources::Elastic { floor: 0, want: 0, priority: 10 }, partial_holder).expect("test: elastic");
+        daemon.hold_elastic(&second, crate::resources::Elastic { floor: 0, want: 0, priority: 10 }, whole_holder).expect("test: elastic");
         let Ok(Ask::Waiting { ticket: mut turn, .. }) = daemon.ask(&req("serving", 700, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
         turn.prioritize(200); // asks each outranked lease at once: the first gives back half
         assert!(turn.granted().is_none(), "half given back: still short");
-        daemon.deliver_shrinks();
+        daemon.deliver_resizes();
         let asked = partial.asked.lock().expect("test: the holder's log").clone(); // expect: the test's own lock
         assert_eq!(asked.len(), 2, "asked again for the remainder after a Partial");
         assert_eq!(asked[1].held, asked[0].held - (asked[0].held - asked[0].to) / 2, "the second ask starts from what it holds now");
@@ -860,12 +908,15 @@
         asked: std::sync::Mutex<Vec<crate::resources::ShrinkDue>>,
     }
 
-    impl crate::resources::ShrinkHolder for GivesItsGap {
+    impl crate::resources::Holder for GivesItsGap {
         fn shrink(&self, due: &crate::resources::ShrinkDue) -> ReclaimOutcome {
             let freed = due.held - due.to;
             let due = due.clone();
             self.asked.lock().expect("test: the holder's log").push(due); // expect: the test's own lock
             ReclaimOutcome { freed_bytes: freed, status: ReclaimStatus::Partial, detail: None }
+        }
+        fn grow(&self, due: &crate::resources::GrowDue) -> crate::resources::Grown {
+            crate::resources::Grown { now: due.to } // shrink-only holders: never offered (their want is their floor)
         }
     }
 
@@ -882,12 +933,12 @@
         let second = daemon.acquire_guarded(&req("embed:b", 400, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the second fits");
         let refusing = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 0, status: ReclaimStatus::Refused, detail: None } });
         let giving = Arc::new(GivesItsGap { asked: std::sync::Mutex::new(Vec::new()) });
-        let (refusing_holder, giving_holder): (Arc<dyn crate::resources::ShrinkHolder>, Arc<dyn crate::resources::ShrinkHolder>) = (refusing.clone(), giving.clone());
-        daemon.hold_elastic(&first, crate::resources::Elastic { floor: 0, priority: 5 }, refusing_holder).expect("test: elastic");
-        daemon.hold_elastic(&second, crate::resources::Elastic { floor: 0, priority: 10 }, giving_holder).expect("test: elastic");
+        let (refusing_holder, giving_holder): (Arc<dyn crate::resources::Holder>, Arc<dyn crate::resources::Holder>) = (refusing.clone(), giving.clone());
+        daemon.hold_elastic(&first, crate::resources::Elastic { floor: 0, want: 0, priority: 5 }, refusing_holder).expect("test: elastic");
+        daemon.hold_elastic(&second, crate::resources::Elastic { floor: 0, want: 0, priority: 10 }, giving_holder).expect("test: elastic");
         let Ok(Ask::Waiting { ticket: mut turn, .. }) = daemon.ask(&req("serving", 500, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
         turn.prioritize(200); // the lower-priority first is asked first, and refuses
-        daemon.deliver_shrinks(); // the refused share is asked of the second
+        daemon.deliver_resizes(); // the refused share is asked of the second
         assert_eq!(refusing.asked.lock().expect("test: the holder's log").len(), 1, "a refusing lease is not asked again"); // expect: the test's own lock
         assert_eq!(first.bytes(), 400, "refused: it keeps everything it holds");
         assert_eq!(second.bytes(), 100, "the second gave back the whole gap: 500 wanted, 200 free");

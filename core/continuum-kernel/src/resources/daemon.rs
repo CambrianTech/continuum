@@ -184,8 +184,9 @@ pub struct ResourceDaemon {
     /// what it decides. Grows after startup (no restart), like `consumers`; each observer is
     /// panic-isolated so one broken consumer can't abort the reconcile tick.
     tick_observers: RwLock<Vec<Arc<dyn Fn(&LeaseBoard) + Send + Sync>>>,
-    /// The holders of elastic leases, by their lease's core entry: who the law's shrink asks are delivered to.
-    holders: Mutex<std::collections::HashMap<continuum_sage::place::AskId, Arc<dyn shrink::ShrinkHolder>>>,
+    /// The holders of elastic leases, by their lease's core entry, with what each declared: who the law's shrinks
+    /// and offers of room are delivered to.
+    holders: Mutex<std::collections::HashMap<continuum_sage::place::AskId, (Arc<dyn shrink::Holder>, super::ledger::Elastic)>>,
     /// What is free, said on the node bus once boot gives it one ([`Self::say_on`]).
     said: Mutex<Option<said::Said>>,
 }
@@ -846,7 +847,7 @@ impl Daemon for ResourceDaemon {
 
     async fn tick(&self) {
         self.reconcile().await;
-        self.deliver_shrinks();
+        self.deliver_resizes();
     }
 }
 
