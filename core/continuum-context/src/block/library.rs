@@ -35,7 +35,24 @@ impl Library {
     /// The block holding `bytes`: the one alive for that content if any (adopted under `birth.under` too, so the
     /// new parent holds the same block), else one born from `birth`.
     pub fn bytes(&self, birth: Birth, bytes: &[u8]) -> Result<(Arc<MemoryBlock>, Found), PlaceRefused> {
-        let content = ContentHash::of_bytes(bytes);
+        self.shelved(ContentHash::of_bytes(bytes), birth, |birth| MemoryBlock::from_bytes(birth, bytes))
+    }
+
+    /// The block holding token `ids` born under the tokenizer's current revision (her generated span): the one alive
+    /// for those ids under that revision if any, else one born from `birth`. Ids under another revision are another
+    /// content, never shared with these.
+    pub fn tokens(&self, birth: Birth, ids: &[i32]) -> Result<(Arc<MemoryBlock>, Found), PlaceRefused> {
+        let revision = birth.encoders.encode.revision();
+        self.shelved(ContentHash::of_tokens(revision.0, ids), birth, |birth| MemoryBlock::from_tokens(birth, ids))
+    }
+
+    /// The block alive for `content` (adopted under `birth.under` too), else the one `born` makes, shelved weakly.
+    fn shelved(
+        &self,
+        content: ContentHash,
+        birth: Birth,
+        born: impl FnOnce(Birth) -> Result<Arc<MemoryBlock>, PlaceRefused>,
+    ) -> Result<(Arc<MemoryBlock>, Found), PlaceRefused> {
         let mut shelf = self.shelf.lock();
         if let Some(alive) = shelf.by_content.get(&content).and_then(Weak::upgrade) {
             if let Some(parent) = birth.under {
@@ -43,7 +60,7 @@ impl Library {
             }
             return Ok((alive, Found::Shared));
         }
-        let block = MemoryBlock::from_bytes(birth, bytes)?;
+        let block = born(birth)?;
         shelf.by_content.insert(content, Arc::downgrade(&block));
         if shelf.by_content.len() >= 2 * shelf.live_at_sweep.max(1) {
             shelf.by_content.retain(|_, held| held.strong_count() > 0);

@@ -332,6 +332,29 @@ fn the_library_shares_one_block_per_content_across_minds_and_revisions() {
     assert_eq!(encode_calls.encodes.load(Ordering::Relaxed) - before, 1, "only the changed span is encoded");
 }
 
+// what this catches: her generated span decoded or re-encoded on the engine's path. Born as her ids, the block serves
+// its tokens without a decode or an encode; her text is decoded once, only when a reader asks, and kept; the same ids
+// born again under the same tokenizer are the same block, and under another tokenizer another block.
+#[test]
+fn her_generated_span_stays_tokens_until_a_reader_asks_and_is_decoded_once() {
+    let (calls, _, encoders) = encoders();
+    let cache = heard();
+    let library = Library::default();
+    let ids = [104, 105, 33];
+    let Ok((span, first)) = library.tokens(birth(40, Kind::Generated, &encoders, &cache), &ids) else { panic!("test: no place") };
+    assert_eq!(first, Found::New);
+    assert_eq!(span.tokens(1, <[i32]>::to_vec).ok(), Some(ids.to_vec()), "the engine reads the ids she generated");
+    assert_eq!((calls.encodes.load(Ordering::Relaxed), calls.decodes.load(Ordering::Relaxed)), (0, 0), "no decode or encode on the engine's path");
+    assert_eq!(span.bytes(2, <[u8]>::to_vec).ok(), Some(b"hi!".to_vec()), "a reader asks for her text");
+    assert_eq!(span.bytes(3, <[u8]>::to_vec).ok(), Some(b"hi!".to_vec()));
+    assert_eq!(calls.decodes.load(Ordering::Relaxed), 1, "decoded once, then kept");
+    let Ok((again, shared)) = library.tokens(birth(41, Kind::Generated, &encoders, &cache), &ids) else { panic!("test: no place") };
+    assert!(shared == Found::Shared && Arc::ptr_eq(&again, &span), "the same ids under one tokenizer are one block");
+    calls.revision.store(2, Ordering::Relaxed);
+    let Ok((other, _)) = library.tokens(birth(42, Kind::Generated, &encoders, &cache), &ids) else { panic!("test: no place") };
+    assert!(!Arc::ptr_eq(&other, &span), "ids under another tokenizer are another content");
+}
+
 /// Mapped regions in a directory: forms the OS can page to flash and back.
 struct Mapped {
     dir: tempfile::TempDir,
