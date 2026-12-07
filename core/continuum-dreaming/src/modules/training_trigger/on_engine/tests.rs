@@ -28,6 +28,42 @@ fn the_next_lesson_is_past_the_journal_the_generation_and_the_seat() {
     assert!(next_lesson(&rows, &checkpointed, &progress, &HashMap::new()).is_none(), "nothing left");
 }
 
+/// An engine that is told nothing: only its identity is compared.
+struct Silent;
+
+impl LearnPort for Silent {
+    fn tell(&self, _: crate::inference::learning::Learning) -> Result<(), crate::inference::learning::Unavailable> {
+        Ok(())
+    }
+}
+
+// what this catches (Codex's review of 3587f9c1c): a refusal for her context held forever (her strand moves
+// and the trainer cannot read it), a hold that outlives the engine that refused it, a hold kept after its
+// row was learned, removed or grew, and retries that do not back off when the same position keeps refusing.
+#[test]
+fn a_hold_for_her_context_is_bounded_by_what_it_cost_on_the_engine_that_refused_it() {
+    let engine: Arc<dyn LearnPort> = Arc::new(Silent);
+    let other: Arc<dyn LearnPort> = Arc::new(Silent);
+    let a = Uuid::new_v4();
+    let held = Held { learned: 0, examples: 2 };
+    let now = Instant::now();
+    let cost = Duration::from_secs(100);
+    let first = HerContext::after(held, cost, None, &engine, now);
+    assert_eq!((first.refusals, first.until), (1, now + cost * RETRY_SHARE), "held RETRY_SHARE times what it cost");
+
+    let pending = row(a, 0, 2);
+    assert!(holding(&first, Some(&pending), &engine, now), "held on its engine, before its end, row unchanged");
+    assert!(!holding(&first, Some(&pending), &engine, first.until), "retried once its time is out");
+    assert!(!holding(&first, Some(&pending), &other, now), "another engine never inherits it");
+    assert!(!holding(&first, Some(&row(a, 0, 3)), &engine, now), "its row grew: retired, the step judges the lesson");
+    assert!(!holding(&first, None, &engine, now), "its row is no longer pending: retired");
+
+    let again = HerContext::after(held, cost, Some(&first), &engine, now);
+    assert_eq!((again.refusals, again.until), (2, now + cost * RETRY_SHARE * 2), "the same position refused again: held twice as long");
+    let fresh = HerContext::after(Held { learned: 1, examples: 2 }, cost, Some(&again), &engine, now);
+    assert_eq!(fresh.refusals, 1, "a different position starts its own count");
+}
+
 // what this catches (Codex on the 5090, 2026-12-07: Kimi's four one-example submissions, one
 // WouldCutHerContext seated for 74-209 s each boot): a refusal for her context freezing the whole
 // bucket, the same refused position picked again because another row was added, a refused row never
@@ -36,7 +72,7 @@ fn the_next_lesson_is_past_the_journal_the_generation_and_the_seat() {
 fn a_position_refused_for_her_context_is_skipped_only_while_its_row_is_unchanged() {
     let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let none = HashMap::new();
-    let refused = HashMap::from([(a, HerContext { learned: 0, examples: 2 })]);
+    let refused = HashMap::from([(a, Held { learned: 0, examples: 2 })]);
     let rows = vec![row(a, 0, 2), row(b, 0, 1)];
     assert_eq!(next_lesson(&rows, &none, &none, &refused), Some(Position { submission: b, learned: 0 }),
         "another submission's position goes on; a's later position waits behind its refused one");
@@ -46,7 +82,7 @@ fn a_position_refused_for_her_context_is_skipped_only_while_its_row_is_unchanged
     assert_eq!(next_lesson(&rows, &none, &learned_b, &refused), Some(Position { submission: c, learned: 0 }),
         "a row added after the refusal is learned; the refused position is not picked again");
 
-    let both = HashMap::from([(a, HerContext { learned: 0, examples: 2 }), (b, HerContext { learned: 0, examples: 1 })]);
+    let both = HashMap::from([(a, Held { learned: 0, examples: 2 }), (b, Held { learned: 0, examples: 1 })]);
     assert!(next_lesson(&[row(a, 0, 2), row(b, 0, 1)], &none, &none, &both).is_none(), "every pending position refused: nothing is seated");
 
     assert_eq!(next_lesson(&[row(a, 0, 3)], &none, &none, &refused), Some(Position { submission: a, learned: 0 }),
@@ -160,6 +196,68 @@ mod whole_loop {
         state.on_said(&port, say(SeatState::Released)).await;
         assert!(!state.seated_on_engine(&key), "released: nothing of the seat remains");
         assert_eq!(kept.kinds(), ["measure", "load", "seat", "learn", "learn", "checkpoint", "release"]);
+    }
+
+    // what this catches (the 5090, 2026-12-07; Codex's review of 3587f9c1c): a lesson refused for her
+    // context finishing the seat (so the bucket's other submissions wait for another 74-209 s seat), the
+    // refused lesson told again on the same seat, a submission that arrived while it was in flight not
+    // learned, or the refused submission marked learned in the journal.
+    #[tokio::test]
+    async fn a_lesson_refused_for_her_context_is_skipped_and_the_seat_learns_the_next_submission() {
+        let home = tempfile::tempdir().expect("test: home"); // test fixture
+        let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await; // the engine-train class, as boot registers it
+        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let state = trigger.state.clone();
+        let persona = Uuid::new_v4();
+        let submit = |question: &'static str, answer: &'static str| {
+            let executor = executor.clone();
+            async move {
+                let params = serde_json::json!({
+                    "personaId": persona, "personaName": "her-context-fixture", "baseModel": "qwen", "traitKind": "geography",
+                    "examples": [ex(question, answer)], "source": "operator_curated",
+                });
+                let answer = executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes"); // test fixture
+                assert_eq!(answer["success"], true, "test: accepted: {answer}");
+            }
+        };
+        submit("What is the capital of Kansas?", "Topeka.").await;
+        let key = BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() };
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        state.seat_bucket(&port, &key).await.expect("test: the bucket seats");
+        let seat = match kept.0.lock().first() {
+            Some(Learning::Measure(measure)) => measure.seat,
+            _ => panic!("test: measured"),
+        };
+        let say = |state_: SeatState| Said::Seat { seat, state: state_ };
+        state.on_said(&port, say(SeatState::Measured { weights: rows(MemoryRole::Weights) })).await;
+        state.on_said(&port, say(SeatState::Loaded { optimizer: rows(MemoryRole::OptimizerStatic), workspace: rows(MemoryRole::SharedComputeGrowth), reply_rows: NonZeroU32::MIN.saturating_add(511), lesson_rows: NonZeroU32::MIN.saturating_add(511) })).await;
+        state.on_said(&port, say(SeatState::Seated { optimizer: OptimizerStart::Cold })).await;
+        let lesson = || match kept.0.lock().last() {
+            Some(Learning::Learn(learn)) => format!("{:?}", learn.lesson),
+            _ => panic!("test: the last command is a lesson"),
+        };
+        assert!(lesson().contains("Kansas"), "the first submission's lesson is told");
+        let refused = kept.last_step();
+
+        submit("What is the capital of Ohio?", "Columbus.").await; // arrives while Kansas is in flight
+        // the refused attempt cost what it costs on the 5090 (74-209 s), so its hold outlasts this test
+        if let Some(seated) = state.on_engine.seats.lock().get_mut(&seat) {
+            seated.since = Instant::now().checked_sub(Duration::from_secs(100)).expect("test: the clock is past 100 s"); // test fixture
+        }
+        state.on_said(&port, Said::Step { seat, step: refused, outcome: StepOutcome::WouldCutHerContext { shared: 40, held: 86_019, reply: 100 } }).await;
+        assert_eq!(kept.kinds().last(), Some(&"learn"), "the seat goes on: it is not finished by the refusal");
+        assert!(lesson().contains("Ohio"), "the next submission is told, not the refused one again");
+
+        let step = kept.last_step();
+        state.on_said(&port, Said::Step { seat, step, outcome: StepOutcome::Learned { steps: NonZeroU64::MIN, loss: Some(1.0) } }).await;
+        assert_eq!(kept.kinds().last(), Some(&"checkpoint"), "only the held lesson waits: what she learned is saved");
+        let into = kept.last_into();
+        state.on_said(&port, Said::Generation { seat, outcome: GenerationOutcome::Saved { into, steps: 1 } }).await;
+        assert_eq!(state.bucket_example_count(persona, "geography", "qwen").await, Some(1), "the refused lesson stays pending");
+        assert_eq!(kept.kinds().last(), Some(&"release"), "committed with only the held lesson left: the seat is let go");
+        assert_eq!(kept.kinds().iter().filter(|kind| **kind == "learn").count(), 2, "Kansas told once, Ohio once");
     }
 }
 

@@ -73,8 +73,8 @@ pub(crate) enum Heard {
     StepRefused { position: Position, why: Arc<str> },
     /// Learning `position`'s lesson on her own sequence would discard more of the `held` tokens she
     /// holds (`shared` with the lesson) than its `reply` replaces, so it did not run and her context is
-    /// as it was. The trainer holds the bucket off until its rows change (until a lesson can run on a
-    /// sequence of its own, fa998f73).
+    /// as it was. The trainer holds that one position, for a bounded time, and goes on to the next
+    /// (until a lesson can run on a sequence of its own, fa998f73).
     HerContext { position: Position, shared: u64, held: u64, reply: u64 },
     /// The shadow's effects are uncertain: Release was told and its volatile progress is dropped.
     Uncertain,

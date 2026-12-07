@@ -14,6 +14,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
@@ -82,6 +83,19 @@ struct EngineSeat {
     /// The weight rows the engine measured for this seat: part of the whole seat a hold for memory
     /// waits for, since seating it again leases them again.
     weights: Vec<MemoryRow>,
+    /// When it was seated: what a refusal of its first lesson cost, since the refused lesson held the seat.
+    since: Instant,
+    /// The lesson told and not yet answered: its position, its row's count as it was read for the pick
+    /// (not as it is when the answer comes), and when it was told.
+    told: Option<Told>,
+}
+
+/// A lesson told to a seat: what a refusal of it is recorded against.
+#[derive(Debug, Clone, Copy)]
+struct Told {
+    position: Position,
+    examples: u64,
+    at: Instant,
 }
 
 /// A generation the engine saved: where, how many optimizer steps it holds, and the positions it
@@ -127,12 +141,47 @@ pub(crate) struct OnEngine {
     her_context: parking_lot::Mutex<HashMap<BucketKey, HashMap<Uuid, HerContext>>>,
 }
 
-/// A position refused for her context: its submission's `learned` index, and how many examples the
-/// row held then. A row that changed is picked again, and the step's own check judges it.
+/// What a pick skips: a submission's `learned` position while its row holds `examples`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct HerContext {
+struct Held {
     learned: u32,
     examples: u64,
+}
+
+/// A position the engine refused for her context, held until `until`. A refusal is about her strand at
+/// that moment, which moves while she serves and which the trainer cannot read, so the hold is bounded:
+/// it lasts RETRY_SHARE times what the refused attempt cost (the seat's time to the refusal, measured),
+/// doubled for each refusal of the same position in a row, so retries spend at most 1/RETRY_SHARE of the
+/// time and less as they keep failing. Held only on the engine that refused it.
+#[derive(Clone)]
+struct HerContext {
+    held: Held,
+    until: Instant,
+    refusals: u32,
+    engine: Weak<dyn LearnPort>,
+}
+
+/// A refused position's retries cost at most this fraction's inverse of the time it is held (1/8).
+const RETRY_SHARE: u32 = 8;
+
+impl HerContext {
+    /// The hold after a refusal of `held` that cost `cost`, following `before` (the same position's last).
+    fn after(held: Held, cost: Duration, before: Option<&HerContext>, engine: &Arc<dyn LearnPort>, now: Instant) -> Self {
+        let refusals = match before {
+            Some(last) if last.held == held => last.refusals.saturating_add(1),
+            Some(_) | None => 1,
+        };
+        let span = cost.saturating_mul(RETRY_SHARE).saturating_mul(1u32 << refusals.saturating_sub(1).min(16));
+        Self { held, until: now + span, refusals, engine: Arc::downgrade(engine) }
+    }
+}
+
+/// PURE: whether `hold` still holds: on the engine that refused it, before its `until`, and while its
+/// submission's `row` is pending and unchanged. What it is `false` for is retired.
+fn holding(hold: &HerContext, row: Option<&Counted>, engine: &Arc<dyn LearnPort>, now: Instant) -> bool {
+    std::ptr::addr_eq(hold.engine.as_ptr(), Arc::as_ptr(engine))
+        && now < hold.until
+        && row.is_some_and(|row| row.examples == hold.held.examples && u64::from(hold.held.learned) < row.examples)
 }
 
 impl OnEngine {
@@ -159,12 +208,27 @@ impl OnEngine {
         still
     }
 
-    /// `key`'s positions refused for her context: none when the engine never refused one.
-    fn refused_for_her_context(&self, key: &BucketKey) -> HashMap<Uuid, HerContext> {
-        match self.her_context.lock().get(key) {
-            Some(refused) => refused.clone(),
-            None => HashMap::new(),
+    /// `key`'s positions a pick skips now on `engine`; every other hold of the bucket is retired here.
+    fn held_for_her_context(&self, key: &BucketKey, rows: &[Counted], engine: &Arc<dyn LearnPort>) -> HashMap<Uuid, Held> {
+        let now = Instant::now();
+        let mut all = self.her_context.lock();
+        let Some(holds) = all.get_mut(key) else { return HashMap::new() };
+        holds.retain(|submission, hold| holding(hold, rows.iter().find(|row| row.id == *submission), engine, now));
+        let held = holds.iter().map(|(submission, hold)| (*submission, hold.held)).collect();
+        if holds.is_empty() {
+            all.remove(key);
         }
+        held
+    }
+
+    /// Record that `engine` refused `told` for her context, its attempt having cost `cost`.
+    fn refuse_for_her_context(&self, key: &BucketKey, told: Told, cost: Duration, engine: &Arc<dyn LearnPort>) -> HerContext {
+        let held = Held { learned: told.position.learned, examples: told.examples };
+        let mut all = self.her_context.lock();
+        let holds = all.entry(key.clone()).or_default();
+        let hold = HerContext::after(held, cost, holds.get(&told.position.submission), engine, Instant::now());
+        holds.insert(told.position.submission, hold.clone());
+        hold
     }
 
     /// Take `ticket`'s grant into `key`'s reserve, if it was granted.
@@ -377,10 +441,10 @@ fn seat_of(said: &Said) -> SeatId {
 /// (`checkpointed`) and the seat's volatile `progress` hold: counted, no batch read (card d1e5675c).
 /// A submission whose next position was refused for her context while its row is unchanged is skipped
 /// for the next submission; progress within a submission is contiguous, so its later positions wait.
-fn next_lesson(rows: &[Counted], checkpointed: &HashMap<Uuid, u32>, progress: &HashMap<Uuid, u32>, refused: &HashMap<Uuid, HerContext>) -> Option<Position> {
+fn next_lesson(rows: &[Counted], checkpointed: &HashMap<Uuid, u32>, progress: &HashMap<Uuid, u32>, refused: &HashMap<Uuid, Held>) -> Option<Position> {
     rows.iter().find_map(|row| {
         let learned = start(row.learned, checkpointed.get(&row.id).copied(), progress.get(&row.id).copied());
-        if refused.get(&row.id) == Some(&HerContext { learned, examples: row.examples }) {
+        if refused.get(&row.id) == Some(&Held { learned, examples: row.examples }) {
             return None;
         }
         (u64::from(learned) < row.examples).then_some(Position { submission: row.id, learned })
@@ -508,7 +572,7 @@ impl TrainingTriggerState {
             return Ok(());
         };
         let checkpointed: HashMap<Uuid, u32> = generation.iter().flat_map(|g| g.positions.iter()).map(|p| (p.submission, p.learned)).collect();
-        let refused = self.on_engine.refused_for_her_context(key);
+        let refused = self.on_engine.held_for_her_context(key, rows, port);
         let Some(position) = next_lesson(rows, &checkpointed, &HashMap::new(), &refused) else {
             return Ok(()); // everything pending is in her newest generation, or held for her context
         };
@@ -541,6 +605,8 @@ impl TrainingTriggerState {
             names: VecDeque::new(),
             finishing: false,
             weights: Vec::new(),
+            since: Instant::now(),
+            told: None,
         };
         self.on_engine.seats.lock().insert(SeatId(id), seat);
         Ok(())
@@ -629,13 +695,21 @@ impl TrainingTriggerState {
             }
             Heard::Seated { .. } | Heard::Learned { .. } | Heard::Again { .. } => self.advance(port, seat, key).await,
             Heard::HerContext { position, shared, held, reply } => {
-                let examples = self.counts_of(key).await?.iter().find(|row| row.id == position.submission).map(|row| row.examples);
-                if let Some(examples) = examples {
-                    self.on_engine.her_context.lock().entry(key.clone()).or_default().insert(position.submission, HerContext { learned: position.learned, examples });
-                }
+                // what was told, with its row's count as it was picked: a row that grew in flight is a new lesson
+                let told = self.on_engine.seats.lock().get_mut(&seat).and_then(|seated| {
+                    let told = seated.told.take()?;
+                    // the refused lesson held the seat since it was told, and since the seat was seated if it was the first
+                    let cost = if seated.run.progress().is_empty() { seated.since.elapsed() } else { told.at.elapsed() };
+                    Some((told, cost))
+                });
+                let Some((told, cost)) = told.filter(|(told, _)| told.position == position) else {
+                    return Err(OnEngineError::Unanswered("a refusal for her context answered a lesson this seat was not told"));
+                };
+                let hold = self.on_engine.refuse_for_her_context(key, told, cost, port);
                 continuum_base::probe!(class = "training.on_engine.her_context", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %seat.0,
-                    submission = %position.submission, learned = position.learned, shared, held, reply,
-                    "her lesson would cut her context on her own sequence: this position is skipped while its row is unchanged; the seat goes on to the next");
+                    submission = %position.submission, learned = position.learned, examples = told.examples, shared, held, reply,
+                    cost_ms = cost.as_millis() as u64, held_ms = hold.until.saturating_duration_since(Instant::now()).as_millis() as u64, refusals = hold.refusals, // as: these durations in ms fit a u64
+                    "her lesson would cut her context on her own sequence: this position is held for a bounded multiple of what it cost; the seat goes on to the next");
                 self.advance(port, seat, key).await
             }
             Heard::TooLong { .. } | Heard::StepRefused { .. } => {
@@ -679,7 +753,7 @@ impl TrainingTriggerState {
     async fn advance(self: &Arc<Self>, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey) -> Result<(), OnEngineError> {
         // counted, never decoded: on the 5090 each lesson read and freed her whole history (card d1e5675c)
         let rows = self.counts_of(key).await?;
-        let refused = self.on_engine.refused_for_her_context(key);
+        let refused = self.on_engine.held_for_her_context(key, &rows, port);
         let next = {
             let mut seats = self.on_engine.seats.lock();
             let Some(held) = seats.get_mut(&seat) else { return Ok(()) };
@@ -687,14 +761,15 @@ impl TrainingTriggerState {
                 None
             } else {
                 next_lesson(&rows, &held.checkpointed, held.run.progress(), &refused)
+                    .and_then(|position| rows.iter().find(|row| row.id == position.submission).map(|row| (position, row.examples)))
             }
         };
         // the one example it names, read outside the seats lock. The bucket's gate is held across
         // both (its caller takes it), so no other answer of this bucket moves the seat in between.
         let lesson = match next {
-            Some(position) => {
+            Some((position, examples)) => {
                 let store = self.durable.require().map_err(OnEngineError::Journal)?;
-                Some((position, lesson_at(&store, position).await?))
+                Some((position, examples, lesson_at(&store, position).await?))
             }
             None => None,
         };
@@ -705,10 +780,11 @@ impl TrainingTriggerState {
         }
         // told to finish while the lesson was read: it finishes instead, as if told before
         if !held.finishing {
-            if let Some((position, lesson)) = lesson {
+            if let Some((position, examples, lesson)) = lesson {
                 let workspace = held.run.workspace().ok_or(OnEngineError::Unanswered("a ready seat holds no workspace lease"))?;
                 let admission = workspace.view().map_err(OnEngineError::Coverage)?;
                 held.run.learn(port.as_ref(), position, lesson, Box::new(admission))?;
+                held.told = Some(Told { position, examples, at: Instant::now() });
                 return Ok(());
             }
         }
