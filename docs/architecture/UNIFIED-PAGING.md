@@ -335,23 +335,6 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
       backend, a mapped sparse file its unified-memory backend; the KV tensors view a block's address range, nothing
       more;
     - the A->B->A bench (Cormac's `llama-switch-bench`) gates keeping graphs across a pointer move.
-  - **Proposed, for review before code: the consumer's whole code.** A mind's KV storage is a region from the node's
-    one source, the existing `continuum_blocks::Regions` (the kernel's `Topology` implements it from the board's live
-    budgets):
-    ```rust
-    let kv = regions.region(PersonaBlocks::storage_bytes(ctx))?;   // address space, nothing committed
-    unsafe { native.attach_storage(ctx, kv.as_ptr(), kv.len()) }?;   // the fork's tensors view it; touching is all
-    ```
-    Nothing else in the tier, the engine or the driver. What moves under it, and is deleted above it:
-    - device virtual memory becomes a `Backing` of the block layer (reserved address space, committed on touch), its
-      CUDA calls an adapter the fork's `ggml-backend-reserve.h` provides; a mapped sparse file stays the unified
-      backing. `Topology` picks the backing per node; `KvHome`, `KvMemory` and `llama_persona_storage_reserve` go;
-    - `attach_storage` takes any region; on CUDA the region's backing is device memory, so the stream views it the same
-      way it views a mapped file on the M5;
-    - giving rows back and bringing them back is the pager's (`continuum_blocks::pager`), from the touches it sees and
-      the run queue, through the region's claim on the one grant owner; the fork's demote is that backing's link;
-    - open: `Subtree::ranked` has a consumer state each region's worth; worth should be the block layer's own
-      measurement (`life::worth`), so that is checked before this lands.
 - **The 5090's links, measured** (Codex, 16:16Z, 2 MiB host-to-device, serving live): pageable 13.54 GB/s, pinned
   23.58 GB/s; one copy engine (`asyncEngineCount` 1), so upload and write-back share it and the order is the pager's;
   one 2 MiB granule maps in 7.5 us plus 16.8 us for access, but unmaps in 204.8 us. So mappings are kept across
