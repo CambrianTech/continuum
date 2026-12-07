@@ -552,13 +552,25 @@ step) and learned nothing: it trained only a shadow held by a *continuous seat*,
 - *Grown when she first prefills on the Core*, from the shape and rate her genome's policy gives the engine at start
   (`InWorkPolicy`, from `learn_policy`'s one owner of defaults), seeded by her id; her optimizer state is a gene block
   in the core's live directory. No trainer tells it, nothing is leased: `select` admits in place.
-- *Bounded before it allocates*: at growth her rows per step are priced with slice 2's cost, and she learns at most the
-  most rows whose tile needs no growth of the compute the engine already holds. If even one row needs growth she
-  does not learn, and says so once (`learning.in_work.refused`), so learning never grows the arena serving holds.
+- *Bounded before it allocates*: at growth her rows per step are priced as the graph an in-place step builds
+  (`llama_opt_in_place_cost`: her newest rows labelled at the end of a context, reading her quantized cache as serving
+  does, committed in the step, nothing retained), and she learns at most the most rows that need no growth of the
+  compute the engine already holds. Never the walk's tile: it casts every cached position to F32 per layer, and quoted
+  one row at 735,574,368 bytes against the 690,793,696 serving held (M5, 07:04Z); priced in place she learned
+  (265f88eb93, 13:39Z). If even one row needs growth she does not learn yet (`learning.in_work.unpriced`) and is
+  priced again at her next prefill, so learning never grows the arena serving holds.
+- *Placed where her block maps* (`llama_adapter_lora_init_placed` SHADOW): beside the weights on a device that wraps
+  host memory (Metal, the CPU), in host memory on one that cannot (CUDA, Vulkan), so her moments are her gene block on
+  every device and learning holds no VRAM on the 5090 (host vs device step cosine 0.9999, M5; CUDA passed at
+  510f7a6d8, Codex 13:16Z). Every mind's optimizer is bound to her own block, the first on a context and each switch
+  alike (`opt_new_optimizer`, fork fddb3ed86).
+- *Kept with her across a restart* (`driver/in_work/kept.rs`): a stop keeps her weights and her flushed block as one
+  generation's pair beside her preserved blocks and replaces her pointer whole; her next growth resumes from it, so
+  her weights and moments are always of one generation.
 - *Paced by time* as above (`pace.rs`), and every committed step said on `learning.in_work.committed`, the stats topic
   `mind/learned/stats` once §6's export lands.
-- *Next, in order:* her shadow suspends and resumes with her unit into her genome's durable directory (never a cache);
-  her rows' weight from her amygdala (`label_weight`); and adoption, so what she learned is what she serves.
+- *Next, in order:* her rows' weight from her amygdala (`label_weight`); adoption, so what she learned is what she
+  serves; and the seat's deletion below.
 
 **Deletes:** the seat and its lease, admission and phases (`driver/learning.rs`, the trainer's seat run), the
 learning-only graph and its second-arena pricing (`llama-context-opt-measure.cpp`), the whole-reply measure and the
