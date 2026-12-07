@@ -124,6 +124,13 @@ pub struct MemoryBlock {
     tree: Tree,
 }
 
+/// A block as its identity: its occurrence, where it came from and the content it holds, never its forms.
+impl std::fmt::Debug for MemoryBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryBlock").field("id", &self.id).field("origin", &self.origin).field("content", &self.content).finish()
+    }
+}
+
 impl MemoryBlock {
     /// A block born as bytes: a tool result, a message, a file revision.
     pub fn from_bytes(birth: Birth, bytes: &[u8]) -> Result<Arc<Self>, PlaceRefused> {

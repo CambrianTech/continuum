@@ -20,6 +20,8 @@ pub struct TurnBlocks {
     encoders: Encoders,
     regions: Arc<dyn continuum_blocks::Regions>,
     cache: Arc<dyn Watch>,
+    /// Rendered pieces that arrived under this runtime: each arrival's occurrence id.
+    arrivals: std::sync::atomic::AtomicU64,
 }
 
 /// Why her turn could not be held as a block.
@@ -56,7 +58,7 @@ impl TurnBlocks {
     /// The runtime for `model`'s spans with their forms in `regions` (the node's board in [`Self::of`]).
     pub(crate) fn with(model: Arc<Model>, regions: Arc<dyn continuum_blocks::Regions>) -> Result<Self, TurnBlockRefused> {
         let encode = ModelEncoder::of(model).map_err(|refused| TurnBlockRefused::Encoder(refused.0.to_string()))?;
-        Ok(Self { library: Library::default(), encoders: Encoders { encode: Arc::new(encode), embed: Arc::new(NoEmbedder) }, regions, cache: Arc::new(Told) })
+        Ok(Self { library: Library::default(), encoders: Encoders { encode: Arc::new(encode), embed: Arc::new(NoEmbedder) }, regions, cache: Arc::new(Told), arrivals: std::sync::atomic::AtomicU64::new(0) })
     }
 
     /// Her generated `ids` for the act `generation`, at engine frame `frame`: the block alive for those ids under this
@@ -75,6 +77,26 @@ impl TurnBlocks {
         let (block, found) = self.library.tokens(birth, ids).map_err(|refused| TurnBlockRefused::Place(format!("{refused:?}")))?;
         continuum_base::probe!(class = "blocks.generated.held", generation = generation, tokens = ids.len() as u64, shared = ?found, "her generated span held as a block in token form");
         Ok(block)
+    }
+}
+
+impl TurnBlocks {
+    /// A rendered piece of her prompt (the text a splice holds between her spans): the block alive for those bytes,
+    /// else a new one. Its tokens are made once, the first time the engine reads it, and kept while a stream holds it,
+    /// so the same head sent again is never tokenized again.
+    pub fn rendered(&self, text: &str, frame: u64) -> Result<Arc<MemoryBlock>, TurnBlockRefused> {
+        // this arrival is its own occurrence; the library shares one block per content among them
+        let birth = Birth {
+            id: ElementId::of(&[b"rendered", &self.arrivals.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_le_bytes()]),
+            origin: Origin { kind: Kind::Message, from: ElementId::of(&[b"rendered"]) },
+            under: None,
+            encoders: self.encoders.clone(),
+            regions: Arc::clone(&self.regions),
+            cache: Arc::clone(&self.cache),
+            frame,
+            keep: KEEP,
+        };
+        self.library.bytes(birth, text.as_bytes()).map(|(block, _)| block).map_err(|refused| TurnBlockRefused::Place(format!("{refused:?}")))
     }
 }
 

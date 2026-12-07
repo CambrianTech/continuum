@@ -597,7 +597,8 @@ impl LlamaCppBackend {
             }
             PromptText::Spliced { parts } => {
                 let frame = self.scheduler(allocation)?.snapshot().borrow().frame;
-                (self.held_views.spliced(&self.model, stream, parts, frame)?, None)
+                let blocks = self.turn_blocks().map_err(|refused| InferenceError::Transient(refused.to_string()))?;
+                (self.held_views.spliced(&self.model, &blocks, stream, parts, frame)?, None)
             }
         };
         let prompt_tokens = prompt.len();

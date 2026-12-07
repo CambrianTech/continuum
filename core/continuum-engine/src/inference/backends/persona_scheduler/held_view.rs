@@ -28,6 +28,10 @@ use std::time::Instant;
 use llama::Model;
 
 use crate::inference::llama_server::GenerationKey;
+use continuum_context::block::MemoryBlock;
+use std::sync::Arc;
+
+use crate::inference::backends::llamacpp::TurnBlocks;
 
 /// What her stream held after her last act, kept to encode only what follows it.
 #[derive(Debug, Default)]
@@ -41,6 +45,9 @@ struct Held {
     view_len: usize,
     /// The answered generation `tokens` ends with; `None` until her act is answered.
     answered: Option<GenerationKey>,
+    /// The rendered pieces her last spliced prompt was built from, tokenized once and held here so her next splice
+    /// finds them alive on the library and never tokenizes the same head again.
+    pieces: Vec<Arc<MemoryBlock>>,
 }
 
 /// Why an act asked to follow a generation of hers cannot: it is refused, never prefilled whole in its place;
@@ -106,7 +113,7 @@ impl HeldViews {
         tokens.extend(model.tokenize(view.get(from..).unwrap_or(""), from == 0, true)?); // unwrap_or: a view no longer than what was kept adds nothing
         let view_len = tokens.len();
         tokens.extend(model.tokenize(prompt.get(view.len()..).unwrap_or(""), false, true)?); // unwrap_or: a view as long as the prompt leaves nothing after it
-        self.put(stream, Held { text: view.to_owned(), tokens: tokens.clone(), view_len, answered: None });
+        self.put(stream, Held { text: view.to_owned(), tokens: tokens.clone(), view_len, answered: None, pieces: Vec::new() });
         say_tokenized(tokens.len(), reused, started);
         let view_end = (view_len > 0 && view_len < tokens.len()).then_some(view_len);
         Ok((tokens, view_end))
@@ -116,12 +123,18 @@ impl HeldViews {
     /// span, where her next act holds her through: the text is tokenized, her spans are her ids as the engine decoded
     /// them, never re-rendered or re-tokenized. Her stream's entry becomes this prompt, so an act that follows it
     /// tokenizes only its tail.
-    pub fn spliced(&self, model: &Model, stream: Option<uuid::Uuid>, parts: &[PromptPart], frame: u64) -> Result<(Vec<i32>, Option<usize>), String> {
+    pub fn spliced(&self, model: &Model, blocks: &TurnBlocks, stream: Option<uuid::Uuid>, parts: &[PromptPart], frame: u64) -> Result<(Vec<i32>, Option<usize>), String> {
         let started = Instant::now();
-        let (mut tokens, mut seam, mut spanned) = (Vec::new(), None, 0usize);
+        // the model's start of sequence, if it opens one, ahead of her first piece (a piece is never a prompt's start)
+        let (mut tokens, mut seam, mut spanned) = (model.tokenize("", true, true)?, None, 0usize);
+        let mut pieces = Vec::with_capacity(parts.len());
         for part in parts {
             match part {
-                PromptPart::Text(text) => tokens.extend(model.tokenize(text, tokens.is_empty(), true)?),
+                PromptPart::Text(text) => {
+                    let piece = blocks.rendered(text, frame).map_err(|refused| refused.to_string())?;
+                    piece.tokens(frame, |ids| tokens.extend_from_slice(ids)).map_err(|refused| format!("a rendered piece has no tokens: {refused:?}"))?;
+                    pieces.push(piece);
+                }
                 PromptPart::Span(span) => {
                     let read = span.block().tokens(frame, |ids| {
                         tokens.extend_from_slice(ids);
@@ -134,7 +147,7 @@ impl HeldViews {
         }
         if let Some(stream) = stream {
             drop(self.take(stream));
-            self.put(stream, Held { text: String::new(), tokens: tokens.clone(), view_len: seam.unwrap_or(0), answered: None });
+            self.put(stream, Held { text: String::new(), tokens: tokens.clone(), view_len: seam.unwrap_or(0), answered: None, pieces });
         }
         say_tokenized(tokens.len(), spanned, started);
         let view_end = seam.filter(|&at| at < tokens.len());
@@ -164,7 +177,7 @@ impl HeldViews {
         }
         held.tokens.extend(tail);
         let tokens = held.tokens.clone();
-        self.put(stream, Held { text: String::new(), tokens: held.tokens, view_len: seam, answered: None });
+        self.put(stream, Held { text: String::new(), tokens: held.tokens, view_len: seam, answered: None, pieces: held.pieces });
         say_tokenized(tokens.len(), seam, started);
         Ok(Ok((tokens, seam)))
     }
@@ -233,7 +246,7 @@ mod tests {
     fn only_the_generation_her_stream_ends_with_is_followed() {
         let views = HeldViews::default();
         let her = uuid::Uuid::from_u128(1);
-        views.put(her, Held { text: "view".into(), tokens: vec![1, 2, 3], view_len: 2, answered: None });
+        views.put(her, Held { text: "view".into(), tokens: vec![1, 2, 3], view_len: 2, answered: None, pieces: Vec::new() });
         let (first, second) = (GenerationKey::of("act-1"), GenerationKey::of("act-2"));
         let act = |generation| Strand { stream: her, generation, prompt_tokens: 3 };
         views.answered(act(first), &[7, 8], 5);

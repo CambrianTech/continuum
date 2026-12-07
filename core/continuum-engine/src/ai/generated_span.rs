@@ -28,6 +28,6 @@ impl PartialEq for GeneratedSpan {
 
 impl std::fmt::Debug for GeneratedSpan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GeneratedSpan").field("id", &self.0.id()).field("content", &self.0.content()).finish()
+        f.debug_tuple("GeneratedSpan").field(&self.0).finish()
     }
 }
