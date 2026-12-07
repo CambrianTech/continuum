@@ -176,12 +176,12 @@ impl HerContext {
     }
 }
 
-/// PURE: whether `hold` still holds: on the engine that refused it, before its `until`, and while its
-/// submission's `row` is pending and unchanged. What it is `false` for is retired.
-fn holding(hold: &HerContext, row: Option<&Counted>, engine: &Arc<dyn LearnPort>, now: Instant) -> bool {
+/// PURE: whether `hold` is kept: on the engine that refused it, while its submission's `row` holds the
+/// same examples and has not learned past its position. A kept hold past its `until` no longer skips
+/// its position, but its refusals stay counted, so a refusal on the retry backs off further.
+fn kept(hold: &HerContext, row: Option<&Counted>, engine: &Arc<dyn LearnPort>) -> bool {
     std::ptr::addr_eq(hold.engine.as_ptr(), Arc::as_ptr(engine))
-        && now < hold.until
-        && row.is_some_and(|row| row.examples == hold.held.examples && u64::from(hold.held.learned) < row.examples)
+        && row.is_some_and(|row| row.examples == hold.held.examples && row.learned <= hold.held.learned && u64::from(hold.held.learned) < row.examples)
 }
 
 impl OnEngine {
@@ -208,13 +208,16 @@ impl OnEngine {
         still
     }
 
-    /// `key`'s positions a pick skips now on `engine`; every other hold of the bucket is retired here.
+    /// `key`'s positions a pick skips now on `engine`; a hold no longer [`kept`] is retired here.
     fn held_for_her_context(&self, key: &BucketKey, rows: &[Counted], engine: &Arc<dyn LearnPort>) -> HashMap<Uuid, Held> {
-        let now = Instant::now();
+        self.held_at(key, rows, engine, Instant::now())
+    }
+
+    fn held_at(&self, key: &BucketKey, rows: &[Counted], engine: &Arc<dyn LearnPort>, now: Instant) -> HashMap<Uuid, Held> {
         let mut all = self.her_context.lock();
         let Some(holds) = all.get_mut(key) else { return HashMap::new() };
-        holds.retain(|submission, hold| holding(hold, rows.iter().find(|row| row.id == *submission), engine, now));
-        let held = holds.iter().map(|(submission, hold)| (*submission, hold.held)).collect();
+        holds.retain(|submission, hold| kept(hold, rows.iter().find(|row| row.id == *submission), engine));
+        let held = holds.iter().filter(|(_, hold)| now < hold.until).map(|(submission, hold)| (*submission, hold.held)).collect();
         if holds.is_empty() {
             all.remove(key);
         }

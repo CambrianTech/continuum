@@ -52,11 +52,23 @@ fn a_hold_for_her_context_is_bounded_by_what_it_cost_on_the_engine_that_refused_
     assert_eq!((first.refusals, first.until), (1, now + cost * RETRY_SHARE), "held RETRY_SHARE times what it cost");
 
     let pending = row(a, 0, 2);
-    assert!(holding(&first, Some(&pending), &engine, now), "held on its engine, before its end, row unchanged");
-    assert!(!holding(&first, Some(&pending), &engine, first.until), "retried once its time is out");
-    assert!(!holding(&first, Some(&pending), &other, now), "another engine never inherits it");
-    assert!(!holding(&first, Some(&row(a, 0, 3)), &engine, now), "its row grew: retired, the step judges the lesson");
-    assert!(!holding(&first, None, &engine, now), "its row is no longer pending: retired");
+    assert!(kept(&first, Some(&pending), &engine), "kept on its engine while its row is unchanged");
+    assert!(!kept(&first, Some(&pending), &other), "another engine never inherits it");
+    assert!(!kept(&first, Some(&row(a, 0, 3)), &engine), "its row grew: retired, the step judges the lesson");
+    assert!(!kept(&first, Some(&row(a, 1, 2)), &engine), "the journal learned past it: retired");
+    assert!(!kept(&first, None, &engine), "its row is no longer pending: retired");
+
+    // expire -> pick -> refuse: the hold outlives its skip, so the next refusal of it backs off further
+    let state = OnEngine::default();
+    let key = pending.key.clone();
+    state.her_context.lock().insert(key.clone(), HashMap::from([(a, first.clone())]));
+    assert_eq!(state.held_at(&key, &[pending.clone()], &engine, now).get(&a), Some(&held), "skipped before its end");
+    assert!(state.held_at(&key, &[pending.clone()], &engine, first.until).is_empty(), "picked again once its time is out");
+    let told = Told { position: Position { submission: a, learned: 0 }, examples: 2, at: now };
+    let retried = state.refuse_for_her_context(&key, told, cost, &engine);
+    assert_eq!(retried.refusals, 2, "refused again on the retry: its count survived the expiry, so it backs off");
+    assert!(state.held_at(&key, &[row(a, 1, 2)], &engine, now).is_empty() && state.her_context.lock().get(&key).is_none(),
+        "the journal learned past it: retired, and the bucket's entry with it");
 
     let again = HerContext::after(held, cost, Some(&first), &engine, now);
     assert_eq!((again.refusals, again.until), (2, now + cost * RETRY_SHARE * 2), "the same position refused again: held twice as long");
