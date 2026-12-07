@@ -733,44 +733,24 @@ impl LlmDeliberationFaculty {
         // JSON at the limit is still a cut, since nothing proves its framing closed.
         if !self.tools.is_empty() {
             let end = resp.finish_reason.generation_end();
-            // A call the engine halted as a runaway repeat: held like a cut, but she is told it looped.
-            let repeated = |calls: &&[crate::ai::types::ToolCall]| calls.iter().any(|call| call.ending(end) == crate::ai::types::CallEnding::Repeated);
-            if let Some(calls) = resp.tool_calls.as_deref().filter(repeated) {
-                let composing: String = calls.iter().map(|call| format!("{}({})", call.name, call.input)).collect();
-                continuum_base::probe!(
-                    class = "delib.emission.repeated_tool_call",
-                    persona = %self.persona_name,
-                    calls = calls.len(),
-                    "the engine halted a runaway repeat inside a tool call: nothing ran, and her allowance is unchanged"
-                );
-                if let Some(wm) = &self.working_memory {
-                    wm.record_fact(&repeated_act_fact(&composing));
+            if let Some(held) = resp.tool_calls.as_deref().and_then(|calls| HeldAct::of_calls(calls, end)) {
+                let calls = resp.tool_calls.as_deref().map_or(0, <[_]>::len);
+                match held.held() {
+                    Held::Repeated => continuum_base::probe!(
+                        class = "delib.emission.repeated_tool_call",
+                        persona = %self.persona_name,
+                        calls,
+                        "the engine halted a runaway repeat inside a tool call: nothing ran, and her allowance is unchanged"
+                    ),
+                    Held::Cut => continuum_base::probe!(
+                        class = "delib.emission.cut_tool_call",
+                        persona = %self.persona_name,
+                        calls,
+                        allowance,
+                        "a tool call reached the output limit before it was committed: nothing ran, the answer channel grows"
+                    ),
                 }
-                let call = crate::ai::types::ToolCall {
-                    id: "tool-attempt-repeated".to_string(),
-                    name: crate::cognition::tool_executor::command_executor::REPEATED_SENTINEL.to_string(),
-                    input: serde_json::json!({}),
-                };
-                return Some(self.act_verdict(vec![call], &resp, ws.activity_room_id));
-            }
-            let cut = |calls: &&[crate::ai::types::ToolCall]| calls.iter().any(|call| call.ending(end) == crate::ai::types::CallEnding::Cut);
-            if let Some(calls) = resp.tool_calls.as_deref().filter(cut) {
-                let composing: String = calls.iter().map(|call| format!("{}({})", call.name, call.input)).collect();
-                continuum_base::probe!(
-                    class = "delib.emission.cut_tool_call",
-                    persona = %self.persona_name,
-                    calls = calls.len(),
-                    allowance,
-                    "a tool call reached the output limit before it was committed: nothing ran, the answer channel grows"
-                );
-                if let Some(wm) = &self.working_memory {
-                    wm.record_fact(&cut_act_fact(&composing));
-                }
-                let call = crate::ai::types::ToolCall {
-                    id: "tool-attempt-cut-at-limit".to_string(),
-                    name: crate::cognition::tool_executor::command_executor::CUT_AT_LIMIT_SENTINEL.to_string(),
-                    input: serde_json::json!({}),
-                };
+                let call = held.into_report(self.working_memory.as_deref());
                 return Some(self.act_verdict(vec![call], &resp, ws.activity_room_id));
             }
         }
@@ -804,16 +784,10 @@ impl LlmDeliberationFaculty {
             // her another generation that starts from that record. A speak-only mind
             // keeps the fault path below.
             if !self.tools.is_empty() {
-                use crate::cognition::tool_executor::command_executor::{CUT_AT_LIMIT_SENTINEL, REPEATED_SENTINEL};
-                let (fact, id, note) = match resp.finish_reason {
-                    FinishReason::Repeated => (repeated_act_fact(&resp.text), "tool-attempt-repeated", REPEATED_SENTINEL),
-                    _ => (cut_act_fact(&resp.text), "tool-attempt-cut-at-limit", CUT_AT_LIMIT_SENTINEL),
-                };
-                if let Some(wm) = &self.working_memory {
-                    wm.record_fact(&fact);
+                if let Some(held) = HeldAct::of_text(&resp.text, resp.finish_reason) {
+                    let call = held.into_report(self.working_memory.as_deref());
+                    return Some(self.act_verdict(vec![call], &resp, ws.activity_room_id));
                 }
-                let call = crate::ai::types::ToolCall { id: id.to_string(), name: note.to_string(), input: serde_json::json!({}) };
-                return Some(self.act_verdict(vec![call], &resp, ws.activity_room_id));
             }
             // Its ends at the codec's Output level (head and tail, never a head cut), else whole.
             use continuum_context::levels::{summarize, Shape};
