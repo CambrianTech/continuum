@@ -99,6 +99,8 @@ pub struct LlamaCppConfig {
     pub lane_algorithm: &'static str,
     /// Where the scheduler's lane captures its decisions.
     pub lane_capture: LaneCapture,
+    /// What every mind's shadow grows with (MIND-PARTS §8c); `None`: minds serve without learning.
+    pub in_work: Option<crate::inference::learning::InWorkPolicy>,
 }
 
 impl Default for LlamaCppConfig {
@@ -120,6 +122,7 @@ impl Default for LlamaCppConfig {
             mmproj_path: None,
             lane_algorithm: continuum_sage::decide::cases::lane::SERVING,
             lane_capture: LaneCapture::none(),
+            in_work: None,
         }
     }
 }

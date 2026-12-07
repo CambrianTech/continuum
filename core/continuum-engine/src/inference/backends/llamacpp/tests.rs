@@ -150,7 +150,7 @@
     mod learn_port {
         use super::*;
         use crate::inference::learning::{
-            Fit, GenerationOutcome, LearnPort, Learning, Lesson, Measure, Said, Seat, SeatId, SeatKind, SeatState, ShadowSource, StepId, StepOutcome, LEARNING_SAID,
+            Fit, GenerationOutcome, LearnPort, Learning, Lesson, Measure, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome, LEARNING_SAID,
         };
         use continuum_flow::dataflow::Event;
         use continuum_flow::{Qos, Stage};
@@ -237,7 +237,7 @@
             let fresh = crate::inference::learning::FreshShadow { name: "validator".into(), rank: 8, alpha: 16.0, targets: vec!["attn_q".into(), "attn_v".into()], top_layers: 0, seed: 42 };
             let optimizer = llama::Optimizer::AdamW { learning_rate: 5e-3, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 };
             let port: &dyn LearnPort = &backend;
-            assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson(), kind: SeatKind::Trait })).is_ok());
+            assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson() })).is_ok());
             match next(&mut heard).await {
                 Said::Seat { state: SeatState::Measured { weights }, .. } => assert!(weights.iter().map(|row| row.bytes).sum::<u64>() > 0, "the weights are measured"),
                 other => panic!("expected Measured, heard {other:?}"),
@@ -286,7 +286,7 @@
             // A shadow loaded but never seated is released whole, and a seat never told is released too.
             let loaded = SeatId(uuid::Uuid::new_v4());
             let fresh = crate::inference::learning::FreshShadow { name: "loaded".into(), rank: 4, alpha: 8.0, targets: vec!["attn_q".into()], top_layers: 0, seed: 7 };
-            assert!(port.tell(Learning::Measure(Measure { seat: loaded, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson(), kind: SeatKind::Trait })).is_ok());
+            assert!(port.tell(Learning::Measure(Measure { seat: loaded, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson() })).is_ok());
             assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Measured { .. }, .. }));
             // what this catches (the 5090, 2026-11-26: a lesson measured past the whole device was parked):
             // a seat with no room beside its weights measured at the whole lesson. Its probes end at her
@@ -299,7 +299,7 @@
             // A repeated Measure whose lesson cannot render (no reply of hers) on that loaded seat keeps it.
             let unrenderable = Lesson { messages: vec![serde_json::json!({"role": "user", "content": "no reply"})], tools: None };
             let refit = crate::inference::learning::FreshShadow { name: "loaded".into(), rank: 4, alpha: 8.0, targets: vec!["attn_q".into()], top_layers: 0, seed: 7 };
-            assert!(port.tell(Learning::Measure(Measure { seat: loaded, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(refit), optimizer, sized_for: unrenderable, kind: SeatKind::Trait })).is_ok());
+            assert!(port.tell(Learning::Measure(Measure { seat: loaded, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(refit), optimizer, sized_for: unrenderable })).is_ok());
             assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Kept { .. }, .. }), "a malformed repeat Measure on a loaded seat keeps it, never ends it");
             assert!(port.tell(Learning::Release { seat: loaded }).is_ok());
             assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Released, .. }), "a loaded shadow is released");
@@ -409,7 +409,7 @@
             let seat = SeatId(uuid::Uuid::new_v4());
             let fresh = crate::inference::learning::FreshShadow { name: format!("shadow-{}", seat.0), rank: 8, alpha: 16.0, targets: vec!["attn_q".into(), "attn_v".into()], top_layers: 0, seed: 42 };
             let optimizer = llama::Optimizer::AdamW { learning_rate: 5e-3, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 };
-            assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(mind), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson(), kind: SeatKind::Trait })).is_ok());
+            assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(mind), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson() })).is_ok());
             assert!(matches!(next(heard).await, Said::Seat { state: SeatState::Measured { .. }, .. }));
             assert!(port.tell(Learning::Load { seat, fit: ROOM }).is_ok());
             let Said::Seat { state: SeatState::Loaded { lesson_rows: within, .. }, .. } = next(heard).await else { panic!("expected Loaded") };

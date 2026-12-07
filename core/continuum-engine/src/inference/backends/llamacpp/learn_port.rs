@@ -43,7 +43,7 @@ impl LearnPort for LlamaCppBackend {
                     .map(|rendered| rendered.rows());
                 // A render refusal goes to the driver, which alone knows whether this seat holds anything.
                 match rows {
-                    Ok(Some(rows)) => LearningJob::Measure(LearningMeasuring { seat: measure.seat, mind: measure.mind, shadow: measure.shadow, optimizer: measure.optimizer, rows, kind: measure.kind }),
+                    Ok(Some(rows)) => LearningJob::Measure(LearningMeasuring { seat: measure.seat, mind: measure.mind, shadow: measure.shadow, optimizer: measure.optimizer, rows }),
                     Ok(None) => LearningJob::Unmeasured { seat: measure.seat, why: "the lesson it is sized for renders to no rows a seat can hold".into() },
                     Err(refused) => LearningJob::Unmeasured { seat: measure.seat, why: refused.to_string().into() },
                 }

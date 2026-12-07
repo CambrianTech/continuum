@@ -83,17 +83,20 @@ pub struct Measure {
     /// and sizes the workspace at the whole rendered lesson, the most a reply on it can be. A later,
     /// longer lesson is [`StepOutcome::TooLong`].
     pub sized_for: Lesson,
-    /// Which of her genes the seat trains: her own prefill trains her continuous seat, a credit lesson its trait.s.
-    pub kind: SeatKind,
 }
 
-/// Which of her genes a seat trains (MIND-PARTS §8c): one shadow trains per step, and the step says which.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SeatKind {
-    /// Her own self gene: her prefill rows learn into it as she serves.
-    Continuous,
-    /// A trait.s gene: the credit lessons of that trait learn into it.
-    Trait,
+/// What every mind grows to learn as she works (MIND-PARTS §8c, "Her shadow is a part of her unit"): her shadow's
+/// shape and its step's rate, given the engine at start by her genome's policy owner (`learn_policy`), never chosen
+/// here. Each mind's shadow is seeded by her own id.
+#[derive(Debug, Clone)]
+pub struct InWorkPolicy {
+    pub rank: u32,
+    pub alpha: f32,
+    /// GGUF tensor names (`attn_q`, `attn_v`, ...).
+    pub targets: Vec<String>,
+    /// The blocks adapted, counted from the top; 0 adapts every block.
+    pub top_layers: u32,
+    pub optimizer: Optimizer,
 }
 
 /// The most a seat's optimizer and workspace may lease of each kind: what the resource authority
@@ -200,8 +203,6 @@ pub enum Said {
     Seat { seat: SeatId, state: SeatState },
     Step { seat: SeatId, step: StepId, outcome: StepOutcome },
     Generation { seat: SeatId, outcome: GenerationOutcome },
-    /// Her continuous seat committed optimizer steps as she served: `steps` in all on this engine.
-    Committed { seat: SeatId, steps: u64 },
 }
 
 /// Where a seat stands.

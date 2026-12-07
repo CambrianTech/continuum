@@ -515,6 +515,7 @@ impl LlamaCppBackend {
                         type_v: self.config.type_v,
                         lane_algorithm: self.config.lane_algorithm,
                         lane_capture: self.config.lane_capture.clone(),
+                        in_work: self.config.in_work.clone(),
                     },
                 ),
             )

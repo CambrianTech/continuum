@@ -545,6 +545,21 @@ graph, arena, lease, measure or admission. Each concern keeps its one owner:
    lane reads it like any mind's pending rows. When she learns is the queue kept in check (the learning-cadence rule),
    never a refusal, a seat or a cut to her context.
 
+**Her shadow is a part of her unit, never a seat** (Joel, 2026-12-07: "It's supposed to learn automatically"). On the
+M5 at 1ec0e1b627 the in-batch path above was built end to end (labelled prefill rows, the pace, the commit in the
+step) and learned nothing: it trained only a shadow held by a *continuous seat*, and nothing ever asked for one
+(`learning.pace` never fired). So InWork is her unit's learning slot (`PersonaUnit`'s `Learning`, `()` until now):
+- *Grown when she first prefills on the Core*, from the shape and rate her genome's policy gives the engine at start
+  (`InWorkPolicy`, from `learn_policy`'s one owner of defaults), seeded by her id; her optimizer state is a gene block
+  in the core's live directory. No trainer tells it, nothing is leased: `select` admits in place.
+- *Bounded before it allocates*: at growth her rows per step are priced with slice 2's cost, and she learns at most the
+  most rows whose tile needs no growth of the compute the engine already holds. If even one row needs growth she
+  does not learn, and says so once (`learning.in_work.refused`), so learning never grows the arena serving holds.
+- *Paced by time* as above (`pace.rs`), and every committed step said on `learning.in_work.committed`, the stats topic
+  `mind/learned/stats` once §6's export lands.
+- *Next, in order:* her shadow suspends and resumes with her unit into her genome's durable directory (never a cache);
+  her rows' weight from her amygdala (`label_weight`); and adoption, so what she learned is what she serves.
+
 **Deletes:** the seat and its lease, admission and phases (`driver/learning.rs`, the trainer's seat run), the
 learning-only graph and its second-arena pricing (`llama-context-opt-measure.cpp`), the whole-reply measure and the
 lesson-row shrinking loop (`measure_within`), and the driver's separate learn loop (`learn_next`).

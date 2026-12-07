@@ -14,7 +14,7 @@ use crate::inference::backends::persona_scheduler::EngineState;
 use llama::KvCacheType;
 
 /// How an adapter's backend is configured when it loads.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) enum LoadPlan {
     /// The registry-resolved adapters (embedding, tests, one-off tools): the knobs below, as before.
     Registry,
@@ -51,7 +51,7 @@ pub struct EngineKv {
 /// What the node's one engine loads with. Every field is required; the caller (serving) fills each
 /// from its owner: the model and one mind's window from the serving target, the batch from the
 /// measured prefill micro-batch, the KV types from the KV plan, the offload from the placement.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct EngineLaunch {
     pub model_id: String,
     pub gguf_path: std::path::PathBuf,
@@ -68,6 +68,8 @@ pub struct EngineLaunch {
     pub kv: EngineKv,
     /// Where the lane's decisions are captured.
     pub lane_capture: LaneCapture,
+    /// What every mind's shadow grows with (MIND-PARTS §8c); `None`: minds serve without learning.
+    pub in_work: Option<crate::inference::learning::InWorkPolicy>,
 }
 
 /// A launch the engine cannot run as named: refused at construction, never adjusted.
@@ -106,6 +108,7 @@ impl EngineLaunch {
             mmproj_path,
             lane_algorithm: continuum_sage::decide::cases::lane::SERVING,
             lane_capture: self.lane_capture.clone(),
+            in_work: self.in_work.clone(),
         }
     }
 }

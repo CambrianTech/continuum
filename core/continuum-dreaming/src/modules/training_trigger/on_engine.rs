@@ -23,7 +23,7 @@ use super::seat_run::{Heard, NotTold, SeatRun};
 use super::{BucketKey, TrainingTriggerState};
 use crate::genome::learner::example::learn_messages;
 use crate::genome::learner::seat::{lease_memory_within, Authority, LeasedMemory, SeatRefusal};
-use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, SeatKind, ShadowSource};
+use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, ShadowSource};
 use crate::inference::training_admission::TrainingWait;
 use crate::resources::{Ask, AskTicket, Free, LeaseGuard, ResourceKind};
 use crate::inference::learning::FreshShadow;
@@ -317,7 +317,6 @@ fn said_kind(said: &Said) -> &'static str {
             GenerationOutcome::Saved { .. } => "saved",
             GenerationOutcome::Refused { .. } => "generation_refused",
         },
-        Said::Committed { .. } => "committed",
     }
 }
 
@@ -340,7 +339,6 @@ fn progress_of(said: &Said) -> (Option<u64>, Option<f64>) {
     match said {
         Said::Step { outcome: StepOutcome::Learned { steps, loss }, .. } => (Some(steps.get()), *loss),
         Said::Generation { outcome: GenerationOutcome::Saved { steps, .. }, .. } => (Some(*steps), None),
-        Said::Committed { steps, .. } => (Some(*steps), None),
         _ => (None, None),
     }
 }
@@ -348,7 +346,7 @@ fn progress_of(said: &Said) -> (Option<u64>, Option<f64>) {
 /// The seat a `said` is about.
 fn seat_of(said: &Said) -> SeatId {
     match said {
-        Said::Seat { seat, .. } | Said::Step { seat, .. } | Said::Generation { seat, .. } | Said::Committed { seat, .. } => *seat,
+        Said::Seat { seat, .. } | Said::Step { seat, .. } | Said::Generation { seat, .. } => *seat,
     }
 }
 
@@ -480,7 +478,7 @@ impl TrainingTriggerState {
         };
         let from_generation = matches!(shadow, ShadowSource::Generation(_));
         let lesson_messages = sized_for.messages.len();
-        let measure = Measure { seat: SeatId(id), mind: PersonaId(key.persona_id), shadow, optimizer: Optimizer::adamw(policy.learning_rate), sized_for, kind: SeatKind::Trait };
+        let measure = Measure { seat: SeatId(id), mind: PersonaId(key.persona_id), shadow, optimizer: Optimizer::adamw(policy.learning_rate), sized_for };
         let run = SeatRun::measure(port.as_ref(), measure)?;
         continuum_base::probe!(class = "training.on_engine.measure_told", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %id, from_generation, lesson_messages,
             "a seat was measured on the node engine; its Measured (or Refused) is what follows");

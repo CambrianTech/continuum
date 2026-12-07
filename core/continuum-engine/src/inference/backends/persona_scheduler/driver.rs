@@ -99,10 +99,10 @@ enum StartError {
 
 /// One mind this scheduler serves: the unit that travels (CONTINUUM-ENGINE 4.17). Her blocks are her
 /// own part, so wherever her unit is (active, parked, preserved) her blocks are with her.
-type Mind = PersonaUnit<Blocks, History, Basis, (), Tenure>;
+type Mind = PersonaUnit<Blocks, History, Basis, in_work::InWork, Tenure>;
 
 /// Her parts, as the active mind's record is changed in place.
-type Parts = PersonaParts<Blocks, History, Basis, (), Tenure>;
+type Parts = PersonaParts<Blocks, History, Basis, in_work::InWork, Tenure>;
 
 /// How long she stays: a resident is parked between turns and preserved at a stop; a one-off (no
 /// persona) is dropped, blocks and all, when her turn ends.
@@ -116,6 +116,7 @@ mod ending;
 mod history;
 mod lane;
 mod learning;
+mod in_work;
 mod basis;
 mod divergence;
 use basis::Basis;
@@ -196,6 +197,8 @@ struct Driver<'c, 'm> {
     lane: lane::Lanes,
     /// What the trainer told, worked between her turns.
     learning: learning::Learning,
+    /// The shape and rate every mind's shadow grows with (driver/in_work.rs); `None`: minds serve without learning.
+    in_work: Option<Arc<crate::inference::learning::InWorkPolicy>>,
     /// What the Core holds, on the resource board (driver/on_board.rs).
     on_board: on_board::CoreHeld,
     /// The stop has suspended every mind: no new turn is taken.
@@ -232,7 +235,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                 continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), basis = %mind.basis, checkpoint = checkpoint.is_some(),
                     "a mind came back from her preserved files, under the genes her blocks were computed with");
                 // a mind resumed from disk keeps her genes and their files, never the adapters themselves
-                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let parts = Parts { blocks, tokens: History::from(held).with_view(checkpoint, &genome), genome, learning: (), decode: Tenure::Resident };
+                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let parts = Parts { blocks, tokens: History::from(held).with_view(checkpoint, &genome), genome, learning: in_work::InWork::Ungrown, decode: Tenure::Resident };
                 parked.insert(id, Mind::new(id, epoch, parts));
             }
             Err(refused) => {
@@ -348,6 +351,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         model_id: config.model.clone(),
         stopping: false,
         learning: learning::Learning::default(),
+        in_work: config.in_work.clone().map(Arc::new),
         on_board: on_board::CoreHeld::new(),
         lane,
         // registered once Ready: its snapshot is every resident's latest need, and a change after it wakes the queue

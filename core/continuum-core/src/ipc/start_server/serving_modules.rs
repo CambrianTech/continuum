@@ -42,7 +42,17 @@ pub(super) fn register_serving_daemon(
         lane: Arc::new(continuum_capture::decision_frames::PackedFrames(continuum_capture::decision_frames::DecisionFrames::new(continuum_capture::capture_writer::Delivery::Node, continuum_capture::decision_frames::LANE_OWNER, continuum_capture::decision_frames::WINDOW))),
         chunk: Arc::new(continuum_capture::decision_frames::PackedFrames(continuum_capture::decision_frames::DecisionFrames::new(continuum_capture::capture_writer::Delivery::Node, continuum_capture::decision_frames::CHUNK_OWNER, continuum_capture::decision_frames::WINDOW))),
     });
-    let engine = Arc::new(crate::inference::in_process_engine::InProcessEngine::new(lane_capture));
+    // Every mind's prefill learns into her own shadow as she serves (MIND-PARTS §8c), its shape and rate from the one
+    // owner of the learner's policy: a default it cannot learn with is a defect at boot, never learning turned off.
+    let policy = crate::genome::learner::policy::learn_policy(None, None).map_err(|why| std::io::Error::other(format!("the learner's default policy: {why}")))?;
+    let in_work = crate::inference::learning::InWorkPolicy {
+        rank: policy.rank,
+        alpha: policy.alpha,
+        targets: policy.targets,
+        top_layers: policy.top_layers,
+        optimizer: crate::inference::learning::Optimizer::adamw(policy.learning_rate),
+    };
+    let engine = Arc::new(crate::inference::in_process_engine::InProcessEngine::new(lane_capture, Some(in_work)));
     if crate::inference::in_process_engine::install(Arc::clone(&engine)).is_err() {
         return Err(std::io::Error::other("the node's in-process engine was installed twice"));
     }

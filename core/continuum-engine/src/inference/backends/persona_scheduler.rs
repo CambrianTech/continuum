@@ -278,6 +278,8 @@ pub struct SchedulerConfig {
     pub lane_algorithm: &'static str,
     /// Where the lane's decisions are captured.
     pub lane_capture: lane_capture::LaneCapture,
+    /// What every mind's shadow grows with, so her prefill learns as she serves (MIND-PARTS §8c); `None`: no learning.
+    pub in_work: Option<crate::inference::learning::InWorkPolicy>,
 }
 
 /// What reaches the driver thread, in order: a turn, the stop's suspend, learning, or that residents' needs changed.

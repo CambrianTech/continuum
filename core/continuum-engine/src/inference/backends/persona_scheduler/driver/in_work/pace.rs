@@ -14,6 +14,8 @@ use std::time::Duration;
 pub(in super::super) struct LearnPace {
     /// Her newest rows that learn in a step that learns.
     newest: NonZeroU32,
+    /// The most rows a step of hers may label without growing the compute the engine holds (`in_work.rs`).
+    ceiling: NonZeroU32,
     /// One prefill step in this many learns.
     every: NonZeroU32,
     /// Prefill steps since the last that learned.
@@ -22,13 +24,12 @@ pub(in super::super) struct LearnPace {
     serve_ms_per_row: Option<f64>,
 }
 
-impl Default for LearnPace {
-    fn default() -> Self {
-        Self { newest: NonZeroU32::MIN, every: NonZeroU32::MIN, since: 0, serve_ms_per_row: None }
-    }
-}
-
 impl LearnPace {
+    /// One row on every prefill step to start, never past `ceiling`.
+    pub(in super::super) fn within(ceiling: NonZeroU32) -> Self {
+        Self { newest: NonZeroU32::MIN, ceiling, every: NonZeroU32::MIN, since: 0, serve_ms_per_row: None }
+    }
+
     /// Whether this prefill step learns, and how many of her newest rows: `None` on the steps the cycle skips.
     pub(in super::super) fn this_step(&mut self) -> Option<NonZeroU32> {
         self.since = self.since.saturating_add(1);
@@ -40,7 +41,7 @@ impl LearnPace {
     }
 
     /// A prefill step that learned nothing: `rows` served in `took`.
-    pub(in super::super) fn served(&mut self, rows: usize, took: Duration) {
+    pub(in super::super) fn served(&mut self, rows: u32, took: Duration) {
         let Some(per_row) = per_row(rows, took) else { return };
         self.serve_ms_per_row = Some(match self.serve_ms_per_row {
             // the recent half and the history half: one slow step moves it, never sets it
@@ -51,23 +52,20 @@ impl LearnPace {
 
     /// A prefill step of `rows` whose newest `labelled` learned, in `took`: what learning added, against what the
     /// cycle's rows cost to serve, moves the share.
-    pub(in super::super) fn learned(&mut self, rows: usize, labelled: u32, took: Duration) {
+    pub(in super::super) fn learned(&mut self, rows: u32, labelled: u32, took: Duration) {
         let serve_ms_per_row = match self.serve_ms_per_row {
             Some(measured) => measured,
             None => return, // nothing served yet to set it against: the share holds
         };
-        let added_ms = took.as_secs_f64() * 1e3 - rows as f64 * serve_ms_per_row;
-        let cycle_ms = f64::from(self.every.get()) * rows as f64 * serve_ms_per_row;
+        let added_ms = took.as_secs_f64() * 1e3 - f64::from(rows) * serve_ms_per_row;
+        let cycle_ms = f64::from(self.every.get()) * f64::from(rows) * serve_ms_per_row;
         if added_ms <= cycle_ms {
             // within budget: tighten the cycle first, then more rows
             match NonZeroU32::new(self.every.get() / 2) {
                 Some(every) if self.every.get() > 1 => self.every = every,
                 _ => {
                     let doubled = self.newest.get().saturating_mul(2);
-                    let ceiling = match u32::try_from(rows) {
-                        Ok(rows) => doubled.min(rows),
-                        Err(_) => doubled, // more rows than a u32 counts: none of them bounds it
-                    };
+                    let ceiling = doubled.min(rows).min(self.ceiling.get());
                     if let Some(more) = NonZeroU32::new(ceiling) {
                         self.newest = more; // a step of no rows (ceiling 0) leaves the share as it is
                     }
@@ -80,16 +78,16 @@ impl LearnPace {
                 None => self.every = self.every.saturating_mul(NonZeroU32::MIN.saturating_add(1)),
             }
         }
-        continuum_base::probe!(class = "learning.pace", rows = rows as u64, labelled, added_ms, cycle_ms, newest = self.newest.get(), every = self.every.get(),
+        continuum_base::probe!(class = "learning.pace", rows, labelled, added_ms, cycle_ms, newest = self.newest.get(), every = self.every.get(),
             "a learning step's added time against its cycle's serving cost, and the share that follows");
     }
 }
 
 /// Milliseconds per row of a step: `None` for a step of no rows.
-fn per_row(rows: usize, took: Duration) -> Option<f64> {
+fn per_row(rows: u32, took: Duration) -> Option<f64> {
     match rows {
         0 => None,
-        rows => Some(took.as_secs_f64() * 1e3 / rows as f64),
+        rows => Some(took.as_secs_f64() * 1e3 / f64::from(rows)),
     }
 }
 
@@ -101,7 +99,7 @@ mod tests {
     // serving stalls her prefill; and a share that only ever shrinks (control both ways)
     #[test]
     fn a_row_over_budget_widens_the_cycle_and_a_cheap_one_tightens_it_then_adds_rows() {
-        let mut pace = LearnPace::default();
+        let mut pace = LearnPace::within(NonZeroU32::MAX);
         pace.served(1, Duration::from_micros(4_300)); // 4.3 ms a row
         for _ in 0..8 {
             pace.learned(1, 1, Duration::from_millis(704)); // 700 ms added for one row
@@ -112,5 +110,18 @@ mod tests {
         assert_eq!(learning, 1, "one prefill step in the cycle learns");
         pace.learned(1, 1, Duration::from_millis(5)); // cheap now
         assert_eq!(pace.every.get(), 128, "within budget the cycle tightens first");
+    }
+
+    // what this catches: rows added past what the engine's held compute fits, so a cheap step grows the arena serving
+    // holds (the bound priced when her shadow was grown, `in_work.rs`)
+    #[test]
+    fn rows_never_grow_past_the_ceiling() {
+        let ceiling = NonZeroU32::MIN.saturating_add(3); // four rows
+        let mut pace = LearnPace::within(ceiling);
+        pace.served(512, Duration::from_millis(512));
+        for _ in 0..16 {
+            pace.learned(512, pace.newest.get(), Duration::from_millis(513)); // always within budget
+        }
+        assert_eq!(pace.newest, ceiling, "rows double only up to the ceiling");
     }
 }
