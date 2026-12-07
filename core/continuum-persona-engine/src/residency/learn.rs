@@ -72,6 +72,9 @@ pub trait Learns: Execute {
     /// What an attached `shadow`'s optimizer, and a lesson of up to `rows`, would hold, allocating
     /// nothing: `(optimizer, workspace)`.
     fn measure(&mut self, mind: MindId, shadow: &Self::Shadow, rows: LessonRows) -> Result<(Vec<Self::Row>, Vec<Self::Row>), TierRefusal>;
+    /// What one in-place step of the attached `shadow` would hold: `rows.reply()` labelled rows at the end of a context
+    /// of `rows.whole()`, committed in the step and nothing retained: `(optimizer, workspace)`.
+    fn measure_in_place(&mut self, mind: MindId, shadow: &Self::Shadow, rows: LessonRows) -> Result<(Vec<Self::Row>, Vec<Self::Row>), TierRefusal>;
 
     /// Save `shadow` as a generation in `into` (its weights and its optimizer state, bound to
     /// `binding`): the optimizer steps it holds.

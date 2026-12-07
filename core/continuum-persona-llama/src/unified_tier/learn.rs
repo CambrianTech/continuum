@@ -68,6 +68,12 @@ impl Learns for UnifiedTier<'_, '_> {
         Ok((measured.optimizer, measured.workspace))
     }
 
+    fn measure_in_place(&mut self, mind: MindId, shadow: &Shadow, rows: continuum_persona_engine::residency::LessonRows) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
+        self.settle()?;
+        let measured = Learner::new(self.ctx).in_place_cost(shadow, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not price her in-place step", refusal))?;
+        Ok((measured.optimizer, measured.workspace))
+    }
+
     fn committed(&mut self, mind: MindId, shadow: &Shadow) -> Result<u64, TierRefusal> {
         let steps = Learner::new(self.ctx).committed(shadow);
         u64::try_from(steps).map_err(|_| reported(mind, "the engine counted a negative step count for her shadow", steps))

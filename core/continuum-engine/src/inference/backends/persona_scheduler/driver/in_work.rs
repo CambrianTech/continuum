@@ -173,7 +173,7 @@ impl Driver<'_, '_> {
         let mut rows = u32::try_from(self.batch.get()).map_err(|_| Ungrowable::Unaddressable).and_then(|rows| NonZeroU32::new(rows).ok_or(Ungrowable::NoContext))?;
         loop {
             let lesson = LessonRows::new(rows.min(whole), whole).ok_or(Ungrowable::NoContext)?;
-            let (_, workspace) = self.engine.measure_shadow(mind, shadow, lesson).map_err(Ungrowable::Engine)?;
+            let (_, workspace) = self.engine.measure_in_place(mind, shadow, lesson).map_err(Ungrowable::Engine)?;
             let device = |role: MemoryRole| workspace.iter().filter(|row| row.role == role && !row.host).map(|row| row.bytes).sum::<u64>();
             if device(MemoryRole::SharedComputeGrowth) == 0 {
                 return Ok(rows);

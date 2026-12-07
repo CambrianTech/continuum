@@ -42,6 +42,7 @@ extern "C" {
     fn continuum_lora_write_fresh(model: *const sys::llama_model, path: *const c_char, fresh: *const Fresh, sink: *const Sink) -> c_int;
     fn continuum_adapter_measure(model: *mut sys::llama_model, path: *const c_char, sink: *const Sink) -> c_int;
     fn continuum_opt_learn_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, tile: u32, reply: u32, lesson: u32, sink: *const Sink) -> c_int;
+    fn continuum_opt_in_place_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, rows: u32, context: u32, sink: *const Sink) -> c_int;
     fn continuum_opt_shadow_state_write_path(ctx: *mut sys::llama_context, shadow: *const sys::llama_adapter_lora, path: *const c_char, binding: *const c_char) -> c_int;
 }
 
@@ -236,6 +237,19 @@ impl Learner<'_, '_> {
         let rows = Measured::through("learn_cost", |sink| unsafe { continuum_opt_learn_cost(ctx, params, tile.get(), reply.get(), lesson.get(), sink) }, || self.refusal("learn_cost"))?;
         let growths = MemoryRow::growths(&rows);
         let (optimizer, mut workspace): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| matches!(row.role, MemoryRole::OptimizerStatic | MemoryRole::OptimizerHost));
+        workspace.extend(growths);
+        Ok(ShadowMeasure { optimizer, workspace })
+    }
+
+    /// What one in-place step of `shadow` would hold on this context, allocating nothing: her newest `rows` rows labelled
+    /// in an ordinary decode at the end of a context of `context` rows, committed in the step, nothing retained. The
+    /// walk's tile (`cost`) is not this graph: it casts every cached position to F32 and concatenates it per layer.
+    pub fn in_place_cost(&mut self, shadow: &Shadow, rows: NonZeroU32, context: NonZeroU32) -> Result<ShadowMeasure, LearnRefusal> {
+        let params = shadow_params(shadow, std::ptr::from_mut(self.holder()).cast());
+        let ctx = self.ctx.as_ptr();
+        let measured = Measured::through("in_place_cost", |sink| unsafe { continuum_opt_in_place_cost(ctx, params, rows.get(), context.get(), sink) }, || self.refusal("in_place_cost"))?;
+        let growths = MemoryRow::growths(&measured);
+        let (optimizer, mut workspace): (Vec<_>, Vec<_>) = measured.into_iter().partition(|row| matches!(row.role, MemoryRole::OptimizerStatic | MemoryRole::OptimizerHost));
         workspace.extend(growths);
         Ok(ShadowMeasure { optimizer, workspace })
     }

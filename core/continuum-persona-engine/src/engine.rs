@@ -322,6 +322,13 @@ where
         self.tier.measure(mind, shadow, rows)
     }
 
+    /// What one in-place step of an attached `shadow` would hold, for `mind`: `(optimizer, workspace)`. Waits for a
+    /// submitted step to land first.
+    pub fn measure_in_place(&mut self, mind: MindId, shadow: &T::Shadow, rows: crate::residency::LessonRows) -> Result<(Vec<T::Row>, Vec<T::Row>), TierRefusal> {
+        self.decoding = None;
+        self.tier.measure_in_place(mind, shadow, rows)
+    }
+
     /// Save `shadow` as a generation in `into`, bound to `binding`: the optimizer steps it holds.
     pub fn save_shadow(&mut self, mind: MindId, shadow: &T::Shadow, into: &std::path::Path, binding: &str) -> Result<u64, TierRefusal> {
         self.decoding = None;
