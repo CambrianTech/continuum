@@ -119,6 +119,28 @@ tried live with a before/after receipt.
 - **Coarse-to-exact cutoffs:** how many coarse candidates the exact pass reranks, learned
   from the recall it costs.
 
+**Clustering policies for the controller (Joel, 2026-12-07: "Reminds me a little of clustering algorithms from
+computer vision").** Several of the controller's decisions over the block tree (UNIFIED-PAGING.md) are online
+clustering, and every one already has its input recorded in the blocks' lives and the lane's history. Each is a
+candidate policy for the one controller, never a consumer's rule, iterated on replay first:
+- **Batch members by routing** (first: CONTINUUM-ENGINE §10 measured that minds whose tokens route to the same experts
+  batch cheaper; four tokens touch ~3.6x one token's experts). Cluster resident minds by their recent expert-routing
+  histograms (online k-means over routing vectors); the lane's `Batch` draws from one cluster. Reward: aggregate tok/s
+  per expert byte read, against the lane's current batch choice on the same trace.
+- **Slabs by co-access, as superpixels** (SLIC groups pixels by appearance and position): group small forms into
+  slabs by measured co-access (read in the same step or act), not only by the parent they were born under, so a slab
+  that moves is one that is read together. Reward: bytes moved against bytes read after the move (UNIFIED-PAGING's
+  "a hot child pulling a mostly cold parent" ratio).
+- **The hot set as a stable clustering.** RAGE's water marks are a tracker's hysteresis: a mind or block does not flip
+  hot/cold each step. Online centroids with a reassignment cost equal to the measured return price in the block's
+  history (the 5090: 3.5-5.5 GB per switch-in, 23.58 GB/s pinned). Reward: switch seconds per delivered token.
+- **Shared prefixes as agglomerative clustering.** The content-addressed tree already merges minds at a shared prefix
+  and splits where they diverge (the radix idea, speed path S5); the policy is which merged nodes stay resident.
+- **Stream placement** (variable-extent streams, UNIFIED-PAGING "A mind's memory"): bin packing with a locality and
+  fragmentation term, re-placed incrementally when a parked extent is dropped, never re-solved from scratch.
+Online and incremental throughout, updated per step like a tracker, so each machine finds its own fit from its own
+receipts.
+
 ## Borrow from: open-source engines (10-26; Joel: "we can borrow their open source ideas just fine")
 
 License first, read their code (not the blog), port into our seams with credit, replay-measure
