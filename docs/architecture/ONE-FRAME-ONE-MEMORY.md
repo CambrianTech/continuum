@@ -43,8 +43,11 @@ Fixing one owner moves the stall to the next. The design below has no second own
    consumer that needs a device declares a lever (how its work divides), the cost of a unit, and how to draw one. The
    lane composes each frame.
 2. **Its space is pages.** Everything it holds is a page: a block in the block layer, held by handle, on a tier, with
-   a typed state. It reports its pages as a `Resident` (rows, ways, costs, requirements). The placer places every
-   page on every tier; the Streamer moves them.
+   a typed state. A consumer declares only its key, its forms (what its bytes are, and how each is remade or kept) and
+   its parent, asks for bytes under its key and touches its handle. It never names a tier, a cost or a way and never
+   answers a shrink (Joel, 2026-12-07: consumers never manage memory). The block-backed storage is the one `Resident`:
+   it reports every page from the blocks' own lives (held, touches, measured remake and move costs), the placer places
+   every page on every tier, and the Streamer moves them.
 
 **One importance prices both.** What matters now, computed once over the part tree (attention, appraisal, the
 activity's value curve, what depends on it), orders entries in the lane and pages in the placer. No consumer keeps
@@ -61,7 +64,7 @@ All four exist or are specified; this chapter adds no fifth.
 |---|---|---|---|
 | **The frame** | the lane's composed step: a draw list of entries (decode rows, prefill chunks, labelled rows, an embedding batch, a vision pass) on one device | `decide::cases::lane`, `driver/lane.rs`; the `UnitStage` parent (IN-PROCESS-LEARNING.md) | lane built; entries other than decode and prefill, and composition (`Batch`), not built |
 | **The page** | a block: native bytes, a key of its consumer's type, a region on a tier, typed states (on a tier, requested, moving, resident, pinned), held by handle | `continuum-blocks` (`Block`, `Region`, `Link`, `Transfer`) | built; tiers past `Unified`/`Ram`/`Flash` and the `Dma`, `DirectIo`, `Staged` links proposed |
-| **The placer** | the one ledger of every page on every tier, fed by `Resident` reports, sharing a place by the flexbox, asking shrink and grow | `continuum-sage/src/place`, over the kernel's authority | built as `place`; the authority on it in #6287; no holder is a `Resident` yet |
+| **The placer** | the one ledger of every page on every tier, fed by the block layer's one `Resident` report, sharing a place by the flexbox, granting, shrinking and caching out through the block layer | `continuum-sage/src/place`, over the kernel's authority | built as `place`; the authority on it in #6287; the block layer is not yet its `Resident` |
 | **The importance** | one price per demand over the part tree | the object model's `Demand` (chapter 3.8); `Need` and `Qos` carry it today | `Demand` not built |
 
 ## Every consumer, on the same four
@@ -77,7 +80,7 @@ All four exist or are specified; this chapter adds no fifth.
 | Recall and embedding | an embedding batch on its device | the embedder's weights and window, the vector corpus | coarse then exact; fewer candidates | the embedder's window is elastic between recalls |
 | Media (vision, speech, avatar) | passes with deadlines (a frame draw at 33 ms) | models, buffers, frames by handle | lower level of detail first, never a missed deadline | by the call's presence level |
 | Captures, engrams, the store | none on the Core | flash and cold pages, page cache | headlines and handles she expands | pages fault in by handle |
-| Builds and worktrees | CPU entries on the node's processes | build caches and worktrees as disk pages | a cache evicted to be rebuilt, priced in rebuild time | `Resident`s on the flash tier with an eviction way |
+| Builds and worktrees | CPU entries on the node's processes | build caches and worktrees as disk pages | a cache evicted to be rebuilt, priced in rebuild time | blocks on the flash tier, their form remade by a rebuild |
 | A remote node | entries on its own frames | a tier behind a link (the grid) | a nearer, smaller placement | a lease, placed by the placement use case |
 | The host's other processes | none of ours | the operator's own use of the device and memory (a game, the desktop, another app), read live by `Topology` | none: we shrink, never they | a row priced above every node consumer and never paged by us; when it grows, the placer shrinks ours by the same laws |
 
@@ -126,16 +129,16 @@ A type with callers outside its step is deleted in the step its last caller move
 | Owner today | Where (lines) | Fate |
 |---|---|---|
 | The kernel's resource authority: `ResourceLease`, `LeaseArbiter`, `TieredArbiter`, `ResourceBroker`, `ResourceGovernor`, `UnifiedMemoryPool`, `LeaseGuard` | `continuum-kernel/src/resources` (7,550) | the authority as one `place` ledger with `PlacerCore` the only record and the lease map a view over it (#6287, step 1, Cormac); each other type deleted in the step its last caller moves (`training_admission`, the capacity leases, the lanes) |
-| The pressure broker and pools: `PressureBroker`, `ResourcePool`, `PagedResourcePool`, `FilesystemTierPool`, `PressureAlert` | `continuum-kernel/src/paging` (2,392), `continuum-core/src/modules/pressure_broker_module.rs` (485) | deleted: pressure is the placer's shortfall, pools are `Resident`s, moves are the Streamer's |
+| The pressure broker and pools: `PressureBroker`, `ResourcePool`, `PagedResourcePool`, `FilesystemTierPool`, `PressureAlert` | `continuum-kernel/src/paging` (2,392), `continuum-core/src/modules/pressure_broker_module.rs` (485) | deleted: pressure is the placer's shortfall, pools are blocks under their holders' keys, moves are the Streamer's |
 | The substrate governors: `SubstrateGovernor`, `LocalSubstrateGovernor`, `GovernorPolicy`, `PressureSignal` | `continuum-kernel/src/governor` (3,838), `continuum-mind/src/persona/substrate_governor.rs` (827) | deleted: policy is the placer's and the lane's `decide` use cases |
-| Disk monitors and pools: `DiskPressureMonitor`, `MemoryPressureMonitor`, `SystemResourceMonitor`, `CargoTargetPool`, `DevWorktreePool`, `CitizenWorkspacePool`, `NvmeServingTierPool`, `RotationLogPool` | `continuum-kernel/src/system_resources` (13,221) | each pool a `Resident` on its disk tier with an eviction way priced in rebuild time; the monitors become `Topology`'s live reading (UNIFIED-PAGING.md); the disk-admission refusal that held the M5's deploy is deleted |
-| The engine's capacity owners: `window_grant` (`GrantLease`, `GrantHandoff`, `GrantReservation`, `ActHold`), `HostCacheLeaseInputs`, `StickyLease`, `ExpertPager`, `RelaunchPager`, `GridCapacityLedger`, `EcacheBudget` | `continuum-engine/src/capacity` (19,375) | the engine's holders as `Resident`s; experts' pages under the Streamer; relaunch deleted (a context resizes live); the capacity simulator kept as the simulator |
+| Disk monitors and pools: `DiskPressureMonitor`, `MemoryPressureMonitor`, `SystemResourceMonitor`, `CargoTargetPool`, `DevWorktreePool`, `CitizenWorkspacePool`, `NvmeServingTierPool`, `RotationLogPool` | `continuum-kernel/src/system_resources` (13,221) | each pool's bytes blocks on its disk tier, their form remade by a rebuild whose time the block layer measures; the monitors become `Topology`'s live reading (UNIFIED-PAGING.md); the disk-admission refusal that held the M5's deploy is deleted |
+| The engine's capacity owners: `window_grant` (`GrantLease`, `GrantHandoff`, `GrantReservation`, `ActHold`), `HostCacheLeaseInputs`, `StickyLease`, `ExpertPager`, `RelaunchPager`, `GridCapacityLedger`, `EcacheBudget` | `continuum-engine/src/capacity` (19,375) | the engine's holders as blocks under their keys; experts' pages under the Streamer; relaunch deleted (a context resizes live); the capacity simulator kept as the simulator |
 | Slots and seat counts: `KvSlotPool`, `KvSlotLease`, `SlotPermit`, `DecodePermit`, `KvPageStorePool`, `EndpointAdmission` | `continuum-engine/src/inference/slots` (5,804) | deleted: her K/V is `MindStorage` pages, the lane decides who steps |
 | Admission owners: `ResourceAdmissionGate`, `ServingLanePermit`, `TurnAdmission`, `AdmissionHold`, `CoordinatorResourcePool`, `DeviceTenant` | `continuum-engine/src/inference/resource_admission` (1,758), `turn_admission.rs` (997), `coordinator_pool.rs` (448) | deleted: admission is a frame entry and its pages |
 | llama-server lanes and its learn ledger: `LaneAdmission`, `RegisteredGrant`, `CoveringLease`, `PoolLaunch` | `continuum-engine/src/inference/llama_server` (10,783) | deleted with llama-server's lanes; external drivers come in through the gateway onto the same frame (DRIVER-GATEWAY.md) |
 | Lane plans: `LaneLeaseTerms`, `ThroughputLaneBudget`, `HostBudget` | `inference/single_purpose_lane`, `inference/planning` | deleted with the lane plans |
 | Learning's owners: the seat protocol, `LeasedMemory`, `LearningMemory`, `TrainingTriggerModule`, the credit gate | IN-PROCESS-LEARNING.md, "What is deleted" | as listed there |
-| Gene residency: `gene_residency` (`DeviceTenant`, LRU-2) | `continuum-genome/src/genome/gene_residency.rs` | a `Resident`; genes as pages under the Streamer |
+| Gene residency: `gene_residency` (`DeviceTenant`, LRU-2) | `continuum-genome/src/genome/gene_residency.rs` | genes as blocks (key, forms: adapter, optimizer moments) under the Streamer; no residency logic of its own |
 | Persona allocation and grant issuance modules | `continuum-core/src/modules/{persona_allocator,grant_issuance}.rs` (106, 186) | read first; folded into the placer or deleted |
 | Context and prompt budgets: `ContextBudget`, `PromptBudget`, `BudgetLayer`, `TurnBudget` | `continuum-prompt/src/context_budget.rs` (564), `continuum-cognition` | one owner: the context codec's flex (`continuum-context`), the others deleted (ONE-BUDGET.md) |
 | Comms budgets: `CommsMemoryBudget`, `CommsGpuBudget`, `BufferLease` | `continuum-core/src/comms` | read first; buffers as pages or transients |
@@ -151,12 +154,12 @@ object, its first consumer on the live path, and the deletion of the owners it r
 | Step | What lands | Deletes | Gate |
 |---|---|---|---|
 | 0 | The durable store has one schema owner, changed only by migration ("The durable store", below). It runs first because the 5090 boots with zero residents today | the ORM's implicit evolution (`evolve_table_schema` and its error-text retries) | the validator below; live: the 5090's control opens its store after a review window and serves its residents |
-| 1 | The authority as one `place` ledger, `PlacerCore` its only record (#6287); the `Resident` row gains its residency (Resident, Transient, Pageable) | the lease map as a second record (it becomes a view) | on both nodes, for each `Resident` the placer's total equals that holder's measured allocation, and the device's remainder is reported as unowned with its size; the unowned number falls at every step, to zero at step 7 |
+| 1 | The authority as one `place` ledger, `PlacerCore` its only record (#6287); the block layer's `Resident` row gains its residency (Resident, Transient, Pageable) per page | the lease map as a second record (it becomes a view) | on both nodes, for each holder's key the placer's total equals that holder's measured allocation, and the device's remainder is reported as unowned with its size; the unowned number falls at every step, to zero at step 7 |
 | 2 | The compute arena and every mind's K/V as pages (`MindStorage` step 2: pinned, fenced, async on the 5090), with page custody carried over from the slot path (below) | slots and seat counts, the window grants as byte owners, once their custody guarantees live on page handles | Codex's custody case below, byte-identical and released exactly once; then M5 and 5090: switch time and turn p50 at most the matched control's; zero slot refusals |
 | 3 | The frame as a draw list: `UnitStage`, prefill and decode as its first entries | `prefill_rate.rs`, the admission owners | in `slice::sim` first: no ready mind past her bound, and the capacity-change trace (external memory above a floor, released by one unit) served within its bound in eligible frames; live: prefill per act equals appended tokens |
 | 4 | Learning on the frame and pages (IN-PROCESS-LEARNING.md slices 2 to 4) | the seat protocol, the trainer module, the credit gate, learning's counters | steps and saves above zero on both nodes; a correction kept across a restart |
 | 5 | Genes and experts as pages under the Streamer | `gene_residency`'s owner, the expert pager's private budget | gene and expert faults counted, none a miss the forecast could have prevented |
-| 6 | Disk and memory kept continuously ("Staying up for months", below): `Topology` live, every holder a reporting `Resident`, the placer acting ahead of full; airc's checkout holder in airc. Pulled forward: it runs beside steps 2 to 5, since the M5 filled on 2026-11-27 | the disk monitors and pools, the disk-admission refusal; their guards move first: `every_cache_class_has_a_decided_eviction_story` and `broker_relieve_actually_deletes_from_an_over_budget_pool` become placer tests (every disk-tier `Resident` declares an eviction way; a shortfall ends in real bytes deleted) | a deploy never waits on a cache it could have evicted; a full disk with nothing below the write's price waits on a named event ("disk full; nothing evictable below this write's price") shown on the node's health line |
+| 6 | Disk and memory kept continuously ("Staying up for months", below): `Topology` live, every holder's bytes held as blocks under its key, the placer acting ahead of full; airc's checkout holder in airc. Pulled forward: it runs beside steps 2 to 5, since the M5 filled on 2026-11-27 | the disk monitors and pools, the disk-admission refusal; their guards move first: `every_cache_class_has_a_decided_eviction_story` and `broker_relieve_actually_deletes_from_an_over_budget_pool` become placer tests (every disk-tier form declares how it is remade or kept; a shortfall ends in real bytes deleted) | a deploy never waits on a cache it could have evicted; a full disk with nothing below the write's price waits on a named event ("disk full; nothing evictable below this write's price") shown on the node's health line |
 | 7 | The remaining consumers (embedding, media, comms) as entries and pages | their budgets | each consumer's floor measured and gated |
 | 8 | llama-server's lanes, the pressure broker and the substrate governors | everything in the table above not already gone | the owner count by name: zero types that decide room or time outside the frame, the placer and the Streamer |
 
@@ -176,8 +179,8 @@ B's range. Switch time and refusal counts cannot detect corruption, so this case
 ## Staying up for months: measurement and management are continuous
 
 A node runs for months with no person or agent tending it, and so does the grid. Nothing here is a cleanup command,
-a scheduled sweep or an operator's relief: every byte of disk and memory is held by a `Resident` that reports
-continuously, and the placer keeps every tier healthy on the events those reports raise. On 2026-11-27 the M5 had
+a scheduled sweep or an operator's relief: every byte of disk and memory is held as a block whose life
+the block layer reports continuously, and the placer keeps every tier healthy on the events those reports raise. On 2026-11-27 the M5 had
 filled to 95% (deploys refused for over three hours) from three writers no owner was asked about: 185 GB of airc
 card checkouts no path could retire, a 15 GB engine stderr no one rotated, and 27 GB of build cache left behind its
 merged work.
@@ -187,7 +190,7 @@ merged work.
 | Part | Hears | Says | Decides |
 |---|---|---|---|
 | `Topology` | the OS's volume and memory-pressure notifications (`DiskArbitration`/FSEvents, `inotify`, `WM_DEVICECHANGE`, the kernel's memory-pressure source), every move's measured bytes and rate | each tier's capacity, what the host's other processes use, and its own rate of change, as frame-numbered state | nothing: it measures |
-| Every holder, as a `Resident` | its own writes (a log line, a checkout, a cache artifact, a capture) | its rows on change: held, want, growth rate, ways and their measured costs | how to give back when asked, the cheapest of its ways |
+| The block layer, the one `Resident` | every holder's writes and touches under its key (a log line, a checkout, a cache artifact, a capture, a mind's rows) | each page's row on change: held, growth rate, touches, the measured cost of each way its forms allow | nothing: it carries out the placer's grant, shrink or cache-out |
 | The placer | every report and every `Topology` change | grants, shrinks and cache-outs | which holder gives back what, by price |
 
 **Ahead of the wall, never at it.** The placer acts on each tier's predicted time to full (capacity over the measured
@@ -195,9 +198,10 @@ growth of its holders), not on a percentage. A tier that would fill before its c
 now, oldest and lowest-priced first, so no writer ever meets a refusal. The 95% admission refusal is deleted with the
 monitors.
 
-**Every disk holder declares its ways, priced in time:**
+**What each holder declares: its forms and how each is remade or kept.** The block layer measures each way's cost in
+time from the blocks' lives and the placer chooses; no holder chooses:
 
-| Holder | Residency | Ways (cost) |
+| Holder | Residency | How its forms are remade or kept (cost, measured) |
 |---|---|---|
 | A card checkout (airc) | `Fixed` while its card is claimed or in review; then pageable | retire when the card is terminal on any node, proven clean and pushed, recovery ref in the mirror (cost: a re-clone if reopened) |
 | Build caches (per worktree, per crate) | pageable | evict (cost: its measured rebuild time); a worktree's cache goes with its worktree |
@@ -319,7 +323,7 @@ it improves a number.
 |---|---|---|
 | R1 | One owner per decision: the frame (time), the placer (space), the Streamer (moves), the importance (what matters), her genome (her genes) | the diff adds no type that decides room or time; the owner count by name falls |
 | R2 | Nothing is refused for size or pressure; the only refusals are a node's known "never here" and a reported `Infeasible` after a `CapacityChanged`, served within its bound once it fits again | no new refusal variant for size or pressure; a shortfall becomes a wait for a named event |
-| R3 | Nothing is reserved between uses; every holding is a page by handle or a transient | no allocation that outlives its use; every new holder reports as a `Resident` |
+| R3 | Nothing is reserved between uses; every holding is a page by handle or a transient | no allocation that outlives its use; every new holder declares key, forms and parent; only the block layer is a `Resident` |
 | R4 | Bytes move only by a link (pointer, fenced DMA, the OS's paging); never a copy loop, never an encoding | no serialization on a page move; transfers are `Link::start` |
 | R5 | The GPU's step is the only serial work; every consumer yields at a unit it declared | no blocking loop on the engine thread; long work is a `UnitStage` |
 | R6 | Room comes only from what is priced below | a holder is shrunk only by the placer, never by a peer |
