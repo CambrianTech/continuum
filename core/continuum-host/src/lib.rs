@@ -25,6 +25,7 @@ pub mod open_url;
 pub mod output_handoff;
 pub mod own_group;
 pub mod owned_launch;
+pub mod page;
 pub mod positioned;
 pub mod process_class;
 pub mod process_end;

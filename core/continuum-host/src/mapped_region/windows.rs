@@ -1,4 +1,4 @@
-//! The five calls on Windows: `FSCTL_SET_SPARSE` then `SetEndOfFile` to extend (NTFS allocates an
+//! The six calls on Windows: `QueryWorkingSetEx` for which pages are in the working set, `FSCTL_SET_SPARSE` then `SetEndOfFile` to extend (NTFS allocates an
 //! extension on the drive unless the file is sparse first; Codex measured 64 MiB allocated for an untouched
 //! 64 MiB region, 2026-12-07), a file mapping object and a writable view (`CreateFileMappingW`,
 //! `MapViewOfFile`), `FlushViewOfFile` then `FlushFileBuffers` to write back, `VirtualUnlock` on the
@@ -87,6 +87,31 @@ pub(super) fn prefetch(base: NonNull<u8>, len: usize) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+pub(super) fn resident(base: NonNull<u8>, len: usize) -> io::Result<usize> {
+    use windows_sys::Win32::System::ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_BLOCK, PSAPI_WORKING_SET_EX_INFORMATION};
+    // Asked a batch of pages at a time, so a 9 GB file costs one buffer of BATCH entries, not one per page.
+    const BATCH: usize = 64 * 1024;
+    let page = crate::page::size()?;
+    let pages = len.div_ceil(page);
+    let blank = PSAPI_WORKING_SET_EX_INFORMATION { VirtualAddress: std::ptr::null_mut(), VirtualAttributes: PSAPI_WORKING_SET_EX_BLOCK { Flags: 0 } };
+    let mut batch = vec![blank; BATCH.min(pages)];
+    let mut resident = 0usize;
+    for first in (0..pages).step_by(BATCH) {
+        let count = BATCH.min(pages - first);
+        for (i, entry) in batch[..count].iter_mut().enumerate() {
+            *entry = PSAPI_WORKING_SET_EX_INFORMATION { VirtualAddress: base.as_ptr().wrapping_add((first + i) * page).cast(), ..blank };
+        }
+        let bytes = u32::try_from(count * std::mem::size_of::<PSAPI_WORKING_SET_EX_INFORMATION>()).map_err(|_| io::Error::other("a batch wider than u32"))?;
+        // SAFETY: `batch[..count]` is initialised with addresses inside this process's live view.
+        if unsafe { K32QueryWorkingSetEx(GetCurrentProcess(), batch.as_mut_ptr().cast(), bytes) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: Flags is the whole union as one word; bit 0 is Valid, the page is in the working set.
+        resident += batch[..count].iter().filter(|entry| unsafe { entry.VirtualAttributes.Flags } & 1 != 0).count();
+    }
+    Ok(resident * page)
 }
 
 pub(super) fn unmap(map: &Map, base: NonNull<u8>, _len: usize) {

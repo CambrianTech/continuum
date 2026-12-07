@@ -1,4 +1,4 @@
-//! The five calls on Unix: `set_len` to extend (a hole: Unix file systems extend sparsely), `mmap` shared, `msync` synchronously, `madvise(MADV_DONTNEED)` to drop
+//! The six calls on Unix: `mincore` for which pages are in memory, `set_len` to extend (a hole: Unix file systems extend sparsely), `mmap` shared, `msync` synchronously, `msync(MS_INVALIDATE)` and `madvise(MADV_DONTNEED)` to drop
 //! clean pages (a shared file mapping reads them back from the file on the next touch), and
 //! `madvise(MADV_WILLNEED)` to read ahead.
 
@@ -29,13 +29,26 @@ pub(super) fn flush(_map: &Map, _file: &File, base: NonNull<u8>, len: usize) -> 
 }
 
 pub(super) fn release(base: NonNull<u8>, len: usize) -> io::Result<()> {
+    // MADV_DONTNEED alone leaves a shared file mapping's pages in memory on macOS, only unreferenced
+    // (mincore on the M5, 2026-12-07: 512 of 512 written pages still in core after it); MS_INVALIDATE
+    // after the write-back drops them, so the next touch reads from the drive.
     // SAFETY: as above; the pages were just written back, so dropping them loses nothing.
+    check(unsafe { libc::msync(base.as_ptr().cast(), len, libc::MS_INVALIDATE) })?;
+    // SAFETY: as above.
     check(unsafe { libc::madvise(base.as_ptr().cast(), len, libc::MADV_DONTNEED) })
 }
 
 pub(super) fn prefetch(base: NonNull<u8>, len: usize) -> io::Result<()> {
     // SAFETY: as above; advice only.
     check(unsafe { libc::madvise(base.as_ptr().cast(), len, libc::MADV_WILLNEED) })
+}
+
+pub(super) fn resident(base: NonNull<u8>, len: usize) -> io::Result<usize> {
+    let page = crate::page::size()?;
+    let mut core = vec![0u8; len.div_ceil(page)];
+    // SAFETY: `base..base+len` is a live mapping owned by the caller; `core` holds one byte per page of it.
+    check(unsafe { libc::mincore(base.as_ptr().cast(), len, core.as_mut_ptr().cast()) })?;
+    Ok(core.iter().filter(|&&state| state & 1 != 0).count() * page)
 }
 
 pub(super) fn unmap(_map: &Map, base: NonNull<u8>, len: usize) {
