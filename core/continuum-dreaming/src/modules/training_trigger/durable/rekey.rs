@@ -462,7 +462,7 @@ mod tests {
         let stale = key(persona, FIXTURE_HF);
         seed(&trigger.state, persona, FIXTURE_HF, batch(&["s-1"], None)).await;
         let store = trigger.state.durable.require().expect("test: store");
-        let listed = store.arrivals(0, 16).await.expect("test: arrivals").into_iter().filter(|row| row.key == stale).count();
+        let listed = store.pending_counts_all().await.expect("test: counted").into_iter().filter(|row| row.key == stale).count();
         assert_eq!(listed, 1, "the pass listed her stale bucket");
         trigger.state.rekey_apply(&stale).await.expect("test: the move commits before the pass takes the gate");
         let counted = std::sync::Arc::new(Counted::default());
