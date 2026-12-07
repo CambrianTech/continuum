@@ -1348,6 +1348,15 @@ What this replaces, in order (each step deletes the text path it replaces):
 4. Recall and the composer read `embedding()`; recall's per-tick embedding of its candidates is deleted.
 5. The fork mirrors it: `llama_persona_tokens` holds the same blocks' token spans by occurrence id.
 
+**Built first, her own turns (2026-12-07, 21e97d7570), a slice of steps 1-3 for the Generated form.** The engine's
+tokenizer is a block's `Encode` (`backends/llamacpp/model_encoder.rs`: its revision a hash of the vocabulary; decode
+renders control tokens' own text, so a block decodes to the bytes it was born from). The ids the engine decoded for her
+are born as one block in token form (`TurnBlocks`, on the node's `Topology` regions and `Library`, at the engine's frame),
+travel in-process only (response, then `ContextMessage`, then `ChatMessage`, never serialized), and a whole send that
+holds them is spliced (`llamacpp_adapter/spliced.rs`): the messages before her first turn rendered with the generation
+prompt, her ids, and after each turn the continuation tail, the same two renders a follow builds her stream from.
+Every other item still renders as text; step 3 replaces the splice with the view's own block sequence.
+
 **The limit, stated:** KV depends on everything before it, so a block is reused as-is only where the prefix
 matches: shared heads, her own turns, a resumed activity. Elsewhere the tokens are reused and the KV is computed
 again: the tokenizer is saved, not the prefill. Partial-recompute reuse of non-prefix KV (CacheBlend-style) is a
