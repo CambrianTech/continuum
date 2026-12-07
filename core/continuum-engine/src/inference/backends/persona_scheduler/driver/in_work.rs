@@ -26,6 +26,9 @@ pub(crate) enum InWork {
     Ungrown,
     /// Her shadow, her pace within its row bound, and the optimizer steps last said.
     Learning { shadow: Arc<Shadow>, pace: pace::LearnPace, said: u64 },
+    /// Her shadow, grown, while not one of her rows learns within the compute the engine holds now (right after a
+    /// start it holds none): priced again at her next prefill, never refused for good.
+    Unpriced { shadow: Arc<Shadow> },
     /// Her shadow could not be grown, or not one row of hers learns within what the engine holds: said once, and
     /// not tried again while this engine runs.
     Refused,
@@ -67,26 +70,43 @@ impl Driver<'_, '_> {
     pub(super) fn in_work_learns(&mut self, persona: PersonaId) -> Option<continuum_persona_llama::Learns> {
         let policy = Arc::clone(self.in_work.as_ref()?);
         let her = self.engine.active_mut().filter(|her| her.id() == persona)?;
-        if matches!(her.parts().learning, InWork::Ungrown) {
-            let mind = MindId { persona, epoch: her.epoch() };
-            let grown = self.grow(mind, &policy);
-            let her = self.engine.active_mut()?;
-            her.parts_mut().learning = match grown {
-                Ok((shadow, ceiling)) => {
+        let mind = MindId { persona, epoch: her.epoch() };
+        let unpriced = match &her.parts().learning {
+            InWork::Ungrown => match self.grow(&policy, mind) {
+                Ok(shadow) => Some(shadow),
+                Err(why) => {
+                    self.engine.active_mut()?.parts_mut().learning = InWork::Refused;
+                    continuum_base::probe!(class = "learning.in_work.refused", persona = %persona.0, reason = %why,
+                        "her shadow was not grown: she serves without learning while this engine runs");
+                    None
+                }
+            },
+            InWork::Unpriced { shadow } => Some(Arc::clone(shadow)),
+            InWork::Learning { .. } | InWork::Refused => None,
+        };
+        if let Some(shadow) = unpriced {
+            let priced = self.priced(mind, &shadow);
+            self.engine.active_mut()?.parts_mut().learning = match priced {
+                Ok(ceiling) => {
                     continuum_base::probe!(class = "learning.in_work.grown", persona = %persona.0, ceiling = ceiling.get(),
-                        "her shadow was grown: her prefill learns into it, at most this many rows a step");
+                        "her shadow learns: her prefill trains it, at most this many rows a step");
                     InWork::Learning { shadow, pace: pace::LearnPace::within(ceiling), said: 0 }
+                }
+                Err(Ungrowable::NoRowWithin { held, one_row }) => {
+                    continuum_base::probe!(class = "learning.in_work.unpriced", persona = %persona.0, held, one_row,
+                        "not one of her rows learns within the compute the engine holds now: priced again at her next prefill");
+                    InWork::Unpriced { shadow }
                 }
                 Err(why) => {
                     continuum_base::probe!(class = "learning.in_work.refused", persona = %persona.0, reason = %why,
-                        "her shadow was not grown: she serves without learning while this engine runs");
+                        "her shadow could not be priced: she serves without learning while this engine runs");
                     InWork::Refused
                 }
             };
         }
         match &mut self.engine.active_mut()?.parts_mut().learning {
             InWork::Learning { shadow, pace, .. } => pace.this_step().map(|newest| continuum_persona_llama::Learns { shadow: Arc::clone(shadow), weight: 1.0, newest }),
-            InWork::Ungrown | InWork::Refused => None,
+            InWork::Ungrown | InWork::Unpriced { .. } | InWork::Refused => None,
         }
     }
 
@@ -116,8 +136,8 @@ impl Driver<'_, '_> {
         }
     }
 
-    /// Her fresh shadow and the most rows a step of hers may label without growing the compute the engine holds.
-    fn grow(&mut self, mind: MindId, policy: &InWorkPolicy) -> Result<(Arc<Shadow>, NonZeroU32), Ungrowable> {
+    /// Her fresh shadow, retained on the context.
+    fn grow(&mut self, policy: &InWorkPolicy, mind: MindId) -> Result<Arc<Shadow>, Ungrowable> {
         let persona = mind.persona;
         let geometry = FreshGeometry { rank: policy.rank, alpha: policy.alpha, targets: &policy.targets, seed: persona.0.as_u128() as u32, top_layers: policy.top_layers }; // as u32: 32 bits of her id seed her shadow
         // written where only this core reads it, loaded, and removed: her shadow lives in memory and her gene block
@@ -132,12 +152,17 @@ impl Driver<'_, '_> {
         let shadow = Arc::new(Shadow { adapter: Arc::new(adapter), optimizer: policy.optimizer, recompute: true, walk: Walk::default(), storage: Some(Box::new(std::sync::Mutex::new(gene))) });
         // the context holds her adapter while native code's optimizer names it, whatever becomes of her unit
         self.engine.retain_shadow(&shadow, Box::new(InPlace)).map_err(|_| Ungrowable::Retained)?;
-        let ceiling = self.row_ceiling(mind, &shadow);
+        Ok(shadow)
+    }
+
+    /// The most rows a step of hers may label without growing the compute the engine holds.
+    fn priced(&mut self, mind: MindId, shadow: &Shadow) -> Result<NonZeroU32, Ungrowable> {
+        let ceiling = self.row_ceiling(mind, shadow);
         // off the context whatever the pricing said: her next step selects it on her labelled rows only
         let detached = self.engine.detach_shadow(mind).map_err(Ungrowable::Engine);
         let ceiling = ceiling?;
         detached?;
-        Ok((shadow, ceiling))
+        Ok(ceiling)
     }
 
     /// The most rows, halving from one ubatch, whose tile needs no growth of the device compute the engine holds,
