@@ -315,24 +315,25 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
     `get_n_kv` pads them, plus the kernel's 512-row read padding), else it finds no slot; the K-shift commits every
     row; a bind commits every row she holds before the stream views them. The context's own KV is reserved too, so it
     costs ~0 once minds hold storage;
-  - giving back (a mechanism, decided by the law below): `llama_persona_storage_demote(ctx, persona, keep)` gives back a parked mind's rows from `keep` on
+  - giving back (the block layer's CUDA backend, below): `llama_persona_storage_demote(ctx, persona, keep)` gives back a parked mind's rows from `keep` on
     (synchronize, read them to pinned host rows, unmap); her next bind commits and uploads exactly those rows. Partial
     by design: a pair over the card by 0.3-0.47 GB (Codex, all 1,763 observations of streams-1653) gives back only its
     newest rows, never a whole mind. Unmapping is the costly call (204.8 us a granule), so a parked mind keeps her
     granules until pressure asks;
   - her recurrent state stays whole per mind (small), a separate resident of the same controller;
-  - **who decides is never a consumer** (Joel, 2026-12-07: "Consumers shouldn't even know about memory. They can keep
-    state but the system needs a holistic control over it all"). A turn, a step and the scheduler's driver never
-    commit rows, catch a shortage or pick who gives back (a first cut did, `driver/room.rs`; deleted in 6c7fda3e6a). The
-    commit is a page fault inside the engine; the decision is the authority's law (SHARED-RESOURCES, "Room by priority"):
-    - each mind's KV storage is a `Resident`: its row is her committed bytes on the device, `Elastic { floor: 0 }`
-      while she is parked (`Fixed` while bound: a turn's KV in flight), its way `cache_out` to pinned RAM at its
-      measured cost (her last restore's upload time), its QoS her lane class, aged by her wait;
-    - the Core is a `Composite` of its minds' Residents and its workspace, one holding on the node's authority, so a
-      shrink the law sends is shared among parked minds by the flexbox at their priority, never by a hand LRU;
-    - a bound mind's growth is spent from the Core's elastic claim; a commit the device cannot meet becomes that
-      claim's wait with its shortfall, the step waits (never refused), and the law's shrink of the lowest Residents
-      is what makes room; the shrink is answered on the engine thread at its next yield point;
+  - **memory is the OS's job, so here the block layer's** (Joel, 2026-12-07: "What kind of system would force everyone
+    using memory to think about where it's stored? That's the OS's job"). A consumer (the KV cache, a mind, the
+    scheduler, a feature) asks the block layer for bytes under a key, gets a handle and touches it. It never names a
+    tier, never commits, never catches a shortage, never states a cost or answers a shrink. Two wrong cuts on
+    2026-12-07 show the line: a driver loop that committed rows and evicted the coldest mind (deleted, 6c7fda3e6a), then
+    a per-mind `Resident` declaring places, cache-out ways and costs (a pager in every holder; never built). Instead:
+    - the block layer is the VM system: commit on touch is its page fault; it alone decides what is resident in VRAM,
+      pinned RAM or flash, from the touches it sees and the run queue (the prefetch oracle), and pages back on touch;
+    - it holds the engine's one claim on the node's authority; outside pressure arrives as that claim shrinking, and
+      it answers by paging its own blocks;
+    - the fork's reserve/commit/demote (`ggml-backend-reserve.h`, `llama_persona_storage_demote`) is its CUDA
+      backend, a mapped sparse file its unified-memory backend; the KV tensors view a block's address range, nothing
+      more;
     - the A->B->A bench (Cormac's `llama-switch-bench`) gates keeping graphs across a pointer move.
 - **The 5090's links, measured** (Codex, 16:16Z, 2 MiB host-to-device, serving live): pageable 13.54 GB/s, pinned
   23.58 GB/s; one copy engine (`asyncEngineCount` 1), so upload and write-back share it and the order is the pager's;
