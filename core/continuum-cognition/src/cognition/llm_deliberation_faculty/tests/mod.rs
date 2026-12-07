@@ -6,15 +6,20 @@
 // the payload did; nothing is cut at a size picked here.
 #[test]
 fn a_cut_act_records_that_it_did_not_land_and_what_it_was() {
-    let short = cut_act_fact("work/note({\"card\": \"a9c8f8ae\"");
+    let cut = |text: &str| HeldAct::of_text(text, crate::ai::types::FinishReason::Length).expect("a cut holds").fact();
+    let short = cut("work/note({\"card\": \"a9c8f8ae\"");
     assert!(short.contains("did not land"), "{short}");
     assert!(short.contains("a9c8f8ae"), "{short}");
     let long: String = format!("HEAD\n{}TAIL", "line of the payload\n".repeat(500));
-    let fact = cut_act_fact(&long);
+    let fact = cut(&long);
     assert!(fact.contains(&format!("after {} chars", long.chars().count())), "{fact}");
     assert!(fact.starts_with("my last act was CUT"), "{fact}");
     assert!(fact.contains("HEAD") && fact.contains("TAIL"), "both edges survive");
     assert!(fact.chars().count() < long.chars().count() / 2, "the record reads at a level, not the payload: {}", fact.chars().count());
+    // and (the M5 2026-12-06, Aiko): a runaway repeat is told as one, never as a cut
+    let repeated = HeldAct::of_text(&long, crate::ai::types::FinishReason::Repeated).expect("a repeat holds").fact();
+    assert!(repeated.starts_with("my last act was HALTED") && !repeated.contains("output limit"), "{repeated}");
+    assert_eq!(HeldAct::of_text(&long, crate::ai::types::FinishReason::Stop), None, "a finished answer is not held");
 }
 
 use super::*;

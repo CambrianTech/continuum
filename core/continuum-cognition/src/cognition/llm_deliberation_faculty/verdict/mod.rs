@@ -1,35 +1,10 @@
 use super::*;
 
 mod contribute;
+mod held_act;
 mod newest_refit;
 
-/// The working-memory record of a cut act: that it did not land, how long it ran, and what
-/// she was composing, so the next generation starts from it rather than re-deriving it. The
-/// payload's level of detail is the one codec's (`continuum_context::levels`, its head and tail
-/// with the count between when that is at most a quarter of it), never a cut chosen here: the
-/// record and her view decide together what of it she reads. Pure.
-pub(super) fn cut_act_fact(text: &str) -> String {
-    let chars = text.chars().count();
-    let composing = continuum_context::levels::summarize(text, continuum_context::levels::Shape::Output);
-    format!(
-        "my last act was CUT at the output limit after {chars} chars before a tool call was committed — it did not land, nothing ran. I was composing: {}",
-        composing.as_deref().unwrap_or(text) // unwrap_or: no summary of its shape is smaller, so the payload is its own level
-    )
-}
-
-/// What she is told when the engine halted her answer as a runaway repeat: that it looped, never
-/// that a limit cut it (the M5 2026-12-06: Aiko, told "CUT at the output limit" at 1,343 of 49,809
-/// tokens, wrote the same 82-token passage 13 times again every act, 13 times an hour).
-pub(super) fn repeated_act_fact(text: &str) -> String {
-    let summary = continuum_context::levels::summarize(text, continuum_context::levels::Shape::Output);
-    let composing = match summary.as_deref() {
-        Some(level) => level,
-        None => text, // no summary of its shape is smaller: the payload is its own level
-    };
-    format!(
-        "my last act was HALTED: what I was writing became one passage repeating itself over and over, so nothing ran. No limit cut it; written the same way it loops the same way. I say each thing once, shorter. I was composing: {composing}"
-    )
-}
+pub(crate) use held_act::{Held, HeldAct};
 
 impl LlmDeliberationFaculty {
     /// Turn an emitted tool-call into an [`Decision::Act`] verdict — the persona
