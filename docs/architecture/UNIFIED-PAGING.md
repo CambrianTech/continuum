@@ -301,39 +301,36 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
   native result), and the lane's water-mark control (above) governs how often that is paid. Growth is not predicted
   from a fixed window (a 60 s predictor's error rose from 14 to 447 rows on the next ten minutes); capacity is the
   placer's authoritative count.
-- **What row residency needs natively: streams of unequal, movable extents (Cormac, 2026-12-07, from the fork at
-  d19cbbed9).** Today a bind copies her rows to cell 0 of the stream and swaps the stream's whole cell table for hers
-  (`persona_commit_load`, llama-kv-cache-persona.cpp :318/:322/:336), so every mind starts at cell 0 and one table holds
-  one mind: Kimi's bind overwrites Sahar's first 100k rows whatever the sum. Upstream's only constraint is that streams
-  are equal (`n_ctx / n_seq`) and fixed at creation, the division that is always wrong. The design:
-  - each resident mind keeps her own stream and cell table (the persona move's per-stream rule holds unchanged); her
-    stream is a view at her offset and length in the one per-layer buffer, so attention reads only her rows and masks
-    no one else's (the M5's shared-pool loss of 8-15% at depth goes);
-  - one class in its own files (`llama-kv-streams.{h,cpp}`) owns extents over the per-layer buffer: place, grow,
-    shrink, release, view. It must own the view geometry where attention reads it, `get_k`/`get_v`
-    (llama-kv-cache.cpp:1458/1478, `ggml_view_4d` with a uniform `kv_size` stride, multi-stream and transposed V), not
-    only the `k_stream`/`v_stream` construction (Codex's source check, 16:54Z). Equal division is its default policy,
-    so the upstream PR is "variable-size non-unified KV streams", a plain llama-server win (a long and a short session
-    no longer get the same `n_ctx / N`), and our placement rides on the same class through hooks;
-  - a parked mind's extent stays where it is as clean cache; when the buffer is full the controller drops or shrinks
-    the coldest parked extent (the host has it) and places the next view there; placement is incremental bin packing
-    with a locality and fragmentation term (SPEED-BRAINSTORM, "Clustering policies"); the placer's count is
-    authoritative;
-  - her recurrent state is a separate resident (`persona_check_load` follows `cells[seq_id].tail` and reserves a free
-    recurrent cell, whatever the stream), so it gets its own residency in the same controller, never assumed kept with
-    her KV extent;
-  - `persona_moved()` invalidation and the fences stay at first; graphs are kept across a move only after the native
-    validator shows A->B->A logits equal across equal-length relocation, resize and recurrent continuity (Cormac
-    extends `llama-switch-bench` into that check).
+- **Built instead of movable extents (2026-12-07, sage 92689117e, continuum 21026662d0): each mind's storage is her own
+  reserved range, committed on touch.** Variable extents in one per-layer buffer break batched attention: `get_k`/`get_v`
+  (llama-kv-cache.cpp:1458/1478) view every stream with one `kv_size` stride. So instead every mind keeps a stream-shaped
+  storage of her own whose address range is reserved for her whole window (`cuMemAddressReserve`) and whose 2 MiB
+  granules are committed only under the rows she touches; binding her points the stream's tensors at it
+  (`llama_persona_view::point`, the M5's pointer move), so a switch moves 0 bytes and upstream's geometry is unchanged.
+  - the mechanism is one ggml interface, `ggml-backend-reserve.h` (reserve, commit, decommit, committed), offered by a
+    backend through its registry's proc address; CUDA implements it in `ggml-cuda/reserve.{cuh,cu}`, a backend without
+    it allocates whole as always; `llama-reserve.{h,cpp}` lays a memory's tensors out in a reserved range and commits or
+    releases rows of a tensor;
+  - who commits: `find_slot` commits the rows a step writes and reads before it answers (the used rows padded as
+    `get_n_kv` pads them, plus the kernel's 512-row read padding), else it finds no slot; the K-shift commits every
+    row; a bind commits every row she holds before the stream views them. The context's own KV is reserved too, so it
+    costs ~0 once minds hold storage;
+  - eviction: `llama_persona_storage_demote(ctx, persona, keep)` gives back a parked mind's rows from `keep` on
+    (synchronize, read them to pinned host rows, unmap); her next bind commits and uploads exactly those rows. Partial
+    by design: a pair over the card by 0.3-0.47 GB (Codex, all 1,763 observations of streams-1653) gives back only its
+    newest rows, never a whole mind. Unmapping is the costly call (204.8 us a granule), so a parked mind keeps her
+    granules until pressure asks;
+  - her recurrent state stays whole per mind (small), a separate resident of the same controller;
+  - next slice: the controller calls demote when a commit is refused (coldest parked mind first, the shortfall in
+    rows), and the A->B->A bench (Cormac's `llama-switch-bench`) gates keeping graphs across a pointer move.
 - **The 5090's links, measured** (Codex, 16:16Z, 2 MiB host-to-device, serving live): pageable 13.54 GB/s, pinned
   23.58 GB/s; one copy engine (`asyncEngineCount` 1), so upload and write-back share it and the order is the pager's;
   one 2 MiB granule maps in 7.5 us plus 16.8 us for access, but unmaps in 204.8 us. So mappings are kept across
   switches and residency changes rows inside them; a granule is unmapped only when the stream itself shrinks.
-- Step 1, built: no mind holds device memory of her own on a discrete GPU (the lifetime `reserve_storage` per mind,
-  `DeviceRoom` and `CoreRoom` deleted), so her rows move through the stream's own memory by the existing copy path.
-  Step 2, proposed: that copy made pinned, asynchronous and fenced as above.
+- Step 1 (built, then superseded): no whole per-mind storage on a discrete GPU; rows copied through the stream's own
+  memory. Step 2 (built 2026-12-07, above): per-mind storage reserved for her window and committed on touch.
 
-**Proposed (Joel, 2026-12-05): the stream's K/V is address space, committed on touch.** A mind's window is her address
+**Built on CUDA (2026-12-07; Joel, 2026-12-05): the stream's K/V is address space, committed on touch.** A mind's window is her address
 space, the model's whole window on every node, exactly as a process's is on a CPU core (THE-LANE-ON-SAGE, the table's
 first two rows): memory never sizes it, it decides which of her pages are resident. Today the context allocates the
 stream's own K/V for the whole window up front, one physical buffer per layer: idle on unified memory while a mind's
