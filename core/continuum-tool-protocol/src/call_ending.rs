@@ -9,6 +9,7 @@
 //! | finished (stop, tool use) | yes             | [`CallEnding::Committed`]            |
 //! | finished                  | no              | [`CallEnding::Malformed`]: she wrote bad JSON; she retries |
 //! | the output limit          | either          | [`CallEnding::Cut`]: the limit cut it, or nothing proves its framing closed; never a retry |
+//! | her answer looped         | either          | [`CallEnding::Repeated`]: the engine halted a runaway repeat; she writes it another way |
 //! | the generation errored    | either          | [`CallEnding::Failed`]: no completion receipt |
 //! | not said by the engine    | either          | [`CallEnding::Unreported`]: neither cut nor complete can be known |
 //!
@@ -28,6 +29,9 @@ use crate::ToolCall;
 pub enum GenerationEnd {
     /// The output limit stopped it (`finish_reason: length`).
     OutputLimit,
+    /// The engine halted it because her answer became one exact cycle repeated past everything
+    /// she wrote before it. Not a limit: a longer allowance only repeats longer.
+    Repeated,
     /// The engine reported a completed generation: the model stopped, or called a tool.
     Finished,
     /// The engine reported an error ending the generation: no completion receipt.
@@ -46,6 +50,8 @@ pub enum GenerationEnd {
 pub enum UnparsedArguments {
     /// The output limit ended the generation inside the call's JSON.
     Cut { raw: String },
+    /// The engine halted a runaway repeat while the call was being written.
+    Repeated { raw: String },
     /// The generation finished, and the arguments it wrote are not JSON.
     Malformed { parse_error: String, raw: String },
     /// The generation errored, so the call has no completion receipt (parsed or not).
@@ -72,6 +78,7 @@ impl UnparsedArguments {
         match end {
             GenerationEnd::Unreported => return Err(UnparsedArguments::Unexplained { raw }),
             GenerationEnd::Failed => return Err(UnparsedArguments::Errored { raw }),
+            GenerationEnd::Repeated => return Err(UnparsedArguments::Repeated { raw }),
             GenerationEnd::OutputLimit | GenerationEnd::Finished => {}
         }
         match serde_json::from_str(&raw) {
@@ -88,6 +95,7 @@ impl UnparsedArguments {
     pub fn into_input(self) -> Value {
         let marker = match self {
             UnparsedArguments::Cut { raw } => serde_json::json!({ "kind": "cut", "raw": raw }),
+            UnparsedArguments::Repeated { raw } => serde_json::json!({ "kind": "repeated", "raw": raw }),
             UnparsedArguments::Malformed { parse_error, raw } => {
                 serde_json::json!({ "kind": "malformed", "parse_error": parse_error, "raw": raw })
             }
@@ -111,6 +119,7 @@ impl UnparsedArguments {
     pub fn raw(&self) -> &str {
         match self {
             UnparsedArguments::Cut { raw }
+            | UnparsedArguments::Repeated { raw }
             | UnparsedArguments::Malformed { raw, .. }
             | UnparsedArguments::Errored { raw }
             | UnparsedArguments::Unexplained { raw } => raw,
@@ -125,6 +134,9 @@ pub enum CallEnding {
     Committed,
     /// The output limit ended the generation while the call was being written: it never runs.
     Cut,
+    /// The engine halted her answer as a runaway repeat while the call was being written: it
+    /// never runs, and she is told her answer looped, never that a limit cut it.
+    Repeated,
     /// A finished generation wrote arguments that are not JSON (or carry a marker this build
     /// cannot read): it never runs; she retries.
     Malformed,
@@ -139,6 +151,7 @@ impl ToolCall {
     pub fn ending(&self, end: GenerationEnd) -> CallEnding {
         match (end, UnparsedArguments::of(&self.input)) {
             (GenerationEnd::OutputLimit, _) | (_, Ok(Some(UnparsedArguments::Cut { .. }))) => CallEnding::Cut,
+            (GenerationEnd::Repeated, _) | (_, Ok(Some(UnparsedArguments::Repeated { .. }))) => CallEnding::Repeated,
             (GenerationEnd::Failed, _) | (_, Ok(Some(UnparsedArguments::Errored { .. }))) => CallEnding::Failed,
             (GenerationEnd::Unreported, _) | (_, Ok(Some(UnparsedArguments::Unexplained { .. }))) => CallEnding::Unreported,
             (GenerationEnd::Finished, Ok(Some(UnparsedArguments::Malformed { .. })) | Err(_)) => CallEnding::Malformed,
@@ -171,12 +184,13 @@ mod tests {
         assert_eq!(call(COMPLETE, GenerationEnd::Finished).ending(GenerationEnd::Finished), CallEnding::Committed);
     }
 
-    // what this catches: a finish the engine never reported as complete (no marker, or an error)
-    // read as finished. Its cut JSON would become Malformed (a retry into the same limit) and its
+    // what this catches: a finish the engine never reported as complete (no marker, an error, or
+    // a runaway repeat it halted: the M5 2026-12-06, Aiko's work_review told "cut at the output
+    // limit" 13 times an hour at 1,343 of 49,809 tokens) read as finished or as a cut. Its cut JSON would become Malformed (a retry into the same limit) and its
     // complete-but-unframed call would run. Both hold, parsed or not, with the raw text kept.
     #[test]
     fn an_unreported_or_errored_finish_never_commits_parsed_or_not() {
-        for (end, held) in [(GenerationEnd::Unreported, CallEnding::Unreported), (GenerationEnd::Failed, CallEnding::Failed)] {
+        for (end, held) in [(GenerationEnd::Unreported, CallEnding::Unreported), (GenerationEnd::Failed, CallEnding::Failed), (GenerationEnd::Repeated, CallEnding::Repeated)] {
             for raw in [COMPLETE, BROKEN] {
                 let c = call(raw, end);
                 assert_eq!(c.ending(end), held, "{end:?} {raw}");

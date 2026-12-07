@@ -733,6 +733,26 @@ impl LlmDeliberationFaculty {
         // JSON at the limit is still a cut, since nothing proves its framing closed.
         if !self.tools.is_empty() {
             let end = resp.finish_reason.generation_end();
+            // A call the engine halted as a runaway repeat: held like a cut, but she is told it looped.
+            let repeated = |calls: &&[crate::ai::types::ToolCall]| calls.iter().any(|call| call.ending(end) == crate::ai::types::CallEnding::Repeated);
+            if let Some(calls) = resp.tool_calls.as_deref().filter(repeated) {
+                let composing: String = calls.iter().map(|call| format!("{}({})", call.name, call.input)).collect();
+                continuum_base::probe!(
+                    class = "delib.emission.repeated_tool_call",
+                    persona = %self.persona_name,
+                    calls = calls.len(),
+                    "the engine halted a runaway repeat inside a tool call: nothing ran, and her allowance is unchanged"
+                );
+                if let Some(wm) = &self.working_memory {
+                    wm.record_fact(&repeated_act_fact(&composing));
+                }
+                let call = crate::ai::types::ToolCall {
+                    id: "tool-attempt-repeated".to_string(),
+                    name: crate::cognition::tool_executor::command_executor::REPEATED_SENTINEL.to_string(),
+                    input: serde_json::json!({}),
+                };
+                return Some(self.act_verdict(vec![call], &resp, ws.activity_room_id));
+            }
             let cut = |calls: &&[crate::ai::types::ToolCall]| calls.iter().any(|call| call.ending(end) == crate::ai::types::CallEnding::Cut);
             if let Some(calls) = resp.tool_calls.as_deref().filter(cut) {
                 let composing: String = calls.iter().map(|call| format!("{}({})", call.name, call.input)).collect();
@@ -765,7 +785,7 @@ impl LlmDeliberationFaculty {
         // under lived sampling a fresh draw rarely spirals identically), never
         // a candidate answer. Her cut text rides the fault head so the glass
         // box shows what she was mid-way through.
-        if matches!(resp.finish_reason, FinishReason::Length)
+        if matches!(resp.finish_reason, FinishReason::Length | FinishReason::Repeated)
             && resp.tool_calls.as_ref().is_none_or(|c| c.is_empty())
             && !resp.text.trim().is_empty()
         {
@@ -784,15 +804,15 @@ impl LlmDeliberationFaculty {
             // her another generation that starts from that record. A speak-only mind
             // keeps the fault path below.
             if !self.tools.is_empty() {
-                if let Some(wm) = &self.working_memory {
-                    wm.record_fact(&cut_act_fact(&resp.text));
-                }
-                let call = crate::ai::types::ToolCall {
-                    id: "tool-attempt-cut-at-limit".to_string(),
-                    name: crate::cognition::tool_executor::command_executor::CUT_AT_LIMIT_SENTINEL
-                        .to_string(),
-                    input: serde_json::json!({}),
+                use crate::cognition::tool_executor::command_executor::{CUT_AT_LIMIT_SENTINEL, REPEATED_SENTINEL};
+                let (fact, id, note) = match resp.finish_reason {
+                    FinishReason::Repeated => (repeated_act_fact(&resp.text), "tool-attempt-repeated", REPEATED_SENTINEL),
+                    _ => (cut_act_fact(&resp.text), "tool-attempt-cut-at-limit", CUT_AT_LIMIT_SENTINEL),
                 };
+                if let Some(wm) = &self.working_memory {
+                    wm.record_fact(&fact);
+                }
+                let call = crate::ai::types::ToolCall { id: id.to_string(), name: note.to_string(), input: serde_json::json!({}) };
                 return Some(self.act_verdict(vec![call], &resp, ws.activity_room_id));
             }
             // Its ends at the codec's Output level (head and tail, never a head cut), else whole.

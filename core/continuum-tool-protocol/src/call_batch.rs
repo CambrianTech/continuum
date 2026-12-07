@@ -155,7 +155,7 @@ mod tests {
     // nothing). Only a reported finish, or the substrate's own calls, commit.
     #[test]
     fn only_a_reported_finish_commits_valid_json() {
-        for end in [GenerationEnd::OutputLimit, GenerationEnd::Failed, GenerationEnd::Unreported] {
+        for end in [GenerationEnd::OutputLimit, GenerationEnd::Repeated, GenerationEnd::Failed, GenerationEnd::Unreported] {
             let batch = CallBatch::classify([parsed("a"), parsed("b")], CallOrigin::Generated(end));
             assert_eq!(batch.committed().count(), 0, "{end:?}");
             assert_eq!(batch.held().count(), 2, "{end:?}");

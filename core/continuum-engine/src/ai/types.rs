@@ -515,6 +515,9 @@ pub struct GenerationTiming {
 pub enum FinishReason {
     Stop,
     Length,
+    /// The engine halted her answer as a runaway repeat (one exact cycle past everything she
+    /// wrote before it): never a limit, so it is never read as one.
+    Repeated,
     ToolUse,
     Error,
     /// The stream ended without the backend saying why (no `finish_reason` arrived). Not a
@@ -531,6 +534,7 @@ impl FinishReason {
     pub fn generation_end(self) -> continuum_tool_protocol::GenerationEnd {
         match self {
             FinishReason::Length => continuum_tool_protocol::GenerationEnd::OutputLimit,
+            FinishReason::Repeated => continuum_tool_protocol::GenerationEnd::Repeated,
             FinishReason::Unreported => continuum_tool_protocol::GenerationEnd::Unreported,
             FinishReason::Error => continuum_tool_protocol::GenerationEnd::Failed,
             FinishReason::Stop | FinishReason::ToolUse => continuum_tool_protocol::GenerationEnd::Finished,
@@ -543,6 +547,7 @@ impl std::fmt::Display for FinishReason {
         match self {
             FinishReason::Stop => write!(f, "stop"),
             FinishReason::Length => write!(f, "length"),
+            FinishReason::Repeated => write!(f, "repeated"),
             FinishReason::ToolUse => write!(f, "tool_use"),
             FinishReason::Error => write!(f, "error"),
             FinishReason::Unreported => write!(f, "unreported"),

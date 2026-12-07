@@ -228,6 +228,7 @@ pub(super) fn carries_media(request: &TextGenerationRequest) -> bool {
 pub(super) fn finish_reason(end: GenerationEnd, called: bool) -> FinishReason {
     match end {
         GenerationEnd::OutputLimit => FinishReason::Length,
+        GenerationEnd::Repeated => FinishReason::Repeated,
         _ if called => FinishReason::ToolUse,
         _ => FinishReason::Stop,
     }

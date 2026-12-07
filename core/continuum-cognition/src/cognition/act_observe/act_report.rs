@@ -29,6 +29,8 @@ pub enum ActReport {
     ThinkOnly,
     /// The generation reached its output limit.
     Cut(CutIn),
+    /// The engine halted her answer as a runaway repeat: nothing landed.
+    Repeated,
     /// She wrote a call's arguments with no tool name.
     Nameless,
     /// She chose silence, in her own words when she gave them.
@@ -66,7 +68,7 @@ impl ActReport {
     /// refusal or a failed model call is never one of hers and leaves it (Codex on §8b).
     pub fn run_effect(&self) -> RunEffect {
         match self {
-            Self::ThinkOnly | Self::Cut(CutIn::Thought) | Self::Nameless => RunEffect::Extends,
+            Self::ThinkOnly | Self::Cut(CutIn::Thought) | Self::Nameless | Self::Repeated => RunEffect::Extends,
             Self::Answered | Self::Called { .. } | Self::Unfulfilled { .. } | Self::Passed { .. } | Self::Cut(CutIn::Answer) => RunEffect::Ends,
             Self::Withheld | Self::Deferred | Self::CapacityRefused | Self::InferenceFailed => RunEffect::Leaves,
         }
@@ -87,6 +89,7 @@ impl From<ReportedNote> for ActReport {
             ReportedNote::ThinkOnly => Self::ThinkOnly,
             ReportedNote::ThoughtCut => Self::Cut(CutIn::Thought),
             ReportedNote::CutAtLimit => Self::Cut(CutIn::Answer),
+            ReportedNote::Repeated => Self::Repeated,
             ReportedNote::NamelessArgs => Self::Nameless,
         }
     }
@@ -145,11 +148,12 @@ mod tests {
             (ReportedNote::ThinkOnly, ActReport::ThinkOnly),
             (ReportedNote::ThoughtCut, ActReport::Cut(CutIn::Thought)),
             (ReportedNote::CutAtLimit, ActReport::Cut(CutIn::Answer)),
+            (ReportedNote::Repeated, ActReport::Repeated),
             (ReportedNote::NamelessArgs, ActReport::Nameless),
         ] {
             assert_eq!(ActReport::of(&acted(&[note.name()])), report, "{note:?}");
         }
-        for empty in [ActReport::ThinkOnly, ActReport::Nameless, ActReport::Cut(CutIn::Thought)] {
+        for empty in [ActReport::ThinkOnly, ActReport::Nameless, ActReport::Cut(CutIn::Thought), ActReport::Repeated] {
             assert_eq!(empty.run_effect(), RunEffect::Extends, "{empty:?} is one of her empty acts");
         }
         assert_eq!(ActReport::Cut(CutIn::Answer).run_effect(), RunEffect::Ends, "a cut inside her answer was saying something");
