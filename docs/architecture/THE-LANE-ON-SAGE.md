@@ -42,12 +42,12 @@ register file.
   and be responsive, like a cpu core hosting many programs. It's literally named Core"). A switch between minds whose
   state is resident moves zero bytes, on both kinds of GPU memory (Joel: "Obviously we have two different kinds of
   memory GPU ... It's fundamental"):
-  - unified memory: each mind's state is her own mapped block, and the Core points at it (0.01 ms on the 35B);
-  - discrete memory: VRAM holds one KV cell pool every resident mind shares, each mind a sequence holding only the
+  - unified memory (the device reads host memory, by the topology the backend reports): each mind's state is her own mapped block, and the Core points at it (0.01 ms on the 35B);
+  - discrete memory (the device has its own memory, by reported topology): VRAM holds one KV cell pool every resident mind shares, each mind a sequence holding only the
     cells her tokens use, and a switch decodes another sequence. Only a mind entering or leaving VRAM moves, by DMA
     overlapped with decode, under measured pressure (UNIFIED-PAGING.md, `Pooled`).
   Never a copy loop, never an encoding, never a switch that copies the occupant out and the next mind in.
-- **Replaced (2026-12-07): one context, one stream, one bound occupant** (`unified_tier.rs`, `STREAMS = 1`). On a
+- **Being replaced (target set 2026-12-07; built when a VRAM-resident switch measures zero bytes on the 5090): one context, one stream, one bound occupant** (`unified_tier.rs`, `STREAMS = 1`). On a
   discrete GPU it made every switch two synchronous full-KV copies: the 5090, 1,377 forced switches at 503 ms each,
   693 s of a 900 s window (Codex, build 2671).
 - **One mind or a batch per step, by measured cost.** Batched decode in one graph measured faster at every depth on
@@ -167,6 +167,6 @@ p50 (the rotating learner above) is worse. Each change carries the 15-minute liv
 
 ## Open questions
 
-1. **Answered (2026-12-07): several minds bound at once, in one cell pool.** Each resident mind is a sequence of the
+1. **Decided (2026-12-07), not yet built: several minds bound at once, in one cell pool.** Each resident mind is a sequence of the
    one context holding only her cells; the one-stream Core is replaced (above).
 2. **Chunked prefill under the bound** (Codex): does any caller rely on a turn's prefill landing in one piece?

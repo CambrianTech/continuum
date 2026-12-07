@@ -151,13 +151,13 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
 - `MindStorage` answers `storage_for(StorageAsk { mind, window })` with a held object whose drop returns its room,
   and is a `Resident` reporting each mind's storage, tier and how it varies;
 - `Unified`: her storage a block over her mapped file; parked, the OS pages it;
-- `Pooled` (discrete memory): VRAM holds one KV cell pool every resident mind shares, each mind a sequence holding
+- `Pooled` (target, not yet built; a device with its own memory, by the topology the backend reports, never by OS or vendor): VRAM holds one KV cell pool every resident mind shares, each mind a sequence holding
   only the cells her tokens use, so a switch between resident minds is decoding another sequence and moves zero
   bytes. A mind leaves VRAM only when measured pressure says the pool is full: her cells go to one pinned host block of
   the same layout (leased as RAM), asynchronously on a copy stream ordered by events, and come back the same way before
   her first step, overlapped with the steps of minds already resident. Every rebind goes through `persona_moved()` so a
   CUDA graph never replays a stale address.
-- **Replaced (2026-12-07): the bound mind owning the stream's whole backing.** Steps 1-2 below made a discrete GPU's
+- **Being replaced (target set 2026-12-07): the bound mind owning the stream's whole backing.** Steps 1-2 below made a discrete GPU's
   Core one stream sized at the whole context, with every other mind in host memory, so every switch copied the
   occupant out and the next mind in. On the 5090 that was 1,377 forced switches at 503 ms each, 693 s of a 900 s window
   (Codex, build 2671). Joel: "The switches are backwards ... like a cpu core hosting many programs"; "Obviously we have

@@ -386,13 +386,14 @@ literally named Core"):
 
 **Two kinds of GPU memory, one design** (Joel, 2026-12-07: "Obviously we have two different kinds of memory GPU ...
 It's fundamental"):
-- **Unified memory** (Apple silicon): the device reads host memory. Each mind's KV is her own mapped block; a switch
+- **Unified memory** (the device reads host memory, as Apple silicon does; decided by the topology the backend reports, never by OS or vendor). Each mind's KV is her own mapped block; a switch
   points the Core at it, zero bytes moved; a parked mind is paged by the OS.
-- **Discrete memory** (CUDA, the Radeon, Windows): VRAM is the fast tier and host RAM (pinned) the tier below. VRAM
+- **Discrete memory** (the device has its own memory, as the 5090 and the Radeon do; by reported topology): VRAM is the fast tier and host RAM (pinned) the tier below. VRAM
   holds one KV cell pool that every resident mind shares, each mind a sequence holding only the cells her tokens use.
   A switch between minds resident in VRAM is decoding another sequence: zero bytes moved. Only a mind entering or
   leaving VRAM moves, by DMA overlapped with decode, when measured pressure says the pool is full.
 - One flash tier below both: one block write (or mmap).
+- Status: the target. The discrete pool is built when a switch between two VRAM-resident minds is measured at zero bytes on the 5090 (card ae98f092).
 
 Never, on either kind: a context-sized region the bound mind owns alone; a switch that copies the occupant out and the
 next mind in; a design proven on one memory kind and assumed on the other. A switch or paging change states its
