@@ -128,9 +128,12 @@ impl Learning {
     pub(super) fn queue(&mut self, job: Job) {
         if let Job::Told(Told::Release { seat }) = &job {
             // A release follows all earlier work on its seat, including an uncommitted checkpoint.
-            let after_own = self.waiting.iter().rposition(|prior| prior.seat_id() == *seat).map_or(0, |i| i + 1);
             let ready_releases = self.waiting.iter().take_while(|prior| self.can_release_between_steps(prior)).count();
-            self.waiting.insert(after_own.max(ready_releases), job);
+            let position = match self.waiting.iter().rposition(|prior| prior.seat_id() == *seat) {
+                Some(prior) => ready_releases.max(prior + 1),
+                None => ready_releases,
+            };
+            self.waiting.insert(position, job);
         } else {
             self.waiting.push_back(job);
         }
