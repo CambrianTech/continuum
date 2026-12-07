@@ -785,10 +785,10 @@ impl TrainingTriggerState {
 
     /// `key`'s competence signature over the rows `counted`: the one minted for these same rows if there
     /// is one, otherwise minted now (every example of every pending row embedded) and kept for the next
-    /// pass. The rows are read one at a time and each is dropped once its examples are embedded, so the
-    /// mint holds one row and the vectors, never her history: on the 5090 a cold start read Kimi's whole
-    /// bucket (784 rows, 4.67 GB of batches) to mint and hit the host memory guard at ~42 GiB (Codex,
-    /// 2026-12-07).
+    /// pass. The rows are read one at a time and each is dropped once its examples are framed, so the
+    /// mint holds one row and her framed texts, never her history: on the 5090 a cold start read Kimi's
+    /// whole bucket (784 rows, 4.67 GB of batches; 131 MB framed) to mint and hit the host memory guard
+    /// at ~42 GiB (Codex, 2026-12-07).
     async fn signature_of(&self, key: &BucketKey, counted: &[Counted]) -> Option<crate::genome::signature::GeneSignature> {
         let seen = RowsSeen::of(counted);
         if let Some((minted_from, signature)) = self.on_engine.signatures.lock().get(key) {
@@ -803,21 +803,17 @@ impl TrainingTriggerState {
                 return None;
             }
         };
-        let mut mint = super::competence::SignatureMint::begin(key.persona_id, format!("inline:{}", key.trait_kind)).await;
-        let mut added = Ok(());
+        let mut mint = super::competence::SignatureMint::begin(key.persona_id, format!("inline:{}", key.trait_kind));
         for row in counted {
-            added = match store.arrival_of(row.id).await {
-                Ok(arrival) => mint.add(arrival.examples.iter()).await,
+            match store.arrival_of(row.id).await {
+                Ok(arrival) => mint.add(arrival.examples.iter()),
                 Err(why) => {
                     continuum_base::probe!(class = "training.on_engine.signature_unread", persona = %key.persona_id, submission = %row.id, reason = %why, "a row could not be read to mint her signature; the competence routes without one this pass");
-                    Err(why.to_string())
+                    return None;
                 }
-            };
-            if added.is_err() {
-                break;
             }
         }
-        let minted = mint.finish(&key.trait_kind, added)?;
+        let minted = mint.finish(&key.trait_kind).await?;
         self.on_engine.signatures.lock().insert(key.clone(), (seen, minted.clone()));
         Some(minted)
     }

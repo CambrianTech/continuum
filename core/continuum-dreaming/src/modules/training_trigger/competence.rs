@@ -9,45 +9,39 @@ use crate::genome::gene_trial::{Adoption, TrialState};
 use crate::genome::signature::GeneSignature;
 
 /// The embedding-space signature of a corpus, named `name` (an inline dataset is named by its trait),
-/// minted from parts that arrive one submission row at a time: each part's
-/// texts are hashed and embedded and then dropped, and only the vectors are kept. The signature, its
-/// corpus hash and its size are those of minting the whole corpus at once; the memory is one part's
-/// text plus the vectors. On the 5090 a bucket held as text was 4.67 GB, and a cold start that minted
-/// from it hit the host memory guard at ~42 GiB (Codex, 2026-12-07).
+/// gathered from parts that arrive one submission row at a time: each row's examples are framed and
+/// hashed, then the row is dropped, and only the framed texts are kept for the one batched embed. On
+/// the 5090 a learner decoded Kimi's whole bucket to mint (784 rows, 4.67 GB of batches, nearly all of
+/// it lived state; her framed texts are 131 MB) and a cold start hit the host memory guard at ~42 GiB
+/// (Codex, 2026-12-07). The signature, corpus hash and size are those of the corpus minted at once.
 pub(crate) struct SignatureMint {
     trace: SignatureTrace,
     name: String,
-    embedder: std::sync::Arc<dyn crate::ai::embedding::EmbeddingProvider>,
     corpus: CorpusHash,
-    /// Every text's vector, in corpus order: one per text added.
-    embeddings: Vec<Vec<f32>>,
+    /// Every example's framed text, in corpus order.
+    texts: Vec<String>,
 }
 
 impl SignatureMint {
-    pub(crate) async fn begin(persona: uuid::Uuid, name: String) -> Self {
-        let mut trace = SignatureTrace::begin(persona);
+    pub(crate) fn begin(persona: uuid::Uuid, name: String) -> Self {
+        Self { trace: SignatureTrace::begin(persona), name, corpus: CorpusHash::default(), texts: Vec::new() }
+    }
+
+    /// Frame and hash one part of the corpus; the part itself is not kept.
+    pub(crate) fn add<'a>(&mut self, examples: impl Iterator<Item = &'a TrainingExample>) {
+        self.texts.extend(self.corpus.add(examples));
+    }
+
+    /// The signature of every part added, or `None` when the mint failed: the learning proceeds and
+    /// the gene routes by fallback.
+    pub(crate) async fn finish(mut self, trait_kind: &str) -> Option<GeneSignature> {
+        let bytes = self.corpus.hasher.bytes() as usize; // as: a probe's byte count
+        self.trace.reached("framed", self.texts.len(), bytes);
         let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
-        trace.reached("embedder_resolved", 0, 0);
-        Self { trace, name, embedder, corpus: CorpusHash::default(), embeddings: Vec::new() }
-    }
-
-    /// Hash and embed one part of the corpus.
-    pub(crate) async fn add<'a>(&mut self, examples: impl Iterator<Item = &'a TrainingExample> + Send) -> Result<(), String> {
-        let texts = self.corpus.add(examples);
-        if texts.is_empty() {
-            return Ok(());
-        }
-        let embedded = GeneSignature::embed(&texts, &self.embedder).await?;
-        self.embeddings.extend(embedded);
-        self.trace.reached("embedded", self.embeddings.len(), self.corpus.hasher.bytes() as usize); // as: a probe's byte count
-        Ok(())
-    }
-
-    /// The signature of every part added, or `None` when a part or the mint failed: the learning
-    /// proceeds and the gene routes by fallback.
-    pub(crate) fn finish(mut self, trait_kind: &str, added: Result<(), String>) -> Option<GeneSignature> {
+        self.trace.reached("embedder_resolved", self.texts.len(), bytes);
         let corpus = self.corpus.finish(self.name);
-        let minted = added.and_then(|()| GeneSignature::of_embeddings(&self.embeddings, corpus, &self.embedder, continuum_base::time::EpochMs::now().millis()));
+        let minted = GeneSignature::mint(&self.texts, corpus, &embedder, continuum_base::time::EpochMs::now().millis()).await;
+        self.trace.reached("embedded", self.texts.len(), bytes);
         self.trace.done = true;
         match minted {
             Ok(sig) => Some(sig),

@@ -117,15 +117,9 @@ impl GeneSignature {
         embedder: &Arc<dyn EmbeddingProvider>,
         now_ms: u64,
     ) -> Result<Self, String> {
-        let embeddings = Self::embed(corpus_texts, embedder).await?;
-        Self::of_embeddings(&embeddings, corpus, embedder, now_ms)
-    }
-
-    /// Embed one part of a corpus through the ONE embedding lane, checked: a vector for every text,
-    /// each of the embedder's dimension. A corpus too large to hold as text at once is embedded part by
-    /// part and its vectors kept ([`Self::of_embeddings`]): the 5090's learner held 4.67 GB of one
-    /// bucket's examples as text to mint from it (Codex, 2026-12-07).
-    pub async fn embed(corpus_texts: &[String], embedder: &Arc<dyn EmbeddingProvider>) -> Result<Vec<Vec<f32>>, String> {
+        if corpus_texts.is_empty() {
+            return Err("gene signature mint refused: empty corpus (routing by noise)".into());
+        }
         let started = std::time::Instant::now();
         // One batched pass over the corpus (card d157d382): text by text cost a call and a
         // lease per example.
@@ -153,24 +147,9 @@ impl GeneSignature {
                 e.len()
             ));
         }
-        Ok(embeddings)
-    }
-
-    /// The signature of a corpus from its embeddings: the normalized mean as centroid, cluster
-    /// centroids as subspaces, and the region its own examples measure. An empty corpus fails loud.
-    pub fn of_embeddings(
-        embeddings: &[Vec<f32>],
-        corpus: CorpusRef,
-        embedder: &Arc<dyn EmbeddingProvider>,
-        now_ms: u64,
-    ) -> Result<Self, String> {
-        if embeddings.is_empty() {
-            return Err("gene signature mint refused: empty corpus (routing by noise)".into());
-        }
-        let dim = embedder.dim();
         // Centroid: mean of (already-normalized) embeddings, re-normalized.
         let mut centroid = vec![0.0f32; dim];
-        for e in embeddings {
+        for e in &embeddings {
             for (c, x) in centroid.iter_mut().zip(e) {
                 *c += x;
             }
@@ -183,7 +162,7 @@ impl GeneSignature {
 
         // Subspaces: the shared clustering kernel, largest themes first.
         let mut clusters = crate::ai::embedding::vector_math::detect_clusters(
-            embeddings,
+            &embeddings,
             SUBSPACE_MIN_SIMILARITY,
             SUBSPACE_MIN_CLUSTER_SIZE,
         );
@@ -217,7 +196,7 @@ impl GeneSignature {
             parent: None,
             region: None,
         };
-        minted.region = region_of(&minted, embeddings);
+        minted.region = region_of(&minted, &embeddings);
         Ok(minted)
     }
 
@@ -340,25 +319,6 @@ mod tests {
             .await
             .expect_err("empty corpus must refuse");
         assert!(err.contains("empty corpus"), "{err}");
-    }
-
-    // what this catches (the 5090, 2026-12-07: a learner minted from 4.67 GB of one bucket held as
-    // text and hit the host memory guard): a corpus embedded part by part, its vectors kept, minting a
-    // different signature than the whole corpus at once, so a bounded mint would route differently.
-    #[tokio::test]
-    async fn a_corpus_embedded_in_parts_mints_the_signature_of_the_whole() {
-        let embedder: Arc<dyn EmbeddingProvider> = Arc::new(LexicalEmbedder::default());
-        let texts: Vec<String> = ["fold the list", "map the vector", "fold the tree", "recursion base case", "map the list"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let whole = GeneSignature::mint(&texts, corpus_ref(), &embedder, 1_000).await.expect("mint");
-        let mut parts = Vec::new();
-        for part in texts.chunks(2) {
-            parts.extend(GeneSignature::embed(part, &embedder).await.expect("embedded"));
-        }
-        let assembled = GeneSignature::of_embeddings(&parts, corpus_ref(), &embedder, 1_000).expect("minted");
-        assert_eq!(assembled, whole, "the same centroid, subspaces and region as one mint");
     }
 
     // what this catches (card d157d382, the 5090 2026-10-10): a signature minted text by
