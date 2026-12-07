@@ -316,6 +316,26 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
   file's pages as the host side: pageable, staged by the driver, correct but not overlapped. The bounded pinned
   staging ring that overlaps them with decode is the next slice, measured against this one (a 6.41 GB restore is
   ~0.47 s at the 13.54 GB/s Codex measured for warm pageable H2D). The one-off's scratch key is not built yet.
+- **Handles both ways: the governor and each holder call into each other (Joel, 2026-12-07; proposed, Codex and
+  Cormac to review).** The block above still sizes her storage up front: the core asks the fork
+  `llama_persona_storage_bytes`, maps her whole window, and charges it whole though the file is sparse. That
+  number is a guess made to break the chicken-and-egg (the governor needs bytes before the fork has rows), and the
+  ledger is wrong until she fills it. Handles remove the guess:
+  - **Governor to holder.** At context build the governor hands the fork one memory handle, a C table of function
+    pointers plus its context (`grow(key, bytes) -> span`, `release(key)`), backed in Rust by a closure over the
+    block layer. The fork never allocates her rows: a move that needs room calls `grow` then, for exactly the rows
+    it writes; the governor charges and places them and returns the span. Unified returns a span the device views;
+    Dedicated a host span, copied through the staging ring the governor owns. The fork reads and writes at the span.
+  - **Holder declares, governor asks.** Each holder registers its handle with its own requirements, the
+    STAGE-CONTRACT `Lever { least, most, left }` and `cost(unit)`. The governor may call `reduce(key, to)` on the
+    holder, only within what the holder declared (never below `least`), so an ask is a negotiation the holder
+    already agreed to: never a lockout or a refusal. The holder complies; it never picks who gives back.
+  - **Holder to governor.** The governor holds each mind's mover handle and calls park, restore and evict on its
+    own decision; consumers never decide when, the fork never decides where.
+  What it deletes: `llama_persona_storage_bytes` and the attach-once-at-window-size, the fork's last private
+  allocation (`llama_persona_rows::resize` on non-Core contexts), and the one-off the ledger learns about after:
+  a one-off is a `grow` under its own ephemeral key, a claim the placer sees before the bytes exist. The block
+  above stays as the step this builds on (storage over caller memory on every device).
 - **Residency by row, not by stream (2026-12-07, from the 5090's receipts).** A parked mind's rows still in VRAM are a
   clean cache: the host holds every row already (b9df84e51e, 15:58-16:13Z: KV in 7.91 TB over 1,766 switch-ins, KV out
   0.26 GB total). So the stream's cells belong to whichever mind wrote them last; a switch-in uploads only her rows
