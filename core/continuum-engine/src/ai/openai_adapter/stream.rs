@@ -772,6 +772,7 @@ impl OpenAICompatibleAdapter {
             routing: None,
             error: None,
             timing,
+            generated: None,
         })
     }
 }

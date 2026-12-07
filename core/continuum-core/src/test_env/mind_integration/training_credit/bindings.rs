@@ -205,6 +205,7 @@ use super::*;
                 routing: None,
                 error: None,
                 timing: None,
+                generated: None,
             },
         };
         let credit = CapturedCredit {

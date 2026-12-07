@@ -284,7 +284,25 @@ impl AIProviderAdapter for LlamaCppAdapter {
             Ok(backend.render_chat_turn(&body.to_string(), &registry_template, llama::ReasoningFormat::Auto)?)
         };
         let render_started = Instant::now();
-        let (prompt, collected_media, chat_render) = if !super::chat_turn::carries_media(&request) {
+        // A whole send that holds turns she wrote on this engine sends them as her ids (`spliced`); a splice the
+        // template refuses is said, and her turn renders whole from text.
+        let spliced = match dispatched.terms().after.is_none() && !super::chat_turn::carries_media(&request) {
+            true => match continuum_base::time_sync!("inference.render_spliced", { super::spliced::spliced(&request, thinking, &render_body) }) {
+                Ok(spliced) => spliced,
+                Err(refused) => {
+                    continuum_base::probe!(class = "inference.splice.refused", request = ?request.request_id, refused = %refused, "her turns could not be spliced as her ids: her prompt renders whole");
+                    None
+                }
+            },
+            false => None,
+        };
+        let (spliced_parts, spliced_render) = match spliced {
+            Some(spliced) => (Some(spliced.parts), Some(spliced.render)),
+            None => (None, None),
+        };
+        let (prompt, collected_media, chat_render) = if let Some(render) = spliced_render {
+            (String::new(), Vec::new(), Some(render))
+        } else if !super::chat_turn::carries_media(&request) {
             let rendered = continuum_base::time_sync!("inference.render_chat", {
                 match dispatched.terms().after {
                     Some(_) => super::chat_turn::continuation_request(&request, thinking),
@@ -376,8 +394,9 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // checkpoints her there and her next act prefills only what follows.
         let rendered_at = Instant::now();
         // a continuation's tail is no view: it is checkpointed at its seam (`HeldViews::after`), never rendered again
-        let stable_prefix = match (&chat_render, dispatched.terms().after) {
-            (Some(render), None) => super::chat_turn::view_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?,
+        // a spliced prompt is checkpointed at the seam after her last span (`HeldViews::spliced`), never rendered again
+        let stable_prefix = match (&chat_render, dispatched.terms().after, &spliced_parts) {
+            (Some(render), None, None) => super::chat_turn::view_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?,
             _ => None,
         };
         // Where an act's submit time goes before her turn reaches the Core (the M5, 2026-11-26: submit to
@@ -411,6 +430,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let prompt_for_blocking = prompt.clone();
         let stable_for_blocking = stable_prefix;
         let after_for_blocking = dispatched.terms().after;
+        let spliced_for_blocking = spliced_parts;
         let stop_for_closure = stop_owned.clone();
         let request_for_blocking = request.request_id.clone();
         // Her need rides this call's scope; read here, before the blocking hop leaves it.
@@ -492,7 +512,10 @@ impl AIProviderAdapter for LlamaCppAdapter {
                         allocation, persona_id, stream,
                         crate::inference::backends::llamacpp::TurnPrompt { text: match after_for_blocking {
                             Some(generation) => crate::inference::backends::llamacpp::PromptText::After { generation, tail: super::chat_turn::tail_of(&prompt_for_blocking).map_err(|refused| InferenceError::Protocol(refused.to_string()))? },
-                            None => crate::inference::backends::llamacpp::PromptText::Whole { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)) },
+                            None => match spliced_for_blocking.as_deref() {
+                                Some(parts) => crate::inference::backends::llamacpp::PromptText::Spliced { parts },
+                                None => crate::inference::backends::llamacpp::PromptText::Whole { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)) },
+                            },
                         }, urgency, request: request_for_blocking.as_deref() },
                         max_tokens,
                         sampler,
@@ -571,7 +594,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             )
             .map_err(|e| format!("generate_with_media task panicked: {e}"))?
         };
-        let crate::inference::backends::llamacpp::Answer { text: written, ids, facts } = result?;
+        let crate::inference::backends::llamacpp::Answer { text: written, ids, facts, generated } = result?;
         let tokens = facts.generated;
         // What she wrote, read by the render that produced her prompt: content, reasoning and her
         // native calls (assembled by the one owner the streamed path uses). A media turn's output
@@ -650,6 +673,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             routing: None,
             error: None,
             timing: Some(facts.timing()),
+            generated,
         };
         crate::ai::stream_sinks::deliver_whole(&sink, &response).await;
         Ok(response)

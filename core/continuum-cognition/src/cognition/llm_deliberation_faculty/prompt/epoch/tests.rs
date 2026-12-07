@@ -292,6 +292,7 @@ fn the_final_fit_and_a_view_start_price_a_multi_role_sequence_identically() {
         role: "assistant".into(),
         content: crate::ai::types::MessageContent::Parts(vec![crate::ai::types::ContentPart::ToolUse { id: "c1".into(), name: "code_read".into(), input: serde_json::json!({ "path": "main.rs" }) }]),
         name: None,
+        generated: None,
     };
     let sequence = vec![
         ChatMessage::text("user", "Read main.rs please."),

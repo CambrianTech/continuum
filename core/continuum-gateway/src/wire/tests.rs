@@ -29,6 +29,7 @@ fn tool_answer() -> TextGenerationResponse {
         routing: None,
         error: None,
         timing: None,
+        generated: None,
     }
 }
 

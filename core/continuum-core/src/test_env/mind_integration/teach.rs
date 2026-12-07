@@ -36,6 +36,7 @@ async fn teacher_rows_preserve_actual_receipts_and_refuse_faulted_output() {
         routing: None,
         error: None,
         timing: None,
+        generated: None,
     };
     let mut fault = response.clone();
     fault.finish_reason = FinishReason::Error;

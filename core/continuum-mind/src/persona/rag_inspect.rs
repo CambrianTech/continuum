@@ -430,6 +430,7 @@ async fn run_inference_probe(
             role: "user".to_string(),
             content: MessageContent::Text(item.content.clone()),
             name: None,
+            generated: None,
         })
         .collect();
 

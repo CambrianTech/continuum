@@ -700,6 +700,7 @@ pub mod test_support {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         }
     }
 

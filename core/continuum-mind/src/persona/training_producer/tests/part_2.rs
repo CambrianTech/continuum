@@ -380,6 +380,7 @@ use super::*;
                 routing: None,
                 error: None,
                 timing: None,
+                generated: None,
             },
         };
         let card = Uuid::new_v4();
@@ -439,6 +440,7 @@ use super::*;
                 routing: None,
                 error: None,
                 timing: None,
+                generated: None,
             },
         };
         let read = || call("", Some(("code/read", json!({"path": "src/lib.rs"}))));

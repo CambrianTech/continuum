@@ -112,6 +112,35 @@ impl HeldViews {
         Ok((tokens, view_end))
     }
 
+    /// Her prompt as rendered text with her own generated spans between it (`PromptPart`), and the seam after her last
+    /// span, where her next act holds her through: the text is tokenized, her spans are her ids as the engine decoded
+    /// them, never re-rendered or re-tokenized. Her stream's entry becomes this prompt, so an act that follows it
+    /// tokenizes only its tail.
+    pub fn spliced(&self, model: &Model, stream: Option<uuid::Uuid>, parts: &[PromptPart], frame: u64) -> Result<(Vec<i32>, Option<usize>), String> {
+        let started = Instant::now();
+        let (mut tokens, mut seam, mut spanned) = (Vec::new(), None, 0usize);
+        for part in parts {
+            match part {
+                PromptPart::Text(text) => tokens.extend(model.tokenize(text, tokens.is_empty(), true)?),
+                PromptPart::Span(span) => {
+                    let read = span.block().tokens(frame, |ids| {
+                        tokens.extend_from_slice(ids);
+                        ids.len()
+                    });
+                    spanned += read.map_err(|refused| format!("her generated span has no tokens: {refused:?}"))?;
+                    seam = Some(tokens.len());
+                }
+            }
+        }
+        if let Some(stream) = stream {
+            drop(self.take(stream));
+            self.put(stream, Held { text: String::new(), tokens: tokens.clone(), view_len: seam.unwrap_or(0), answered: None });
+        }
+        say_tokenized(tokens.len(), spanned, started);
+        let view_end = seam.filter(|&at| at < tokens.len());
+        Ok((tokens, view_end))
+    }
+
     /// Her prompt as her stream's strand through `generation` and `tail` after it, and the seam between them
     /// (where the engine must hold her stream through, and checkpoints her for her next act): only the tail is
     /// tokenized. Refused when her stream's last answered generation is not `generation`.
@@ -151,6 +180,13 @@ impl HeldViews {
         }
         self.put(act.stream, entry);
     }
+}
+
+/// A piece of a spliced prompt: rendered text, or a span she generated, sent as her own ids.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PromptPart {
+    Text(String),
+    Span(crate::ai::generated_span::GeneratedSpan),
 }
 
 /// Her strand: her prompt `tokens` and the `generated` ids the engine decoded, cut to the `held` it holds (a

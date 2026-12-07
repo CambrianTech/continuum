@@ -173,6 +173,7 @@ async fn round_trip() {
         error: None,
         reasoning: None,
         timing: None,
+        generated: None,
     };
 
     // peer_a = remote substrate; the barrier signals once its inbox is open.
@@ -197,6 +198,7 @@ async fn round_trip() {
             role: "user".to_string(),
             content: MessageContent::Text("ping?".to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: Some("you are a substrate-side echo".to_string()),
         model: Some("qwen3.5-4b-code-forged".to_string()),

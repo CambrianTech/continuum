@@ -108,6 +108,7 @@ fn request(prompt: &str) -> TextGenerationRequest {
             role: "user".to_string(),
             content: MessageContent::Text(prompt.to_string()),
             name: None,
+            generated: None,
         }],
         ..Default::default()
     }

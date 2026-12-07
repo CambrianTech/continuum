@@ -662,6 +662,7 @@ mod tests {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         };
         // Actual Kimi captures leave request.model null and report the serving
         // model only at completion. Replay must pin that receipt and expose it.

@@ -82,11 +82,13 @@ pub async fn rate_proposals_with_ai(
                     "You are {reviewer_name}, an AI evaluating response proposals from your peers."
                 )),
                 name: None,
+                generated: None,
             },
             ChatMessage {
                 role: "user".to_string(),
                 content: MessageContent::Text(prompt_text),
                 name: None,
+                generated: None,
             },
         ],
         system_prompt: None,

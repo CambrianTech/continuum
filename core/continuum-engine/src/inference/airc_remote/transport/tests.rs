@@ -26,6 +26,7 @@ async fn a_transport_without_a_wire_emits_the_whole_answer_as_one_trailing_chunk
                 routing: None,
                 error: None,
                 timing: None,
+                generated: None,
             },
         })
     });
@@ -86,6 +87,7 @@ fn req(text: &str) -> RemoteInferenceRequest {
             role: "user".to_string(),
             content: MessageContent::Text(text.to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: None,
         model: None,
@@ -129,6 +131,7 @@ fn canned_text_response(text: &str) -> TextGenerationResponse {
         routing: None,
         error: None,
         timing: None,
+        generated: None,
     }
 }
 

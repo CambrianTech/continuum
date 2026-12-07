@@ -29,6 +29,8 @@ mod embedding_batch;
 mod learn_port;
 mod model_encoder;
 pub use model_encoder::ModelEncoder;
+mod turn_blocks;
+pub use turn_blocks::{TurnBlockRefused, TurnBlocks};
 pub(crate) use embedding_batch::{ContextBytes, EmbedWindow, EmbeddingBatch, NO_TRAINED_CONTEXT};
 
 #[cfg(test)]

@@ -490,6 +490,7 @@ impl AIProviderAdapter for AnthropicAdapter {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         })
     }
 

@@ -455,6 +455,7 @@ pub fn build_response_messages(
                 role: "system".to_string(),
                 content: MessageContent::Text(prompt.to_string()),
                 name: None,
+                generated: None,
             });
         }
     }
@@ -471,6 +472,7 @@ pub fn build_response_messages(
                         role: "system".to_string(),
                         content: MessageContent::Text(marker),
                         name: None,
+                        generated: None,
                     });
                 }
             }
@@ -489,6 +491,7 @@ pub fn build_response_messages(
             role: msg.role.clone(),
             content: MessageContent::Text(formatted_content),
             name: None,
+            generated: None,
         });
     }
 
@@ -506,6 +509,7 @@ pub fn build_response_messages(
         role: "system".to_string(),
         content: MessageContent::Text(reminder),
         name: None,
+        generated: None,
     });
 
     messages

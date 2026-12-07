@@ -212,11 +212,13 @@ fn build_validate_generation_request(
                         .to_string(),
                 ),
                 name: None,
+                generated: None,
             },
             ChatMessage {
                 role: "user".to_string(),
                 content: MessageContent::Text(build_validate_prompt(request)),
                 name: None,
+                generated: None,
             },
         ],
         system_prompt: None,

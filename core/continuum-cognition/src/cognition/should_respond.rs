@@ -191,11 +191,13 @@ pub async fn evaluate_gating(
                     "You are a conversation coordinator. Respond ONLY with JSON.".to_string(),
                 ),
                 name: None,
+                generated: None,
             },
             ChatMessage {
                 role: "user".to_string(),
                 content: MessageContent::Text(prompt),
                 name: None,
+                generated: None,
             },
         ],
         system_prompt: None,

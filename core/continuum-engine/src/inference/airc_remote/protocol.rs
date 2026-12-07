@@ -193,6 +193,7 @@ mod tests {
                 role: "user".to_string(),
                 content: MessageContent::Text("hello".to_string()),
                 name: None,
+                generated: None,
             }],
             system_prompt: None,
             model: None,

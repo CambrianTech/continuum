@@ -159,6 +159,7 @@ fn build_text_request() -> TextGenerationRequest {
             role: "user".to_string(),
             content: MessageContent::Text("ping into the void".to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: Some("chaos test — silent peer".to_string()),
         model: Some("nonexistent-but-routable".to_string()),
@@ -333,6 +334,7 @@ async fn transport_remains_callable_after_peer_timeout() {
         error: None,
         reasoning: None,
         timing: None,
+        generated: None,
     };
 
     let subscribed_reply = Arc::new(Notify::new());

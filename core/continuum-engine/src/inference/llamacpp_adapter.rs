@@ -79,6 +79,7 @@ fn model_info_with_runtime(
 }
 
 mod chat_turn;
+mod spliced;
 // The body her turn renders from, for a tool that renders a captured call as serving did (the S5 replay).
 pub use chat_turn::{thinking_request, ChatTurnError};
 mod construction;

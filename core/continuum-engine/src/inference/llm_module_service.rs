@@ -377,6 +377,7 @@ pub(super) async fn run_adapter_inference(
             role: "user".to_string(),
             content: MessageContent::Text(prompt_text.to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: None,
         model: None,
@@ -890,6 +891,7 @@ mod tests {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         }
     }
 

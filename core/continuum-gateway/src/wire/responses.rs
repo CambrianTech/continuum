@@ -47,7 +47,7 @@ impl Wire for Responses {
             ));
         }
         let messages = match input {
-            Input::Text(text) => vec![ChatMessage { role: "user".into(), content: MessageContent::Text(text), name: None }],
+            Input::Text(text) => vec![ChatMessage { role: "user".into(), content: MessageContent::Text(text), name: None, generated: None  }],
             Input::Items(items) => items_to_messages(&items)?,
         };
         let mut request = TextGenerationRequest {
@@ -195,7 +195,7 @@ fn items_to_messages(items: &[Value]) -> Result<Vec<ChatMessage>, BadRequest> {
         match kind {
             "message" => {
                 let role = item.get("role").and_then(Value::as_str).ok_or_else(|| BadRequest("a message item has no `role`".into()))?;
-                out.push(ChatMessage { role: role.to_owned(), content: content(&item["content"]), name: None });
+                out.push(ChatMessage { role: role.to_owned(), content: content(&item["content"]), name: None, generated: None  });
             }
             "function_call" => {
                 let arguments = item.get("arguments").and_then(Value::as_str).unwrap_or("{}"); // unwrap_or: a call with no arguments
@@ -207,7 +207,7 @@ fn items_to_messages(items: &[Value]) -> Result<Vec<ChatMessage>, BadRequest> {
                 match out.last_mut() {
                     Some(ChatMessage { role, content: MessageContent::Parts(parts), .. })
                         if role == "assistant" && parts.iter().any(|p| matches!(p, ContentPart::ToolUse { .. })) => parts.push(call),
-                    _ => out.push(ChatMessage { role: "assistant".into(), content: MessageContent::Parts(vec![call]), name: None }),
+                    _ => out.push(ChatMessage { role: "assistant".into(), content: MessageContent::Parts(vec![call]), name: None, generated: None  }),
                 }
             }
             "function_call_output" => out.push(ChatMessage {
@@ -218,6 +218,7 @@ fn items_to_messages(items: &[Value]) -> Result<Vec<ChatMessage>, BadRequest> {
                     is_error: None,
                 }]),
                 name: None,
+                generated: None,
             }),
             _ => {} // reasoning and other items carry nothing the engine renders
         }

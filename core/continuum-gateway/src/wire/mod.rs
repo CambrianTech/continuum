@@ -159,7 +159,7 @@ pub(crate) fn place_system(system_prompt: Option<String>, messages: Vec<ChatMess
                 None => text,
             });
         } else {
-            out.push(ChatMessage { role: "user".into(), content: MessageContent::Text(format!("[system] {text}")), name: None });
+            out.push(ChatMessage { role: "user".into(), content: MessageContent::Text(format!("[system] {text}")), name: None, generated: None  });
         }
     }
     (system, out)

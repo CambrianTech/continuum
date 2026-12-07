@@ -260,6 +260,8 @@ pub struct LlamaCppBackend {
     pub(super) config: LlamaCppConfig,
     /// Each persona's view tokens from her last act: her next act tokenizes only past them.
     pub(super) held_views: Arc<super::super::persona_scheduler::HeldViews>,
+    /// Her generated spans as blocks under this model (`TurnBlocks`), made at her first answered act.
+    pub(super) turn_blocks: OnceLock<Result<Arc<super::TurnBlocks>, super::TurnBlockRefused>>,
     pub(super) model_id: String,
     /// Native weight buffer allocations reported by the loaded model.
     pub(super) weights: llama::WeightAllocation,

@@ -39,6 +39,7 @@ use super::*;
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         };
         let sink = FramePromptCaptureSink::at(dir.path(), persona);
         let class = fixture_class(dir.path());

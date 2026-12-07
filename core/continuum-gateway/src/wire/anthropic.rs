@@ -184,7 +184,7 @@ fn message(value: &Value) -> Result<ChatMessage, BadRequest> {
         Some(Value::Array(blocks)) => MessageContent::Parts(blocks.iter().filter_map(part).collect()),
         _ => return Err(BadRequest("a message has no `content`".into())),
     };
-    Ok(ChatMessage { role: role.to_owned(), content, name: None })
+    Ok(ChatMessage { role: role.to_owned(), content, name: None, generated: None  })
 }
 
 /// One content block. A prior thinking block is not sent back to the engine.

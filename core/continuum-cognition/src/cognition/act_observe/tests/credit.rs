@@ -103,6 +103,7 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
                 routing: None,
                 error: None,
                 timing: None,
+                generated: None,
             });
         }
         let recorded = Arc::new(Mutex::new(Vec::<TextGenerationRequest>::new()));

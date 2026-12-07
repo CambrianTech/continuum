@@ -639,6 +639,7 @@ fn fake_response(
         routing: None,
         error: None,
         timing: None,
+        generated: None,
     }
 }
 

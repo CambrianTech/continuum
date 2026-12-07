@@ -62,6 +62,7 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         })
         .collect();
     let recorded = Arc::new(Mutex::new(Vec::<TextGenerationRequest>::new()));

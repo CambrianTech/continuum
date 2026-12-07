@@ -9,6 +9,7 @@ fn user_msg(text: &str) -> ChatMessage {
         role: "user".to_string(),
         content: MessageContent::Text(text.to_string()),
         name: None,
+        generated: None,
     }
 }
 

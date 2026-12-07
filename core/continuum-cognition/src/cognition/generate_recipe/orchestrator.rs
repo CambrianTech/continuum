@@ -101,11 +101,13 @@ pub async fn generate_recipe_with_ai(
                 role: "system".to_string(),
                 content: MessageContent::Text(system_prompt),
                 name: None,
+                generated: None,
             },
             ChatMessage {
                 role: "user".to_string(),
                 content: MessageContent::Text(user_prompt),
                 name: None,
+                generated: None,
             },
         ],
         system_prompt: None,

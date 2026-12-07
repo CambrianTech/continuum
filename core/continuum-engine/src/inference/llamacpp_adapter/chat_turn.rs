@@ -235,15 +235,15 @@ pub(super) fn finish_reason(end: GenerationEnd, called: bool) -> FinishReason {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// A turn recorded live: the request as cognition sent it, and what she wrote after its generation prompt.
     #[derive(serde::Deserialize)]
-    struct Recorded {
+    pub(in crate::inference::llamacpp_adapter) struct Recorded {
         model_id: String,
-        request: TextGenerationRequest,
-        written: String,
+        pub(in crate::inference::llamacpp_adapter) request: TextGenerationRequest,
+        pub(in crate::inference::llamacpp_adapter) written: String,
     }
 
     // what this catches: her call read from her text alone. A template's parser matches its markers (`<tool_call>`,
@@ -268,7 +268,7 @@ mod tests {
         }
     }
 
-    fn recorded() -> Recorded {
+    pub(in crate::inference::llamacpp_adapter) fn recorded() -> Recorded {
         match serde_json::from_str(include_str!("../../../fixtures/chat_turn/2026-12-05-benchy-code-edit.json")) {
             Ok(recorded) => recorded,
             Err(refused) => panic!("the recorded turn does not read: {refused}"),
@@ -397,7 +397,7 @@ mod tests {
     fn only_a_turn_with_media_takes_the_media_path() {
         use crate::ai::types::{ChatMessage, ContentPart};
         let turn = |content: MessageContent| TextGenerationRequest {
-            messages: vec![ChatMessage { role: "user".into(), content, name: None }],
+            messages: vec![ChatMessage { role: "user".into(), content, name: None, generated: None  }],
             ..Default::default()
         };
         assert!(!carries_media(&turn(MessageContent::Text("hello".into()))));

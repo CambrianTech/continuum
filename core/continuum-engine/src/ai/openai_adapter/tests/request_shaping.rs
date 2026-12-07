@@ -18,6 +18,7 @@ fn image_message() -> Vec<ChatMessage> {
             },
         ]),
         name: None,
+        generated: None,
     }]
 }
 

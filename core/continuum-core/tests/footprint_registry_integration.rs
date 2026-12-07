@@ -171,6 +171,7 @@ async fn scheduler_reports_per_seq_kv_bytes_for_persona() {
             role: "user".to_string(),
             content: MessageContent::Text("Reply with just the word OK.".to_string()),
             name: None,
+            generated: None,
         }],
         model: Some(adapter.default_model().to_string()),
         provider: Some("local".to_string()),

@@ -261,6 +261,7 @@ mod tests {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         }
     }
 

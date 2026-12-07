@@ -102,7 +102,7 @@ mod tests {
             system_prompt: Some(system.into()),
             messages: turns
                 .iter()
-                .map(|(role, text)| ChatMessage { role: (*role).into(), content: MessageContent::Text((*text).into()), name: None })
+                .map(|(role, text)| ChatMessage { role: (*role).into(), content: MessageContent::Text((*text).into()), name: None, generated: None  })
                 .collect(),
             ..Default::default()
         }

@@ -23,6 +23,7 @@ pub(crate) mod thoughts;
 
 use continuum_context::epoch::Block;
 
+use crate::ai::generated_span::GeneratedSpan;
 use crate::ai::types::ChatMessage;
 use crate::cognition::working_memory::WorkingMemory;
 
@@ -112,7 +113,7 @@ impl Role {
 
 /// One message of her context view: who it speaks as, and what it says. Serializable, so her
 /// view is saved with her working memory and survives a restart.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ContextMessage {
     pub role: Role,
     /// What it says: its text, or for a native message the text its parts carry (what it costs
@@ -123,11 +124,31 @@ pub struct ContextMessage {
     /// prompt's tail joined it, which held text alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<Vec<native::NativePart>>,
+    /// Her own generated span when this is a turn she wrote on this node's engine: sent again as her ids, never
+    /// rendered from `text`. A form of the message, not its identity (equality and hash read role, text and native),
+    /// and in-process only: a saved view holds the text, and a restored turn renders from it.
+    #[serde(skip)]
+    pub generated: Option<GeneratedSpan>,
+}
+
+/// A message is what it says: its span is a form of it, so a turn restored without one is the same turn.
+impl PartialEq for ContextMessage {
+    fn eq(&self, other: &Self) -> bool {
+        (self.role, &self.text, &self.native) == (other.role, &other.text, &other.native)
+    }
+}
+
+impl Eq for ContextMessage {}
+
+impl std::hash::Hash for ContextMessage {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (self.role, &self.text, &self.native).hash(state);
+    }
 }
 
 impl ContextMessage {
     pub fn new(role: Role, text: String) -> Self {
-        Self { role, text, native: None }
+        Self { role, text, native: None, generated: None }
     }
 
     pub fn user(text: String) -> Self {
@@ -135,10 +156,11 @@ impl ContextMessage {
     }
 
     pub fn to_chat(&self) -> ChatMessage {
-        match &self.native {
-            None => ChatMessage::text(self.role.as_str(), self.text.clone()),
-            Some(parts) => ChatMessage { role: self.role.as_str().to_owned(), content: Self::native_content(parts), name: None },
-        }
+        let content = match &self.native {
+            None => crate::ai::types::MessageContent::Text(self.text.clone()),
+            Some(parts) => Self::native_content(parts),
+        };
+        ChatMessage { role: self.role.as_str().to_owned(), content, name: None, generated: self.generated.clone() }
     }
 }
 

@@ -20,13 +20,20 @@ pub enum PromptText<'a> {
     /// Only what follows `generation` (one of hers her stream ends with): `tail`, rendered by the model's own
     /// template from her turn's end. Her stream's tokens through that generation are never re-encoded.
     After { generation: crate::inference::llama_server::GenerationKey, tail: &'a str },
+    /// Her whole prompt with her own generated turns sent as her ids between its rendered text: what her stream held
+    /// when each turn was answered, never her turns re-rendered from text.
+    Spliced { parts: &'a [super::super::persona_scheduler::PromptPart] },
 }
 
-impl<'a> PromptText<'a> {
-    /// The text this act renders (the whole prompt, or the tail alone).
-    pub fn text(self) -> &'a str {
+impl PromptText<'_> {
+    /// The rendered characters this act sends (her spans are ids, not text).
+    pub fn chars(self) -> usize {
         match self {
-            Self::Whole { text, .. } | Self::After { tail: text, .. } => text,
+            Self::Whole { text, .. } | Self::After { tail: text, .. } => text.len(),
+            Self::Spliced { parts } => parts.iter().map(|part| match part {
+                super::super::persona_scheduler::PromptPart::Text(text) => text.len(),
+                super::super::persona_scheduler::PromptPart::Span(_) => 0,
+            }).sum(),
         }
     }
 }
@@ -85,6 +92,7 @@ impl LlamaCppBackend {
         Ok(Self {
             embedding_lane: super::embedding_lane::EmbeddingLane::new(),
             held_views: Arc::default(),
+            turn_blocks: OnceLock::new(),
             chat: OnceLock::new(),
             model: Arc::new(model),
             config,
@@ -408,7 +416,7 @@ impl LlamaCppBackend {
             elapsed,
             end,
         };
-        Ok(Answer { text: output, ids, facts })
+        Ok(Answer { text: output, ids, facts, generated: None })
     }
 
     pub fn model_id(&self) -> &str {
@@ -543,7 +551,7 @@ impl LlamaCppBackend {
         active_loras: &[crate::inference::backends::persona_scheduler::Gene],
     ) -> Result<TurnAnswer, InferenceError> {
         let gen_start = Instant::now();
-        let prompt_len_chars = turn.text.text().len();
+        let prompt_len_chars = turn.text.chars();
 
         // Channel for streaming tokens back from the scheduler.
         let (response_tx, response_rx) = tokio::sync::mpsc::unbounded_channel::<TokenEvent>();
@@ -587,12 +595,16 @@ impl LlamaCppBackend {
                 let (tokens, seam) = self.held_views.after(&self.model, stream, generation, tail)?.map_err(InferenceError::ContinuationLost)?;
                 ((tokens, Some(seam)), Some(seam))
             }
+            PromptText::Spliced { parts } => {
+                let frame = self.scheduler(allocation)?.snapshot().borrow().frame;
+                (self.held_views.spliced(&self.model, stream, parts, frame)?, None)
+            }
         };
         let prompt_tokens = prompt.len();
         // her strand is recorded once her act is answered, for an act that follows it
         let strand = stream.zip(turn.request).map(|(stream, request)| {
             let act = super::super::persona_scheduler::Strand { stream, generation: crate::inference::llama_server::GenerationKey::of(request), prompt_tokens };
-            (Arc::clone(&self.held_views), act)
+            Keeping { views: Arc::clone(&self.held_views), act, request: request.to_owned(), blocks: self.turn_blocks() }
         });
         let req = GenerationRequest {
             prompt,
@@ -610,9 +622,11 @@ impl LlamaCppBackend {
             submitted: Instant::now(),
         };
 
-        if let Err(refused) = self.scheduler(allocation)?.enqueue(req) {
+        let scheduler = self.scheduler(allocation)?;
+        if let Err(refused) = scheduler.enqueue(req) {
             return Err(InferenceError::Transient(refused.to_string()));
         }
+        let frames = scheduler.snapshot();
         continuum_base::probe!(
             class = "persona.engine.enqueued",
             request = ?turn.request,
@@ -631,8 +645,38 @@ impl LlamaCppBackend {
             stops: stop_sequences.iter().map(|s| s.to_string()).collect(),
             decode: Arc::new(move |ids| model.pieces_text(ids)),
             max_tokens,
-            strand,
+            strand: strand.map(|keeping| (keeping, frames)),
         })
+    }
+
+    /// The runtime her generated spans are held in under this model, made once.
+    fn turn_blocks(&self) -> Result<Arc<super::TurnBlocks>, super::TurnBlockRefused> {
+        self.turn_blocks.get_or_init(|| super::TurnBlocks::of(Arc::clone(&self.model)).map(Arc::new)).clone()
+    }
+}
+
+/// Where her answered act is kept: her stream's held view, and her generated span as a block.
+struct Keeping {
+    views: Arc<super::super::persona_scheduler::HeldViews>,
+    act: super::super::persona_scheduler::Strand,
+    /// The act's request id: the generation her span is born under.
+    request: String,
+    blocks: Result<Arc<super::TurnBlocks>, super::TurnBlockRefused>,
+}
+
+impl Keeping {
+    /// Her strand recorded, and the ids the engine decoded for her (`held` in all, as `HeldViews::answered` cuts them)
+    /// held as one block in token form. A span with no place is said, and her answer still lands without it.
+    fn answered(&self, ids: &[i32], held: usize, frame: u64) -> Option<crate::ai::generated_span::GeneratedSpan> {
+        self.views.answered(self.act, ids, held);
+        let decoded = &ids[..held.saturating_sub(self.act.prompt_tokens).min(ids.len())];
+        let refused = match self.blocks.as_ref().map(|blocks| blocks.generated(&self.request, decoded, frame)) {
+            Ok(Ok(block)) => return Some(crate::ai::generated_span::GeneratedSpan::new(block)),
+            Ok(Err(refused)) => refused,
+            Err(refused) => refused.clone(),
+        };
+        continuum_base::probe!(class = "blocks.generated.refused", request = %self.request, tokens = decoded.len() as u64, refused = %refused, "her generated span was not held as a block: her next whole send renders it from text");
+        None
     }
 }
 
@@ -651,7 +695,8 @@ pub struct TurnAnswer {
     max_tokens: usize,
     /// Where her stream is kept once she is answered, and this act's place in it (`HeldViews::answered`); `None` for
     /// a turn with no stream or no request id.
-    strand: Option<(Arc<super::super::persona_scheduler::HeldViews>, super::super::persona_scheduler::Strand)>,
+    /// and the engine's snapshot, whose frame her span is born at.
+    strand: Option<(Keeping, tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>)>,
 }
 
 /// The answer's text from its `ids`, decoded once, with any trailing stop sequence trimmed (Emit
@@ -678,6 +723,8 @@ pub struct Answer {
     /// cap). Her render's parser matches a template's markers by id, so it reads these, never `text` alone.
     pub ids: Vec<i32>,
     pub facts: TurnFacts,
+    /// Her decoded span as a block in token form, when her act has a stream to keep it in and the node a place for it.
+    pub generated: Option<crate::ai::generated_span::GeneratedSpan>,
 }
 
 impl TurnAnswer {
@@ -707,11 +754,9 @@ impl TurnAnswer {
                         facts.elapsed.as_millis(),
                         self.prompt_chars
                     ));
-                    if let Some((views, act)) = &self.strand {
-                        views.answered(*act, &ids, facts.held);
-                    }
+                    let generated = self.strand.as_ref().and_then(|(keeping, frames)| keeping.answered(&ids, facts.held, frames.borrow().frame));
                     let text = answer_text(&ids, &self.decode, &self.stops).map_err(|refused| InferenceError::Protocol(refused.to_string()))?;
-                    return Ok(Answer { text, ids, facts });
+                    return Ok(Answer { text, ids, facts, generated });
                 }
                 Some(TokenEvent::Exceeded(exceeded)) => {
                     // The Core's own numbers outrank any window cached from a plan: her caller

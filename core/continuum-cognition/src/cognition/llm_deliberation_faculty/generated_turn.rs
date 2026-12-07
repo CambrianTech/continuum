@@ -69,7 +69,7 @@ impl LlmDeliberationFaculty {
             self.generated.0.lock().remove(&activity);
             return;
         }
-        let Ok(block) = ContextMessage::assistant_turn(response.content.as_deref(), &response.text) else {
+        let Ok(block) = ContextMessage::assistant_turn(response.content.as_deref(), &response.text, response.generated.as_ref()) else {
             kept("media");
             self.generated.0.lock().remove(&activity);
             return;

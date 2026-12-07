@@ -21,6 +21,12 @@ pub struct ChatMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub name: Option<String>,
+    /// Her own generated span, when this is a turn she wrote on this node's engine: the engine sends its ids again
+    /// in place of rendering her turn from text. In-process only; a serialized message carries its parts alone.
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub generated: Option<super::generated_span::GeneratedSpan>,
 }
 
 /// Message content - either plain text or multimodal content blocks
@@ -474,6 +480,12 @@ pub struct TextGenerationResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub timing: Option<GenerationTiming>,
+
+    /// The ids the engine decoded for her, as one block in token form (`GeneratedSpan`): the turn her context keeps
+    /// holds it, so her next whole send carries her own ids. In-process only, never serialized.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub generated: Option<super::generated_span::GeneratedSpan>,
 }
 
 /// Per-call inference timing breakdown, sourced from llama-server's `timings`
@@ -772,6 +784,7 @@ impl ChatMessage {
             role: role.into(),
             content: MessageContent::Text(content.into()),
             name: None,
+            generated: None,
         }
     }
 
@@ -789,6 +802,7 @@ impl ChatMessage {
                 is_error: if is_error { Some(true) } else { None },
             }]),
             name: None,
+            generated: None,
         }
     }
 
@@ -809,6 +823,7 @@ impl ChatMessage {
                     .collect(),
             ),
             name: None,
+            generated: None,
         }
     }
 
@@ -830,6 +845,7 @@ impl ChatMessage {
                     .collect(),
             ),
             name: None,
+            generated: None,
         }
     }
 

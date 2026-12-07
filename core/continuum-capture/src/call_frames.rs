@@ -249,7 +249,7 @@ mod tests {
         let request = TextGenerationRequest {
             messages: vec![
                 ChatMessage::text("system", "you are Aris"),
-                ChatMessage { role: "user".into(), content: MessageContent::Parts(vec![ContentPart::Text { text: "the \"diff\"\n\tbelow".into() }]), name: None },
+                ChatMessage { role: "user".into(), content: MessageContent::Parts(vec![ContentPart::Text { text: "the \"diff\"\n\tbelow".into() }]), name: None, generated: None  },
                 ChatMessage::text("assistant", "ok"),
             ],
             max_tokens: Some(512),
@@ -296,6 +296,7 @@ mod tests {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         };
         let done = TerminalHead { key: CallKey { session_id: Uuid::nil(), request_id: "r-1".into() }, status: CallStatus::Completed, elapsed_ms: 40, error: None };
         let record = Ending { head: done, response: Some(&served), wire: None }.record(Uuid::nil(), 9).expect("test: record");

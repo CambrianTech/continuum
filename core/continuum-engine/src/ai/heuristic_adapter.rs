@@ -506,6 +506,7 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         })
     }
 
@@ -581,6 +582,7 @@ mod tests {
             role: role.to_string(),
             content: MessageContent::Text(text.to_string()),
             name: None,
+            generated: None,
         }
     }
     fn user_msg(text: &str) -> ChatMessage {
