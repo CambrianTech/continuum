@@ -21,11 +21,6 @@ impl TierRefusal {
     pub fn device_failed(&self) -> bool {
         matches!(self.native, Native::DeviceFailed(_))
     }
-
-    /// Whether the device had no memory for what was asked: room made (a parked mind giving back rows) lets it go on.
-    pub fn no_room(&self) -> bool {
-        matches!(self.native, Native::NoRoom { .. })
-    }
 }
 
 /// The step of a file write or read the OS refused.
@@ -57,9 +52,6 @@ pub enum Native {
     Refused { status: i32, name: String, os: Option<OsFailure> },
     /// The backend refused with a message and no status.
     Reported(String),
-    /// The device had no memory for it, by the backend's status and name: nothing changed, and it goes on once room is
-    /// made (UNIFIED-PAGING, storage committed on touch).
-    NoRoom { status: i32, name: String },
     /// The device failed a compute: its backend refuses every later step, so nothing more runs on this engine
     /// (its message kept). The engine's owner ends it and a new one serves.
     DeviceFailed(String),
@@ -72,7 +64,6 @@ impl std::fmt::Display for Native {
             Self::Refused { status, name, os: None } => write!(f, " (backend status {status}: {name})"),
             Self::Refused { status, name, os: Some(os) } => write!(f, " (backend status {status}: {name} at {:?}, OS error {})", os.step, os.os_error),
             Self::Reported(message) => write!(f, " (backend: {message})"),
-            Self::NoRoom { status, name } => write!(f, " (no device memory: backend status {status}: {name})"),
             Self::DeviceFailed(message) => write!(f, " (the device failed: {message})"),
         }
     }
@@ -97,14 +88,4 @@ pub trait Tier {
     /// compute; or out of it into her blocks). The fence it returns is tagged with her mind and the
     /// direction, so [`crate::pipeline::Roles`] accepts it only for that unit.
     fn begin(&mut self, mind: MindId, blocks: &mut Self::Blocks, direction: Direction) -> Result<Self::Fence, TierRefusal>;
-
-    /// Make the first `rows` rows of the bound `mind` resident before a step writes them, where her storage is
-    /// committed on touch (at once where it is held whole). [`TierRefusal::no_room`] when the device has no memory
-    /// for them: nothing changed, and room made by [`Self::give_back`] lets it go on.
-    fn commit(&mut self, mind: MindId, rows: u32) -> Result<(), TierRefusal>;
-
-    /// A parked `mind` gives back the device memory under her rows from `keep` on; they wait in host memory and her
-    /// next move in brings exactly them back. Returns the bytes her storage holds on the device after it. Refused while
-    /// she is bound.
-    fn give_back(&mut self, mind: MindId, blocks: &mut Self::Blocks, keep: u32) -> Result<usize, TierRefusal>;
 }

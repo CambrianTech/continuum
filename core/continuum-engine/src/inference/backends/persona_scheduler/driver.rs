@@ -66,14 +66,6 @@ impl TurnError {
             _ => false,
         }
     }
-
-    /// Whether the device had no memory for it: room made by a parked mind giving back rows lets it go on.
-    fn no_room(&self) -> bool {
-        match self {
-            Self::Decode(DecodeError::Tier(refusal)) | Self::Stage(StageError::Tier(refusal)) | Self::Tier(refusal) => refusal.no_room(),
-            _ => false,
-        }
-    }
 }
 
 /// Why one mind was not preserved at a stop. She stays in the engine's custody, and the stop
@@ -137,7 +129,6 @@ mod step;
 mod batch_step;
 mod facts;
 mod switch;
-mod room;
 mod turn;
 mod residents;
 use turn::{Advanced, Phase, Spent, Turn};

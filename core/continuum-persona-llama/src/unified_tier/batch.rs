@@ -128,7 +128,6 @@ impl UnifiedTier<'_, '_> {
             );
             let native = match message {
                 llama::DecodeRefusal::ComputeFailed => Native::DeviceFailed(message.to_string()),
-                llama::DecodeRefusal::NoRoom => Native::NoRoom { status: 1, name: message.to_string() },
                 other => Native::Reported(other.into()),
             };
             TierRefusal { tier: TIER, mind: first, reason: "the engine refused her decode", native }

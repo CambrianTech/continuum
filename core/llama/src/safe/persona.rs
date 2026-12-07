@@ -28,19 +28,11 @@ pub struct PersonaRefusal {
 
 /// `llama_persona_move::unsupported`: the memory or its device has no such move.
 const STATUS_UNSUPPORTED: i32 = 1;
-/// `llama_persona_move::out_of_memory`.
-const STATUS_OUT_OF_MEMORY: i32 = 14;
 
 impl PersonaRefusal {
     /// The memory or its device has no such move (as opposed to refusing this one).
     pub fn unsupported(&self) -> bool {
         self.status == STATUS_UNSUPPORTED
-    }
-
-    /// The memory it needed was not there (a commit of device rows, or her history's growth): room made
-    /// elsewhere lets it go on.
-    pub fn out_of_memory(&self) -> bool {
-        self.status == STATUS_OUT_OF_MEMORY
     }
 }
 
@@ -48,8 +40,6 @@ impl PersonaRefusal {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StorageHeld {
     pub device_bytes: usize,
-    /// Her rows on the device that a demote can give back (storage reserved on touch only).
-    pub rows_device: u32,
     pub rows_away: u32,
 }
 
@@ -265,21 +255,7 @@ impl PersonaBlocks {
     /// The device bytes her storage holds now, and how many of her rows wait in host memory.
     pub fn storage_held(&self) -> StorageHeld {
         // SAFETY: `self.ptr` is live; the fork only reads her blocks.
-        unsafe {
-            StorageHeld {
-                device_bytes: sys::llama_persona_storage_held(self.ptr.as_ptr()),
-                rows_device: sys::llama_persona_storage_rows_device(self.ptr.as_ptr()),
-                rows_away: sys::llama_persona_storage_rows_away(self.ptr.as_ptr()),
-            }
-        }
-    }
-
-    /// Give the first `rows` rows of what `ctx`'s stream views device memory now, before the step that writes
-    /// them: [`PersonaRefusal::out_of_memory`] when the device has no room (at once `Ok` where memory is
-    /// allocated whole).
-    pub fn storage_commit(ctx: &mut Context<'_>, rows: u32) -> Result<(), PersonaRefusal> {
-        // SAFETY: `ctx` is a live context; the fork commits device memory under its own tensors only.
-        status(unsafe { sys::llama_persona_storage_commit(ctx.as_ptr(), rows) })
+        unsafe { StorageHeld { device_bytes: sys::llama_persona_storage_held(self.ptr.as_ptr()), rows_away: sys::llama_persona_storage_rows_away(self.ptr.as_ptr()) } }
     }
 
     /// Bind blocks that have never been saved (no owner stamp yet) as sequence `seq`: a new mind whose
