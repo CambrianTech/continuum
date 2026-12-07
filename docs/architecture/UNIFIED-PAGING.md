@@ -295,10 +295,36 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
   0.26 GB total). So the stream's cells belong to whichever mind wrote them last; a switch-in uploads only her rows
   another mind overwrote, and a switch-out writes only rows she wrote since her last save. Two residents' extents
   (34,816 B a row; Kimi ~100k rows, Sahar 154-160k) summed 260,947 of 262,144 cells, then crossed it at 16:17:43Z by
-  1,593 rows and reached 7,666 over by 16:33Z: past the stream's capacity only the overflow is re-uploaded, never her
-  whole 3.5-5.5 GB, and the lane's water-mark control (above) governs how often that is paid. Growth is not predicted
+  1,593 rows at its 16:23Z peak (first crossing 16:17:43.717Z) and 11,507 over by 16:43Z (high-water extents, not
+  proof of live occupancy): past the stream's capacity only the overflow is re-uploaded, never her whole 3.5-5.5 GB
+  (on the 16:28-16:43Z trace an ideal dense-range model moves 511.83 GB against 8.273 TB observed; a model, not a
+  native result), and the lane's water-mark control (above) governs how often that is paid. Growth is not predicted
   from a fixed window (a 60 s predictor's error rose from 14 to 447 rows on the next ten minutes); capacity is the
   placer's authoritative count.
+- **What row residency needs natively: streams of unequal, movable extents (Cormac, 2026-12-07, from the fork at
+  d19cbbed9).** Today a bind copies her rows to cell 0 of the stream and swaps the stream's whole cell table for hers
+  (`persona_commit_load`, llama-kv-cache-persona.cpp :318/:322/:336), so every mind starts at cell 0 and one table holds
+  one mind: Kimi's bind overwrites Sahar's first 100k rows whatever the sum. Upstream's only constraint is that streams
+  are equal (`n_ctx / n_seq`) and fixed at creation, the division that is always wrong. The design:
+  - each resident mind keeps her own stream and cell table (the persona move's per-stream rule holds unchanged); her
+    stream is a view at her offset and length in the one per-layer buffer, so attention reads only her rows and masks
+    no one else's (the M5's shared-pool loss of 8-15% at depth goes);
+  - one class in its own files (`llama-kv-streams.{h,cpp}`) owns extents over the per-layer buffer: place, grow,
+    shrink, release, view. It must own the view geometry where attention reads it, `get_k`/`get_v`
+    (llama-kv-cache.cpp:1458/1478, `ggml_view_4d` with a uniform `kv_size` stride, multi-stream and transposed V), not
+    only the `k_stream`/`v_stream` construction (Codex's source check, 16:54Z). Equal division is its default policy,
+    so the upstream PR is "variable-size non-unified KV streams", a plain llama-server win (a long and a short session
+    no longer get the same `n_ctx / N`), and our placement rides on the same class through hooks;
+  - a parked mind's extent stays where it is as clean cache; when the buffer is full the controller drops or shrinks
+    the coldest parked extent (the host has it) and places the next view there; placement is incremental bin packing
+    with a locality and fragmentation term (SPEED-BRAINSTORM, "Clustering policies"); the placer's count is
+    authoritative;
+  - her recurrent state is a separate resident (`persona_check_load` follows `cells[seq_id].tail` and reserves a free
+    recurrent cell, whatever the stream), so it gets its own residency in the same controller, never assumed kept with
+    her KV extent;
+  - `persona_moved()` invalidation and the fences stay at first; graphs are kept across a move only after the native
+    validator shows A->B->A logits equal across equal-length relocation, resize and recurrent continuity (Cormac
+    extends `llama-switch-bench` into that check).
 - **The 5090's links, measured** (Codex, 16:16Z, 2 MiB host-to-device, serving live): pageable 13.54 GB/s, pinned
   23.58 GB/s; one copy engine (`asyncEngineCount` 1), so upload and write-back share it and the order is the pager's;
   one 2 MiB granule maps in 7.5 us plus 16.8 us for access, but unmaps in 204.8 us. So mappings are kept across
