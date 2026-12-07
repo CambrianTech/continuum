@@ -192,7 +192,7 @@ impl Driver<'_, '_> {
         let len = chunk.len();
         let labelled = learns.as_ref().map(|learns| learns.newest);
         let stepping = Instant::now();
-        self.room_for(turn.id, end)?;
+        self.room_for(turn.id, end, end - pos)?;
         self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes), learns })?;
         if !last {
             self.engine.settle()?;
@@ -229,7 +229,7 @@ impl Driver<'_, '_> {
         let forward = Instant::now();
         let reused_before = self.engine.tier().graphs_reused();
         let encodes_before = llama::EncodeCounts::now();
-        self.room_for(turn.id, usize::from(pos) + 1)?;
+        self.room_for(turn.id, usize::from(pos) + 1, 1)?;
         self.engine.submit(Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&turn.genes), learns: None })?;
         turn.spent.forward += forward.elapsed();
         turn.spent.graphs_reused += self.engine.tier().graphs_reused().saturating_sub(reused_before);
