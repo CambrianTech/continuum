@@ -107,14 +107,40 @@ h.granted()              // read at its next yield point; fit the work to it (a 
 - **What is actually held.** Measured from the allocator and the OS (resident pages, VRAM), never a holder's word;
   a concern that has not stated a need is fixed: unknown is never room.
 
-- **It composes.** A mind is one concern over her parts; the Core over its minds and workspace; a node over its
-  engines; the grid over nodes. A parent folds its children's needs; a child never writes the sharing code.
+**Simple parts, composed (Joel, 2026-12-07: "a persona's implementation of these methods calling down their mind
+parts... it lets each part stay simple").** Complexity is compressed by recycling one contract at every level, never
+by one object that knows everything:
+
+| Level | Owns | Code it writes | Where |
+|---|---|---|---|
+| Governor | fit, transfer, priority with aging, measured held | the law, once | `continuum-sage` `place/` (`flex`, `ledger`, `core`) |
+| Composite | folding its parts' needs; sharing a grant among them by the same flexbox | none: it is `Composite` | `place/composite.rs` |
+| Level | a row's facts, checks against floor and want, the contract's answers | none per leaf | `place/levels.rs` (`Fixed`, `Resizing`) |
+| Leaf | its domain's one difference: what its minimum executable unit is, how it fits work to a grant | one method | the domain's crate |
+| Block layer | moving bytes: tiers, views, staging, fences, link costs per device | its adapters (Unified, Dedicated) | `continuum-blocks` |
+
+- A persona is a `Composite` of her parts (her KV, her context, her genes, a lesson in flight); the Core a composite
+  of its minds and workspace; a node of its engines, embedder and builds; the grid of nodes. Each parent folds and
+  shares; no part writes sharing code, and no part sees another's.
+- A leaf names its **minimum executable unit** as its floor (Codex): her KV's rows a step needs; ONE lesson at its own
+  rows, which cannot be cut (Cormac: Kimi's one labelled row measured 4,461,276,544 B against 3,275,841,792 B held on
+  the 5090); a build's peak. The floor moves with the work (a lesson's is set on each pick, via `estimate`), not
+  once at seating.
+- A leaf's yield point is its natural boundary (between lessons, between steps); a grant reduced mid-step stays
+  usable until that step's fence.
+- **Placement is a typed descriptor behind the key** (Codex): device identity and domain, acceptable memory kinds;
+  on unified memory the aliases resolve to one physical budget. A scalar of fungible host+VRAM bytes cannot express
+  a discrete lease. The consumer still names no tier: its key resolves the descriptor.
+- **A move is granted whole or not started:** dependent host staging and destination VRAM fit together first; nothing
+  waits holding a partial grant. Reclaimed capacity is credited only after the allocator's release.
 - **Everything feeds back.** No floor, want or priority is a constant; every grant, shrink, wait and release is a
   record in the `decide` replay log the placement policy trains on.
-- **Earlier shapes, now replaced.** A `Resident` trait in which each holder reported its ways and costs and answered
-  shrinks made every holder a pager (Joel 12-07: "what kind of system would force everyone using memory to think
-  about where it's stored?"); its ways and costs move into the block layer. The kernel's `hold_elastic` taking a
-  fixed floor and want at registration goes stale as she writes; its limits come from the block on each change.
+- **What changes from today.** The contract and its levels stay; what moves is who knows what. A leaf no longer
+  reports ways of giving back and their costs: moving bytes is the block layer's, so a leaf's `Ways` shrink to the one
+  thing only its domain can do (run a smaller batch, fewer rows). The kernel's `hold_elastic` taking a fixed floor
+  and want at registration goes stale as she writes; its limits come from the leaf on each change. On the trainer
+  this deletes `on_engine`'s `HeldOff::{Defect, Asked}` and the reserve/ask path (Cormac), which become the concern's
+  wait with Learning aging into a slice.
 
 ## One authority, one ledger
 
