@@ -37,14 +37,23 @@ interface is SAGE's `decide` ([SAGE.md](SAGE.md)).
 
 The Core is modeled on a CPU core: minds are processes, and a mind's native state (KV rows, recurrent state) is her
 register file.
-- **One context, one stream, one bound occupant** (`continuum-persona-llama/src/unified_tier.rs`, `STREAMS = 1`).
-  Every other mind's state stays in her own storage, as she left it.
-- **A switch is a transfer**: a pointer on unified memory (0.01 ms on the 35B, KV and recurrent state), DMA
-  overlapped with decode on a discrete GPU, one block to flash. Never a copy loop, never an encoding
-  (UNIFIED-PAGING.md, "A mind's memory").
+- **A switch is a context switch, and it is cheap**, so many minds share one Core and each stays responsive (Joel,
+  2026-12-07: "The switches are backwards. They're supposed to be for high throughput concurrency to support many minds
+  and be responsive, like a cpu core hosting many programs. It's literally named Core"). A switch between minds whose
+  state is resident moves zero bytes, on both kinds of GPU memory (Joel: "Obviously we have two different kinds of
+  memory GPU ... It's fundamental"):
+  - unified memory: each mind's state is her own mapped block, and the Core points at it (0.01 ms on the 35B);
+  - discrete memory: VRAM holds one KV cell pool every resident mind shares, each mind a sequence holding only the
+    cells her tokens use, and a switch decodes another sequence. Only a mind entering or leaving VRAM moves, by DMA
+    overlapped with decode, under measured pressure (UNIFIED-PAGING.md, `Pooled`).
+  Never a copy loop, never an encoding, never a switch that copies the occupant out and the next mind in.
+- **Replaced (2026-12-07): one context, one stream, one bound occupant** (`unified_tier.rs`, `STREAMS = 1`). On a
+  discrete GPU it made every switch two synchronous full-KV copies: the 5090, 1,377 forced switches at 503 ms each,
+  693 s of a 900 s window (Codex, build 2671).
 - **One mind or a batch per step, by measured cost.** Batched decode in one graph measured faster at every depth on
-  the 0.5B (aggregate for 1/2/4 minds: 194/389/784 tok/s at 2k, 156/203/264 at 30k). A batch needs each member's
-  state bound at once, which the one-stream Core does not yet do (open question 1).
+  the 0.5B (aggregate for 1/2/4 minds: 194/389/784 tok/s at 2k, 156/203/264 at 30k). Resident minds sharing one pool
+  are bound at once, so a batch is several sequences in one decode, each wearing her own adapters
+  (`llama_set_seq_adapters_lora`, sage 0d2e3d981).
 - How many Cores a node has is its measured capability: one on the M5.
 
 ## Where it stands
@@ -158,7 +167,6 @@ p50 (the rotating learner above) is worse. Each change carries the 15-minute liv
 
 ## Open questions
 
-1. **Batching on one stream.** A batch needs several minds' state bound at once; the Core is one stream with one
-   bound occupant. Bind several minds' storage into a multi-sequence graph, or keep one stream and batch only minds
-   whose state fits beside the occupant's?
+1. **Answered (2026-12-07): several minds bound at once, in one cell pool.** Each resident mind is a sequence of the
+   one context holding only her cells; the one-stream Core is replaced (above).
 2. **Chunked prefill under the bound** (Codex): does any caller rely on a turn's prefill landing in one piece?

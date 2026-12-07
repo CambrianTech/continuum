@@ -376,21 +376,38 @@ what it measured.
 
 **Required first read:** [docs/architecture/THE-LANE-ON-SAGE.md](docs/architecture/THE-LANE-ON-SAGE.md) and SAGE.md, "The lane".
 
-The Core is a CPU core:
-- One mind is on it at a time. Her KV rows and recurrent state are her register file.
-- The SAGE lane preempts at every step, under a 1 s wait bound.
-- **A swap is a transfer:**
-  - a pointer on unified memory (zero bytes moved);
-  - pinned async DMA overlapped with decode on a discrete GPU (Windows has no unified memory);
-  - one block write (or mmap) to flash.
+The Core is a CPU core hosting many programs (Joel, 2026-12-07: "The switches are backwards. They're supposed to be for
+high throughput concurrency to support many minds and be responsive, like a cpu core hosting many programs. It's
+literally named Core"):
+- A switch is a context switch: cheap enough that many minds share the Core and every one stays responsive. A switch
+  that costs more than the steps it interleaves is the defect, never a reason to switch less.
+- Her KV rows and recurrent state are her register file and her pages. The SAGE lane preempts at every step, under a
+  1 s wait bound.
+
+**Two kinds of GPU memory, one design** (Joel, 2026-12-07: "Obviously we have two different kinds of memory GPU ...
+It's fundamental"):
+- **Unified memory** (Apple silicon): the device reads host memory. Each mind's KV is her own mapped block; a switch
+  points the Core at it, zero bytes moved; a parked mind is paged by the OS.
+- **Discrete memory** (CUDA, the Radeon, Windows): VRAM is the fast tier and host RAM (pinned) the tier below. VRAM
+  holds one KV cell pool that every resident mind shares, each mind a sequence holding only the cells her tokens use.
+  A switch between minds resident in VRAM is decoding another sequence: zero bytes moved. Only a mind entering or
+  leaving VRAM moves, by DMA overlapped with decode, when measured pressure says the pool is full.
+- One flash tier below both: one block write (or mmap).
+
+Never, on either kind: a context-sized region the bound mind owns alone; a switch that copies the occupant out and the
+next mind in; a design proven on one memory kind and assumed on the other. A switch or paging change states its
+switch cost on both kinds (the M5, and the 5090 or IntelMac's Radeon) before it merges.
 
 The GPU never waits on the CPU: the next step's inputs are ready before the current step lands, and everything but the step runs as SAGE components on the other cores (gate: `busy_permille >= 950` while turns wait). Never a copy loop over cells or rows, never a string or JSON encoding of KV or tokens. Never a fixed seat count or a pool sized from a plan; whether a step decodes one mind or a batch of resident minds is the cost model's choice (batched decode measured faster at every depth on the 0.5B, 2026-11-24). A PR here quotes the line of THE-LANE-ON-SAGE.md it implements.
 
 Memory moving between tiers (VRAM, pinned, unified, flash, cold) goes through the one block layer, [docs/architecture/UNIFIED-PAGING.md](docs/architecture/UNIFIED-PAGING.md): never a private mover, a `fread` into a vector, or an encoding.
 
-**The cost of skipping this** (the M5, 2026-11-24):
-- #6258's five-seat pool: 5,855 evictions and turn p50 123 s, against 25 s.
-- The whole-turn rule it replaced: wait p50 12 s, max 277 s.
+**The cost of skipping this:**
+- The M5, 2026-11-24: #6258's five-seat pool: 5,855 evictions and turn p50 123 s, against 25 s. The whole-turn rule it
+  replaced: wait p50 12 s, max 277 s.
+- The 5090, 2026-12-07 (Codex, build 2671): one stream owning the whole context and "no mind holds device memory of
+  her own" (11-27) made every switch two synchronous full-KV copies: 1,377 forced switches at 503 ms each, 693 s of a
+  900 s window. Two residents mostly waited for each other's KV to move.
 
 ## 🛑 STOP — If You Are About To Add a Monitor, Broker, Pool, Region, Or Any Concurrent Concern
 

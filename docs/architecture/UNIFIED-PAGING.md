@@ -151,16 +151,20 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
 - `MindStorage` answers `storage_for(StorageAsk { mind, window })` with a held object whose drop returns its room,
   and is a `Resident` reporting each mind's storage, tier and how it varies;
 - `Unified`: her storage a block over her mapped file; parked, the OS pages it;
-- `Dedicated`: the bound mind's place is the stream's own backing, the one physical KV and recurrent allocation the
-  context already holds, never memory beside it (Codex's review: one extra 9.28 GB slot beside the 30.8 GB Core
-  already oversubscribed the 34.2 GB card). Parked, her used rows are one pinned host block of the same layout,
-  leased as RAM; restore copies them into the stream's own memory and park copies them out, asynchronously on a copy
-  stream ordered by events (the last writer before park, restore before the first reader), every rebind through
-  `persona_moved()` so a CUDA graph never replays a stale address. A prefetch slot for the next mind exists only
-  where measured headroom allows it, as one elastic lease (floor one slot while a mind is bound, zero idle).
-- Step 1, built: no mind holds device memory of her own on a discrete GPU (the lifetime `reserve_storage` per mind,
-  `DeviceRoom` and `CoreRoom` deleted), so her rows move through the stream's own memory by the existing copy path.
-  Step 2, proposed: that copy made pinned, asynchronous and fenced as above.
+- `Pooled` (discrete memory): VRAM holds one KV cell pool every resident mind shares, each mind a sequence holding
+  only the cells her tokens use, so a switch between resident minds is decoding another sequence and moves zero
+  bytes. A mind leaves VRAM only when measured pressure says the pool is full: her cells go to one pinned host block of
+  the same layout (leased as RAM), asynchronously on a copy stream ordered by events, and come back the same way before
+  her first step, overlapped with the steps of minds already resident. Every rebind goes through `persona_moved()` so a
+  CUDA graph never replays a stale address.
+- **Replaced (2026-12-07): the bound mind owning the stream's whole backing.** Steps 1-2 below made a discrete GPU's
+  Core one stream sized at the whole context, with every other mind in host memory, so every switch copied the
+  occupant out and the next mind in. On the 5090 that was 1,377 forced switches at 503 ms each, 693 s of a 900 s window
+  (Codex, build 2671). Joel: "The switches are backwards ... like a cpu core hosting many programs"; "Obviously we have
+  two different kinds of memory GPU ... It's fundamental." The pager moves one mind's cells, never a whole stream, so
+  the Core is no longer held to one stream.
+- Step 1, built: no mind holds a lifetime context-sized reservation of her own (the per-mind `reserve_storage`,
+  `DeviceRoom` and `CoreRoom` deleted). Step 2, replaced by `Pooled`: the stream-sized copy on every switch.
 
 **Proposed: the compute workspace is a block.** A backend's shared compute buffer (serving's graphs and a learner's
 graph run in it) is a block keyed by its allocator generation and backing allocation, its size its region's size.
@@ -193,8 +197,9 @@ otherwise her tokens travel and she is prefilled there, named as a cold start.
 
 - **The M5 (unified):** her storage a block over her mapped file, wrapped for Metal; a switch is `Exchange`; parking
   to flash is the OS writing dirty pages, and bringing her back is read-ahead started from the lane's forecast.
-- **The 5090 (discrete, Windows):** the bound mind's storage in VRAM, the rest pinned and moved by DMA overlapped
-  with decode, flash staged through pinned; CUDA graphs checked against every pointer change.
+- **The 5090 and IntelMac's Radeon (discrete):** every resident mind's cells in one VRAM pool, a switch among them
+  zero bytes; a mind entering or leaving VRAM moves by DMA overlapped with decode, only under measured pressure;
+  flash staged through pinned; CUDA graphs checked against every pointer change.
 - **CPU-only nodes:** RAM and flash, with `Mapping` between them.
 
 ## Validators
