@@ -38,7 +38,7 @@ pub(crate) enum InWork {
 #[derive(Debug)]
 enum Ungrowable {
     Write(llama::LearnRefusal),
-    Load(String),
+    Load(llama::LearnRefusal),
     Engine(continuum_persona_engine::residency::TierRefusal),
     /// Not one row's tile fits in the compute the engine holds.
     NoRowWithin { held: u64, one_row: u64 },
@@ -143,7 +143,7 @@ impl Driver<'_, '_> {
         // written where only this core reads it, loaded, and removed: her shadow lives in memory and her gene block
         let path = self.live.join(format!("{}.in-work.gguf", persona.0));
         self.model.write_fresh_shadow(&path, &geometry).map_err(Ungrowable::Write)?;
-        let loaded = self.model.load_lora(&path);
+        let loaded = self.model.load_shadow(&path);
         if let Err(kept) = std::fs::remove_file(&path) {
             continuum_base::probe!(class = "learning.shadow_file.kept", path = %path.display(), error = %kept, "her fresh shadow's scratch file stays in the live directory");
         }

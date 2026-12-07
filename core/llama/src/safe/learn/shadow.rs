@@ -179,6 +179,18 @@ impl Model {
         Ok(())
     }
 
+    /// Load the shadow at `path` where her optimizer's block can be mapped (MIND-PARTS §8c point 3): beside the weights
+    /// on a device that wraps host memory (Metal, the CPU), in host memory on one that cannot (CUDA, Vulkan), so her
+    /// optimizer state is her gene's block on every device and learning holds no device byte there.
+    pub fn load_shadow(&self, path: &Path) -> Result<LoraAdapter, LearnRefusal> {
+        let step = "load_shadow";
+        let native = c_path(path, step)?;
+        let raw = unsafe { sys::llama_adapter_lora_init_placed(self.as_ptr(), native.as_ptr(), sys::llama_adapter_placement_LLAMA_ADAPTER_PLACEMENT_SHADOW) };
+        std::ptr::NonNull::new(raw)
+            .map(|ptr| LoraAdapter { ptr })
+            .ok_or_else(|| LearnRefusal { step, message: format!("native code could not load the shadow at {}", path.display()) })
+    }
+
     /// What loading the adapter at `path` would hold, allocating nothing.
     pub fn measure_adapter(&self, path: &Path) -> Result<Vec<MemoryRow>, LearnRefusal> {
         let step = "measure_adapter";
