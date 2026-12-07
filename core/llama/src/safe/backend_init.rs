@@ -351,16 +351,23 @@ pub fn render_chat(
 pub struct ModelParams {
     /// Number of layers to offload to GPU (-1 = all)
     pub n_gpu_layers: i32,
-    /// mmap the file (faster load, usually safe)
-    pub use_mmap: bool,
+    /// How the weights reach the device.
+    pub load: WeightLoad,
+}
+
+/// How a model's weights reach the device. The fork decides `ByDevice` once from the device
+/// (llama-weights-view.h): a device that views host memory reads the file's mapping in place; a
+/// discrete device gets its own copy and the mapping is not kept beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeightLoad {
+    ByDevice,
+    /// Read the file once, never mapped: for a load that allocates no weights.
+    Read,
 }
 
 impl Default for ModelParams {
     fn default() -> Self {
-        Self {
-            n_gpu_layers: -1,
-            use_mmap: true,
-        }
+        Self { n_gpu_layers: -1, load: WeightLoad::ByDevice }
     }
 }
 
@@ -435,7 +442,7 @@ impl Weights {
 
 impl PooledContextPlanner {
     pub fn open(path: &Path, n_gpu_layers: i32) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers, use_mmap: false };
+        let params = ModelParams { n_gpu_layers, load: WeightLoad::Read };
         Model::load_impl(path, params, Weights::Unallocated).map(Self)
     }
 
@@ -466,7 +473,7 @@ impl Model {
     /// Load only a GGUF's vocabulary (a vocab file such as the fork's `ggml-vocab-*.gguf`, or any
     /// model with its weights left on disk): tokenizing, rendering pieces and its chat template, nothing to run.
     pub fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers: 0, use_mmap: true };
+        let params = ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice };
         Self::load_impl(path.as_ref(), params, Weights::Vocabulary)
     }
 
@@ -479,12 +486,9 @@ impl Model {
         ffi_params.n_gpu_layers = params.n_gpu_layers;
         ffi_params.no_alloc = weights == Weights::Unallocated;
         ffi_params.vocab_only = weights.vocab_only();
-        // Upstream 2026-07 replaced `use_mmap: bool` with the load_mode enum
-        // (NONE/MMAP/MLOCK/DIRECT_IO — DIRECT_IO is the future NVMe cold-expert read path).
-        ffi_params.load_mode = if params.use_mmap {
-            sys::llama_load_mode_LLAMA_LOAD_MODE_MMAP
-        } else {
-            sys::llama_load_mode_LLAMA_LOAD_MODE_NONE
+        ffi_params.load_mode = match params.load {
+            WeightLoad::ByDevice => sys::llama_load_mode_LLAMA_LOAD_MODE_AUTO,
+            WeightLoad::Read => sys::llama_load_mode_LLAMA_LOAD_MODE_NONE,
         };
 
         let raw = unsafe { sys::llama_model_load_from_file(c_path.as_ptr(), ffi_params) };

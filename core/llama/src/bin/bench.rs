@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use llama::{Batch, ContextParams, Model, ModelParams, Pos, Sampler};
+use llama::{Batch, ContextParams, Model, ModelParams, Pos, Sampler, WeightLoad};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -22,7 +22,7 @@ fn main() {
         PathBuf::from(model_path),
         ModelParams {
             n_gpu_layers: -1,
-            use_mmap: true,
+            load: WeightLoad::ByDevice,
         },
     )
     .expect("load");

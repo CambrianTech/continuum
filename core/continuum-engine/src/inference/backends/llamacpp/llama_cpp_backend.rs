@@ -71,7 +71,7 @@ impl LlamaCppBackend {
             &config.model_path,
             ModelParams {
                 n_gpu_layers: config.n_gpu_layers,
-                use_mmap: true,
+                load: llama::WeightLoad::ByDevice,
             },
         )?;
         let weights = model.weight_allocation();
