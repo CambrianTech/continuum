@@ -285,11 +285,30 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
 - `Unified`: her storage a block over her mapped file; parked, the OS pages it;
 - `Dedicated`: the bound mind's place is the stream's own backing, the one physical KV and recurrent allocation the
   context already holds, never memory beside it (Codex's review: one extra 9.28 GB slot beside the 30.8 GB Core
-  already oversubscribed the 34.2 GB card). Parked, her used rows are one pinned host block of the same layout,
-  leased as RAM; restore copies them into the stream's own memory and park copies them out, asynchronously on a copy
-  stream ordered by events (the last writer before park, restore before the first reader), every rebind through
+  already oversubscribed the 34.2 GB card). Parked, her used rows are ordinary host memory of the same layout (the
+  incumbent parks them so), held through the block layer and charged once to their physical owner; no mind holds a
+  pinned copy. Restore and park move them through the one bounded pinned staging ring (the `Dma` row below),
+  asynchronously on a copy stream ordered by events (the last writer before park, restore before the first reader), every rebind through
   `persona_moved()` so a CUDA graph never replays a stale address. A prefetch slot for the next mind exists only
   where measured headroom allows it, as one elastic lease (floor one slot while a mind is bound, zero idle).
+- **One kind of block for her rows on both devices; only view-or-copy differs (proposed 2026-12-07; Codex to
+  review).** Her parked rows are the same block on every node: a mapped region over her own file
+  (`continuum-host::MappedRegion`, sparse, so an untouched row costs neither RAM nor drive), keyed `(mind, kv)`,
+  sized by the block layer, and charged once by the one `Resident`. `Unified` lets the device view it. `Dedicated`
+  copies her rows between it and the stream through the staging ring. The fork never allocates them: it reads and
+  writes rows at a caller-given address and length (`llama_persona_rows_save(ctx, seq, at, len)` /
+  `..._restore`), and answers what her rows need in bytes. What this deletes, from the 5090's guards
+  (19:40-20:22Z, host 61.9-62.1 of 64.9 GB, core RSS 37-42 GB):
+  - `llama_persona_rows::resize`'s private `ggml_backend_buft_alloc_buffer(max(bytes, 2 * capacity))`. It is on
+    no ledger, holds old and new through the copy (up to 3x her rows for a moment; Sahar's 6.41 GB upload), and
+    never frees on a shrink.
+  - anonymous host memory as the parked tier. A file-backed region is clean once written back, so under host
+    pressure the OS drops its pages instead of the guard killing the core, and her rows survive a restart.
+  - every `KvHome` branch above the block layer (`unified_tier.rs:221-245`, `paging.rs:49-63`, `driver.rs:331`).
+  A one-off is a mind with an ephemeral key (a scratch region, gone with her turn), charged the same way through
+  its completion owner, so a 131,361-token one-off is a claim the placer sees, never 4.57 GB it learns about after.
+  Witnesses (Codex): host bytes and peak, both directions' byte counters, and exact greedy A-B-A parity at fit
+  and at overflow, on the 5090 and the M5.
 - **Residency by row, not by stream (2026-12-07, from the 5090's receipts).** A parked mind's rows still in VRAM are a
   clean cache: the host holds every row already (b9df84e51e, 15:58-16:13Z: KV in 7.91 TB over 1,766 switch-ins, KV out
   0.26 GB total). So the stream's cells belong to whichever mind wrote them last; a switch-in uploads only her rows
