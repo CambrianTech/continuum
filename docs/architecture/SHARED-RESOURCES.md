@@ -123,8 +123,9 @@ by one object that knows everything:
   of its minds and workspace; a node of its engines, embedder and builds; the grid of nodes. Each parent folds and
   shares; no part writes sharing code, and no part sees another's.
 - A leaf names its **minimum executable unit** as its floor (Codex): her KV's rows a step needs; ONE lesson at its own
-  rows, which cannot be cut (Cormac: Kimi's one labelled row measured 4,461,276,544 B against 3,275,841,792 B held on
-  the 5090); a build's peak. The floor moves with the work (a lesson's is set on each pick, via `estimate`), not
+  rows, which cannot be cut, priced from that lesson's own measured rows at her actual extent, never from a
+  capacity quote (the 5090, 12-07: every lesson was priced at the whole 262,144-token capacity, 4,461,276,544 B
+  against 3,275,841,792 B held, so none could ever fit); a build's peak. The floor moves with the work (a lesson's is set on each pick, via `estimate`), not
   once at seating.
 - A leaf's yield point is its natural boundary (between lessons, between steps); a grant reduced mid-step stays
   usable until that step's fence.
