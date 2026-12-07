@@ -128,6 +128,30 @@ handle can never read a later tenant's bytes. Each move records bytes moved agai
 read for: a hot child pulling a mostly cold parent across tiers shows as a low ratio, and the pager's answer is to
 move that child alone, one level down the tree.
 
+**Every swap is one verb: get the next subtree ready (Joel, 2026-12-07).** Switching minds, switching one of her
+activities, a tool call like her last, a gene about to be worn, a prefix another mind already made: each is the same
+event, the next subtree she will touch, and each is made ready the same way, during the step before it (N+1 ready
+before N lands). Nothing in the pager knows which kind it is:
+- *what comes next* is the lane's horizon (which mind, which activity) and the tree's own expectation (a read lands in
+  an ancestor and raises its siblings: the tool she called and the files it read are siblings under the act that
+  called them, so a similar call finds its schema, its prefix and often its result already near);
+- *how far to bring it* is worth: the smallest subtree whose children will be read, moved one transfer, at the tier its
+  lead time allows;
+- *what it costs* is the link's measured rate against the slack before its use.
+
+Focus is not ignorance. An activity's subtree is what is resident at full detail while she works in it; every other
+activity stays in her one memory and her one head (CONTINUUM-ENGINE §5.1), at the level of detail its worth earns, so
+she always knows what she is doing elsewhere and can reach any of it. Cross-pollination needs no mechanism of its own:
+the tree is a DAG, so a file, a finding or a tool's result reached in one activity is the same block in another, and a
+recall that brings it into her focus is a read like any other, which raises its worth and brings its neighbours. A
+smaller focused context is the speed and the coherence (less clutter, as in a person's attention); the cross-activity
+reach is the same blocks at a coarser level, never a copy and never a wall.
+
+**A new class gets all of this by declaring its key, its forms and its parent.** Prediction, prefetch, sharing,
+paging, persistence and its price on every tier come from the block; which of them to use, when and how far is the
+controller's learned policy over every block's facts, per node, from its own receipts. No consumer writes a policy,
+and a new kind of swap is a new subtree, not a new mechanism.
+
 ## Regions and blocks
 
 ```rust
@@ -266,6 +290,19 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
   stream ordered by events (the last writer before park, restore before the first reader), every rebind through
   `persona_moved()` so a CUDA graph never replays a stale address. A prefetch slot for the next mind exists only
   where measured headroom allows it, as one elastic lease (floor one slot while a mind is bound, zero idle).
+- **Residency by row, not by stream (2026-12-07, from the 5090's receipts).** A parked mind's rows still in VRAM are a
+  clean cache: the host holds every row already (b9df84e51e, 15:58-16:13Z: KV in 7.91 TB over 1,766 switch-ins, KV out
+  0.26 GB total). So the stream's cells belong to whichever mind wrote them last; a switch-in uploads only her rows
+  another mind overwrote, and a switch-out writes only rows she wrote since her last save. Two residents' extents
+  (34,816 B a row; Kimi ~100k rows, Sahar 154-160k) summed 260,947 of 262,144 cells, then crossed it at 16:17:43Z by
+  1,593 rows and reached 7,666 over by 16:33Z: past the stream's capacity only the overflow is re-uploaded, never her
+  whole 3.5-5.5 GB, and the lane's water-mark control (above) governs how often that is paid. Growth is not predicted
+  from a fixed window (a 60 s predictor's error rose from 14 to 447 rows on the next ten minutes); capacity is the
+  placer's authoritative count.
+- **The 5090's links, measured** (Codex, 16:16Z, 2 MiB host-to-device, serving live): pageable 13.54 GB/s, pinned
+  23.58 GB/s; one copy engine (`asyncEngineCount` 1), so upload and write-back share it and the order is the pager's;
+  one 2 MiB granule maps in 7.5 us plus 16.8 us for access, but unmaps in 204.8 us. So mappings are kept across
+  switches and residency changes rows inside them; a granule is unmapped only when the stream itself shrinks.
 - Step 1, built: no mind holds device memory of her own on a discrete GPU (the lifetime `reserve_storage` per mind,
   `DeviceRoom` and `CoreRoom` deleted), so her rows move through the stream's own memory by the existing copy path.
   Step 2, proposed: that copy made pinned, asynchronous and fenced as above.
