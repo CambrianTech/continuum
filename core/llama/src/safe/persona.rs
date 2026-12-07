@@ -274,14 +274,6 @@ impl PersonaBlocks {
         }
     }
 
-    /// Give the first `rows` rows of what `ctx`'s stream views device memory now, before the step that writes
-    /// them: [`PersonaRefusal::out_of_memory`] when the device has no room (at once `Ok` where memory is
-    /// allocated whole).
-    pub fn storage_commit(ctx: &mut Context<'_>, rows: u32) -> Result<(), PersonaRefusal> {
-        // SAFETY: `ctx` is a live context; the fork commits device memory under its own tensors only.
-        status(unsafe { sys::llama_persona_storage_commit(ctx.as_ptr(), rows) })
-    }
-
     /// Bind blocks that have never been saved (no owner stamp yet) as sequence `seq`: a new mind whose
     /// storage is her own decodes straight into it from her first token. Blocks that carry an owner go
     /// through [`Self::bind`], whose owner check this never bypasses.

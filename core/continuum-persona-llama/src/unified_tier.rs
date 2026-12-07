@@ -115,8 +115,6 @@ pub struct Blocks {
     _resident: Resident,
     /// Her moves on this tier (unified_tier/paging.rs).
     paging: continuum_blocks::Paging,
-    /// When she last moved out (none while bound or never bound): the coldest parked mind gives back first.
-    parked_at: Option<std::time::Instant>,
 }
 
 /// Why a stop could not hand a mind's blocks over (UNIFIED-PAGING slice 2). The manifest's last
@@ -133,11 +131,6 @@ impl Blocks {
     /// What her storage holds on the device, and how many of her rows could be given back.
     pub fn storage_held(&self) -> llama::StorageHeld {
         self.native.storage_held()
-    }
-
-    /// When she last moved out; `None` while bound or before her first bind.
-    pub fn parked_at(&self) -> Option<std::time::Instant> {
-        self.parked_at
     }
 
     /// Hand her blocks to the next start (UNIFIED-PAGING slice 2, custody by rename). Her record goes to
@@ -338,7 +331,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV file as her storage", refusal))?;
         native.read_file(record, generation).map_err(|e| self::native(mind, "the fork refused her record", e))?;
         memory.adopt(&live).map_err(|_| refused(mind, "her KV file could not be moved into this core's directory"))?;
-        Ok(Blocks { native, saved: Saved::Restored, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), parked_at: None })
+        Ok(Blocks { native, saved: Saved::Restored, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default() })
     }
 
     fn move_in(&mut self, mind: MindId, blocks: &mut Blocks) -> Result<(), TierRefusal> {
@@ -369,7 +362,6 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         }
         self.graphs.bind(self.ctx, stream.seq(), owner_of(mind).persona);
         self.streams[slot] = Some(mind);
-        blocks.parked_at = None;
         Ok(())
     }
 
@@ -380,7 +372,6 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let stream = stream_at(slot);
         blocks.native.save(self.ctx, stream.seq()).map_err(|e| native(mind, "the fork refused her save", e))?;
         blocks.saved = Saved::From(stream);
-        blocks.parked_at = Some(std::time::Instant::now());
         self.streams[slot] = None;
         self.forget_stream_genes(stream); // the next mind here names her own genes
         Ok(())
@@ -395,26 +386,11 @@ impl Tier for UnifiedTier<'_, '_> {
         TIER
     }
 
-    fn commit(&mut self, mind: MindId, rows: u32) -> Result<(), TierRefusal> {
-        if self.stream_of(mind).is_none() {
-            return Err(refused(mind, "not bound"));
-        }
-        PersonaBlocks::storage_commit(self.ctx, rows).map_err(|refusal| native(mind, "the device has no memory for her next rows", refusal))
-    }
-
-    fn give_back(&mut self, mind: MindId, blocks: &mut Blocks, keep: u32) -> Result<usize, TierRefusal> {
-        if self.stream_of(mind).is_some() {
-            return Err(refused(mind, "bound: her rows are on the Core"));
-        }
-        blocks.native.demote_storage(self.ctx, keep).map_err(|refusal| native(mind, "the fork refused to give back her rows", refusal))?;
-        Ok(blocks.native.storage_held().device_bytes)
-    }
-
     /// New blocks for `mind`, stamped with her owner and epoch.
     fn blocks_for(&mut self, mind: MindId) -> Result<Blocks, TierRefusal> {
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         let memory = self.kv_memory(mind, &mut native)?;
-        Ok(Blocks { native, saved: Saved::Never, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), parked_at: None })
+        Ok(Blocks { native, saved: Saved::Never, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default() })
     }
 
     fn begin(&mut self, mind: MindId, blocks: &mut Blocks, direction: Direction) -> Result<Moved, TierRefusal> {
