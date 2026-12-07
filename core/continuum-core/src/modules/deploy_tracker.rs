@@ -699,11 +699,9 @@ impl ServiceModule for DeployTrackerModule {
             })));
         }
         if command == "node/deploy" {
-            #[derive(Debug, serde::Deserialize)]
-            struct DeployParams { tip: String }
-            let params: DeployParams = serde_json::from_value(params).map_err(|e| {
-                format!("invalid node/deploy parameters: {}. Expected {{ \"tip\": \"<40-char hex SHA>\" }}.", e)
-            })?;
+            let tip = params.get("tip").and_then(|v| v.as_str()).ok_or(
+                "invalid node/deploy parameters: missing or non-string 'tip' field. Expected { \"tip\": \"<40-char hex SHA>\" }.",
+            )?;
 
             // Validate tip looks like a 40-char hex SHA.
             if params.tip.len() != 40 || !params.tip.chars().all(|c| c.is_ascii_hexdigit()) {

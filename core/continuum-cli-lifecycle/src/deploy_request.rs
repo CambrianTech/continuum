@@ -84,8 +84,7 @@ pub fn record_deploy_request(root: &std::path::Path, tip_sha: &str) -> Result<Uu
             {
                 let now_ms = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
+                    .ok().map(|d| d.as_millis() as u64).unwrap_or(0); // epoch_ms: absent time maps to 0
 
                 // Use the same decide logic: if it's InProgress, refuse.
                 use crate::deploy_claim::{decide, DeployGate};
@@ -124,8 +123,7 @@ pub fn record_deploy_request(root: &std::path::Path, tip_sha: &str) -> Result<Uu
     let request_path = run_dir.join("deploy-request.json");
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
+        .ok().map(|d| d.as_millis() as u64).unwrap_or(0); // epoch_ms: absent time maps to 0
 
     use crate::deploy_tracker::DeployRequest;
     let request = DeployRequest::new(tip_sha, now_ms);
