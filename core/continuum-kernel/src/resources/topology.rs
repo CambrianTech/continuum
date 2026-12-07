@@ -92,8 +92,11 @@ pub struct Topology {
 }
 
 impl Topology {
-    pub fn new(daemon: Arc<ResourceDaemon>, memory: TierKind, flash: PathBuf) -> Self {
-        Self { daemon, memory, flash }
+    /// The regions over `daemon`'s board, their scratch files made in `flash`, which exists from here on: a
+    /// region never maps into a directory nobody made (the M5, 2026-12-07: every span refused `NotFound`).
+    pub fn new(daemon: Arc<ResourceDaemon>, memory: TierKind, flash: PathBuf) -> std::io::Result<Self> {
+        std::fs::create_dir_all(&flash)?;
+        Ok(Self { daemon, memory, flash })
     }
 
     /// Whether the board has room for `bytes` of `kind` now.

@@ -33,6 +33,8 @@ pub enum TurnBlockRefused {
     Encoder(String),
     /// The board gave no place for the span's forms.
     Place(String),
+    /// The flash tier's directory could not be made.
+    Flash(String),
 }
 
 impl std::fmt::Display for TurnBlockRefused {
@@ -41,6 +43,7 @@ impl std::fmt::Display for TurnBlockRefused {
             Self::NoBoard => f.write_str("no resource board to lease a block's region on"),
             Self::Encoder(why) => write!(f, "the model's tokenizer: {why}"),
             Self::Place(why) => write!(f, "no place for her span's forms: {why}"),
+            Self::Flash(why) => write!(f, "the flash tier's directory: {why}"),
         }
     }
 }
@@ -50,8 +53,10 @@ impl TurnBlocks {
     /// host memory (`Ram`) whatever the device; a region the board cannot keep in memory goes to the flash scratch.
     pub fn of(model: Arc<Model>) -> Result<Self, TurnBlockRefused> {
         let daemon = continuum_kernel::resources::ResourceDaemon::global().ok_or(TurnBlockRefused::NoBoard)?;
-        let regions = Arc::new(continuum_kernel::resources::topology::Topology::new(daemon, continuum_blocks::TierKind::Ram, continuum_kernel::resources::topology::flash_dir()));
-        Self::with(model, regions)
+        let flash = continuum_kernel::resources::topology::flash_dir();
+        let topology = continuum_kernel::resources::topology::Topology::new(daemon, continuum_blocks::TierKind::Ram, flash)
+            .map_err(|refused| TurnBlockRefused::Flash(refused.to_string()))?;
+        Self::with(model, Arc::new(topology))
     }
 
     /// The runtime for `model`'s spans with their forms in `regions` (the node's board in [`Self::of`]).

@@ -86,7 +86,7 @@ async fn a_regions_lease_follows_it_between_memory_and_flash() {
         DaemonConfig { tick_interval: Duration::from_millis(20), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } },
     );
     let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
-    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, dir.path().to_path_buf());
+    let Ok(topology) = Topology::new(Arc::clone(&daemon), TierKind::Ram, dir.path().to_path_buf()) else { panic!("test: its flash dir") };
     let Ok(region) = topology.region(PAGE) else { panic!("test: memory has room") };
     let slab = Slab::new(7u32, region);
     let page = PAGE as u64;
@@ -110,7 +110,7 @@ async fn a_promotion_with_no_room_in_memory_is_refused_before_anything_moves() {
         DaemonConfig { tick_interval: Duration::from_millis(20), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } },
     );
     let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
-    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, dir.path().to_path_buf());
+    let Ok(topology) = Topology::new(Arc::clone(&daemon), TierKind::Ram, dir.path().to_path_buf()) else { panic!("test: its flash dir") };
     let Ok(region) = topology.region(PAGE) else { panic!("test: memory has room") };
     let slab = Slab::new(8u32, region);
     assert_eq!(move_region(&slab, Placement::Paged), Ok(()));

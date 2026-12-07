@@ -26,7 +26,7 @@ pub(super) fn granted(daemon: &ResourceDaemon, kind: ResourceKind) -> u64 {
 async fn each_region_is_a_lease_on_the_fastest_tier_the_board_has_room_on_now() {
     let daemon = daemon(64 * 1024, 1 << 20);
     let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
-    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, dir.path().to_path_buf());
+    let Ok(topology) = Topology::new(Arc::clone(&daemon), TierKind::Ram, dir.path().to_path_buf()) else { panic!("test: its flash dir") };
     let Ok(first) = topology.region(48 * 1024) else { panic!("test: memory has room") };
     assert_eq!(first.tier(), TierKind::Ram);
     assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk)), (48 * 1024, 48 * 1024), "in memory: leased as memory and as its file's backing");
