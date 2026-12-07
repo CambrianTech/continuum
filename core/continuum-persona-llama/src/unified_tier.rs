@@ -182,9 +182,12 @@ pub struct UnifiedTier<'c, 'm> {
     stream_genes: Vec<Option<Genes>>,
     /// Decode steps that read each stream's mind since her last move (unified_tier/paging.rs).
     stream_steps: Vec<u64>,
-    /// Where each mind's KV storage lives; `Native` from the first mind on whose device cannot view
-    /// host memory.
+    /// Where each mind's KV storage lives: her mapped file on every node whose context has the Core's shape.
     home: KvHome,
+    /// Whether this node's device reads her storage where it lies (unified memory, the CPU): then a move points
+    /// the stream at it. Otherwise (a discrete GPU) her storage is her rows' home on the host and a move copies
+    /// rows between it and the stream. Read once from the device (UNIFIED-PAGING.md, "One kind of block").
+    views: bool,
     /// The one decode batch, sized to the engine's batch at construction and cleared each step.
     batch: Batch,
     /// The last step's rows in the engine's order (stream order), and the caller's token indices into them.
@@ -208,7 +211,8 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let streams = vec![None; ctx.n_seq_max() as usize]; // u32 to usize: lossless on every target this runs on
         let stream_genes = vec![None; streams.len()];
         let stream_steps = vec![0; streams.len()];
-        Self { ctx, streams, last_rebind: None, in_flight: None, stream_genes, stream_steps, home, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), training: None }
+        let views = PersonaBlocks::storage_viewable(ctx);
+        Self { ctx, streams, last_rebind: None, in_flight: None, stream_genes, stream_steps, home, views, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), training: None }
     }
 
     /// What the context holds now, per allocator (UNIFIED-PAGING.md, slice 3b).
@@ -216,10 +220,10 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         self.ctx.held(into)
     }
 
-    /// Her KV memory: a block over her own file, attached so the stream views it, where this node's
-    /// device can view host memory. Where it cannot (a discrete GPU), none of her own: bound, her rows are
-    /// the stream's own memory, and they move out and back by copy, so the context's one backing is the
-    /// only device memory any mind uses (UNIFIED-PAGING.md, "A mind's memory").
+    /// Her KV memory: a block over her own file, attached as her storage on every node. Where the device
+    /// views host memory the stream views it; where it cannot (a discrete GPU) it is her rows' home on the
+    /// host and her rows are copied between it and the stream, so the context's one backing is still the only
+    /// device memory any mind uses (UNIFIED-PAGING.md, "One kind of block").
     fn kv_memory(&mut self, mind: MindId, native: &mut PersonaBlocks) -> Result<KvMemory, TierRefusal> {
         let KvHome::Mapped { instance } = &mut self.home else { return Ok(KvMemory::Native) };
         let dir = instance.dir().to_path_buf();
@@ -227,9 +231,6 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         if bytes == 0 {
             continuum_base::probe!(class = "persona.kv_home.native", "this context is not the Core's shape: minds' KV moves by row copy");
             self.home = KvHome::Native;
-            return Ok(KvMemory::Native);
-        }
-        if !PersonaBlocks::storage_viewable(self.ctx) {
             return Ok(KvMemory::Native);
         }
         let path = dir.join(live_name(mind));
@@ -299,8 +300,9 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     /// scheduled. With her KV file (`kv`): mapped where the stop left it, attached as her storage, and her
     /// record read over it, so the fork checks owner, epoch, generation, layout and the storage's bytes
     /// before anything moves. Only then is the file renamed into this core's directory: a refused
-    /// restore leaves it where the manifest names it. Without one, her record carries her rows (a device
-    /// without attachable storage, or a format-1 record migrated once) and they are copied in.
+    /// restore leaves it where the manifest names it. Without one, her record carries her rows (a record
+    /// from before her storage was attached on this node, or a format-1 record migrated once) and they are
+    /// copied into her storage.
     pub fn restore(&mut self, mind: MindId, record: &std::path::Path, kv: Option<&std::path::Path>, generation: u64) -> Result<Blocks, TierRefusal> {
         let Some(kv) = kv else {
             let mut blocks = self.blocks_for(mind)?;
@@ -311,8 +313,8 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let KvHome::Mapped { instance, .. } = &self.home else { return Err(refused(mind, "her KV file needs a mapped home on this node")) };
         let live = live_file(instance, mind);
         let bytes = PersonaBlocks::storage_bytes(self.ctx);
-        if bytes == 0 || !PersonaBlocks::storage_viewable(self.ctx) {
-            return Err(refused(mind, "this node's device cannot view her KV file"));
+        if bytes == 0 {
+            return Err(refused(mind, "this context has no storage for her KV file"));
         }
         // her mapping first, so on any refusal below the fork's blocks over it drop before it does
         let (mut memory, at, len) = KvMemory::handed(mind, kv.to_path_buf(), bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
@@ -338,9 +340,10 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             return Err(refused(mind, "her stream already holds another sequence's state"));
         }
         self.last_rebind = None;
-        // a mind with her own KV storage is bound even before her first save, so she decodes straight into
-        // it from her first token (never into the stream's own memory, to be carried over at her first park)
-        if blocks.saved == Saved::Never && blocks.memory.held() {
+        // a mind whose storage the device views is bound even before her first save, so she decodes straight
+        // into it from her first token; where her rows are copied, she decodes into the stream and her first park
+        // copies them home
+        if blocks.saved == Saved::Never && blocks.memory.held() && self.views {
             blocks.native.bind_fresh(self.ctx, stream.seq()).map_err(|e| bind_refused(mind, e))?;
         }
         if blocks.saved != Saved::Never {
@@ -395,8 +398,9 @@ impl Tier for UnifiedTier<'_, '_> {
             Direction::In => self.move_in(mind, blocks)?,
             Direction::Out => self.move_out(mind, blocks)?,
         }
-        // her mapped file is the stream's view, so no byte moves; with no storage of her own her rows are copied
-        let by = if blocks.memory.held() { By::Pointer } else { By::Copy };
+        // her mapped file is the stream's view where the device views it, so no byte moves; otherwise her rows
+        // are copied between it and the stream
+        let by = if blocks.memory.held() && self.views { By::Pointer } else { By::Copy };
         let moved = blocks.native.last_move();
         let traffic = Traffic { kv_bytes: moved.kv_bytes, rs_bytes: moved.rs_bytes, kept_rows: moved.kept_rows, waited: moved.waited, move_id: moved.move_id };
         let mut times = [llama::MoveTime::default(); LANDED_PER_MOVE];

@@ -1,7 +1,7 @@
-//! Where a mind's KV storage lives (UNIFIED-PAGING.md, slice 2). On a node whose device views host memory,
-//! each mind's KV is a block of the block layer over her own mapped file: the stream views it when she is
-//! bound, the OS pages it when she is parked, and no byte is copied. Elsewhere it is the fork's own memory,
-//! moved by row copy until the discrete adapter (slice 4).
+//! Where a mind's KV storage lives (UNIFIED-PAGING.md, "One kind of block"). On every node each mind's KV
+//! is a block of the block layer over her own mapped file, sparse and sized to her whole window, charged once.
+//! Where the device views host memory the stream views it while she is bound and no byte is copied; where it
+//! cannot (a discrete GPU) it is her rows' home on the host and a move copies rows between it and the stream.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,12 +18,12 @@ const MAPPING_GRANULE: usize = 64 * 1024;
 #[derive(Debug)]
 pub enum KvHome {
     /// Each mind's KV is a block over her own file in this instance's directory, under its lease (other copies
-    /// of us on the node never map there), where the device can view host memory (unified memory, the CPU).
-    /// Where it cannot (a discrete GPU), she has no storage of her own: while bound her rows live in the stream's
-    /// own memory, the one physical backing the context already holds, and they move out and back by copy. No
-    /// mind ever holds device memory of her own for her life (the 5090, 2026-11-27: every resumed mind's
-    /// stream-sized reservation beside the stream's own oversubscribed the card; Codex's review: the bound
-    /// mind's place is the stream's own backing).
+    /// of us on the node never map there), on every device. Where the device cannot view host memory (a discrete
+    /// GPU), while bound her rows live in the stream's own memory, the one physical backing the context already
+    /// holds, and they copy between it and her file. No mind ever holds device memory of her own for her life (the
+    /// 5090, 2026-11-27: every resumed mind's stream-sized reservation beside the stream's own oversubscribed the
+    /// card), nor a private host buffer beside her file (the 5090, 2026-12-07: the fork's doubling parked rows,
+    /// on no ledger, behind five host guards).
     Mapped { instance: continuum_blocks::Instance },
     /// The fork's own memory, moved by copy (a context that is not the Core's shape; examples).
     Native,

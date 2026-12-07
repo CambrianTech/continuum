@@ -291,8 +291,8 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
   asynchronously on a copy stream ordered by events (the last writer before park, restore before the first reader), every rebind through
   `persona_moved()` so a CUDA graph never replays a stale address. A prefetch slot for the next mind exists only
   where measured headroom allows it, as one elastic lease (floor one slot while a mind is bound, zero idle).
-- **One kind of block for her rows on both devices; only view-or-copy differs (proposed 2026-12-07; Codex to
-  review).** Her parked rows are the same block on every node: a mapped region over her own file
+- **One kind of block for her rows on both devices; only view-or-copy differs (2026-12-07; Codex reviewed;
+  fork 5919f9264, built, witnesses below pending on the 5090).** Her parked rows are the same block on every node: a mapped region over her own file
   (`continuum-host::MappedRegion`, sparse, so an untouched row costs neither RAM nor drive), keyed `(mind, kv)`,
   sized by the block layer, and charged once by the one `Resident`. `Unified` lets the device view it. `Dedicated`
   copies her rows between it and the stream through the staging ring. The fork never allocates them: it reads and
@@ -309,6 +309,13 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
   its completion owner, so a 131,361-token one-off is a claim the placer sees, never 4.57 GB it learns about after.
   Witnesses (Codex): host bytes and peak, both directions' byte counters, and exact greedy A-B-A parity at fit
   and at overflow, on the 5090 and the M5.
+  Built so far: the fork attaches her storage over her file on every device (`llama_persona_view::attach`: a
+  device buffer over it where the device wraps host memory, else a CPU buffer over it, `device_views` recording
+  which); the per-mind VRAM reserve is deleted. On a discrete device a save copies only the rows past those the
+  stream still holds into her file and a load copies her rows from it, through the existing copier with her
+  file's pages as the host side: pageable, staged by the driver, correct but not overlapped. The bounded pinned
+  staging ring that overlaps them with decode is the next slice, measured against this one (a 6.41 GB restore is
+  ~0.47 s at the 13.54 GB/s Codex measured for warm pageable H2D). The one-off's scratch key is not built yet.
 - **Residency by row, not by stream (2026-12-07, from the 5090's receipts).** A parked mind's rows still in VRAM are a
   clean cache: the host holds every row already (b9df84e51e, 15:58-16:13Z: KV in 7.91 TB over 1,766 switch-ins, KV out
   0.26 GB total). So the stream's cells belong to whichever mind wrote them last; a switch-in uploads only her rows
