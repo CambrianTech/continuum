@@ -348,8 +348,8 @@ impl Driver<'_, '_> {
                 let bytes = |role: llama::MemoryRole| optimizer.iter().chain(&workspace).filter(|row| row.role == role && !row.host).map(|row| row.bytes).sum::<u64>();
                 continuum_base::probe!(class = "learning.seat.measured", persona = %entry.mind.0, reply_rows = rows.reply().get(), lesson_rows = rows.whole().get(),
                     optimizer_device = bytes(llama::MemoryRole::OptimizerStatic), workspace_required = bytes(llama::MemoryRole::SharedComputeRequired),
-                    workspace_held = bytes(llama::MemoryRole::SharedComputeHeld),
-                    host = optimizer.iter().chain(&workspace).filter(|row| row.host).map(|row| row.bytes).sum::<u64>(),
+                    workspace_held = bytes(llama::MemoryRole::SharedComputeHeld), workspace_growth = bytes(llama::MemoryRole::SharedComputeGrowth),
+                    host = optimizer.iter().chain(&workspace).filter(|row| row.host && row.role.leases()).map(|row| row.bytes).sum::<u64>(),
                     "what one learning step was measured to need, by role: where its memory goes");
                 self.learning.seats.insert(seat, Entry { rows, phase: Phase::Loaded { shadow }, ..entry });
                 say(Said::Seat { seat, state: SeatState::Loaded { optimizer, workspace, reply_rows: rows.reply(), lesson_rows: rows.whole() } });

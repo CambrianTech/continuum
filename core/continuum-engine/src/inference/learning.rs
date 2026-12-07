@@ -123,8 +123,9 @@ impl Fit {
     }
 }
 
-/// The bytes of `kind` that `rows` lease: device rows are VRAM and host rows RAM; already-held
-/// shared compute is evidence of what is held, never a lease, and no seat row leases disk. The one
+/// The bytes of `kind` that `rows` lease: device rows are VRAM and host rows RAM, counted only for a role that
+/// leases ([`MemoryRole::leases`]: a shared buffer's growth, never its whole requirement or what it holds), and no
+/// seat row leases disk. The one
 /// counting rule (Codex, 2026-11-26: two counters would disagree): the trainer's lease and hold and
 /// the engine's fit count by it. `None` when the rows overflow a byte count.
 pub fn leased<'a>(rows: impl IntoIterator<Item = &'a MemoryRow>, kind: ResourceKind) -> Option<u64> {
@@ -134,7 +135,7 @@ pub fn leased<'a>(rows: impl IntoIterator<Item = &'a MemoryRow>, kind: ResourceK
         ResourceKind::Disk => return Some(0),
     };
     rows.into_iter()
-        .filter(|row| row.host == host && row.role != MemoryRole::SharedComputeHeld)
+        .filter(|row| row.host == host && row.role.leases())
         .try_fold(0u64, |sum, row| sum.checked_add(row.bytes))
 }
 

@@ -61,8 +61,10 @@ impl Learns for UnifiedTier<'_, '_> {
 
     fn measure(&mut self, mind: MindId, shadow: &Shadow, rows: continuum_persona_engine::residency::LessonRows) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
         self.settle()?;
+        // the walk's tile is one ubatch (the fork's opt_tiles_past_ubatch), or the reply when it is shorter
+        let tile = std::num::NonZeroU32::new(self.ctx.n_ubatch().min(rows.reply().get())).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))?;
         let mut learner = Learner::new(self.ctx);
-        let measured = learner.measure(shadow, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not measure her shadow learning", refusal))?;
+        let measured = learner.cost(shadow, tile, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
         Ok((measured.optimizer, measured.workspace))
     }
 
