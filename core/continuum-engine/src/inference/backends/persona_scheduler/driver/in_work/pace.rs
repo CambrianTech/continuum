@@ -32,6 +32,10 @@ impl LearnPace {
 
     /// Whether this prefill step learns, and how many of her newest rows: `None` on the steps the cycle skips.
     pub(in super::super) fn this_step(&mut self) -> Option<NonZeroU32> {
+        // a step that learns is priced against what serving costs, so nothing learns before a step served alone (the
+        // M5 07:33Z: every step learned from the first, the cost never measured, the cycle never widened: 1,024 rows
+        // with one labelled took 19-23 s)
+        self.serve_ms_per_row?;
         self.since = self.since.saturating_add(1);
         if self.since < self.every.get() {
             return None;
@@ -110,6 +114,18 @@ mod tests {
         assert_eq!(learning, 1, "one prefill step in the cycle learns");
         pace.learned(1, 1, Duration::from_millis(5)); // cheap now
         assert_eq!(pace.every.get(), 128, "within budget the cycle tightens first");
+    }
+
+    // what this catches (the M5 07:33Z): learning from the first step, so serving's cost is never measured and the
+    // cycle never widens however slow learning is
+    #[test]
+    fn nothing_learns_before_a_step_served_alone() {
+        let mut pace = LearnPace::within(NonZeroU32::MAX);
+        assert_eq!(pace.this_step(), None, "the first step serves, measuring what serving costs");
+        pace.served(1024, Duration::from_millis(5_000));
+        assert!(pace.this_step().is_some(), "then a step learns");
+        pace.learned(1024, 1, Duration::from_millis(20_000)); // 15 s added against a 5 s cycle
+        assert_eq!(pace.every.get(), 2, "over budget at one row: the cycle widens");
     }
 
     // what this catches: rows added past what the engine's held compute fits, so a cheap step grows the arena serving

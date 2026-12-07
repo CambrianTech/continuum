@@ -175,6 +175,13 @@ impl Driver<'_, '_> {
         // a labelled run ends its sequence's rows in a batch (the fork's batch init): the row she samples from
         // follows in its own step (the M5 07:03Z: "position 10 follows a labelled run of sequence 0")
         let end = if learns.is_some() && end == turn.prompt.len() { end - 1 } else { end };
+        // a step that learns carries only its labelled rows: their gradient flows back through every row of the step,
+        // and rows already in her cache cost the backward nothing (the M5 07:33Z: one labelled row at the end of a
+        // 1,024-row step took 19-23 s); the rest of the chunk serves in her next step
+        let end = match &learns {
+            Some(learns) => end.min(pos.saturating_add(learns.newest.get() as usize)), // u32 to usize: lossless
+            None => end,
+        };
         let chunk = &turn.prompt[pos..end];
         let last = end == turn.prompt.len();
         let from = Pos::try_from(pos).map_err(|_| TurnError::TooLong)?;
