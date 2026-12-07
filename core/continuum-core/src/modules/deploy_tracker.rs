@@ -704,11 +704,11 @@ impl ServiceModule for DeployTrackerModule {
             )?;
 
             // Validate tip looks like a 40-char hex SHA.
-            if params.tip.len() != 40 || !params.tip.chars().all(|c| c.is_ascii_hexdigit()) {
+            if tip.len() != 40 || !tip.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Ok(CommandResult::Json(serde_json::json!({
                     "success": false,
                     "error": "invalid tip: expected 40-character hex SHA",
-                    "tip_sha": params.tip,
+                    "tip_sha": tip,
                     "next_step": "Provide a full git commit SHA from the canary branch.",
                 })));
             }
@@ -720,7 +720,7 @@ impl ServiceModule for DeployTrackerModule {
                 return Ok(CommandResult::Json(serde_json::json!({
                     "success": false,
                     "error": "a deploy is already in flight",
-                    "tip_sha": params.tip,
+                    "tip_sha": tip,
                     "next_step": "Wait for the current deploy to complete.",
                 })));
             }
@@ -730,20 +730,20 @@ impl ServiceModule for DeployTrackerModule {
                 return Ok(CommandResult::Json(serde_json::json!({
                     "success": false,
                     "error": "the deploy checkout has uncommitted changes",
-                    "tip_sha": params.tip,
+                    "tip_sha": tip,
                     "next_step": "Run `git -C ~/.continuum/deploy-checkout clean -fd` or stage the changes.",
                 })));
             }
 
             // Record the request — the actuator will validate green status on its next tick.
             let req = continuum_cli_lifecycle::deploy_tracker::DeployRequest::new(
-                &params.tip, now
+                tip, now
             );
             write_deploy_request(&req);
 
             Ok(CommandResult::Json(serde_json::json!({
                 "success": true,
-                "tip_sha": params.tip,
+                "tip_sha": tip,
                 "next_step": "The actuator will build and deploy this tip when its checks are green.",
             })))
         } else {
