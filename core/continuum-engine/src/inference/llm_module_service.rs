@@ -473,6 +473,7 @@ fn translate_adapter_finish_reason(adapter_reason: &AdapterFinishReason) -> Fini
     match adapter_reason {
         AdapterFinishReason::Stop => FinishReason::Stop,
         AdapterFinishReason::Length => FinishReason::MaxTokens,
+        AdapterFinishReason::Repeated => FinishReason::Repeated,
         AdapterFinishReason::ToolUse => FinishReason::Error {
             reason: "adapter returned ToolUse; inference-llm does not handle tool-use \
                      turns directly (use a different command)"

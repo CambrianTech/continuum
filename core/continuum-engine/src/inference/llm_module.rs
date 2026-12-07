@@ -205,6 +205,8 @@ pub struct GenerationBudget {
 pub enum FinishReason {
     Stop,
     MaxTokens,
+    /// The Core halted a runaway repeat in the answer: never a limit.
+    Repeated,
     MaxDuration,
     StopSequence { matched: String },
     Error { reason: String },

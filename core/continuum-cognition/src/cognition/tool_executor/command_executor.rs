@@ -252,6 +252,12 @@ pub(crate) const THINK_ONLY_SENTINEL: &str = "tools/<think-only turn>";
 /// (Kimi, 2026-09-25: "every Length cut is a micro-deploy with no wake-up record").
 pub(crate) const CUT_AT_LIMIT_SENTINEL: &str = "tools/<cut at the output limit>";
 
+/// Reserved pseudo-name for "the engine halted her answer as a runaway repeat": one passage
+/// repeated past everything she wrote before it. Not a limit: told it was one, she wrote the same
+/// passage again every act (Aiko on the M5, 2026-12-06). Same contract as its siblings: REPORTED,
+/// never executed; the faculty records what she was composing before routing it.
+pub(crate) const REPEATED_SENTINEL: &str = "tools/<answer halted repeating itself>";
+
 /// Reserved pseudo-name for "the generation ended AT the output limit while she was still
 /// THINKING": content empty, the reasoning cut mid-way. Nothing is lifted out of a cut
 /// thought: the last call she was weighing is not a call she chose (BigMama and Cormac,
@@ -270,11 +276,12 @@ pub(crate) enum ReportedNote {
     NamelessArgs,
     ThinkOnly,
     CutAtLimit,
+    Repeated,
     ThoughtCut,
 }
 
 impl ReportedNote {
-    pub(crate) const ALL: [Self; 4] = [Self::NamelessArgs, Self::ThinkOnly, Self::CutAtLimit, Self::ThoughtCut];
+    pub(crate) const ALL: [Self; 5] = [Self::NamelessArgs, Self::ThinkOnly, Self::CutAtLimit, Self::Repeated, Self::ThoughtCut];
 
     /// The reserved name the faculty writes for this note.
     pub(crate) const fn name(self) -> &'static str {
@@ -282,6 +289,7 @@ impl ReportedNote {
             Self::NamelessArgs => NAMELESS_ARGS_SENTINEL,
             Self::ThinkOnly => THINK_ONLY_SENTINEL,
             Self::CutAtLimit => CUT_AT_LIMIT_SENTINEL,
+            Self::Repeated => REPEATED_SENTINEL,
             Self::ThoughtCut => THOUGHT_CUT_SENTINEL,
         }
     }
@@ -356,6 +364,17 @@ pub fn persona_tool_error(attempted: &str, raw: String) -> String {
                 Do not re-check or redo earlier work that already landed. Commit the call \
                 now, with a smaller payload: state only what changed, not the full history, \
                 or split a large note across calls."
+            .to_string();
+    }
+
+    if note == Some(ReportedNote::Repeated) {
+        // Her draft is the fact `repeated_act_fact` records, by its exact opening words.
+        return "Your last answer became one passage repeating itself over and over, so the \
+                engine halted it: NOTHING ran and nothing changed. No limit cut it, so a \
+                longer answer would only repeat longer. Your draft is in front of you: the \
+                line in your own thoughts that begins \"my last act was HALTED\". Write the \
+                act again differently: say each thing once, keep it short, and commit the \
+                call."
             .to_string();
     }
 

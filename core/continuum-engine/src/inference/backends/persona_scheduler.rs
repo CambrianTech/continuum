@@ -115,9 +115,9 @@ pub enum TurnEnd {
     /// The model ended her generation.
     Finished,
     /// Her answer became one exact cycle repeated past everything she wrote before it: the Core
-    /// stopped decoding it (`persona_scheduler/emit/repeats.rs`, `Repeats::runaway`). A limit cut
-    /// her, so no call of it runs. The emission record still reads it as a cut answer (a bound her
-    /// reply wants, never a floor that refuses her); its own outcome there is the next change.
+    /// stopped decoding it (`persona_scheduler/emit/repeats.rs`, `Repeats::runaway`). No call of it
+    /// runs, and it is its own end ([`GenerationEnd::Repeated`]): never a limit, so her allowance
+    /// does not grow for it and she is told her answer looped.
     Repeating,
     /// A stop sequence ended it, or her caller stopped reading.
     Stopped,
@@ -133,7 +133,8 @@ impl TurnEnd {
     pub fn generation_end(self) -> continuum_tool_protocol::GenerationEnd {
         match self {
             Self::Finished | Self::Stopped => continuum_tool_protocol::GenerationEnd::Finished,
-            Self::AtCap | Self::CapacityReached | Self::Repeating => continuum_tool_protocol::GenerationEnd::OutputLimit,
+            Self::AtCap | Self::CapacityReached => continuum_tool_protocol::GenerationEnd::OutputLimit,
+            Self::Repeating => continuum_tool_protocol::GenerationEnd::Repeated,
         }
     }
 }
@@ -475,7 +476,7 @@ mod tests {
         use continuum_tool_protocol::GenerationEnd;
         assert_eq!(TurnEnd::AtCap.generation_end(), GenerationEnd::OutputLimit);
         assert_eq!(TurnEnd::CapacityReached.generation_end(), GenerationEnd::OutputLimit);
-        assert_eq!(TurnEnd::Repeating.generation_end(), GenerationEnd::OutputLimit, "a runaway repeat is a cut: no call of it runs");
+        assert_eq!(TurnEnd::Repeating.generation_end(), GenerationEnd::Repeated, "a runaway repeat is its own end: no call of it runs, and it is never read as a limit");
         assert_eq!(TurnEnd::Finished.generation_end(), GenerationEnd::Finished);
         assert_eq!(TurnEnd::Stopped.generation_end(), GenerationEnd::Finished);
     }

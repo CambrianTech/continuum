@@ -17,6 +17,20 @@ pub(super) fn cut_act_fact(text: &str) -> String {
     )
 }
 
+/// What she is told when the engine halted her answer as a runaway repeat: that it looped, never
+/// that a limit cut it (the M5 2026-12-06: Aiko, told "CUT at the output limit" at 1,343 of 49,809
+/// tokens, wrote the same 82-token passage 13 times again every act, 13 times an hour).
+pub(super) fn repeated_act_fact(text: &str) -> String {
+    let summary = continuum_context::levels::summarize(text, continuum_context::levels::Shape::Output);
+    let composing = match summary.as_deref() {
+        Some(level) => level,
+        None => text, // no summary of its shape is smaller: the payload is its own level
+    };
+    format!(
+        "my last act was HALTED: what I was writing became one passage repeating itself over and over, so nothing ran. No limit cut it; written the same way it loops the same way. I say each thing once, shorter. I was composing: {composing}"
+    )
+}
+
 impl LlmDeliberationFaculty {
     /// Turn an emitted tool-call into an [`Decision::Act`] verdict — the persona
     /// has chosen to use her hands. The faculty does NOT run the calls; the
