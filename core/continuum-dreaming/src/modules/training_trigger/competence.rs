@@ -8,30 +8,82 @@ use crate::genome::fine_tuning::types::TrainingExample;
 use crate::genome::gene_trial::{Adoption, TrialState};
 use crate::genome::signature::GeneSignature;
 
-/// Mint the embedding-space signature of `examples`, named `name` (an inline dataset is named by
-/// its trait). `None` when the mint fails: the learning proceeds and the gene routes by fallback.
-pub(crate) async fn mint_signature<'a>(persona: uuid::Uuid, name: String, trait_kind: &str, examples: impl Iterator<Item = &'a TrainingExample> + Send) -> Option<GeneSignature> {
-    let mut trace = SignatureTrace::begin(persona);
-    let texts: Vec<String> = examples.map(|ex| format!("{}\n{}", ex.prompt, ex.completion)).collect();
-    let joined = texts.join("\n");
-    let corpus = crate::genome::corpus_ref::CorpusRef {
-        name,
-        content_hash: crate::cognition::inbox_admission::content_hash_sha256(&joined),
-        size_bytes: joined.len() as u64,
-        source_url: None,
-    };
-    trace.reached("framed", texts.len(), joined.len());
-    let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
-    trace.reached("embedder_resolved", texts.len(), joined.len());
-    let minted = GeneSignature::mint(&texts, corpus, &embedder, continuum_base::time::EpochMs::now().millis()).await;
-    trace.reached("embedded", texts.len(), joined.len());
-    trace.done = true;
-    match minted {
-        Ok(sig) => Some(sig),
-        Err(e) => {
-            tracing::warn!(trait_kind = %trait_kind, error = %e, "gene signature mint failed — learning proceeds, gene will route by fallback");
-            None
+/// The embedding-space signature of a corpus, named `name` (an inline dataset is named by its trait),
+/// minted from parts that arrive one submission row at a time: each part's
+/// texts are hashed and embedded and then dropped, and only the vectors are kept. The signature, its
+/// corpus hash and its size are those of minting the whole corpus at once; the memory is one part's
+/// text plus the vectors. On the 5090 a bucket held as text was 4.67 GB, and a cold start that minted
+/// from it hit the host memory guard at ~42 GiB (Codex, 2026-12-07).
+pub(crate) struct SignatureMint {
+    trace: SignatureTrace,
+    name: String,
+    embedder: std::sync::Arc<dyn crate::ai::embedding::EmbeddingProvider>,
+    corpus: CorpusHash,
+    /// Every text's vector, in corpus order: one per text added.
+    embeddings: Vec<Vec<f32>>,
+}
+
+impl SignatureMint {
+    pub(crate) async fn begin(persona: uuid::Uuid, name: String) -> Self {
+        let mut trace = SignatureTrace::begin(persona);
+        let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
+        trace.reached("embedder_resolved", 0, 0);
+        Self { trace, name, embedder, corpus: CorpusHash::default(), embeddings: Vec::new() }
+    }
+
+    /// Hash and embed one part of the corpus.
+    pub(crate) async fn add<'a>(&mut self, examples: impl Iterator<Item = &'a TrainingExample> + Send) -> Result<(), String> {
+        let texts = self.corpus.add(examples);
+        if texts.is_empty() {
+            return Ok(());
         }
+        let embedded = GeneSignature::embed(&texts, &self.embedder).await?;
+        self.embeddings.extend(embedded);
+        self.trace.reached("embedded", self.embeddings.len(), self.corpus.hasher.bytes() as usize); // as: a probe's byte count
+        Ok(())
+    }
+
+    /// The signature of every part added, or `None` when a part or the mint failed: the learning
+    /// proceeds and the gene routes by fallback.
+    pub(crate) fn finish(mut self, trait_kind: &str, added: Result<(), String>) -> Option<GeneSignature> {
+        let corpus = self.corpus.finish(self.name);
+        let minted = added.and_then(|()| GeneSignature::of_embeddings(&self.embeddings, corpus, &self.embedder, continuum_base::time::EpochMs::now().millis()));
+        self.trace.done = true;
+        match minted {
+            Ok(sig) => Some(sig),
+            Err(e) => {
+                tracing::warn!(trait_kind = %trait_kind, error = %e, "gene signature mint failed — learning proceeds, gene will route by fallback");
+                None
+            }
+        }
+    }
+}
+
+/// A corpus's provenance hashed as its parts arrive: each example framed as `prompt\ncompletion`, the
+/// texts joined by a newline, so the hash and size are those of the one joined string of every text.
+#[derive(Default)]
+struct CorpusHash {
+    hasher: crate::cognition::inbox_admission::ContentHasher,
+    texts: usize,
+}
+
+impl CorpusHash {
+    /// Hash `examples`' texts into the corpus and return them, framed, for embedding.
+    fn add<'a>(&mut self, examples: impl Iterator<Item = &'a TrainingExample>) -> Vec<String> {
+        let texts: Vec<String> = examples.map(|ex| format!("{}\n{}", ex.prompt, ex.completion)).collect();
+        for text in &texts {
+            if self.texts > 0 {
+                self.hasher.update("\n");
+            }
+            self.hasher.update(text);
+            self.texts += 1;
+        }
+        texts
+    }
+
+    fn finish(self, name: String) -> crate::genome::corpus_ref::CorpusRef {
+        let size_bytes = self.hasher.bytes();
+        crate::genome::corpus_ref::CorpusRef { name, content_hash: self.hasher.finish(), size_bytes, source_url: None }
     }
 }
 
@@ -269,5 +321,30 @@ pub(crate) async fn reuse(
                 "the gene this competence would reuse was not adopted: no trial, no learning; the examples stay pending"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::training_trigger::test_support::ex;
+
+    // what this catches (the 5090, 2026-12-07): a corpus hashed one submission row at a time naming a
+    // different provenance than the one joined string of every text it replaced (Codex's fixture on
+    // Kimi's real bucket: sha256:06872f9e..., 131,116,545 framed bytes), so a bounded mint would mint
+    // a signature whose corpus no reader can verify against the journal.
+    #[test]
+    fn a_corpus_hashed_in_parts_is_the_hash_of_its_joined_texts() {
+        let rows = [vec![ex("q1", "a1"), ex("q2", "a2")], vec![], vec![ex("q3", "a3")]];
+        let mut corpus = CorpusHash::default();
+        let mut framed = Vec::new();
+        for row in &rows {
+            framed.extend(corpus.add(row.iter()));
+        }
+        let joined = framed.join("\n");
+        let hashed = corpus.finish("inline:geography".into());
+        assert_eq!(hashed.content_hash, crate::cognition::inbox_admission::content_hash_sha256(&joined));
+        assert_eq!(hashed.size_bytes, joined.len() as u64); // as: a fixture's length fits
+        assert_eq!(joined, "q1\na1\nq2\na2\nq3\na3", "each example framed as prompt and completion, the texts joined by a newline");
     }
 }

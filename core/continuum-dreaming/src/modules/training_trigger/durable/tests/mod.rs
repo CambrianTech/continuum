@@ -132,7 +132,11 @@
         trigger.shutdown().await.unwrap();
         let (restarted, _) = build_runtime(adapter).await;
         restarted.state.recover_pass().await.unwrap();
-        let arrived = restarted.state.durable.require().unwrap().arrivals(0, 8).await.unwrap();
+        let store = restarted.state.durable.require().unwrap();
+        let mut arrived = Vec::new();
+        for row in store.pending_counts_all().await.unwrap() {
+            arrived.push(store.arrival_of(row.id).await.unwrap());
+        }
         assert_eq!(
             arrived.iter().flat_map(|row| row.examples.iter().map(|example| example.prompt.as_str())).collect::<Vec<_>>(),
             ["first", "second"],
