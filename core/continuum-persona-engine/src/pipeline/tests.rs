@@ -200,6 +200,12 @@ impl crate::residency::Tier for TestTier {
     fn begin(&mut self, mind: crate::persona::MindId, _blocks: &mut Blocks, direction: Direction) -> Result<Transfer, crate::residency::TierRefusal> {
         Ok(Transfer { tag: FenceTag { mind, direction }, landed: Rc::new(Cell::new(true)), drops: self.drops.clone() })
     }
+    fn commit(&mut self, _mind: crate::persona::MindId, _rows: u32) -> Result<(), crate::residency::TierRefusal> {
+        Ok(())
+    }
+    fn give_back(&mut self, _mind: crate::persona::MindId, _blocks: &mut Blocks, _keep: u32) -> Result<usize, crate::residency::TierRefusal> {
+        Ok(0)
+    }
 }
 
 // what this catches (Codex on #6130 at 9446c2be7): the copy-out begun for a persona by id alone,

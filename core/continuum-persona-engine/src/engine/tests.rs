@@ -82,6 +82,12 @@ impl Tier for Recording {
         self.moves.borrow_mut().push((tag, Rc::clone(&landed)));
         Ok(Pending { tag, landed })
     }
+    fn commit(&mut self, _mind: MindId, _rows: u32) -> Result<(), TierRefusal> {
+        Ok(())
+    }
+    fn give_back(&mut self, _mind: MindId, (): &mut (), _keep: u32) -> Result<usize, TierRefusal> {
+        Ok(0)
+    }
 }
 impl Execute for Recording {
     type Work = ();

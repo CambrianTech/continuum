@@ -97,4 +97,14 @@ pub trait Tier {
     /// compute; or out of it into her blocks). The fence it returns is tagged with her mind and the
     /// direction, so [`crate::pipeline::Roles`] accepts it only for that unit.
     fn begin(&mut self, mind: MindId, blocks: &mut Self::Blocks, direction: Direction) -> Result<Self::Fence, TierRefusal>;
+
+    /// Make the first `rows` rows of the bound `mind` resident before a step writes them, where her storage is
+    /// committed on touch (at once where it is held whole). [`TierRefusal::no_room`] when the device has no memory
+    /// for them: nothing changed, and room made by [`Self::give_back`] lets it go on.
+    fn commit(&mut self, mind: MindId, rows: u32) -> Result<(), TierRefusal>;
+
+    /// A parked `mind` gives back the device memory under her rows from `keep` on; they wait in host memory and her
+    /// next move in brings exactly them back. Returns the bytes her storage holds on the device after it. Refused while
+    /// she is bound.
+    fn give_back(&mut self, mind: MindId, blocks: &mut Self::Blocks, keep: u32) -> Result<usize, TierRefusal>;
 }
