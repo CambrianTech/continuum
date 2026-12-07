@@ -452,11 +452,12 @@ pub const VERDICT_YIELD_ALIASES: &[&str] = &["pass_turn", "pass", "stay_silent",
 pub fn verdict_tool_specs() -> Vec<NativeToolSpec> {
     vec![NativeToolSpec {
         name: VERDICT_YIELD_TURN.to_string(),
-        description: "Yield this turn and say nothing. Use this when you have nothing to add \
-                      — silence is a real, first-class choice and costs the room nothing. \
-                      Prefer it over posting a message that announces you have nothing to \
-                      say: that announcement IS noise, and it wakes every peer into posting \
-                      their own. Calling this ends your turn silently."
+        // Mechanism only, never a verdict on silence: the old text ("silence is a real, first-class
+        // choice... that announcement IS noise") argued her toward yielding every turn (Aiko on the
+        // M5, 2026-12-01: 16 turns, every one a yield). Joel: silent only when she chooses to sleep
+        // for perception.
+        description: "Sleep until something new reaches you: this turn ends and nothing is sent. \
+                      The next thing that reaches you, in any of your activities, wakes you."
             .to_string(),
         input_schema: ToolInputSchema {
             schema_type: "object".to_string(),

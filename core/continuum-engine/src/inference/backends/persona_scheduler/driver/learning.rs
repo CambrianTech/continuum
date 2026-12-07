@@ -18,9 +18,11 @@ use continuum_persona_llama::LearnReply;
 use llama::{Finished, FreshGeometry, Label, Optimizer, ReplyAdmission, Shadow, Walk};
 
 use super::Driver;
+
+mod pace;
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
 use crate::inference::learning::{
-    say, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome,
+    say, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatKind, SeatState, ShadowSource, StepId, StepOutcome,
 };
 
 /// What reaches the driver: every verb as told, except a lesson, which arrives rendered.
@@ -43,6 +45,7 @@ pub(crate) struct Measuring {
     pub(crate) shadow: ShadowSource,
     pub(crate) optimizer: Optimizer,
     pub(crate) rows: LessonRows,
+    pub(crate) kind: SeatKind,
 }
 
 /// One lesson for a seat, rendered, with its workspace admission view.
@@ -89,9 +92,27 @@ impl Job {
 pub(super) struct Learning {
     seats: HashMap<SeatId, Entry>,
     waiting: VecDeque<Job>,
+    /// How many of her newest prefill rows learn in a step (`pace.rs`).
+    pace: pace::LearnPace,
 }
 
 impl Learning {
+    /// What her next prefill step learns: into her seated shadow, her newest rows at the measured pace. `None` while
+    /// she holds no seated shadow. Each row counts 1 (the fork.s unweighted loss) until her relevance reaches the step.
+    pub(super) fn learns_for(&mut self, persona: PersonaId) -> Option<continuum_persona_llama::Learns> {
+        let shadow = self.seats.values().find_map(|entry| match &entry.phase {
+            Phase::Seated { shadow } if entry.mind == persona && entry.kind == SeatKind::Continuous => Some(Arc::clone(shadow)),
+            _ => None,
+        })?;
+        // one prefill step in the cycle learns (`pace.rs`): the others serve only
+        let newest = self.pace.this_step()?;
+        Some(continuum_persona_llama::Learns { shadow, weight: 1.0, newest })
+    }
+
+    pub(super) fn pace(&mut self) -> &mut pace::LearnPace {
+        &mut self.pace
+    }
+
     pub(super) fn queue(&mut self, job: Job) {
         self.waiting.push_back(job);
     }
@@ -126,15 +147,19 @@ struct Entry {
     optimizer: Optimizer,
     rows: LessonRows,
     phase: Phase,
+    kind: SeatKind,
+    /// The optimizer steps her shadow had committed when the engine last said so.
+    committed: u64,
 }
 
 enum Phase {
     Measured { source: ShadowSource },
-    Loaded { shadow: Shadow },
-    Seated { shadow: Shadow },
+    Loaded { shadow: Arc<Shadow> },
+    /// Her prefill rows learn into it as she serves (`learns_for`), and the tier holds it while it trains.
+    Seated { shadow: Arc<Shadow> },
     /// Held until a release proves it gone: a detach, a reply's restoration or a release was not
     /// confirmed, so the shadow may still be attached and, when `retained`, holds an optimizer.
-    Quarantined { shadow: Shadow, retained: bool },
+    Quarantined { shadow: Arc<Shadow>, retained: bool },
 }
 
 fn mind_of(persona: PersonaId) -> MindId {
@@ -142,6 +167,55 @@ fn mind_of(persona: PersonaId) -> MindId {
 }
 
 impl Driver<'_, '_> {
+    /// After a prefill step of hers that learned: say her continuous seat's committed steps when they moved, so the
+    /// trainer's checkpoint gate reads the progress she made serving (the fork commits inside the step and says
+    /// nothing).
+    pub(super) fn say_committed(&mut self, persona: PersonaId) {
+        // her seated continuous seat, the one her serving rows learn into (`learns_for`): never a measured one beside it
+        let Some((&seat, entry)) = self
+            .learning
+            .seats
+            .iter_mut()
+            .find(|(_, entry)| entry.mind == persona && entry.kind == SeatKind::Continuous && matches!(entry.phase, Phase::Seated { .. }))
+        else {
+            return;
+        };
+        let Phase::Seated { shadow } = &entry.phase else { return };
+        match self.engine.shadow_committed(mind_of(persona), shadow) {
+            Ok(steps) if steps > entry.committed => {
+                entry.committed = steps;
+                say(Said::Committed { seat, steps });
+            }
+            Ok(_) => {}
+            Err(refusal) => continuum_base::probe!(class = "learning.committed_unread", persona = %persona.0, refusal = %refusal,
+                "her continuous seat's committed steps could not be read"),
+        }
+    }
+
+    /// Her shadow's optimizer block (MIND-PARTS §8c point 3): a file in this core's live directory, mapped by the block layer
+    /// for the optimizer's life. A generation that saved one starts from its copy (a clone on APFS: no bytes move).
+    /// `None` on a node with no home: native code allocates her optimizer state, and it lives only as long as the engine.
+    fn gene_block(&self, mind: PersonaId, seat: SeatId, source: &ShadowSource) -> Result<Option<llama::OptimizerStore>, GeneBlockUnplaced> {
+        if self.store.is_none() {
+            return Ok(None);
+        }
+        let path = gene_block_path(&self.live, mind, seat);
+        let gene = match source {
+            ShadowSource::Fresh(_) => continuum_persona_llama::GeneBlock::fresh(&path),
+            ShadowSource::Generation(dir) => {
+                let saved = dir.join("optimizer.block");
+                match std::fs::copy(&saved, &path) {
+                    Ok(_) => continuum_persona_llama::GeneBlock::restore(&path),
+                    // a generation saved before blocks carries its weights only: its optimizer starts fresh
+                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => continuum_persona_llama::GeneBlock::fresh(&path),
+                    Err(failed) => return Err(GeneBlockUnplaced { saved, failed }),
+                }
+            }
+        };
+        let block: Box<dyn llama::OptimizerStorage> = Box::new(gene);
+        Ok(Some(Box::new(std::sync::Mutex::new(block))))
+    }
+
     /// Work the oldest waiting job. `go_on` says whether no turn waits.
     pub(super) fn learn_next(&mut self, go_on: &mut dyn FnMut() -> bool) {
         // timed whole: the lane's background class counts it as service and learns a job's cost
@@ -149,6 +223,7 @@ impl Driver<'_, '_> {
         let kind = self.learning.waiting.front().map(Job::kind);
         self.work_next(go_on);
         let took = started.elapsed();
+        self.record.send(super::super::record::Fact::Busy { started, ended: started + took, work: crate::inference::engine_time::Work::Learn });
         self.lane.learned(took);
         // each job's engine-thread time, by kind: how much of a slow turn was learning (Cormac, the 5090's
         // 4c3e window: a cold 162,435-token prefill unfinished at 854 s beside 13 Loads)
@@ -195,9 +270,12 @@ impl Driver<'_, '_> {
     }
 
     fn measure(&mut self, sized: Measuring) {
-        let Measuring { seat, mind, shadow, optimizer, rows } = sized;
+        let Measuring { seat, mind, shadow, optimizer, rows, kind } = sized;
         if self.learning.seats.contains_key(&seat) {
             return say(Said::Seat { seat, state: SeatState::Kept { why: "the seat is already measured".into() } });
+        }
+        if holds_continuous(self.learning.seats.values(), mind, kind) {
+            return say(Said::Seat { seat, state: SeatState::Refused { why: "she already has a continuous seat: her serving rows learn into one shadow".into() } });
         }
         let weights = match &shadow {
             ShadowSource::Fresh(fresh) => self.model.measure_fresh_shadow(&FreshGeometry {
@@ -211,7 +289,7 @@ impl Driver<'_, '_> {
         };
         match weights {
             Ok(weights) => {
-                self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: Phase::Measured { source: shadow } });
+                self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: Phase::Measured { source: shadow }, kind, committed: 0 });
                 say(Said::Seat { seat, state: SeatState::Measured { weights } });
             }
             Err(refusal) => say(Said::Seat { seat, state: SeatState::Refused { why: refusal.to_string().into() } }),
@@ -244,7 +322,17 @@ impl Driver<'_, '_> {
             ShadowSource::Generation(dir) => self.model.load_lora(dir.join("adapter.gguf")),
         };
         let shadow = match loaded {
-            Ok(adapter) => Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: false, walk: Walk::default() },
+            // Recompute on: the backward keeps each layer's residual and recomputes the rest (fork 095ae6d89, the
+            // 5090: training graph 692 -> 277 MiB on a 1.5B and 718 -> 407 MiB on the qwen35 hybrid, losses equal,
+            // +5-15% time). Off, Atlas's step asked 19.9 GB of governed VRAM with 1.5 GB free (the M5, 2026-11-30
+            // 04:37Z) and no step committed: learning in place has to fit beside serving, and time is the cheaper lever.
+            Ok(adapter) => {
+                let storage = match self.gene_block(entry.mind, seat, &source) {
+                    Ok(storage) => storage,
+                    Err(unplaced) => return say(Said::Seat { seat, state: SeatState::Refused { why: unplaced.to_string().into() } }),
+                };
+                Arc::new(Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: true, walk: Walk::default(), storage })
+            }
             Err(why) => return say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } }),
         };
         let mind = mind_of(entry.mind);
@@ -257,6 +345,12 @@ impl Driver<'_, '_> {
         }
         match measured {
             Ok((optimizer, workspace, rows)) => {
+                let bytes = |role: llama::MemoryRole| optimizer.iter().chain(&workspace).filter(|row| row.role == role && !row.host).map(|row| row.bytes).sum::<u64>();
+                continuum_base::probe!(class = "learning.seat.measured", persona = %entry.mind.0, reply_rows = rows.reply().get(), lesson_rows = rows.whole().get(),
+                    optimizer_device = bytes(llama::MemoryRole::OptimizerStatic), workspace_required = bytes(llama::MemoryRole::SharedComputeRequired),
+                    workspace_held = bytes(llama::MemoryRole::SharedComputeHeld), workspace_growth = bytes(llama::MemoryRole::SharedComputeGrowth),
+                    host = optimizer.iter().chain(&workspace).filter(|row| row.host && row.role.leases()).map(|row| row.bytes).sum::<u64>(),
+                    "what one learning step was measured to need, by role: where its memory goes");
                 self.learning.seats.insert(seat, Entry { rows, phase: Phase::Loaded { shadow }, ..entry });
                 say(Said::Seat { seat, state: SeatState::Loaded { optimizer, workspace, reply_rows: rows.reply(), lesson_rows: rows.whole() } });
             }
@@ -351,6 +445,16 @@ impl Driver<'_, '_> {
         }
         // The last native reference goes before the trainer hears nothing remains.
         drop(shadow);
+        // her live optimizer block goes with the seat: what lasts is the generation a checkpoint cloned from it
+        if self.store.is_some() {
+            let path = gene_block_path(&self.live, entry.mind, seat);
+            if let Err(kept) = std::fs::remove_file(&path) {
+                if kept.kind() != std::io::ErrorKind::NotFound {
+                    continuum_base::probe!(class = "learning.gene_block_kept", path = %path.display(), error = %kept,
+                        "a released seat's optimizer block stays on disk");
+                }
+            }
+        }
         say(Said::Seat { seat, state: SeatState::Released });
     }
 
@@ -360,18 +464,18 @@ impl Driver<'_, '_> {
         let Some(entry) = self.learning.seats.remove(&seat) else {
             return refused("a lesson for a seat never seated".into());
         };
-        let Entry { mind, optimizer, rows, phase } = entry;
+        let Entry { mind, optimizer, rows, phase, kind, committed } = entry;
         let shadow = match phase {
             Phase::Seated { shadow } => shadow,
             other => {
-                self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: other });
+                self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: other, kind, committed });
                 return refused("a lesson for a seat not seated".into());
             }
         };
         // Taken out while she learns (binding her needs the whole driver); put back whatever happens.
         let (outcome, quarantined) = self.learn_seated(Seated { mind, rows, shadow: &shadow, rendered: &rendered }, admission, go_on);
         let phase = if quarantined.is_some() { Phase::Quarantined { shadow, retained: true } } else { Phase::Seated { shadow } };
-        self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase });
+        self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase, kind, committed });
         if let Some(why) = quarantined {
             say(Said::Seat { seat, state: SeatState::Quarantined { why } });
         }
@@ -398,7 +502,7 @@ impl Driver<'_, '_> {
         // the lesson's context, so the reply is her reply rows alone and restores no tail (her next turn
         // rewinds to the checkpoint kept where her own history and the lesson part)
         let reply = match self.engine.active_mut() {
-            Some(her) => reply_for(mind, &her.parts().tokens.held, seated.rendered),
+            Some(her) => reply_for(mind, her.parts().tokens.tokens(), seated.rendered),
             None => return refused("she was not bound after reaching the lesson's context".into()),
         };
         let Some(reply) = reply else {
@@ -441,11 +545,11 @@ impl Driver<'_, '_> {
     /// own keys and values: the frozen-prefix approximation that makes learning a small addition.
     fn bring_to_lesson_context(&mut self, rendered: &Rendered) -> Result<(), Unbrought> {
         let her = self.engine.active_mut().ok_or("she is not bound")?;
-        let prefix = lesson_prefix(&her.parts().tokens.held, rendered)?;
+        let prefix = lesson_prefix(her.parts().tokens.tokens(), rendered)?;
         let LessonPrefix { shared, last_context } = prefix;
         // before anything of hers moves (Codex on #6286): a lesson of another context would cut her
         // whole history for its own
-        if let Some(cut) = would_cut_her_context(&her.parts().tokens.held, prefix, rendered) {
+        if let Some(cut) = would_cut_her_context(her.parts().tokens.tokens(), prefix, rendered) {
             return Err(Unbrought::WouldCut(cut));
         }
         // a resumed mind's adapters are loaded again from the files kept with her blocks, so she learns
@@ -467,7 +571,7 @@ impl Driver<'_, '_> {
                 let last = *rendered.tokens.get(shared - 1).ok_or("the shared prefix is past the lesson")?;
                 let at = llama::Pos::try_from(shared - 1).map_err(|_| "a prefix past what a sequence can address".to_string())?;
                 self.engine
-                    .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::One(last), from: at, logits_at_end: false, genes: Arc::clone(&genes) })
+                    .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::One(last), from: at, logits_at_end: false, genes: Arc::clone(&genes), learns: None })
                     .map_err(|why| why.to_string())?;
                 self.engine.settle().map_err(|why| why.to_string())?;
             }
@@ -484,10 +588,10 @@ impl Driver<'_, '_> {
             let end = last_context.min(pos + self.batch.get());
             let at = llama::Pos::try_from(pos).map_err(|_| "a lesson longer than a sequence can address".to_string())?;
             self.engine
-                .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&context), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(&genes) })
+                .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&context), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(&genes), learns: None })
                 .map_err(|why| why.to_string())?;
             self.engine.settle().map_err(|why| why.to_string())?;
-            self.record(|her| her.tokens.held.extend_from_slice(&context[pos..end])).map_err(|why| why.to_string())?;
+            self.record(|her| her.tokens.append(&context[pos..end])).map_err(|why| why.to_string())?;
             pos = end;
         }
         Ok(())
@@ -564,9 +668,36 @@ fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered) -> Option<LearnRep
     Some(LearnReply { mind, n_cached: i32::try_from(n_cached).ok()?, tokens, labels, restore })
 }
 
+/// Whether a new seat of `kind` for `mind` would be her second continuous seat. She has one: her serving rows learn into
+/// it (`learns_for`) and its committed steps are said from it (`say_committed`); two would split them (Codex's review: a
+/// measured second seat answered say_committed while the seated one learned).
+fn holds_continuous<'e>(seats: impl IntoIterator<Item = &'e Entry>, mind: PersonaId, kind: SeatKind) -> bool {
+    kind == SeatKind::Continuous && seats.into_iter().any(|entry| entry.mind == mind && entry.kind == SeatKind::Continuous)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches (Codex's review of #6334): a second continuous seat for one mind, measured beside her seated one,
+    // so her steps learned into one shadow and were said from the other. A trait seat beside it, or a continuous seat
+    // for another mind, is still taken.
+    #[test]
+    fn a_mind_holds_one_continuous_seat() {
+        let (her, him) = (PersonaId(uuid::Uuid::from_u128(1)), PersonaId(uuid::Uuid::from_u128(2)));
+        let entry = |mind, kind| Entry {
+            mind,
+            optimizer: Optimizer::AdamW { learning_rate: 1e-4, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 },
+            rows: LessonRows::new(std::num::NonZeroU32::MIN, std::num::NonZeroU32::MIN).expect("test: one row of one is a lesson"), // expect: a literal
+            phase: Phase::Measured { source: ShadowSource::Generation(std::path::PathBuf::from("gen")) },
+            kind,
+            committed: 0,
+        };
+        let seats = [entry(her, SeatKind::Continuous)];
+        assert!(holds_continuous(&seats, her, SeatKind::Continuous), "her second continuous seat is refused");
+        assert!(!holds_continuous(&seats, her, SeatKind::Trait), "a trait seat beside it is taken");
+        assert!(!holds_continuous(&seats, him, SeatKind::Continuous), "another mind's continuous seat is taken");
+    }
 
     // what this catches (the M5, 2026-11-27 04:28Z): a lesson of another context cutting her whole held
     // history for its own (Aiko: 226,638 held, 1 shared, her next turn prefilled all of it), while a
@@ -618,4 +749,18 @@ mod tests {
         assert_eq!(reply.labels, vec![Label::Target(50), Label::Unlabelled]);
         assert_eq!(reply.restore, vec![3, 50, 7]);
     }
+}
+
+/// Her live optimizer block for one seat, in this core's live directory.
+/// Her saved optimizer block could not be copied into place for this seat: where it was, and why.
+#[derive(Debug, thiserror::Error)]
+#[error("her saved optimizer block {} could not be copied: {failed}", saved.display())]
+struct GeneBlockUnplaced {
+    saved: std::path::PathBuf,
+    #[source]
+    failed: std::io::Error,
+}
+
+fn gene_block_path(home: &std::path::Path, mind: PersonaId, seat: SeatId) -> std::path::PathBuf {
+    home.join(format!("{}.{}.opt", mind.0, seat.0))
 }

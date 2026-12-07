@@ -90,6 +90,16 @@ impl ContextMessage {
         }
     }
 
+    /// Her answer as her view holds her turn: its native parts (her words and calls), or its text. Refused for a
+    /// turn carrying media, which her view never holds.
+    pub fn assistant_turn(parts: Option<&[ContentPart]>, text: &str) -> Result<Self, NotKept> {
+        match parts {
+            Some(parts) if parts.iter().any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Audio { .. } | ContentPart::Video { .. })) => Err(NotKept::Media),
+            Some(parts) => Ok(Self::native(Role::Assistant, parts.iter().filter_map(NativePart::of).collect())),
+            None => Ok(Self::new(Role::Assistant, text.to_owned())),
+        }
+    }
+
     /// `message` as her view holds it: its text, or its native parts, so [`ContextMessage::to_chat`]
     /// renders the same message back.
     pub fn from_chat(message: &ChatMessage) -> Result<Self, NotKept> {

@@ -61,6 +61,25 @@ pub(super) async fn her_senses_took(me: uuid::Uuid, wake: crate::cognition::conv
     }
 }
 
+/// A turn of hers began, whatever woke her: her senses stop offering her own time until her
+/// world moves again.
+pub(super) async fn her_turn_began(me: uuid::Uuid) {
+    if let Some(senses) = crate::persona::senses::of(me) {
+        if !senses.tell(crate::persona::senses::Sensed::Turned).await {
+            continuum_base::probe!(class = "mind.senses.stopped", persona = %me, "a turn began that her senses can no longer hear about");
+        }
+    }
+}
+
+/// Her turn ended: her senses know she is runnable again at once.
+pub(super) async fn her_turn_ended(me: uuid::Uuid) {
+    if let Some(senses) = crate::persona::senses::of(me) {
+        if !senses.tell(crate::persona::senses::Sensed::TurnEnded).await {
+            continuum_base::probe!(class = "mind.senses.stopped", persona = %me, "a turn ended that her senses can no longer hear about");
+        }
+    }
+}
+
 /// The activity her continuation names: a Continuation or Resume turn runs THERE (her
 /// choice of where to pick up, including her mind room for a private thought), never in
 /// a held-claim or home room the substrate would pick for her.

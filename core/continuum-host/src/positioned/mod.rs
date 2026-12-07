@@ -9,6 +9,11 @@ use std::io;
 #[cfg_attr(windows, path = "windows.rs")]
 mod os;
 
+/// Reads up to `buf.len()` bytes at `offset`; `Ok(0)` at end of file.
+pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    os::read_at(file, buf, offset)
+}
+
 /// Reads exactly `buf.len()` bytes at `offset`, or `UnexpectedEof` if the file ends first.
 pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     let mut done = 0usize;

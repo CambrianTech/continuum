@@ -29,6 +29,11 @@ mod memory;
 pub use memory::{MemoryRole, MemoryRow};
 mod shadow;
 pub use shadow::{FreshGeometry, ShadowMeasure};
+mod lesson;
+mod walk;
+pub use walk::{WalkUnit, Walked, Walking};
+mod storage;
+pub use storage::{Flushed, OptimizerBlock, OptimizerStorage, OptimizerStore};
 
 use super::*;
 
@@ -71,6 +76,8 @@ pub struct Shadow {
     /// Recompute each layer's intermediates in the backward pass instead of keeping them all.
     pub recompute: bool,
     pub walk: Walk,
+    /// Where its optimizer state lives: her gene's block (`storage.rs`); `None`: native code allocates it.
+    pub storage: Option<OptimizerStore>,
 }
 
 /// The target after one reply token.
@@ -82,7 +89,7 @@ pub enum Label {
 }
 
 impl Label {
-    fn native(self) -> i32 {
+    pub(super) fn native(self) -> i32 {
         match self {
             Self::Target(token) => token,
             Self::Unlabelled => -1,
@@ -469,21 +476,6 @@ impl LearnRun<'_, '_, '_> {
         }
     }
 
-    /// One indivisible graph node: the finest quantum, for a turn that cannot wait a whole chunk.
-    pub fn graph_step(&mut self) -> Result<Progress, LearnRefusal> {
-        if let Some(ended) = self.state.ended() {
-            return ended;
-        }
-        let status = unsafe { sys::llama_opt_learn_graph_step(self.learner.ctx.as_ptr()) };
-        self.reconciled();
-        self.observe(status, "learn_graph_step")
-    }
-
-    /// Whether a further gradient chunk remains (restoration needs no new grant).
-    pub fn needs_gradient(&mut self) -> bool {
-        unsafe { sys::llama_opt_learn_needs_gradient(self.learner.ctx.as_ptr()) }
-    }
-
     /// Stop admitting gradient chunks; later steps only restore the served tail. Steps already
     /// committed stay committed. Call between steps; a repeat is harmless.
     pub fn drain(&mut self) {
@@ -688,6 +680,8 @@ fn shadow_params(shadow: &Shadow, data: *mut c_void) -> sys::llama_opt_params {
         static_admission_data: data,
         workspace_admission: Some(workspace_admitted),
         workspace_admission_data: data,
+        static_storage: None,
+        static_storage_data: std::ptr::null_mut(),
     }
 }
 

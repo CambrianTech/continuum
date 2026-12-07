@@ -284,11 +284,11 @@ async fn submitted_for_review(airc: &Arc<Airc>, room: &airc_lib::Room, card: Wor
             .await
             .expect("subscriptions before refused reads");
         assert!(matches!(
-            WorkGet::read_card(&airc, &full_id, Uuid::nil()).await,
+            WorkGet::read_card(&airc, &full_id, Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default()).await,
             Err(CommandError::NotFound(_))
         ));
         assert!(matches!(
-            WorkGet::read_card(&airc, &prefix, Uuid::nil()).await,
+            WorkGet::read_card(&airc, &prefix, Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default()).await,
             Err(CommandError::Invalid(_))
         ));
         assert_eq!(
@@ -316,7 +316,7 @@ async fn submitted_for_review(airc: &Arc<Airc>, room: &airc_lib::Room, card: Wor
             .expect("the academy card resolves by prefix from the run room");
         assert_eq!(resolved, card);
         for id in [&full_id, &prefix] {
-            let read = WorkGet::read_card(&airc, id, Uuid::nil())
+            let read = WorkGet::read_card(&airc, id, Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default())
                 .await
                 .expect("read the subscribed card");
             assert_eq!(read.id, prefix);
@@ -395,7 +395,7 @@ async fn submitted_for_review(airc: &Arc<Airc>, room: &airc_lib::Room, card: Wor
             local_card.as_uuid().to_string(),
             short8(local_card.as_uuid()),
         ] {
-            let read = WorkGet::read_card(&airc, &id, Uuid::nil())
+            let read = WorkGet::read_card(&airc, &id, Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default())
                 .await
                 .expect("read the current-room card");
             assert_eq!(read.id, short8(local_card.as_uuid()));
@@ -403,7 +403,7 @@ async fn submitted_for_review(airc: &Arc<Airc>, room: &airc_lib::Room, card: Wor
             assert!(read.body.is_none());
         }
         assert!(matches!(
-            WorkGet::read_card(&airc, &Uuid::nil().to_string(), Uuid::nil()).await,
+            WorkGet::read_card(&airc, &Uuid::nil().to_string(), Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default()).await,
             Err(CommandError::NotFound(_))
         ));
         assert_eq!(
@@ -439,7 +439,7 @@ async fn submitted_for_review(airc: &Arc<Airc>, room: &airc_lib::Room, card: Wor
             evidence_text: Some(words.into()),
         }).await.unwrap();
         for target in [local_card, review_card] {
-            let read = WorkGet::read_card(&airc, &target.to_string(), Uuid::nil()).await.unwrap();
+            let read = WorkGet::read_card(&airc, &target.to_string(), Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default()).await.unwrap();
             assert_eq!(read.reviews.len(), 1);
             assert_eq!(read.reviews[0].review_id, review.review_id.as_uuid());
             assert_eq!(read.reviews[0].reviewer, review.reviewer.as_uuid());

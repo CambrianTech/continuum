@@ -12,11 +12,13 @@
 //! Uses the `sysinfo` crate for cross-platform (macOS/Linux/Windows) monitoring.
 
 pub mod absence_watch;
+pub mod build_output;
 pub mod citizen_workspace_pool;
 pub mod eye_reaper;
 pub mod harness_archive;
 pub mod process_anomaly;
 pub mod bounded_command;
+pub mod child_class;
 pub mod cargo_discovery;
 pub mod concurrency;
 pub mod disk_eviction;

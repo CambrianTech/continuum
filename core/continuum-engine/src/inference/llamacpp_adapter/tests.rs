@@ -30,7 +30,7 @@ fn for_launch_populates_all_overrides_from_the_launch() {
         PathBuf::from("/tmp/test-qwen2.5-0.5b-instruct-q4_k_m.gguf")
     );
     assert_eq!(adapter.default_model, launch.model_id);
-    assert!(matches!(adapter.generation, GenerationSupport::Enabled { context: 2048 }));
+    assert!(matches!(adapter.generation, GenerationSupport::Enabled { context: 2048, .. }));
     assert_eq!(adapter.n_seq_max_override, Some(1));
     assert_eq!(adapter.n_ubatch_override, Some(512));
     assert_eq!(adapter.n_gpu_layers_override, Some(0));
@@ -57,6 +57,7 @@ fn text_request(response_format: Option<ResponseFormat>) -> TextGenerationReques
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format,
         active_adapters: None,
@@ -289,6 +290,7 @@ async fn owned_gene_page_in_changes_output() {
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: Some(ResponseFormat::Text),
         active_adapters: adapters,

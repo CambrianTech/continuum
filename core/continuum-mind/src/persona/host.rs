@@ -80,7 +80,12 @@ pub async fn spawn_persona_service(
     // conversation owns the citizen handle (the RAG layer's transcript reader now
     // rides the inbound pump, not a separate reader argument).
     let citizen = ctx.runtime.clone();
-    let mut conversation = AircPersonaConversation::new(citizen);
+    // Her parts, started once here before her conversation primes, so nothing of her rooms reaches the feed
+    // before she hears it; her conversation hears her rooms through them (MIND-PARTS §8d slice 0).
+    let reader: Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader> = citizen.clone();
+    let mind = crate::persona::senses::boot(ctx.identity.peer_id.as_uuid(), &ctx.identity.agent_name, reader)
+        .map_err(|unstarted| format!("her parts did not start: {unstarted:?}"))?;
+    let mut conversation = AircPersonaConversation::new(citizen).with_mind(mind);
 
     // Eager priming BEFORE the spawn (slice 13.6 reviewer fix).
     // The substrate's "hosted = ready" invariant requires that the
@@ -733,7 +738,7 @@ impl PersonaSpawnSupervisor {
             .quiesced_flag(persona_id)
             .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))); // An unregistered service starts with a clear quiescence flag.
         // Her obligation store (card 920619c5), on the same wired executor her hands use.
-        let obligations = crate::persona::obligation::Obligations::new(executor, persona_id, &agent_name);
+        let obligations = crate::persona::obligation::Obligations::new(executor, ctx.cycles.clone(), &agent_name);
         let handle = match spawn_persona_service(
             ctx,
             ServeOptions {

@@ -50,7 +50,7 @@ use crate::ai::types::NativeToolSpec;
 ///
 /// `Default` is `NoTools` so a default `ContextComposition` is coherent: zero
 /// `tool_tokens` because no tools were offered, not a reason that disagrees with its cost.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum SurfaceReason {
     /// She has no native specs at all: nothing to offer, nothing to price.
     #[default]

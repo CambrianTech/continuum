@@ -14,9 +14,16 @@ continuum-base = { workspace = true }
 continuum-kernel = { workspace = true }
 continuum-engine = { workspace = true }
 continuum-experience = { workspace = true }
+continuum-flow = { workspace = true }  # the account hears typed engine topics
+continuum-sage = { workspace = true }  # the account is a SAGE component on the node
+continuum-capture = { workspace = true }  # the account's records on disk, under the decision class's eviction owner
 dashmap = { workspace = true }  # the workspace pin, shared with continuum-cognition
 parking_lot.workspace = true
 serde.workspace = true
 tokio.workspace = true
 tracing.workspace = true  # continuum_base::probe! expands to tracing::event
 uuid.workspace = true
+
+[dev-dependencies]
+continuum-capture = { workspace = true, features = ["test-fixtures"] }  # an inline capture class for the account log's tests
+tempfile.workspace = true

@@ -275,12 +275,6 @@ impl PersonaConversation for AircPersonaConversation {
         &mut self,
     ) -> Result<&std::collections::VecDeque<Arc<IncomingMessage>>, String> {
         for _ in 0..CATCH_UP_PAGE {
-            if self.perceived_backlog.len() >= INBOX_CAPACITY {
-                return Err(
-                    "retained room attention reached inbox capacity; input remains queued"
-                        .to_string(),
-                );
-            }
             match Box::pin(self.next_message_inner(false, false)).await? {
                 Some(message) => self.perceived_backlog.push_back(Arc::new(message)),
                 None => break,

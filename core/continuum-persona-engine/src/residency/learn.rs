@@ -77,6 +77,9 @@ pub trait Learns: Execute {
     /// `binding`): the optimizer steps it holds.
     fn save(&mut self, mind: MindId, shadow: &Self::Shadow, into: &std::path::Path, binding: &str) -> Result<u64, TierRefusal>;
 
+    /// The optimizer steps `shadow` has committed on this tier, the steps her labelled rows took as she served included.
+    fn committed(&mut self, mind: MindId, shadow: &Self::Shadow) -> Result<u64, TierRefusal>;
+
     /// Retain `shadow` with the lease that pays for its optimizer. One already retained hands the
     /// new lease back.
     fn retain(&mut self, shadow: &Self::Shadow, lease: Self::Lease) -> Result<(), Self::Lease>;

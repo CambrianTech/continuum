@@ -100,6 +100,7 @@ fn only_the_output_limit_reads_as_a_cut() {
     let runaway = format!("{{\"content\":\"x\",\"file_path\":\"/a{}", "e072".repeat(50));
     for (finish, end) in [
         (FinishReason::Length, GenerationEnd::OutputLimit),
+        (FinishReason::Repeated, GenerationEnd::Repeated),
         (FinishReason::Stop, GenerationEnd::Finished),
         (FinishReason::ToolUse, GenerationEnd::Finished),
         (FinishReason::Error, GenerationEnd::Failed),
@@ -109,6 +110,7 @@ fn only_the_output_limit_reads_as_a_cut() {
         let unparsed = UnparsedArguments::parse(runaway.clone(), end).expect_err("the fixture is not JSON"); // JUSTIFIED: the fixture is invalid by construction
         let expected = match end {
             GenerationEnd::OutputLimit => matches!(unparsed, UnparsedArguments::Cut { .. }),
+            GenerationEnd::Repeated => matches!(unparsed, UnparsedArguments::Repeated { .. }),
             GenerationEnd::Finished => matches!(unparsed, UnparsedArguments::Malformed { .. }),
             GenerationEnd::Failed => matches!(unparsed, UnparsedArguments::Errored { .. }),
             GenerationEnd::Unreported => matches!(unparsed, UnparsedArguments::Unexplained { .. }),

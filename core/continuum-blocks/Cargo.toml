@@ -11,6 +11,8 @@ continuum-sage = { workspace = true } # the Streamer is a SAGE component
 continuum-base = { workspace = true } # probes on the Streamer's moves
 tracing = { workspace = true } # continuum_base::probe! expands to it
 thiserror = { workspace = true }
+parking_lot = { workspace = true } # a slab: its readers share it, a move takes it alone
+bytemuck = { workspace = true } # a slab's typed items: token ids, embeddings, written and read as their own bytes
 
 [dev-dependencies]
 tempfile = { workspace = true }

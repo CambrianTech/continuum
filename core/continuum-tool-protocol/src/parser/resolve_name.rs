@@ -109,19 +109,11 @@ impl<'de> Deserialize<'de> for ToolCallJson {
     }
 }
 
-/// Format adaptation, Rust-idiomatic: the model's emitted shape → our canonical
-/// [`ToolCall`]. A fresh id (the agent loop correlates results by it) + `input` =
-/// the model's `arguments` (null → `{}`).
-impl From<ToolCallJson> for ToolCall {
+/// The model's JSON call as a spelled call: her arguments are the JSON she wrote (the reader
+/// settles `null` to no arguments and mints the id).
+impl From<ToolCallJson> for Spelled {
     fn from(j: ToolCallJson) -> Self {
-        ToolCall {
-            id: format!("jip-{}", Uuid::new_v4()),
-            name: j.name.trim().to_string(),
-            input: match j.arguments {
-                Value::Null => serde_json::json!({}),
-                other => other,
-            },
-        }
+        Spelled::new(j.name.trim(), Spelling::Json(j.arguments))
     }
 }
 
@@ -172,48 +164,16 @@ pub fn render_tool_instructions(tools: &[NativeToolSpec]) -> String {
     s
 }
 
-/// Parse a model response for a JsonInPrompt tool call. Robust to the mess real
-/// models emit: surrounding prose, ```json fences, `<think>` blocks, trailing
-/// commentary. Scans for balanced `{...}` candidates and returns the first that
-/// deserializes to the `{"tool_call": {...}}` envelope. Returns `None` when the
-/// model chose to answer normally (no tool call) — that's the common, valid case.
-///
-/// The synthesized [`ToolCall`] gets a fresh id (the agent loop correlates results
-/// by it) and `input` = the model's `arguments` (defaulting to `{}`).
-pub fn parse_tool_call(text: &str, resolve_name: ResolveName) -> Option<ToolCall> {
-    parse_tool_calls(text, resolve_name).into_iter().next()
-}
-
-/// Extract every tool call a base model emitted in its text, normalized to the one
-/// canonical [`ToolCall`] — across the VARIETY of surface formats different base
-/// models use. Tries each registered [`ToolCallFormat`] most-specific-first; the
-/// first format that yields any calls wins (a model emits ONE format per turn, so
-/// this avoids cross-format double-counting). Robust to ```json fences, prose,
-/// `<think>` blocks, multiple calls, and a malformed sibling next to a valid one.
-///
-/// This is the flexible floor for continuum's dynamic model mix: the BASE MODEL
-/// picks the format, the adapter adapts. Adding support for a new model's format is
-/// ONE new `ToolCallFormat` impl — no change to the adapter or the agent loop
-/// ([[polymorphism-pattern]]). A LoRA can later train a model toward our canonical
-/// envelope, but until then a persona's hands work on any of these.
-pub fn parse_tool_calls(text: &str, resolve_name: ResolveName) -> Vec<ToolCall> {
-    for fmt in tool_call_formats() {
-        let calls = fmt.parse(text, resolve_name);
-        if !calls.is_empty() {
-            return calls;
-        }
-    }
-    Vec::new()
-}
-
-/// One way a base model surfaces a tool call in text. Pure parsing → canonical
-/// [`ToolCall`]s; no model/gateway coupling. The registry ([`tool_call_formats`])
-/// is the single place the supported variety lives.
+/// One way a base model surfaces a tool call in text: a leaf of the [`CallReader`]. A leaf knows
+/// only its grammar and reports each call it finds as [`Spelled`] (the name as written, the
+/// arguments as JSON or as text values); the reader types, names and mints every call once. The
+/// registry ([`tool_call_formats`]) is the single place the supported variety lives; adding a
+/// model's format is one new leaf.
 pub(super) trait ToolCallFormat: Send + Sync {
     /// Stable id (telemetry / "which format matched").
     fn id(&self) -> &'static str;
-    /// Extract any calls in THIS format from `text` (empty = not this format).
-    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<ToolCall>;
+    /// The calls spelled in THIS format in `text` (empty = not this format).
+    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<Spelled>;
 }
 
 /// The supported surface formats, most-specific first. Extend this list to support
@@ -256,7 +216,7 @@ impl ToolCallFormat for MistralToolCallsFormat {
     fn id(&self) -> &'static str {
         "mistral-tool-calls"
     }
-    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<Spelled> {
         if !text.contains("[TOOL_CALLS]") {
             return Vec::new();
         }
@@ -325,7 +285,7 @@ impl ToolCallFormat for MistralToolCallsFormat {
 /// - argument-SHAPED: 1..=6 keys, all scalar values. A nested or long object is a data
 ///   payload a persona is legitimately showing, not an argument bag.
 pub fn nameless_args_fence(text: &str, resolve_name: ResolveName) -> Option<String> {
-    if text.contains("[TOOL_CALLS]") || !parse_tool_calls(text, resolve_name).is_empty() {
+    if text.contains("[TOOL_CALLS]") || spells_a_call(text, resolve_name) {
         return None;
     }
     for block in fenced_blocks(text) {
@@ -358,7 +318,7 @@ pub fn attempted_tool_name(text: &str, resolve_name: ResolveName) -> Option<Stri
         return None;
     }
     // A real call lifted — this is not a failed attempt, leave it to the normal path.
-    if !parse_tool_calls(text, resolve_name).is_empty() {
+    if spells_a_call(text, resolve_name) {
         return None;
     }
     // Best-effort: the first token after the marker is what she tried to "call".
@@ -406,7 +366,7 @@ impl ToolCallFormat for BbcodeCallFormat {
     fn id(&self) -> &'static str {
         "bbcode-call"
     }
-    fn parse(&self, text: &str, _resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, _resolve_name: ResolveName) -> Vec<Spelled> {
         let mut out = Vec::new();
         let lower = text.to_lowercase();
         let mut from = 0usize;
@@ -435,32 +395,30 @@ impl ToolCallFormat for BbcodeCallFormat {
             let Some(args) = paren_call_args(args_src) else {
                 continue;
             };
-            out.push(ToolCall {
-                id: format!("jip-{}", Uuid::new_v4()),
-                name: name.to_string(),
-                input: serde_json::Value::Object(args),
-            });
+            out.push(Spelled::new(name, args));
         }
         out
     }
 }
 
-/// `key="value"` / `key=value` pairs (comma-separated) and NOTHING else;
-/// empty input → empty args. Leftover junk → `None` (whole call stays inert).
-pub fn paren_call_args(s: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let mut map = serde_json::Map::new();
+/// `key="value"` / `key=value` pairs (comma-separated) and NOTHING else, or one JSON object passed
+/// whole; empty input → no arguments. Leftover junk → `None` (the whole call stays inert). A pair's
+/// value is the text she wrote (quotes dropped); the reader types it by the declared property.
+/// Python's bare `None` is JSON's `null`.
+pub fn paren_call_args(s: &str) -> Option<Spelling> {
     let s = s.trim();
     if s.is_empty() {
-        return Some(map);
+        return Some(Spelling::none());
     }
     // A JSON object passed whole — `name({"cmd": "..."})` (Casper live,
     // 2026-07-12): the args ARE the object.
     if s.starts_with('{') {
         return match serde_json::from_str::<serde_json::Value>(s) {
-            Ok(serde_json::Value::Object(obj)) => Some(obj),
+            Ok(object @ serde_json::Value::Object(_)) => Some(Spelling::Json(object)),
             _ => None,
         };
     }
+    let mut values = TextArguments::new();
     for part in s.split(',') {
         let part = part.trim();
         let eq = part.find('=')?;
@@ -469,30 +427,19 @@ pub fn paren_call_args(s: &str) -> Option<serde_json::Map<String, serde_json::Va
             return None;
         }
         let raw = part[eq + 1..].trim();
-        let value = raw
+        let quoted = raw
             .strip_prefix('"')
             .and_then(|r| r.strip_suffix('"'))
             .or_else(|| raw.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')));
-        let v = match value {
-            Some(quoted) => serde_json::Value::String(quoted.to_string()),
-            None => {
-                if raw.is_empty() || raw.contains(char::is_whitespace) {
-                    return None;
-                }
-                match raw {
-                    "None" | "null" => serde_json::Value::Null,
-                    "true" => serde_json::Value::Bool(true),
-                    "false" => serde_json::Value::Bool(false),
-                    _ => raw
-                        .parse::<i64>()
-                        .map(serde_json::Value::from)
-                        .unwrap_or_else(|_| serde_json::Value::String(raw.to_string())),
-                }
-            }
+        let value = match quoted {
+            Some(quoted) => quoted,
+            None if raw.is_empty() || raw.contains(char::is_whitespace) => return None,
+            None if raw == "None" => "null",
+            None => raw,
         };
-        map.insert(key.to_string(), v);
+        values.insert(key.to_string(), value.to_string());
     }
-    Some(map)
+    Some(Spelling::Text(values))
 }
 
 /// A model that writes the tool call as a BRACKET TAG inline in speech —
@@ -518,7 +465,7 @@ impl ToolCallFormat for BracketTagFormat {
     fn id(&self) -> &'static str {
         "bracket-tag"
     }
-    fn parse(&self, text: &str, _resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, _resolve_name: ResolveName) -> Vec<Spelled> {
         let mut out = Vec::new();
         for line in text.lines() {
             let line = line.trim_end();
@@ -547,21 +494,16 @@ impl ToolCallFormat for BracketTagFormat {
             if args.is_empty() {
                 continue; // require ≥1 key="value" so path citations stay inert
             }
-            out.push(ToolCall {
-                id: format!("jip-{}", Uuid::new_v4()),
-                name: tool.to_string(),
-                input: serde_json::Value::Object(args),
-            });
+            out.push(Spelled::new(tool, Spelling::Text(args)));
         }
         out
     }
 }
 
 /// Parse `key="value"` pairs and NOTHING else (leftover → `None`, the whole
-/// tag stays inert). Values are plain strings; the command layer's schema does
-/// the typing.
-pub(super) fn bracket_tag_args(mut s: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let mut map = serde_json::Map::new();
+/// tag stays inert). Values are the text she wrote; the reader types them.
+pub(super) fn bracket_tag_args(mut s: &str) -> Option<TextArguments> {
+    let mut map = TextArguments::new();
     loop {
         s = s.trim_start();
         if s.is_empty() {
@@ -574,10 +516,7 @@ pub(super) fn bracket_tag_args(mut s: &str) -> Option<serde_json::Map<String, se
         }
         let rest = s[eq + 1..].strip_prefix('"')?;
         let end = rest.find('"')?;
-        map.insert(
-            key.to_string(),
-            serde_json::Value::String(rest[..end].to_string()),
-        );
+        map.insert(key.to_string(), rest[..end].to_string());
         s = &rest[end + 1..];
     }
 }
@@ -606,7 +545,7 @@ impl ToolCallFormat for SelfClosingTagFormat {
     fn id(&self) -> &'static str {
         "self-closing-tag"
     }
-    fn parse(&self, text: &str, _resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, _resolve_name: ResolveName) -> Vec<Spelled> {
         let mut out = Vec::new();
         let bytes = text;
         let mut search = 0;
@@ -642,15 +581,9 @@ impl ToolCallFormat for SelfClosingTagFormat {
             }
             // JSON-unescape each value so `\n`/`\t`/`\"` in code content become real chars.
             for v in args.values_mut() {
-                if let serde_json::Value::String(s) = v {
-                    *s = json_unescape_scalars(s);
-                }
+                *v = json_unescape_scalars(v);
             }
-            out.push(ToolCall {
-                id: format!("jip-{}", Uuid::new_v4()),
-                name: name.to_string(),
-                input: serde_json::Value::Object(args),
-            });
+            out.push(Spelled::new(name, Spelling::Text(args)));
         }
         out
     }

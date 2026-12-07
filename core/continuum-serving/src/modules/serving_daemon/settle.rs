@@ -83,11 +83,39 @@ pub(super) enum LaunchGate {
     AwaitSettle { pool: u64, need: u64, settle: HostSettle },
 }
 
+/// Whether more host memory could make the launch pool larger: what decides that waiting on the host
+/// can be worth anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PoolGrowth {
+    /// A roster's pool is its plan's aggregate demand, which a settled reading may raise.
+    WithTheHost,
+    /// The pool is fixed by the layout or the device: the in-process Core binds whole windows (one
+    /// stream today, the minds sharing it by paging), so their summed need is never what one launch
+    /// holds, and only a pool the host's RAM bounded can grow as the host returns memory.
+    Fixed,
+}
+
+impl PoolGrowth {
+    /// How `layout`'s pool, fitted as `fit`, can grow.
+    pub(super) fn of(layout: crate::inference::llama_server::StreamLayout, fit: &super::host_fit::PoolFit) -> Self {
+        use crate::inference::llama_server::StreamLayout;
+        match layout {
+            StreamLayout::Roster => Self::WithTheHost,
+            StreamLayout::PersonaScheduler => match fit {
+                super::host_fit::PoolFit::Bounded { by: super::host_fit::Bound::Host(_), .. } => Self::WithTheHost,
+                super::host_fit::PoolFit::Bounded { by: super::host_fit::Bound::Device { .. }, .. }
+                | super::host_fit::PoolFit::Fits { .. }
+                | super::host_fit::PoolFit::Unmeasured { .. } => Self::Fixed,
+            },
+        }
+    }
+}
+
 /// Whether a launch of `pool` tokens may go now, beside seated minds needing `need` in all. A pool
 /// that holds their need never waits; neither does one on a settled host, which is the most the
-/// host holds.
-pub(super) fn launch_gate(settle: HostSettle, pool: u64, need: u64) -> LaunchGate {
-    match pool >= need || settle.settled() {
+/// host holds, nor one more host memory could not grow.
+pub(super) fn launch_gate(settle: HostSettle, pool: u64, need: u64, growth: PoolGrowth) -> LaunchGate {
+    match pool >= need || settle.settled() || growth == PoolGrowth::Fixed {
         true => LaunchGate::Launch,
         false => LaunchGate::AwaitSettle { pool, need, settle },
     }
@@ -116,13 +144,13 @@ mod tests {
     fn a_launch_below_the_need_waits_only_while_the_host_returns_memory() {
         const GIB: u64 = 1 << 30;
         let first = HostSettle::Unread.observe(Some(&reading(34 * GIB)));
-        assert!(matches!(launch_gate(first, 2_048, 400_000), LaunchGate::AwaitSettle { .. }), "one reading compares with nothing");
+        assert!(matches!(launch_gate(first, 2_048, 400_000, PoolGrowth::WithTheHost), LaunchGate::AwaitSettle { .. }), "one reading compares with nothing");
         let returning = first.observe(Some(&reading(20 * GIB)));
-        assert!(matches!(launch_gate(returning, 2_048, 400_000), LaunchGate::AwaitSettle { .. }), "the compressor shrank");
-        assert_eq!(launch_gate(returning, 400_000, 400_000), LaunchGate::Launch, "a pool that holds the need never waits");
+        assert!(matches!(launch_gate(returning, 2_048, 400_000, PoolGrowth::WithTheHost), LaunchGate::AwaitSettle { .. }), "the compressor shrank");
+        assert_eq!(launch_gate(returning, 400_000, 400_000, PoolGrowth::WithTheHost), LaunchGate::Launch, "a pool that holds the need never waits");
         let steady = returning.observe(Some(&reading(20 * GIB)));
-        assert_eq!(launch_gate(steady, 2_048, 400_000), LaunchGate::Launch, "a settled host launches what it holds");
+        assert_eq!(launch_gate(steady, 2_048, 400_000, PoolGrowth::WithTheHost), LaunchGate::Launch, "a settled host launches what it holds");
         assert_eq!(steady.observe(Some(&reading(21 * GIB))), HostSettle::Steady { compressed_bytes: 21 * GIB }, "a growing compressor is not memory coming back");
-        assert_eq!(launch_gate(returning.observe(None), 2_048, 400_000), LaunchGate::Launch, "no reading can never settle: never a dark node");
+        assert_eq!(launch_gate(returning.observe(None), 2_048, 400_000, PoolGrowth::WithTheHost), LaunchGate::Launch, "no reading can never settle: never a dark node");
     }
 }

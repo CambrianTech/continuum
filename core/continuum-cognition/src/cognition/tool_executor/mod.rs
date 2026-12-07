@@ -31,6 +31,7 @@
 pub mod answer;
 mod arguments;
 pub mod command_executor;
+pub mod dispatch;
 pub mod result_tap;
 pub mod tool_output;
 pub mod types;

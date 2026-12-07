@@ -546,7 +546,7 @@ fn repos_in(workspace: &Path) -> Vec<PathBuf> {
         }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for e in entries.flatten() {
-            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
                 stack.push((e.path(), depth + 1));
             }
         }
@@ -583,18 +583,6 @@ fn uncommitted_paths(repo: &Path) -> Result<Vec<String>, PreserveFailed> {
     Ok(paths)
 }
 
-/// Directory names whose contents are DERIVED — rebuilt from the project by definition,
-/// never a citizen's unsaved work. Everything not in this list is treated as work.
-const DERIVED_DIRS: [&str; 7] = [
-    "target",
-    "node_modules",
-    ".venv",
-    "venv",
-    "__pycache__",
-    "dist",
-    "build",
-];
-
 /// Files in the workspace that belong to NO repository — the shape the first cut lost
 /// entirely (Astra's review: "omits untracked/binary/ROOT work"). A note a citizen left
 /// beside her checkouts is work; a build artifact is not.
@@ -608,11 +596,10 @@ fn loose_files(workspace: &Path, repos: &[PathBuf]) -> Vec<PathBuf> {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for e in entries.flatten() {
             let path = e.path();
-            let name = e.file_name().to_string_lossy().to_string();
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                if DERIVED_DIRS.contains(&name.as_str()) || repos.iter().any(|r| path.starts_with(r))
-                {
+                // outside every repository only a marker proves output (`build_output::marked`); a name alone is work
+                if super::build_output::marked(&path).is_some() || repos.iter().any(|r| path.starts_with(r)) {
                     continue;
                 }
                 stack.push(path);
@@ -720,11 +707,11 @@ fn preserve_workspace(workspace: &Path, dropped_dir: &Path) -> Result<usize, Pre
         archived += 1;
     }
     for (repo, paths, base) in planned {
-        let name = repo
-            .strip_prefix(workspace)
-            .unwrap_or(&repo)
-            .to_string_lossy()
-            .replace('/', "_");
+        // `repos_in` found every repo by descending from `workspace`: its name is the components below it
+        let name = repo.components().skip(workspace.components().count())
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("_");
         let name = if name.is_empty() { "workspace".to_string() } else { name };
         let tar = dropped_dir.join(format!("{name}.uncommitted.tar.gz"));
         let list = dropped_dir.join(format!("{name}.files"));

@@ -58,6 +58,13 @@ pub struct TrackedDir {
     /// whether or not the root file itself exists (a log between rotation and
     /// reopen is all predecessor). Empty for a directory class.
     companions: &'static [&'static str],
+    /// Its size as measured nodes, re-walked only where the change feed says something changed (`size_tree`).
+    tree: size_tree::SizeTree,
+    /// The OS change feed on its root, once the root exists (`change_feed`).
+    feed: parking_lot::Mutex<Option<change_feed::ChangeFeed>>,
+    /// Holds only what the core re-creates, so it is kept out of backups and indexers
+    /// (`continuum_host::derived_dir`); a class that can hold a resident's work never is.
+    derived: bool,
 }
 
 impl TrackedDir {
@@ -65,10 +72,21 @@ impl TrackedDir {
         Self::with_companions(name, path, &[])
     }
 
+    /// A class holding only what the core re-creates (a build target, a cache, a download, a probe): kept out of
+    /// backups and indexers once its root exists.
+    pub fn derived(name: &'static str, path: PathBuf) -> Arc<Self> {
+        Self::build(name, path, &[], true)
+    }
+
     /// A class rooted at one FILE plus the companion files it owns (see `companions`).
     pub fn with_companions(name: &'static str, path: PathBuf, companions: &'static [&'static str]) -> Arc<Self> {
+        Self::build(name, path, companions, false)
+    }
+
+    fn build(name: &'static str, path: PathBuf, companions: &'static [&'static str], derived: bool) -> Arc<Self> {
         Arc::new(Self {
             name,
+            tree: size_tree::SizeTree::new(path.clone()),
             path,
             bytes: AtomicU64::new(0),
             citizen: parking_lot::RwLock::new(None),
@@ -78,6 +96,8 @@ impl TrackedDir {
             walk_ms: AtomicU64::new(0),
             next_due_ms: AtomicU64::new(0),
             companions,
+            feed: parking_lot::Mutex::new(None),
+            derived,
         })
     }
 
@@ -96,6 +116,64 @@ impl TrackedDir {
 
     pub fn path(&self) -> &std::path::Path {
         &self.path
+    }
+
+    /// One event from the OS change feed on this class's root.
+    pub(crate) fn changed(&self, event: notify::Result<notify::Event>) {
+        match change_feed::classify(&event) {
+            change_feed::Change::Paths(paths) => paths.iter().for_each(|path| self.tree.mark(path)),
+            change_feed::Change::Everything => self.tree.mark_all(),
+            change_feed::Change::Nothing => {}
+        }
+    }
+
+    /// Measure what changed since the last pass. A file root (a store and its companions) is weighed whole: it is
+    /// a handful of stats. A directory class is watched from before its first walk, so no change during that walk
+    /// is missed; while its root cannot be watched (not created yet) it is walked whole each pass.
+    pub(crate) fn measure(self: &Arc<Self>, claim: Option<size_tree::Claim<'_>>) -> size_tree::Refresh {
+        let is_file_root = !self.companions.is_empty()
+            || std::fs::symlink_metadata(&self.path).is_ok_and(|metadata| metadata.is_file());
+        if is_file_root {
+            let walk = self.walk();
+            return size_tree::Refresh { total: walk, walked: walk, nodes: 1, dirty: 1, claimed: Vec::new(), repositories: Vec::new() };
+        }
+        let mut feed = self.feed.lock();
+        if feed.is_none() {
+            match change_feed::watch(self) {
+                Ok(watching) => {
+                    *feed = Some(watching);
+                    if self.is_derived() {
+                        Self::exclude_derived(self.name, &self.path);
+                    }
+                }
+                Err(error) => {
+                    self.tree.mark_all();
+                    continuum_base::probe!(class = "disk.scan.unwatched", class_name = self.name, %error, "the class cannot be watched yet; it is walked whole until it can");
+                }
+            }
+        }
+        drop(feed);
+        let refresh = self.tree.refresh(claim);
+        // a repository is versioned by git and its remote: kept out of backups and cloud sync whole (Joel 12-06: "I
+        // personally remove ALL repos ... This eats up everyone's iCloud"); unpushed work is protected by pushing
+        refresh.repositories.iter().filter(|root| !continuum_host::derived_dir::is_repository_excluded(root)).for_each(|root| {
+            match continuum_host::derived_dir::exclude_repository(root) {
+                Ok(()) => continuum_base::probe!(class = "disk.derived.excluded", class_name = "repository", path = %root.display(), "a repository is kept out of backups and cloud sync"),
+                Err(error) => continuum_base::probe!(class = "disk.derived.not_excluded", class_name = "repository", %error, "a repository stays visible to backups and cloud sync"),
+            }
+        });
+        // what a citizen's repositories declare derived is kept out of backups wherever the walk finds it
+        refresh.claimed.iter().filter(|target| !continuum_host::derived_dir::is_excluded(&target.path))
+            .for_each(|target| Self::exclude_derived(target.derived.name(), &target.path));
+        refresh
+    }
+
+    /// Keep a derived root out of backups and indexers: once per class per process, where its root is first watched.
+    fn exclude_derived(class_name: &'static str, root: &std::path::Path) {
+        match continuum_host::derived_dir::exclude(root) {
+            Ok(()) => continuum_base::probe!(class = "disk.derived.excluded", class_name, path = %root.display(), "kept out of backups and indexers"),
+            Err(error) => continuum_base::probe!(class = "disk.derived.not_excluded", class_name, %error, "a derived root stays visible to backups and indexers"),
+        }
     }
 
     pub(crate) fn citizen(&self) -> Option<uuid::Uuid> {
@@ -125,6 +203,11 @@ impl TrackedDir {
     /// ungoverned while two boot lines claimed otherwise.
     pub fn class(&self) -> &'static str {
         self.name
+    }
+
+    /// Whether this class holds only what the core re-creates (`TrackedDir::derived`, or any Cargo target).
+    pub(crate) fn is_derived(&self) -> bool {
+        self.derived || CARGO_TARGET_CLASSES.contains(&self.name)
     }
 
     /// The cache-class name. `path` and `bytes` already had accessors;
@@ -197,6 +280,8 @@ impl TrackedDir {
 /// writers all use the same TrackedDir instances and scanner.
 mod registry;
 mod class_writer;
+mod change_feed;
+mod size_tree;
 mod standard;
 pub use standard::standard_tracked_dirs;
 pub use class_writer::ClassWriter;
@@ -333,55 +418,20 @@ pub(crate) fn walk_tree(path: &std::path::Path) -> TreeWalk {
     walk
 }
 
-struct CitizenTargetObservation {
-    path: PathBuf,
-    peer: uuid::Uuid,
-    walk: TreeWalk,
-}
-
-/// One inclusive citizen scan, also observing Cargo-marked derived subtrees.
-/// Names shortlist candidates; Cargo's markers establish class. Children belong
-/// to the scanner/broker only: the parent remains the single disk reporter even
-/// when publication fails, or a durable child is restored before this scan.
-fn walk_citizen_tree(root: &std::path::Path) -> (TreeWalk, Vec<CitizenTargetObservation>) {
-    fn walk(path: &std::path::Path, root: &std::path::Path, found: &mut Vec<CitizenTargetObservation>) -> TreeWalk {
-        let mut measured = TreeWalk::default();
-        let Ok(entries) = std::fs::read_dir(path) else { return measured };
-        for entry in entries.flatten() {
-            measured.entries = measured.entries.saturating_add(1);
-            let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else { continue };
-            #[cfg(windows)]
-            { use std::os::windows::fs::MetadataExt;
-              if metadata.file_attributes() & 0x400 != 0 { continue; } }
-            if metadata.file_type().is_symlink() { continue; }
-            if metadata.is_dir() {
-                let child = entry.path();
-                let name = entry.file_name();
-                let candidate = name.to_str().is_some_and(|name| name == "target" || name.starts_with("target-"));
-                let peer = child.strip_prefix(root.join("peers")).ok()
-                    .and_then(|relative| relative.components().next())
-                    .and_then(|component| component.as_os_str().to_str())
-                    .and_then(|id| uuid::Uuid::parse_str(id).ok());
-                if let Some(peer) = peer.filter(|_| candidate && super::citizen_workspace_pool::is_cargo_target(&child)) {
-                    let child_walk = walk_tree(&child);
-                    measured.entries = measured.entries.saturating_add(child_walk.entries);
-                    measured.bytes = measured.bytes.saturating_add(child_walk.bytes);
-                    found.push(CitizenTargetObservation { path: child, peer, walk: child_walk });
-                } else {
-                    let child_walk = walk(&child, root, found);
-                    measured.entries = measured.entries.saturating_add(child_walk.entries);
-                    measured.bytes = measured.bytes.saturating_add(child_walk.bytes);
-                }
-            } else { measured.bytes = measured.bytes.saturating_add(metadata.len()); }
-        }
-        measured
+/// The citizens class claims what is derived in each citizen's workspace under `peers/<peer>/`, as her repositories'
+/// own ignore rules and cachedir tags declare it (`build_output`), whatever the language: it is measured apart, kept
+/// out of backups, and a Cargo target is charged to that citizen's own pool, while the class's total keeps it all.
+fn citizen_target(root: &std::path::Path) -> impl Fn(&std::path::Path) -> Option<(uuid::Uuid, super::build_output::Derived)> + Sync + '_ {
+    let declarations = super::build_output::Declarations::default();
+    move |dir: &std::path::Path| {
+        let peer = dir.strip_prefix(root.join("peers")).ok()
+            .and_then(|relative| relative.components().next())
+            .and_then(|component| component.as_os_str().to_str())
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())?;
+        declarations.derived(dir).map(|derived| (peer, derived))
     }
-    let mut found = Vec::new();
-    let measured = walk(root, root, &mut found);
-    (measured, found)
 }
 
-/// Scanner tick — 5 minutes, and the FLOOR between two walks of one tree.
 /// Disk-class sizes move on build/download timescales, not milliseconds.
 const SCAN_INTERVAL: Duration = Duration::from_secs(300);
 
@@ -464,8 +514,11 @@ impl Daemon for DiskUsageScanner {
                 return; // IPC thread gone — the process is exiting
             }
         }
-        let dirs = TRACKED_DIRS.get().map(|registry| registry.snapshot())
-            .unwrap_or_else(|| self.dirs.clone());
+        // the registry once boot installed it (it holds the Cargo roots found since); the boot set before that
+        let dirs = match TRACKED_DIRS.get() {
+            Some(registry) => registry.snapshot(),
+            None => self.dirs.clone(),
+        };
         for dir in &dirs {
             // A tree whose last walk was expensive is not due yet: its own cost set
             // the wait ([`next_scan_delay`]). The cached size stands meanwhile.
@@ -474,34 +527,41 @@ impl Daemon for DiskUsageScanner {
             }
             let class = dir.clone();
             let citizens = dir.class() == "citizens";
-            // Walk on the blocking pool — a deep tree must never stall
-            // the async runtime the substrate's minds run on. The citizens tree also
-            // observes Cargo targets; every other class weighs itself and the
-            // companions it declares (`TrackedDir::walk`, card 0af5d5ec).
+            // On the blocking pool — a deep tree must never stall the async runtime the
+            // substrate's minds run on. Only what the change feed marked is walked
+            // (`size_tree`); the citizens class also claims each citizen's Cargo target.
             let began = Instant::now();
-            let walked = tokio::task::spawn_blocking(move || {
-                if citizens { walk_citizen_tree(&class.path) } else { (class.walk(), Vec::new()) }
+            let measured = tokio::task::spawn_blocking(move || {
+                let root = class.path.clone();
+                let claim = citizen_target(&root);
+                class.measure(citizens.then_some(&claim as size_tree::Claim<'_>))
             }).await;
             let took = began.elapsed();
-            match walked {
-                Ok((walk, targets)) => {
-                    for target in targets {
-                        match registry::observe_citizen_target(&target.path, target.peer).await {
+            match measured {
+                Ok(refresh) => {
+                    // only a Cargo target has a custody pool (its build locks); everything else derived is
+                    // measured apart and kept out of backups by the walk, and stays charged to the citizens class
+                    for target in refresh.claimed.into_iter().filter(|target| target.derived == super::build_output::Derived::Cargo) {
+                        match registry::observe_citizen_target(&target.path, target.owner).await {
                             Ok(child) => child.record_walk(target.walk, took, self.started.elapsed().as_millis() as u64),
                             Err(error) => {
                                 tracing::warn!(%error, "citizen Cargo observation remains charged to its parent");
                             }
                         }
                     }
+                    let walk = TreeWalk { bytes: refresh.total.bytes, entries: refresh.walked.entries };
                     dir.record_walk(walk, took, self.started.elapsed().as_millis() as u64);
                     continuum_base::probe!(
                         class = "disk.scan.walk",
                         class_name = dir.name,
-                        bytes = walk.bytes,
-                        entries = walk.entries,
+                        bytes = refresh.total.bytes,
+                        entries = refresh.walked.entries,
+                        entries_held = refresh.total.entries,
+                        nodes = refresh.nodes,
+                        dirty = refresh.dirty as u64,
                         walk_ms = took.as_millis() as u64,
                         next_walk_in_s = next_scan_delay(took).as_secs(),
-                        "one cache class measured — its walk's cost sets when it is measured again"
+                        "one cache class measured: only the nodes the change feed marked were walked"
                     );
                 }
                 // A walk that panicked measured nothing: the last value stands, never
@@ -532,6 +592,21 @@ mod tests {
     // examples (partition.json beside request.json) that nobody has trained. No tracked class may
     // contain a persona's job directories, so no pool's eviction can delete them; one that is
     // added must first decide what happens to parked examples (move them, or skip such dirs).
+    // what this catches: a derived class (kept out of backups) that contains, or sits inside, a class that holds a
+    // resident's work or identity: that work would silently stop being backed up
+    #[test]
+    fn no_derived_class_overlaps_a_class_that_holds_work() {
+        let dirs = standard_tracked_dirs(std::path::Path::new("/h"), std::path::Path::new("/h/.continuum"));
+        let work = ["citizens", "worktrees", "airc-worktrees", "personas", "state", "genome-models", "training-demand", "airc-store", "persona-blocks", "decisions"];
+        for derived in dirs.iter().filter(|dir| dir.is_derived()) {
+            for kept in dirs.iter().filter(|dir| work.contains(&dir.class())) {
+                assert!(!kept.is_derived(), "{} holds work and is marked derived", kept.class());
+                assert!(!kept.path().starts_with(derived.path()) && !derived.path().starts_with(kept.path()),
+                    "derived {} overlaps {}", derived.class(), kept.class());
+            }
+        }
+    }
+
     #[test]
     fn no_tracked_class_contains_a_persona_job_directory() {
         let home = std::path::Path::new("/h");
@@ -670,13 +745,29 @@ mod tests {
         std::fs::write(target.join("derived"), vec![0u8; 4096]).unwrap();
         std::fs::create_dir_all(workspace.join("target-not-cargo")).unwrap();
         std::fs::write(workspace.join("target-not-cargo/work"), b"authored").unwrap();
-        let (parent, children) = walk_citizen_tree(citizen.path());
+        let citizens = TrackedDir::new("citizens", citizen.path().to_path_buf());
+        let claim = citizen_target(citizen.path());
+        let refresh = citizens.measure(Some(&claim));
+        let (parent, children) = (refresh.total, refresh.claimed);
         assert_eq!(children.len(), 1, "a target name without both Cargo markers stays work");
-        assert_eq!(children[0].peer, peer);
+        assert_eq!(children[0].owner, peer);
         assert_eq!(children[0].path, target);
         assert_eq!(parent.bytes, walk_tree(citizen.path()).bytes,
             "parent always retains the complete charge, including failed child publication");
         assert_eq!(parent.bytes - children[0].walk.bytes, 8);
+        assert_eq!(children[0].derived, crate::system_resources::build_output::Derived::Cargo);
+        // whatever the language, what her repository ignores is derived: a JavaScript checkout's node_modules
+        let web = workspace.join("web");
+        std::fs::create_dir_all(web.join(".git")).unwrap();
+        std::fs::write(web.join(".gitignore"), "node_modules/\n").unwrap();
+        let modules = web.join("node_modules");
+        std::fs::create_dir_all(modules.join("left-pad")).unwrap();
+        let claim = citizen_target(citizen.path());
+        let again = TrackedDir::new("citizens", citizen.path().to_path_buf()).measure(Some(&claim));
+        assert!(again.claimed.iter().any(|claimed| claimed.path == modules && claimed.derived == crate::system_resources::build_output::Derived::Ignored));
+        assert!(again.repositories.contains(&web), "a repository root is found, to be kept out of backups whole");
+        assert!(continuum_host::derived_dir::is_repository_excluded(&web));
+        assert!(!web.join("CACHEDIR.TAG").exists(), "no tag file in a repository's root, where git status would show it");
         // A file root is its own length; a class weighs exactly the companions it
         // declares (card 0af5d5ec, Codex review of #5080): a rotated predecessor
         // counts while its live file is absent, and a same-prefix file the class

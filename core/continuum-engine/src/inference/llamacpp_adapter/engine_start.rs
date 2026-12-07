@@ -6,6 +6,7 @@
 //! the owner that decides it for serving ([`EngineLaunch`]). Nothing is left to a backend default
 //! or an environment variable; a value serving cannot name is a refusal at the caller.
 
+use crate::inference::backends::persona_scheduler::lane_capture::LaneCapture;
 use std::num::NonZeroU32;
 
 use super::*;
@@ -54,14 +55,19 @@ pub struct EngineKv {
 pub struct EngineLaunch {
     pub model_id: String,
     pub gguf_path: std::path::PathBuf,
-    /// The Core's whole context: the mind swapped in has all of it (one stream, `STREAMS`).
+    /// The window of the Core's one sequence: the mind on the Core has all of it.
     pub context: NonZeroU32,
+    /// How many minds the Core binds at once, each in her own stream at the whole `context`: the launch plan's
+    /// measured admission (Codex), never a constant. One is the single-stream engine.
+    pub streams: NonZeroU32,
     /// Tokens per decode call. A whole number of ubatches (the learner's chunk walk needs it).
     pub n_batch: NonZeroU32,
     /// The physical micro-batch a prefill runs in.
     pub n_ubatch: NonZeroU32,
     pub offload: Offload,
     pub kv: EngineKv,
+    /// Where the lane's decisions are captured.
+    pub lane_capture: LaneCapture,
 }
 
 /// A launch the engine cannot run as named: refused at construction, never adjusted.
@@ -90,8 +96,8 @@ impl EngineLaunch {
             n_batch: self.n_batch.get(),
             n_ubatch: self.n_ubatch.get(),
             n_gpu_layers: self.offload.n_gpu_layers(),
-            // The one-off (non-scheduler) context only: one sequence. The scheduler's context holds
-            // `STREAMS` and does not read this.
+            // The one-off (non-scheduler) context only: one sequence. The scheduler's context sets its
+            // own one (driver.rs) and does not read this.
             n_seq_max: 1,
             // The one-off context only; the scheduler's context sets its own (driver.rs).
             flash_attn: FlashAttn::Disabled,
@@ -99,6 +105,7 @@ impl EngineLaunch {
             type_v: self.kv.v,
             mmproj_path,
             lane_algorithm: continuum_sage::decide::cases::lane::SERVING,
+            lane_capture: self.lane_capture.clone(),
         }
     }
 }
@@ -108,10 +115,11 @@ impl LlamaCppAdapter {
     pub fn for_engine(launch: EngineLaunch) -> Self {
         Self {
             backend: Arc::new(RwLock::new(None)),
+            engine: Arc::new(RwLock::new(None)),
             model_path: launch.gguf_path.clone(),
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
             default_model: launch.model_id.clone(),
-            generation: GenerationSupport::Enabled { context: launch.context.get() },
+            generation: GenerationSupport::Enabled { context: launch.context.get(), streams: launch.streams },
             kv_quant_policy: crate::inference::kv_quant::KvQuantPolicy::default().with_active(launch.kv.k, launch.kv.v),
             n_seq_max_override: None,
             n_ubatch_override: None,
@@ -125,8 +133,9 @@ impl LlamaCppAdapter {
     pub(super) fn allocation(&self) -> Result<GenerationAllocation, String> {
         match self.generation {
             GenerationSupport::EmbeddingOnly => Err("embedding-only adapter does not support text generation".into()),
-            GenerationSupport::Enabled { context } => Ok(GenerationAllocation::new(
+            GenerationSupport::Enabled { context, streams } => Ok(GenerationAllocation::new(
                 std::num::NonZeroU32::new(context).ok_or("invalid zero generation allocation")?,
+                streams,
             )),
         }
     }
@@ -136,6 +145,14 @@ impl LlamaCppAdapter {
     /// which is what serving publishes; a refusal names why.
     pub fn start_engine(&self) -> Result<tokio::sync::watch::Receiver<EngineState>, String> {
         let allocation = self.allocation()?;
-        self.ensure_loaded()?.start_scheduler(allocation)
+        let state = self.ensure_loaded()?.start_scheduler(allocation)?;
+        *self.engine.write() = Some(state.clone());
+        Ok(state)
+    }
+
+    /// The Core's window: the per-sequence window its context applied (`n_ctx_seq`), while its engine is ready.
+    /// Every mind it serves is swapped in with the whole of it, never a share (THE-LANE-ON-SAGE, "How the Core works").
+    pub(crate) fn core_window(&self) -> Option<u32> {
+        self.engine.read().as_ref().and_then(|state| state.borrow().ready().map(|geometry| geometry.n_ctx_seq))
     }
 }

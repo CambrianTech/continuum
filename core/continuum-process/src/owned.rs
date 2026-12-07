@@ -501,6 +501,7 @@ pub async fn run_owned_with_input(
     // custody, cancellation and child-tree teardown remain with this owner.
     airc_core::process::configure_background(cmd.as_std_mut());
     let mut child = cmd.spawn()?;
+    continuum_kernel::system_resources::child_class::lower(child.id(), label);
     let (out_pipe, err_pipe) = (child.stdout.take(), child.stderr.take());
     let writer = match (input, child.stdin.take()) {
         (Some(bytes), Some(mut stdin)) => {

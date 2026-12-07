@@ -208,14 +208,14 @@ async fn prompt_preserves_stimulus_and_large_action_on_the_wire() {
 #[tokio::test]
 async fn an_8192_window_keeps_required_content_and_refuses_an_act_past_her_need() {
     use crate::cognition::working_memory::WorkingMemory;
-    use crate::cognition::working_set::{EmissionStop, WorkingSetRegistry};
+    use crate::cognition::working_set::{EmissionStop, MeasuredEmission, WorkingSetRegistry};
     let home = tempfile::tempdir().expect("isolated fixture emission storage");
     let _native = crate::paths::NativeHomeOverride::install(home.path());
     let window = 8_192u32;
     let persona = Uuid::new_v4();
     let reg = WorkingSetRegistry::new();
     for tick in 1..=3 {
-        reg.record_emission_in_memory(persona, 12_000, 9_000, EmissionStop::Landed, tick);
+        reg.record_emission_in_memory(persona, MeasuredEmission::new(12_000, 9_000, EmissionStop::Landed), tick);
     }
     let need = reg.need_of(persona).expect("measured");
     assert!(need.total() > window, "the fixture's need exceeds the whole seat");
@@ -336,7 +336,6 @@ async fn prompt_capacity_fault_keeps_demand_and_never_calls_the_adapter() {
             );
             let mut ws = Workspace::new("");
             ws.turns.clear();
-            ws.self_initiated = true;
             ws
         } else if oversized_part >= 3 {
             let mut ws = Workspace::new("original task stays required");
@@ -658,14 +657,14 @@ fn an_acts_cap_is_its_windows_room_and_a_pass_keeps_its_grant() {
 // measured need; a mind with no hands (a pass) on the same window and need sends its grant verbatim.
 #[tokio::test]
 async fn an_act_on_a_large_window_with_a_small_need_sends_the_room() {
-    use crate::cognition::working_set::{EmissionStop, WorkingSetRegistry};
+    use crate::cognition::working_set::{EmissionStop, MeasuredEmission, WorkingSetRegistry};
     let home = tempfile::tempdir().expect("isolated fixture emission storage");
     let _native = crate::paths::NativeHomeOverride::install(home.path());
     let window = 40_960u32;
     let persona = Uuid::new_v4();
     let reg = WorkingSetRegistry::new();
     for tick in 1..=3 {
-        reg.record_emission_in_memory(persona, 700, 400, EmissionStop::Landed, tick);
+        reg.record_emission_in_memory(persona, MeasuredEmission::new(700, 400, EmissionStop::Landed), tick);
     }
     for hands in [true, false] {
         let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(FinishReason::Stop, "PASS", None)]));

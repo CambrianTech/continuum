@@ -22,6 +22,7 @@ use continuum_flow::Qos;
 use uuid::Uuid;
 
 use crate::capture_log::{self, CaptureRecord, Entry, OpenLogs};
+use crate::frame::FrameKind;
 
 /// The topic every capture record is emitted on, on the node bus.
 pub const CAPTURE: TopicName = TopicName("capture/records");
@@ -70,10 +71,29 @@ pub fn newest_entries(class: &ClassWriter) -> Vec<Entry> {
         })
         .collect()
 }
+/// The disk classes the node's writer files records under, chosen by each record's frame kind (a typed header, never
+/// its body): prompt calls with the prompt captures, decisions with the decision log, so each class is weighed and
+/// relieved as its own resource (Joel, 2026-11-29: the decision log takes care of its own disk like any resource).
+#[derive(Clone)]
+pub struct Classes {
+    pub prompts: ClassWriter,
+    pub decisions: ClassWriter,
+}
+
+impl Classes {
+    /// The class a record of `kind` belongs to.
+    pub fn of(&self, kind: FrameKind) -> &ClassWriter {
+        match kind {
+            FrameKind::Submitted | FrameKind::Terminal | FrameKind::Incomplete => &self.prompts,
+            FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal | FrameKind::AccountRecord => &self.decisions,
+        }
+    }
+}
+
 
 /// The write-behind: one log per owner, appended off the async workers.
 struct CaptureWriter {
-    class: ClassWriter,
+    classes: Classes,
     bus: &'static Bus,
     logs: Arc<OpenLogs>,
     sizing: Sizing,
@@ -89,7 +109,8 @@ struct CaptureWriter {
 
 impl CaptureWriter {
     /// The writer for `class`, sized from what it wrote before, its window's bytes claimed as RAM.
-    fn new(class: ClassWriter, bus: &'static Bus, alive: Arc<()>) -> Self {
+    fn new(classes: Classes, bus: &'static Bus, alive: Arc<()>) -> Self {
+        let class = classes.prompts.clone();
         let sizing = sizing(&newest_entries(&class));
         // nothing written yet: no measurement, so no claim until a later start has one
         let bytes = sizing.mean_frame.map(|mean| (mean * sizing.window.get() as f64) as u64);
@@ -108,7 +129,7 @@ impl CaptureWriter {
         // workers, while the writer serves (card 699578cb, slice 5).
         let (moving, into) = (class.clone(), Arc::clone(&logs));
         tokio::task::spawn_blocking(move || crate::jsonl_migration::migrate(&moving, &into));
-        Self { class, bus, logs, sizing, last: 0, _claim, _alive: alive }
+        Self { classes, bus, logs, sizing, last: 0, _claim, _alive: alive }
     }
 
 }
@@ -190,10 +211,10 @@ fn emit(record: CaptureRecord) {
 /// The node's one capture writer, held for the process.
 static NODE: std::sync::OnceLock<continuum_sage::component::Running<CaptureWriter>> = std::sync::OnceLock::new();
 
-/// Start the node's capture writer for `class` on the node bus, once; a second call is a wiring
+/// Start the node's capture writer for its `classes` on the node bus, once; a second call is a wiring
 /// defect, probed, and changes nothing. Called inside the runtime its worker runs on; outside one
 /// it is refused, loudly, and nothing starts.
-pub fn start_node(class: ClassWriter) {
+pub fn start_node(classes: Classes) {
     if tokio::runtime::Handle::try_current().is_err() {
         continuum_base::probe!(class = "capture.writer.no_runtime", "the capture writer was started outside a runtime: captures have no writer this run");
         return;
@@ -204,7 +225,7 @@ pub fn start_node(class: ClassWriter) {
         let bus = continuum_sage::component::node();
         let alive = Arc::new(());
         let gone_when = Arc::downgrade(&alive);
-        let writer = CaptureWriter::new(class, bus, alive);
+        let writer = CaptureWriter::new(classes, bus, alive);
         let base = writer.sizing.window;
         let running = continuum_sage::component::start(writer, bus, continuum_flow::dataflow::OwnerId(Uuid::nil()), 0);
         // Calls reserve their records in this window before delivering any (capture_room).
@@ -258,7 +279,7 @@ impl Component for CaptureWriter {
         if displaced > 0 {
             crate::capture_room::free(displaced as usize);
         }
-        let (class, logs, record) = (self.class.clone(), Arc::clone(&self.logs), Arc::clone(&event.value));
+        let (class, logs, record) = (self.classes.of(event.value.kind).clone(), Arc::clone(&self.logs), Arc::clone(&event.value));
         let written = tokio::task::spawn_blocking(move || logs.append(&class, &record)).await;
         let failure = match written {
             Ok(Ok(())) => None,
@@ -315,7 +336,9 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("test: dir");
         let class = || TrackedDir::new("captures-node-test", dir.path().to_path_buf()).writer();
-        start_node(class());
+        let decided = tempfile::tempdir().expect("test: dir");
+        let decisions = || TrackedDir::new("decisions-node-test", decided.path().to_path_buf()).writer();
+        start_node(Classes { prompts: class(), decisions: decisions() });
         assert!(running(), "the node writer runs once started");
 
         let record = |owner, kind| CaptureRecord { owner, kind, header: vec![0x90], runs: vec![Arc::from(&b"prompt"[..])], captured_at_ms: 1 };
@@ -330,9 +353,14 @@ mod tests {
             Delivery::Node.deliver(record(owner, FrameKind::Submitted), submitted);
             Delivery::Node.deliver(record(owner, FrameKind::Terminal), terminal);
         }
+        // what this catches too (Joel, 2026-11-29: the decision log takes care of its own disk): a decision frame filed
+        // with the prompt captures, evicted with them under their pressure, instead of in its own class
+        let decider = Uuid::new_v4();
+        let [slot] = Delivery::Node.reserve::<1>().expect("test: room for the decision");
+        Delivery::Node.deliver(record(decider, FrameKind::DecisionWindow), slot);
 
         let mut telemetry = continuum_sage::component::node().reader::<Telemetry>(TELEMETRY, presence_key(CaptureWriter::NAME));
-        while telemetry.latest().is_none_or(|t| t.value.handled < 10) {
+        while telemetry.latest().is_none_or(|t| t.value.handled < 11) {
             telemetry.changed().await.expect("test: the node bus outlives the writer");
         }
         for owner in owners {
@@ -340,6 +368,10 @@ mod tests {
             capture_log::scan(&class().owned_by(owner), |_, frame| kinds.push(frame.kind)).expect("test: the owner's log reads");
             assert_eq!(kinds, vec![FrameKind::Submitted, FrameKind::Terminal], "both of the call's records, in order");
         }
+        let mut decided_kinds = Vec::new();
+        capture_log::scan(&decisions().owned_by(decider), |_, frame| decided_kinds.push(frame.kind)).expect("test: the decider's log reads");
+        assert_eq!(decided_kinds, vec![FrameKind::DecisionWindow], "a decision frame is filed in the decisions class");
+        assert!(capture_log::generations(&class().owned_by(decider)).map_or(true, |gens| gens.is_empty()), "and never with the prompt captures");
         assert_eq!(crate::capture_room::reserved(), Some(0), "every written record freed its place: the window is back to its base");
         });
         drop(runtime);

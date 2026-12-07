@@ -4,9 +4,9 @@
 //! writes it back; a mind reads it to ask who exists and who is human. The store lives with
 //! the mind that reads it, so the mind never reaches into the socket layer for a fact.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::path::PathBuf;
-use std::time::Duration;
 
 use continuum_positron::chat::RosterSlotView;
 use uuid::Uuid;
@@ -29,50 +29,54 @@ fn directory_path(room_id: &Uuid) -> Option<PathBuf> {
 /// bursts, and the recent-events page provably doesn't (2026-08-31: a
 /// 4000-event page during a solve burst hid every quiet peer).
 pub fn scope_directory_slots() -> Vec<RosterSlotView> {
+    directory_rooms().iter().flat_map(|room| load_directory(room).into_values()).collect()
+}
+
+/// Every room this node keeps a directory for: the rooms named by its `room-directory-<room>.json`
+/// files (none when there is no continuum home or no state directory yet).
+fn directory_rooms() -> Vec<Uuid> {
     let Some(state) = continuum_kernel::paths::continuum_home().ok().map(|home| home.join("state")) else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(&state) else {
         return Vec::new();
     };
-    let mut slots = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let Some(room) = name
-            .strip_prefix("room-directory-")
-            .and_then(|r| r.strip_suffix(".json"))
-        else {
-            continue;
-        };
-        let Ok(room_id) = Uuid::parse_str(room) else {
-            continue;
-        };
-        slots.extend(load_directory(&room_id).into_values());
-    }
-    slots
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let room = name.to_str()?.strip_prefix("room-directory-")?.strip_suffix(".json")?;
+            Uuid::parse_str(room).ok()
+        })
+        .collect()
 }
 
-/// Is this peer a HUMAN on this node — a directory slot whose runtime is the
-/// interactive client (`SenderKind::from_runtime`)? The ONE directory
-/// (`scope_directory_slots`), memoised for a minute: the persona loop head
-/// asks it per drained line, and a work-holding citizen wakes for a human
-/// line or an @mention, never for agent status traffic (2026-09-04: every
-/// agent line in #academy woke all twelve holders — 8 work turns an hour).
+/// Who is human on this node, by room: each room's directory read once, at the first question, then
+/// replaced by every write of that room by its one writer ([`persist_directory`]). An answer is never
+/// older than the last write and no period decides when it is read again (before this, a 60 s memo:
+/// a human who joined waited up to a minute to wake anyone). A work-holding citizen wakes for a human
+/// line or an @mention, never for agent status traffic (2026-09-04: every agent line in #academy woke
+/// all twelve holders, 8 work turns an hour), so every reader asks this one set.
+static HUMANS: std::sync::LazyLock<parking_lot::RwLock<HashMap<Uuid, HashSet<Uuid>>>> =
+    std::sync::LazyLock::new(|| parking_lot::RwLock::new(directory_rooms().into_iter().map(|room| (room, humans_in(load_directory(&room).values()))).collect()));
+
+/// Moves each time the human set changes: a reader that memoizes per speaker keeps its answer while
+/// this stands, so its memo and the set never disagree and its hot path takes no lock.
+static HUMANS_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// The members of a room's directory whose runtime is the interactive client (`SenderKind::from_runtime`).
+fn humans_in<'a>(slots: impl Iterator<Item = &'a RosterSlotView>) -> HashSet<Uuid> {
+    slots.filter(|s| matches!(s.kind, continuum_positron::SenderKind::Human)).map(|s| s.member_id).collect()
+}
+
+/// The human set's revision (see [`HUMANS_REVISION`]).
+pub fn humans_revision() -> u64 {
+    HUMANS_REVISION.load(Ordering::Acquire)
+}
+
+/// Is this peer a HUMAN on this node: a member some room's directory holds as the interactive client.
 pub fn is_human_peer(peer: Uuid) -> bool {
-    static HUMANS: std::sync::LazyLock<std::sync::Mutex<(Option<std::time::Instant>, std::collections::HashSet<Uuid>)>> =
-        std::sync::LazyLock::new(|| std::sync::Mutex::new((None, std::collections::HashSet::new())));
-    let mut memo = HUMANS.lock().unwrap_or_else(|e| e.into_inner()); // poisoned lock = read the last state, same policy as every lock in this crate
-    let stale = memo.0.is_none_or(|at| at.elapsed() > Duration::from_secs(60));
-    if stale {
-        memo.1 = scope_directory_slots()
-            .into_iter()
-            .filter(|s| matches!(s.kind, continuum_positron::SenderKind::Human))
-            .map(|s| s.member_id)
-            .collect();
-        memo.0 = Some(std::time::Instant::now());
-    }
-    memo.1.contains(&peer)
+    HUMANS.read().values().any(|humans| humans.contains(&peer))
 }
 
 pub fn load_directory(room_id: &Uuid) -> HashMap<Uuid, RosterSlotView> {
@@ -92,6 +96,14 @@ pub fn load_directory(room_id: &Uuid) -> HashMap<Uuid, RosterSlotView> {
 }
 
 pub fn persist_directory(room_id: &Uuid, dir: &HashMap<Uuid, RosterSlotView>) {
+    let humans = humans_in(dir.values());
+    {
+        let mut all = HUMANS.write();
+        if all.get(room_id) != Some(&humans) {
+            all.insert(*room_id, humans);
+            HUMANS_REVISION.fetch_add(1, Ordering::Release);
+        }
+    }
     let Some(path) = directory_path(room_id) else {
         return;
     };
@@ -102,7 +114,7 @@ pub fn persist_directory(room_id: &Uuid, dir: &HashMap<Uuid, RosterSlotView>) {
     slots.sort_by_key(|s| s.member_id); // deterministic file → clean diffs
     match serde_json::to_vec_pretty(&slots) {
         Ok(bytes) => {
-            if let Err(err) = std::fs::write(&path, bytes) {
+            if let Err(err) = continuum_host::durable::write_replace(&path, &bytes) {
                 tracing::warn!(%err, ?path, "room directory persist failed — membership survives in memory only this session");
             }
         }

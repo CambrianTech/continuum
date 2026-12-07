@@ -36,7 +36,7 @@ pub enum MessageContent {
 }
 
 /// Content part for multimodal and tool protocol messages
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/ContentPart.ts")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentPart {
@@ -67,7 +67,7 @@ pub enum ContentPart {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/ImageInput.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct ImageInput {
@@ -82,7 +82,7 @@ pub struct ImageInput {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/AudioInput.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct AudioInput {
@@ -97,7 +97,7 @@ pub struct AudioInput {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/VideoInput.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct VideoInput {
@@ -281,6 +281,13 @@ pub struct TextGenerationRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub view_messages: Option<u32>,
+    /// How many leading `messages` are her settled front: the ones her next epoch start is expected to render again
+    /// (`continuum_context::view::View::settled_front`), so where a checkpoint of her recurrent state is worth most
+    /// when her next act resumes after a turnover rather than within her epoch (Sahar on the 5090, #2507: 7,420
+    /// tokens shared with her next start, none reused). At most `view_messages`; `None` when the prompt has no view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub settled_messages: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tool_choice: Option<ToolChoice>,
@@ -339,6 +346,13 @@ pub struct TextGenerationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "{ secs: number, nanos: number }")]
     pub turn_bound: Option<std::time::Duration>,
+}
+
+impl TextGenerationRequest {
+    /// Every tool she was offered: the head's surface, then the verbs she loaded into the tail.
+    pub fn offered_tools(&self) -> impl Iterator<Item = &NativeToolSpec> {
+        self.tools.as_deref().into_iter().flatten().chain(self.tail_tools.as_deref().into_iter().flatten())
+    }
 }
 
 /// How a prompt's price is admitted: whether a price below its estimate is backed by the engine's
@@ -501,6 +515,9 @@ pub struct GenerationTiming {
 pub enum FinishReason {
     Stop,
     Length,
+    /// The engine halted her answer as a runaway repeat (one exact cycle past everything she
+    /// wrote before it): never a limit, so it is never read as one.
+    Repeated,
     ToolUse,
     Error,
     /// The stream ended without the backend saying why (no `finish_reason` arrived). Not a
@@ -517,6 +534,7 @@ impl FinishReason {
     pub fn generation_end(self) -> continuum_tool_protocol::GenerationEnd {
         match self {
             FinishReason::Length => continuum_tool_protocol::GenerationEnd::OutputLimit,
+            FinishReason::Repeated => continuum_tool_protocol::GenerationEnd::Repeated,
             FinishReason::Unreported => continuum_tool_protocol::GenerationEnd::Unreported,
             FinishReason::Error => continuum_tool_protocol::GenerationEnd::Failed,
             FinishReason::Stop | FinishReason::ToolUse => continuum_tool_protocol::GenerationEnd::Finished,
@@ -529,6 +547,7 @@ impl std::fmt::Display for FinishReason {
         match self {
             FinishReason::Stop => write!(f, "stop"),
             FinishReason::Length => write!(f, "length"),
+            FinishReason::Repeated => write!(f, "repeated"),
             FinishReason::ToolUse => write!(f, "tool_use"),
             FinishReason::Error => write!(f, "error"),
             FinishReason::Unreported => write!(f, "unreported"),

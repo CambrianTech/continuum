@@ -95,7 +95,19 @@ impl TrainingTriggerState {
         operations.len()
     }
 
+    /// Stop: the operations are joined (drain, before the save checkpoints the seats, so what an in-flight step
+    /// learned is in the checkpoint), then every seat is let go. Idempotent: a second call joins an empty set.
     pub(crate) async fn drain_operations(&self) -> Result<(), String> {
+        let failure = self.join_operations().await.err();
+        // nothing learns now: leave no seat held
+        let released = super::super::shutdown_step("shutdown.let_go_seats", async { self.let_go_seats() }).await;
+        continuum_base::probe!(class = "training.on_engine.stopped", released = released as u64, "the trigger stopped: every seat on the node engine was let go");
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// Admit nothing new, abort what would run again, and wait for every operation still running. The count left
+    /// after it is zero by construction; a failed operation is the error (its work stays in the journal).
+    pub(crate) async fn join_operations(&self) -> Result<(), String> {
         self.stopping.store(true, Ordering::Release);
         self.ready.store(false, Ordering::Release);
         // Keep the set in the owner if the runtime's shutdown deadline expires.
@@ -121,9 +133,6 @@ impl TrainingTriggerState {
             failure
         })
         .await;
-        // nothing learns now: leave no seat held
-        let released = super::super::shutdown_step("shutdown.let_go_seats", async { self.let_go_seats() }).await;
-        continuum_base::probe!(class = "training.on_engine.stopped", released = released as u64, "the trigger stopped: every seat on the node engine was let go");
         failure.map_or(Ok(()), Err)
     }
 

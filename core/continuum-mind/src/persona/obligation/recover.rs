@@ -168,7 +168,7 @@ impl Obligations {
         let mut carried = std::collections::HashSet::new();
         let rooms: std::collections::BTreeSet<Uuid> = rows.iter().map(|row| row.room_id).collect();
         for room in rooms {
-            let Some(cycle) = crate::cognition::persona_workspace::global().cycle_for_room(&self.persona_id, room) else { continue };
+            let cycle = self.cycles.for_room(room);
             if cycle.acting().is_none() {
                 continue;
             }
@@ -193,8 +193,8 @@ impl Obligations {
 
     /// Pin `room`'s notice from the rows still pinned in it, or unpin it when none are.
     fn render(&self, room: Uuid) {
-        let cycle = crate::cognition::persona_workspace::global().cycle_for_room(&self.persona_id, room);
-        let Some(body) = cycle.as_ref().and_then(|cycle| cycle.acting()) else {
+        let cycle = self.cycles.for_room(room);
+        let Some(body) = cycle.acting() else {
             return;
         };
         let pinned = self.pinned.lock();
@@ -227,34 +227,6 @@ mod tests {
         }
     }
 
-    /// A resident with hands, so her live cycle has the working memory notices are pinned in.
-    fn resident(persona: Uuid) -> Arc<crate::cognition::workspace_cycle::WorkspaceCycle> {
-        resident_with(persona, crate::ai::HeuristicInferenceAdapter::new())
-    }
-
-    fn resident_with(persona: Uuid, adapter: crate::ai::HeuristicInferenceAdapter) -> Arc<crate::cognition::workspace_cycle::WorkspaceCycle> {
-        let cfg = crate::cognition::persona_workspace::PersonaBrainConfig {
-            persona_id: persona,
-            persona_name: "Rhea".into(),
-            system_prompt: "You are Rhea.".into(),
-            admission: Arc::new(crate::cognition::admission_state::AdmissionState::new(Arc::new(
-                crate::cognition::recall_metadata::RecallMetadataRegistry::new(),
-            ))),
-            adapter: Arc::new(adapter),
-            grounding_sources: Vec::new(),
-            embedder: None,
-            tool_executor: Some(Arc::new(crate::cognition::act_observe::test_support::ScriptedExecutor::new(["ok"]))),
-            experience: None,
-            // Roomy enough for framing + tools + a reply: a refused prompt is not what these test.
-            context_window: 65_536,
-            defer_recall: false,
-            defer_grounding: false,
-            suppress_recall: false,
-            forked: false,
-            read_receipt: None,
-        };
-        crate::cognition::persona_workspace::global().register_from_cfg(cfg).unwrap() // unwrap: test fixture
-    }
 
     fn interrupted_notices(cycle: &crate::cognition::workspace_cycle::WorkspaceCycle) -> Vec<String> {
         let body = cycle.acting().unwrap(); // unwrap: the fixture registers her hands
@@ -305,21 +277,22 @@ mod tests {
         let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
         let executor = test_store_executor();
         let (persona, room, name) = (Uuid::new_v4(), Uuid::new_v4(), "recover-untouched");
-        let cycle = resident(persona);
+        let cycles = crate::persona::obligation::test_resident(persona);
+        let cycle = cycles.live().clone();
         let first = trigger(room, "first");
         let second = trigger(room, "second");
         let rows = [
             PersonaObligation::admitted(persona, room, &first, Some(Uuid::new_v4()), 10),
             PersonaObligation::admitted(persona, room, &second, None, 20),
         ];
-        let seed = Obligations::new(&executor, persona, name);
+        let seed = Obligations::new(&executor, cycles.clone(), name);
         assert!(seed.report_interrupted(0).await.is_some(), "the store is readable");
         for row in &rows {
             record(seed.conn.as_ref(), name, row).await.unwrap(); // unwrap: the store under test
         }
 
         for start in [100, 200] {
-            let obligations = Obligations::new(&executor, persona, name);
+            let obligations = Obligations::new(&executor, cycles.clone(), name);
             let mut pending = PendingInput::for_persona(persona);
             let report = obligations.recover(start, &mut pending, |_| TurnAttention::default()).await;
             assert_eq!(report.map(|r| r.open), Some(2), "both turns are still owed at start {start}");
@@ -332,7 +305,7 @@ mod tests {
         }
 
         // The retried turn finishes: its row closes and its notice leaves with it.
-        let obligations = Obligations::new(&executor, persona, name);
+        let obligations = Obligations::new(&executor, cycles.clone(), name);
         let mut pending = PendingInput::for_persona(persona);
         obligations.recover(300, &mut pending, |_| TurnAttention::default()).await;
         obligations.close(Some(rows[0].id)).await;
@@ -352,7 +325,8 @@ mod tests {
         let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
         let executor = test_store_executor();
         let (persona, room, name) = (Uuid::new_v4(), Uuid::new_v4(), "recover-uncertain");
-        let cycle = resident(persona);
+        let cycles = crate::persona::obligation::test_resident(persona);
+        let cycle = cycles.live().clone();
         let spoke = trigger(room, "answer me");
         let acted = trigger(room, "fix the build");
         let rows = [
@@ -367,7 +341,7 @@ mod tests {
                 ..PersonaObligation::admitted(persona, room, &acted, None, 20)
             },
         ];
-        let obligations = Obligations::new(&executor, persona, name);
+        let obligations = Obligations::new(&executor, cycles.clone(), name);
         assert!(obligations.report_interrupted(0).await.is_some(), "the store is readable");
         for row in &rows {
             record(obligations.conn.as_ref(), name, row).await.unwrap(); // unwrap: the store under test
@@ -386,7 +360,7 @@ mod tests {
         assert!(pending.take_answered().is_empty(), "a failed inference read nothing");
 
         // A restart before any generation was served: the rows are still owed, notices still one each.
-        let restarted = Obligations::new(&executor, persona, name);
+        let restarted = Obligations::new(&executor, cycles.clone(), name);
         let mut pending = PendingInput::for_persona(persona);
         let report = restarted.recover(120_000, &mut pending, |_| TurnAttention::default()).await;
         assert_eq!(report.map(|r| r.open), Some(2), "nothing was closed by the failed turn");
@@ -415,16 +389,17 @@ mod tests {
         let executor = test_store_executor();
         let (persona, room, name) = (Uuid::new_v4(), Uuid::new_v4(), "recover-served");
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let cycle = resident_with(
+        let cycles = crate::persona::obligation::test_resident_with(
             persona,
             crate::ai::HeuristicInferenceAdapter::new().with_canned_response("PASS: noted").with_request_recorder(requests.clone()),
         );
+        let cycle = cycles.live().clone();
         let row = PersonaObligation {
             effect_at_ms: Some(2),
             effects: Some(vec![RecordedEffect::ToolBatch { calls: vec![("toolu_9".into(), "code/shell".into())] }]),
             ..PersonaObligation::admitted(persona, room, &trigger(room, "run the tests"), None, 1)
         };
-        let obligations = Obligations::new(&executor, persona, name);
+        let obligations = Obligations::new(&executor, cycles.clone(), name);
         assert!(obligations.report_interrupted(0).await.is_some(), "the store is readable");
         record(obligations.conn.as_ref(), name, &row).await.unwrap(); // unwrap: the store under test
         let mut pending = PendingInput::for_persona(persona);
@@ -461,11 +436,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap(); // unwrap: test fixture
         let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
         let persona = Uuid::new_v4();
-        let cycle = resident(persona);
+        let cycles = crate::persona::obligation::test_resident(persona);
+        let cycle = cycles.live().clone();
         let room = Uuid::new_v4();
         let row = PersonaObligation::admitted(persona, room, &trigger(room, "owed"), None, 1);
         let no_store = Arc::new(crate::runtime::CommandExecutor::new(Arc::new(crate::runtime::ModuleRegistry::new())));
-        let obligations = Obligations::new(&no_store, persona, "recover-no-store");
+        let obligations = Obligations::new(&no_store, cycles.clone(), "recover-no-store");
         assert!(obligations.pin_notices(std::slice::from_ref(&row), 2).contains(&row.id), "her live cycle carries it");
         obligations.close(Some(row.id)).await;
         assert_eq!(interrupted_notices(&cycle).len(), 1, "the row may still be on disk: the notice stays");

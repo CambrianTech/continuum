@@ -200,6 +200,10 @@ impl AircCitizen for AircHandleAdapter {
         crate::persona::airc_citizen::publish_text_in_room(&self.inner, room_id, text).await
     }
 
+    async fn standing(&self) -> Result<crate::persona::work_board::board_index::Standing, AircError> {
+        crate::persona::work_board::board_index::standing(&self.inner).await
+    }
+
     async fn held_cards(&self) -> Result<Vec<(Uuid, airc_lib::WorkCard)>, AircError> {
         Ok(crate::persona::work_board::board_index::scoped_board_held_by(&self.inner)
             .await?

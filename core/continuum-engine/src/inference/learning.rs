@@ -83,6 +83,17 @@ pub struct Measure {
     /// and sizes the workspace at the whole rendered lesson, the most a reply on it can be. A later,
     /// longer lesson is [`StepOutcome::TooLong`].
     pub sized_for: Lesson,
+    /// Which of her genes the seat trains: her own prefill trains her continuous seat, a credit lesson its trait.s.
+    pub kind: SeatKind,
+}
+
+/// Which of her genes a seat trains (MIND-PARTS §8c): one shadow trains per step, and the step says which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatKind {
+    /// Her own self gene: her prefill rows learn into it as she serves.
+    Continuous,
+    /// A trait.s gene: the credit lessons of that trait learn into it.
+    Trait,
 }
 
 /// The most a seat's optimizer and workspace may lease of each kind: what the resource authority
@@ -112,8 +123,9 @@ impl Fit {
     }
 }
 
-/// The bytes of `kind` that `rows` lease: device rows are VRAM and host rows RAM; already-held
-/// shared compute is evidence of what is held, never a lease, and no seat row leases disk. The one
+/// The bytes of `kind` that `rows` lease: device rows are VRAM and host rows RAM, counted only for a role that
+/// leases ([`MemoryRole::leases`]: a shared buffer's growth, never its whole requirement or what it holds), and no
+/// seat row leases disk. The one
 /// counting rule (Codex, 2026-11-26: two counters would disagree): the trainer's lease and hold and
 /// the engine's fit count by it. `None` when the rows overflow a byte count.
 pub fn leased<'a>(rows: impl IntoIterator<Item = &'a MemoryRow>, kind: ResourceKind) -> Option<u64> {
@@ -123,7 +135,7 @@ pub fn leased<'a>(rows: impl IntoIterator<Item = &'a MemoryRow>, kind: ResourceK
         ResourceKind::Disk => return Some(0),
     };
     rows.into_iter()
-        .filter(|row| row.host == host && row.role != MemoryRole::SharedComputeHeld)
+        .filter(|row| row.host == host && row.role.leases())
         .try_fold(0u64, |sum, row| sum.checked_add(row.bytes))
 }
 
@@ -188,6 +200,8 @@ pub enum Said {
     Seat { seat: SeatId, state: SeatState },
     Step { seat: SeatId, step: StepId, outcome: StepOutcome },
     Generation { seat: SeatId, outcome: GenerationOutcome },
+    /// Her continuous seat committed optimizer steps as she served: `steps` in all on this engine.
+    Committed { seat: SeatId, steps: u64 },
 }
 
 /// Where a seat stands.

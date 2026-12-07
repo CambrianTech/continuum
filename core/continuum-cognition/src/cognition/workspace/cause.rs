@@ -263,9 +263,6 @@ impl TurnAttention {
 pub struct TurnFraming {
     /// Addressing and scheduling opportunity travel together without conflation.
     pub attention: TurnAttention,
-    /// The never-stop heartbeat pursuing her own thread (no inbound message) —
-    /// see [`Workspace::self_initiated`].
-    pub self_initiated: bool,
     /// This turn's DELIVERABLE is a change in the workspace, not an utterance —
     /// declared by the caller (a SWE-style harness grades the diff; nobody reads
     /// the speech). Structural exactly like the two above: it describes the turn's
@@ -276,11 +273,6 @@ pub struct TurnFraming {
     /// zero-deliverable Speak one re-perception instead of settling on it. See
     /// that seam for why.
     pub workspace_deliverable: bool,
-    /// An INITIATIVE turn: she holds nothing and her own heartbeat offers her a turn with
-    /// her hands (`persona::initiative_turn`). It takes the act allowance a
-    /// work turn takes, and NONE of its deliverable contract: nothing is due, so no
-    /// workspace change is expected of it. See [`Workspace::initiative`].
-    pub initiative: bool,
 }
 
 impl TurnFraming {
@@ -290,42 +282,29 @@ impl TurnFraming {
     }
 
     /// A message put TO her (the message path's addressed turn, or an eval
-    /// examiner question) — directed, not self-initiated.
+    /// examiner question).
     pub fn directed() -> Self {
         Self {
             attention: TurnAttention::Addressed,
-            self_initiated: false,
             ..Self::default()
         }
     }
 
-    /// The message path: a turn driven by an inbound message (not self-initiated).
-    /// Only literal addressing withholds the silence affordance; an unmentioned
-    /// human message keeps its scheduling opportunity and ambient prompt.
+    /// The message path: a turn driven by an inbound message. Its attention is a
+    /// scheduling fact (lane priority); it never changes what she is told (law 9).
     pub fn message(attention: TurnAttention) -> Self {
         Self {
             attention,
-            self_initiated: false,
             ..Self::default()
         }
     }
 
-    /// The self-initiated heartbeat. Directed iff she was named in what she
-    /// perceived (so a question reaching her on the digest path is not ghosted).
+    /// A turn her own mind woke her for. Addressed iff she was named in what she
+    /// perceived, which sets its lane priority.
     pub fn self_thread(directed: bool) -> Self {
         Self {
             attention: TurnAttention::for_message(directed, false),
-            self_initiated: true,
             ..Self::default()
-        }
-    }
-
-    /// Her own heartbeat's turn with her hands when she holds nothing: self-initiated,
-    /// never directed, and an initiative (see [`Self::initiative`]).
-    pub fn initiative() -> Self {
-        Self {
-            initiative: true,
-            ..Self::self_thread(false)
         }
     }
 
@@ -411,21 +390,10 @@ pub struct Workspace {
     /// earned a place in the prompt is a judgement about relevance. Populated from
     /// the same `all_bids` full-competition set the capture sink records.
     pub receipts: Vec<crate::ai::provenance::GenerationReceipt>,
-    /// Is this a SELF-INITIATED turn — the never-stop heartbeat pursuing the
-    /// persona's own thread with no inbound message — versus a turn driven by an
-    /// arriving message or an examiner's question? Drives the `[Your own time]`
-    /// framing block in the system prompt (relocated here from a text preamble
-    /// concatenated onto the burst, so the framing lives in the system prompt and
-    /// the conversation turns stay clean). `false` (the default) = message/eval
-    /// driven.
-    pub self_initiated: bool,
     /// This turn's deliverable is a change in the workspace (a held card's work
     /// turn). It sets the act allowance; the tool surface is the same on every turn
     /// (`cognition::tool_surface`).
     pub workspace_deliverable: bool,
-    /// An initiative turn ([`TurnFraming::initiative`]): her hands and the act allowance,
-    /// with no deliverable. Read by the deliberation faculty's act-turn test only.
-    pub initiative: bool,
     /// The verbs this turn's ROOM authorizes, by command name, as its recipe declares
     /// them (`affordances[].command`). Stamped by the cycle from the node's experience
     /// source on every tick (S1). Empty = the recipe declares none, and the
@@ -495,9 +463,7 @@ impl Workspace {
             broadcast: Vec::new(),
             attention: TurnAttention::Ambient,
             receipts: Vec::new(),
-            self_initiated: false,
             workspace_deliverable: false,
-            initiative: false,
             room_affordances: Vec::new(),
             held: Arc::default(),
             now_ms: burst_now,
@@ -506,7 +472,7 @@ impl Workspace {
     }
 
     /// Attach a per-turn token sink for STREAMING the answer (#169). Builder form,
-    /// mirroring [`directed`](Self::directed)/[`self_initiated`](Self::self_initiated).
+    /// mirroring [`directed`](Self::directed).
     /// `None` stays the default everywhere; the live caller sets `Some` only for a
     /// turn it wants to stream to the room/TTS/avatar. See [`token_sink`](Self::token_sink).
     pub fn with_token_sink(
@@ -537,21 +503,8 @@ impl Workspace {
         self.attention.is_addressed()
     }
 
-    /// Mark whether this turn is the self-initiated heartbeat (builder form). See
-    /// [`self_initiated`](Self::self_initiated) — `true` emits the `[Your own time]`
-    /// framing in the system prompt.
-    pub fn self_initiated(mut self, self_initiated: bool) -> Self {
-        self.self_initiated = self_initiated;
-        self
-    }
-
     pub fn workspace_deliverable(mut self, workspace_deliverable: bool) -> Self {
         self.workspace_deliverable = workspace_deliverable;
-        self
-    }
-
-    pub fn initiative(mut self, initiative: bool) -> Self {
-        self.initiative = initiative;
         self
     }
 

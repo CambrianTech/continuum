@@ -307,9 +307,14 @@ async fn held_workspace_is_evidence_never_a_second_lease() {
     use crate::inference::learning::{MemoryRole, MemoryRow};
     let row = |role: MemoryRole, bytes: u64| MemoryRow { device: "CUDA0".into(), buffer_type: "CUDA0".into(), role, bytes, host: false };
     let authority = authority();
-    let measured = vec![row(MemoryRole::OptimizerStatic, 2_000), row(MemoryRole::SharedComputeRequired, 1_000), row(MemoryRole::SharedComputeHeld, 500)];
-    let memory = lease_memory(&authority, "test:learning", measured).expect("test: 10 MB of VRAM covers 3,000 B");
-    assert_eq!(leased(&authority), 3_000, "the optimizer and the required workspace, never the held workspace");
+    let measured = vec![
+        row(MemoryRole::OptimizerStatic, 2_000),
+        row(MemoryRole::SharedComputeRequired, 1_000),
+        row(MemoryRole::SharedComputeHeld, 500),
+        row(MemoryRole::SharedComputeGrowth, 500),
+    ];
+    let memory = lease_memory(&authority, "test:learning", measured).expect("test: 10 MB of VRAM covers 2,500 B");
+    assert_eq!(leased(&authority), 2_500, "the optimizer and the workspace's growth past what is held, never its whole requirement");
     assert_eq!(memory.held, vec![row(MemoryRole::SharedComputeHeld, 500)], "the held row is kept for diagnostics");
     assert!(memory.rows.iter().all(|r| r.role != MemoryRole::SharedComputeHeld));
     assert!(memory.view().is_ok(), "the real adapter accepts exactly the leased rows");

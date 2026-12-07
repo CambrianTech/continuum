@@ -121,6 +121,47 @@ policy, and a new policy is tried on recorded history without changing the produ
 Example: `continuum-mind/src/persona/senses/digest.rs` watches her awareness strip, knows the room moment it last
 built from, and builds and publishes her channel digest only when that moment moved.
 
+## Parents and parts: logic once, and a method drills down
+
+Joel, 2026-12-04: "My rule was only ever write logic in one location and thin crates modules and sdks. The parent
+object does the work and the difference is the abstract method. And an object is made up of parts. A method on
+that object calls its sub objects method of the same name."
+
+- **Logic is written once, in the parent.** A leaf declares only what differs, as the parent's abstract methods
+  (`Component`: its stimuli, outputs and `handle`; `Resident`: its rows and ways; a `decide` use case: its situation,
+  actions and outcome). Crates, modules and SDKs stay thin: an adapter holds the lines that differ and nothing else.
+- **An object is made of parts, and it owns them as fields.** A part is never looked up in a process-wide table by
+  id, and its state is never held a second time beside it.
+- **A method on an object calls the same method on each of its parts.** Suspend, resume, footprint, need, rest,
+  describe and measure are each one interface from the node down to a single item; the fold is generated from one
+  declaration of the parts (`persona_parts!`), so a part that holds state cannot be left out, and no caller has a
+  step to remember. The lifecycle case (Joel: "persona->sleep() sleep calls mind sleep which iterates mind parts
+  sleep and so on"; "core sleep probably was called from above and it would iterate persona"): the node calls
+  `core.sleep()`, the Core calls it on each persona it holds, `persona.sleep()` calls `mind.sleep()` and her
+  streams' `sleep()`; the mind calls `sleep()` on each
+  of her parts; a part that holds activities calls it on each activity, an activity on its view and stream, a
+  view on its items. Each level does only its own work and returns its own typed result; waking is the same walk.
+  Nothing outside the tree saves or restores a piece of her.
+- **One base every object in the tree is, which already implements the core needs** (Joel, 2026-12-04: "some
+  kind of base object which would already abstractly implement lifecycle and other core needs. You see the same
+  thing in Android"). As a `View` gets its lifecycle from the base class and a `ViewGroup` dispatches to its
+  children, the base here provides sleep, wake, footprint, need and describe as methods already written: each
+  does the walk over the object's parts and combines their typed results. An object declares its parts once and
+  overrides only the hook for its own work (a stream writes one block; an item has nothing to do and writes no
+  code). `Component` is that base plus a worker and a bus; a value with no worker (a unit, a stream, a view, an
+  item) is the base alone. Today the base does not exist: `Lifecycle`, `Footprint` and `Need` are three separate
+  traits that most objects in the tree do not implement.
+- **The same objects serve every scale.** A persona on the Core and an activity in her attention are switched by
+  the same things: her blocks in the block layer (UNIFIED-PAGING.md), `readiness` preparing the next one ahead, the
+  `place` ledger holding the parked ones whole, a `decide` use case naming the next. A switch between her
+  activities is not a second mechanism beside a switch between minds.
+
+Measured against this rule on 2026-12-04 (fable/mind-unit, a58da32768): `Lifecycle` had no production caller and
+the production unit's parts did not implement it; 68 or more process-wide tables were keyed by persona id; her
+window had seven deciders and six stored copies, her view four holders, her urgency three deciders and about
+twelve enums; a token count was six functions in three units. Each is a migration onto an owner this chapter or
+[MIND-PARTS.md](MIND-PARTS.md) already names, never a new mechanism.
+
 ## Intermediate parents
 
 Extracted from `Component` at each pattern's second real instance:
@@ -146,7 +187,8 @@ fenced and custody leased. Never a fixed count of anything.
 | Instance | Units | Places, best first | Owner |
 |---|---|---|---|
 | The block layer's `Streamer` | blocks: minds' KV, weights, experts, genes | VRAM, pinned or unified, flash, cold | Fable, Codex |
-| Who is awake on a node | minds | stepping on the Core, resident, parked to flash, asleep | Fable |
+| Who is awake on a node | minds | on the Core (one, for her whole generation), resident, parked to flash, asleep | Fable |
+| What a mind has in front of her | her activities | in her attention (one, for her whole turn), warm, parked, closed; a person's tabs in Positron are the same units and places | Fable |
 | Who runs where on the grid | minds leased across nodes | each node, by measured capacity and link | Codex |
 | What models are hot | models | VRAM or unified, flash, cold | Codex |
 | A live call, any rendering | participants, avatars, scenes | full, reduced resolution or rate, thumbnail, audio only | BigMama |

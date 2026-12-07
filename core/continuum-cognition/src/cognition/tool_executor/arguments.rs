@@ -66,6 +66,7 @@ pub(crate) fn refusal_of_held(call: &ToolCall, ending: CallEnding) -> ArgumentsR
             ArgumentsRefusal::Unparsed(match ending {
                 CallEnding::Failed => UnparsedArguments::Errored { raw },
                 CallEnding::Unreported => UnparsedArguments::Unexplained { raw },
+                CallEnding::Repeated => UnparsedArguments::Repeated { raw },
                 // A complete call at the output limit, or (never held without a marker) any other.
                 CallEnding::Cut | CallEnding::Malformed | CallEnding::Committed => UnparsedArguments::Cut { raw },
             })

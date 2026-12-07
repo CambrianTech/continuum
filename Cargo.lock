@@ -81,7 +81,7 @@ dependencies = [
 [[package]]
 name = "airc-blobs"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "serde",
  "sha2",
@@ -91,7 +91,7 @@ dependencies = [
 [[package]]
 name = "airc-bus"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "airc-core",
  "airc-diagnostics",
@@ -109,8 +109,9 @@ dependencies = [
 [[package]]
 name = "airc-core"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
+ "ciborium",
  "libc",
  "serde",
  "serde_json",
@@ -121,7 +122,7 @@ dependencies = [
 [[package]]
 name = "airc-diagnostics"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "serde",
  "serde_json",
@@ -131,7 +132,7 @@ dependencies = [
 [[package]]
 name = "airc-identity"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "airc-core",
  "airc-protocol",
@@ -144,7 +145,7 @@ dependencies = [
 [[package]]
 name = "airc-ipc"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "airc-core",
  "airc-protocol",
@@ -159,7 +160,7 @@ dependencies = [
 [[package]]
 name = "airc-lib"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "airc-blobs",
  "airc-bus",
@@ -198,7 +199,7 @@ dependencies = [
 [[package]]
 name = "airc-protocol"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "airc-core",
  "chacha20poly1305",
@@ -217,7 +218,7 @@ dependencies = [
 [[package]]
 name = "airc-relay"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "airc-core",
  "airc-protocol",
@@ -234,7 +235,7 @@ dependencies = [
 [[package]]
 name = "airc-store"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "airc-bus",
  "airc-core",
@@ -273,7 +274,7 @@ dependencies = [
 [[package]]
 name = "airc-transport"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "airc-core",
  "airc-diagnostics",
@@ -298,7 +299,7 @@ dependencies = [
 [[package]]
 name = "airc-trust"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "airc-core",
  "airc-protocol",
@@ -309,7 +310,7 @@ dependencies = [
 [[package]]
 name = "airc-wire"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "airc-bus",
  "airc-core",
@@ -323,7 +324,7 @@ dependencies = [
 [[package]]
 name = "airc-work"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "airc-blobs",
  "airc-core",
@@ -337,7 +338,7 @@ dependencies = [
 [[package]]
 name = "airc-work-store"
 version = "0.1.0"
-source = "git+https://github.com/CambrianTech/airc?rev=1ae35b278c127b4f264c53470565618db4e4245e#1ae35b278c127b4f264c53470565618db4e4245e"
+source = "git+https://github.com/CambrianTech/airc?rev=33ddbffe244468115081bc3d00a456eb3f8c91e8#33ddbffe244468115081bc3d00a456eb3f8c91e8"
 dependencies = [
  "airc-core",
  "airc-store",
@@ -2764,10 +2765,12 @@ dependencies = [
 name = "continuum-blocks"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "continuum-base",
  "continuum-flow",
  "continuum-host",
  "continuum-sage",
+ "parking_lot",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -2791,9 +2794,12 @@ dependencies = [
  "continuum-base",
  "continuum-engine",
  "continuum-flow",
+ "continuum-genome",
  "continuum-kernel",
+ "continuum-persona-engine",
  "continuum-rooms",
  "continuum-sage",
+ "llama",
  "parking_lot",
  "rmp-serde",
  "serde",
@@ -2908,10 +2914,12 @@ dependencies = [
  "continuum-live",
  "continuum-memory",
  "continuum-perception",
+ "continuum-persona-engine",
  "continuum-positron",
  "continuum-prompt",
  "continuum-rooms",
  "continuum-sage",
+ "continuum-saved-state",
  "continuum-service",
  "continuum-text-analysis",
  "continuum-vitals",
@@ -2927,6 +2935,7 @@ dependencies = [
  "parking_lot",
  "regex",
  "reqwest",
+ "rmp-serde",
  "schemars",
  "serde",
  "serde_json",
@@ -2951,12 +2960,17 @@ version = "0.1.0"
 name = "continuum-context"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
+ "bytemuck",
  "continuum-base",
+ "continuum-blocks",
  "continuum-sage",
  "continuum-tool-protocol",
+ "parking_lot",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
 ]
 
 [[package]]
@@ -3005,6 +3019,7 @@ dependencies = [
  "continuum-models",
  "continuum-orm-derive",
  "continuum-perception",
+ "continuum-persona-engine",
  "continuum-positron",
  "continuum-process",
  "continuum-sage",
@@ -3242,6 +3257,7 @@ dependencies = [
  "continuum-base",
  "futures-util",
  "parking_lot",
+ "serde",
  "tokio",
  "tracing",
  "uuid",
@@ -3417,6 +3433,7 @@ dependencies = [
  "chrono",
  "continuum-airc-protocol",
  "continuum-base",
+ "continuum-blocks",
  "continuum-cli-lifecycle",
  "continuum-client",
  "continuum-flow",
@@ -3432,6 +3449,7 @@ dependencies = [
  "fs2",
  "futures",
  "futures-util",
+ "ignore",
  "inventory",
  "libc",
  "metal 0.32.0",
@@ -3540,6 +3558,7 @@ version = "0.1.0"
 dependencies = [
  "airc-blobs",
  "airc-core",
+ "airc-identity",
  "airc-ipc",
  "airc-lib",
  "airc-protocol",
@@ -3571,6 +3590,7 @@ dependencies = [
  "continuum-process",
  "continuum-rooms",
  "continuum-sage",
+ "continuum-saved-state",
  "continuum-store",
  "continuum-text-analysis",
  "dashmap",
@@ -3656,7 +3676,9 @@ dependencies = [
 name = "continuum-persona-engine"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "futures",
+ "serde",
  "thiserror 2.0.18",
  "uuid",
 ]
@@ -3743,8 +3765,10 @@ dependencies = [
  "continuum-base",
  "continuum-cli-lifecycle",
  "continuum-experience",
+ "continuum-host",
  "continuum-kernel",
  "continuum-positron",
+ "parking_lot",
  "serde",
  "serde_json",
  "sha2",
@@ -3758,9 +3782,11 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "continuum-base",
+ "continuum-contest",
  "continuum-flow",
  "futures-util",
  "parking_lot",
+ "serde",
  "tokio",
  "tracing",
  "uuid",
@@ -3773,10 +3799,12 @@ dependencies = [
  "continuum-base",
  "continuum-host",
  "parking_lot",
+ "rmp-serde",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "thiserror 2.0.18",
  "tracing",
  "uuid",
 ]
@@ -3900,12 +3928,16 @@ name = "continuum-vitals"
 version = "0.1.0"
 dependencies = [
  "continuum-base",
+ "continuum-capture",
  "continuum-engine",
  "continuum-experience",
+ "continuum-flow",
  "continuum-kernel",
+ "continuum-sage",
  "dashmap",
  "parking_lot",
  "serde",
+ "tempfile",
  "tokio",
  "tracing",
  "uuid",
@@ -4604,7 +4636,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.2",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4904,7 +4936,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5728,7 +5760,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6375,7 +6407,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.58.0",
+ "windows-core 0.57.0",
 ]
 
 [[package]]
@@ -6691,7 +6723,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20fd6de4ccfcc187e38bc21cfa543cb5a302cb86a8b114eb7f0bf0dc9f8ac00f"
 dependencies = [
  "io-lifetimes 3.0.1",
- "windows-sys 0.60.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7832,7 +7864,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -9166,7 +9198,7 @@ dependencies = [
  "once_cell",
  "socket2 0.6.3",
  "tracing",
- "windows-sys 0.60.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -10061,7 +10093,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -11398,7 +11430,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -11887,6 +11919,7 @@ name = "tool-working-set"
 version = "0.1.0"
 dependencies = [
  "continuum-base",
+ "continuum-persona-engine",
  "serde",
  "serde_json",
  "uuid",
@@ -13116,7 +13149,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

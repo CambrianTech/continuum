@@ -490,6 +490,7 @@ impl crate::ai::adapter::DispatchTermsPolicy for OpenAICompatibleAdapter {
         terms: crate::ai::types::DispatchTerms,
         sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
     ) -> Result<TextGenerationResponse, crate::ai::inference_error::InferenceError> {
+        crate::ai::adapter::refuse_continuation(&terms)?;
         self.stream_checked(request, terms, sink).await
     }
 }

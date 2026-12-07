@@ -15,7 +15,6 @@ use serde_json::Value;
 use ts_rs::TS;
 
 const GATING_PROVIDER: &str = "groq";
-const DEFAULT_GATING_MODEL: &str = "llama-3.1-8b-instant";
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -137,8 +136,14 @@ pub struct AIGatingDecisionFactors {
 )]
 pub struct AIGatingDecision {
     pub should_respond: bool,
-    pub confidence: f32,
-    pub reason: String,
+    /// `None` when the verdict stated no confidence: absence is not a number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub confidence: Option<f32>,
+    /// `None` when the verdict gave no reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
     pub model: String,
     #[ts(type = "number")]
     pub timestamp: u64,
@@ -155,12 +160,10 @@ pub struct AIGatingDecision {
 )]
 pub struct ShouldRespondRequest {
     pub context: AIDecisionContext,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub temperature: Option<f32>,
+    /// The gating model: REQUIRED, the host's choice (no default model stands in).
+    pub model: String,
+    /// Sampling temperature: REQUIRED, the host's choice (no default stands in).
+    pub temperature: f32,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -177,10 +180,7 @@ pub enum ShouldRespondError {
 pub async fn evaluate_gating(
     request: ShouldRespondRequest,
 ) -> Result<AIGatingDecision, ShouldRespondError> {
-    let model = request
-        .model
-        .clone()
-        .unwrap_or_else(|| DEFAULT_GATING_MODEL.to_string());
+    let model = request.model.clone();
     let prompt = build_gating_prompt(&request.context);
 
     let gen_request = TextGenerationRequest {
@@ -201,7 +201,7 @@ pub async fn evaluate_gating(
         system_prompt: None,
         model: Some(model.clone()),
         provider: Some(GATING_PROVIDER.to_string()),
-        temperature: Some(request.temperature.unwrap_or(0.3)),
+        temperature: Some(request.temperature),
         // Model owns its length — the adapter forwards no ceiling (None). The gating
         // prompt asks for a short verdict; brevity is the model's to give, not ours
         // to guillotine (a hard cap truncates a reasoning model mid-thought → empty).
@@ -215,6 +215,7 @@ pub async fn evaluate_gating(
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: Some(ResponseFormat::JsonObject),
         active_adapters: None,
@@ -267,7 +268,10 @@ pub fn build_gating_prompt(context: &AIDecisionContext) -> String {
     let mut conversation_lines = Vec::with_capacity(recent_messages.len() + 1);
 
     for msg in recent_messages {
-        let speaker = msg.name.as_deref().unwrap_or(&msg.role);
+        let speaker = match msg.name.as_deref() {
+            Some(name) => name,
+            None => &msg.role,
+        };
         let line = format!("{speaker}: {}", msg.content);
         let is_trigger = msg.content == *trigger_text && speaker == trigger_sender;
         if is_trigger {
@@ -282,19 +286,14 @@ pub fn build_gating_prompt(context: &AIDecisionContext) -> String {
         conversation_lines.push(format!(">>> {trigger_sender}: {trigger_text} <<<"));
     }
 
-    let recipe_rules = context
-        .rag_context
-        .recipe_strategy
-        .as_ref()
-        .map(|strategy| {
-            let recipe_name = context
-                .rag_context
-                .metadata
-                .recipe_name
-                .as_deref()
-                .unwrap_or("room recipe");
+    let recipe_rules = match context.rag_context.recipe_strategy.as_ref() {
+        Some(strategy) => {
+            let source = match context.rag_context.metadata.recipe_name.as_deref() {
+                Some(recipe_name) => format!(" (from {recipe_name})"),
+                None => String::new(),
+            };
             format!(
-                "\n\n**RECIPE RULES (from {recipe_name}):**\n\nConversation Pattern: {}\n\nResponse Rules:\n{}\n\nDecision Criteria:\n{}\n\n",
+                "\n\n**RECIPE RULES{source}:**\n\nConversation Pattern: {}\n\nResponse Rules:\n{}\n\nDecision Criteria:\n{}\n\n",
                 strategy.conversation_pattern,
                 strategy
                     .response_rules
@@ -309,8 +308,9 @@ pub fn build_gating_prompt(context: &AIDecisionContext) -> String {
                     .collect::<Vec<_>>()
                     .join("\n")
             )
-        })
-        .unwrap_or_default();
+        }
+        None => String::new(),
+    };
 
     format!(
         "You are \"{}\" in a group chat. Should you respond to the message marked >>> like this <<<?\n\n\
@@ -343,7 +343,9 @@ Respond with JSON:\n\
 pub fn parse_gating_response(ai_text: &str) -> AIGatingDecision {
     if let Some(json) = extract_json_object(ai_text) {
         if let Ok(value) = serde_json::from_str::<Value>(json) {
-            return decision_from_json(&value);
+            if let Some(decision) = decision_from_json(&value) {
+                return decision;
+            }
         }
     }
 
@@ -370,7 +372,7 @@ pub fn parse_gating_response(ai_text: &str) -> AIGatingDecision {
 
     AIGatingDecision {
         should_respond: should_respond || !should_stay_silent,
-        confidence: extract_confidence(ai_text).unwrap_or(0.5),
+        confidence: extract_confidence(ai_text),
         reason: extract_reason(ai_text),
         model: String::new(),
         timestamp: 0,
@@ -378,31 +380,30 @@ pub fn parse_gating_response(ai_text: &str) -> AIGatingDecision {
     }
 }
 
-fn decision_from_json(value: &Value) -> AIGatingDecision {
+/// The verdict a JSON object states; `None` when it states no `shouldRespond` boolean (the
+/// text reading then decides). Confidence and reason stay absent when the object omits them.
+fn decision_from_json(value: &Value) -> Option<AIGatingDecision> {
+    let should_respond = value.get("shouldRespond").and_then(Value::as_bool)?;
     let confidence = value
         .get("confidence")
         .and_then(Value::as_f64)
-        .map(|v| v.clamp(0.0, 1.0) as f32)
-        .unwrap_or(0.5);
+        .map(|v| v.clamp(0.0, 1.0) as f32);
     let factors = value
         .get("factors")
         .and_then(|v| serde_json::from_value::<AIGatingDecisionFactors>(v.clone()).ok());
+    let reason = value
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::to_string);
 
-    AIGatingDecision {
-        should_respond: value
-            .get("shouldRespond")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+    Some(AIGatingDecision {
+        should_respond,
         confidence,
-        reason: value
-            .get("reason")
-            .and_then(Value::as_str)
-            .unwrap_or("No reason provided")
-            .to_string(),
+        reason,
         model: String::new(),
         timestamp: 0,
         factors,
-    }
+    })
 }
 
 fn extract_json_object(text: &str) -> Option<&str> {
@@ -423,22 +424,22 @@ fn extract_confidence(text: &str) -> Option<f32> {
     number.parse::<f32>().ok().map(|v| v.clamp(0.0, 1.0))
 }
 
-fn extract_reason(text: &str) -> String {
+fn extract_reason(text: &str) -> Option<String> {
     if let Some(idx) = text.to_ascii_lowercase().find("because") {
-        let reason = text[idx + "because".len()..]
+        let stated = text[idx + "because".len()..]
             .split(['.', '\n', '}'])
             .next()
-            .unwrap_or("")
-            .trim();
-        if !reason.is_empty() {
-            return reason.to_string();
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty());
+        if let Some(reason) = stated {
+            return Some(reason.to_string());
         }
     }
 
     text.lines()
-        .find(|line| line.trim().len() >= 10)
-        .map(|line| line.trim().to_string())
-        .unwrap_or_else(|| "Extracted from natural language response".to_string())
+        .map(str::trim)
+        .find(|line| line.len() >= 10)
+        .map(str::to_string)
 }
 
 fn contains_word(text: &str, needle: &str) -> bool {
@@ -503,8 +504,8 @@ mod tests {
             r#"{"shouldRespond":true,"confidence":1.7,"reason":"direct question","factors":{"mentioned":true,"questionAsked":true,"domainRelevant":false,"recentlySpoke":false,"othersAnswered":false}}"#,
         );
         assert!(parsed.should_respond);
-        assert_eq!(parsed.confidence, 1.0);
-        assert_eq!(parsed.reason, "direct question");
+        assert_eq!(parsed.confidence, Some(1.0));
+        assert_eq!(parsed.reason.as_deref(), Some("direct question"));
         assert_eq!(
             parsed.factors,
             Some(AIGatingDecisionFactors {
@@ -522,7 +523,7 @@ mod tests {
         let parsed =
             parse_gating_response("No, should stay silent because the answer is complete.");
         assert!(!parsed.should_respond);
-        assert_eq!(parsed.confidence, 0.5);
-        assert_eq!(parsed.reason, "the answer is complete");
+        assert_eq!(parsed.confidence, None);
+        assert_eq!(parsed.reason.as_deref(), Some("the answer is complete"));
     }
 }

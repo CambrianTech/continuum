@@ -21,16 +21,9 @@ pub(super) fn probe(model: &Model, persona: PersonaId, held: &[i32], prompt: &[i
     let before = words(held.get(shared.saturating_sub(AROUND)..shared));
     let held_after = words(held.get(shared..held.len().min(shared + AROUND)));
     let prompt_after = words(prompt.get(shared..prompt.len().min(shared + AROUND)));
-    continuum_base::probe!(
-        class = "persona.engine.diverged",
-        persona = %persona.0,
-        held_tokens = held.len() as u64,
-        prompt_tokens = prompt.len() as u64,
-        shared_tokens = shared as u64,
-        rewritten_tokens = (held.len() - shared) as u64,
-        before = ?before,
-        held_after = ?held_after,
-        prompt_after = ?prompt_after,
-        "her prompt diverged inside what she holds: everything after this point is prefilled again"
+    use crate::inference::engine_turn::{say_diverged, Around, EngineDiverged};
+    say_diverged(
+        EngineDiverged { persona: persona.0, held_tokens: held.len() as u64, prompt_tokens: prompt.len() as u64, shared_tokens: shared as u64 },
+        Around { before: &before, held_after: &held_after, prompt_after: &prompt_after },
     );
 }

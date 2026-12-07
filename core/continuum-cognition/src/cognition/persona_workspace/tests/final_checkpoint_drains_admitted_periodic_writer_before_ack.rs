@@ -272,11 +272,11 @@ use super::*;
             .expect("test: resident checkpoint is readable");
         let got = registry.get(&persona).expect("registered");
         assert!(
-            Arc::ptr_eq(&got, &second),
+            Arc::ptr_eq(&got, second.live()),
             "respawn must resolve to the FRESH mind"
         );
         assert!(
-            !Arc::ptr_eq(&got, &first),
+            !Arc::ptr_eq(&got, first.live()),
             "the prior lifetime's mind is replaced"
         );
         assert_eq!(registry.len(), 1);
@@ -301,10 +301,10 @@ use super::*;
             Ok(_) => panic!("test: malformed checkpoint must refuse registration"),
         };
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-        assert!(Arc::ptr_eq(&current, &registry.get(&persona).unwrap()));
+        assert!(Arc::ptr_eq(current.live(), &registry.get(&persona).unwrap()));
         assert_eq!(registry.templates.lock()[&persona].persona_name, "Ivar");
         assert!(Arc::ptr_eq(
-            &current,
+            current.live(),
             &registry.get_or_build(cfg_for(persona)).unwrap()
         ));
         assert_eq!(

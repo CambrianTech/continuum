@@ -45,9 +45,9 @@ fn a_claim_gone_while_she_slept_is_said_from_the_boards_verdict_and_unknown_is_n
     assert!(!f.contains("nobody holds it") && !f.contains("took it"), "unknown is not vacant and names no thief: {f}");
 
     // Two work turns, then gone — the wake's turn and the one that decides the pull.
-    woke.end_of_work_turn();
+    woke.end_of_turn();
     assert!(facts(&woke).contains("[claim]"), "still there for the pull decision");
-    woke.end_of_work_turn();
+    woke.end_of_turn();
     assert!(!facts(&woke).contains("[claim]"), "and not a standing condition");
 
     // A snapshot rooted nowhere has nothing to compare.
@@ -103,13 +103,13 @@ fn a_pinned_fact_survives_the_window_and_is_replaced_by_key() {
     // Turn lifetimes: a 1-turn pin dies at the first turn end, a 2-turn pin at the second.
     wm.pin_fact("hands", "[hands] rooted at /c");
     wm.pin_fact_for_turns("released", "[released] card x", 2);
-    wm.end_of_work_turn();
+    wm.end_of_turn();
     assert_eq!(
         wm.pinned_facts(),
         vec!["[released] card x".to_string()],
         "the release reaches the next turn"
     );
-    wm.end_of_work_turn();
+    wm.end_of_turn();
     assert!(wm.pinned_facts().is_empty(), "and leaves after it");
     assert!(!wm.notices().iter().any(|text| text.contains("[released]")));
 }

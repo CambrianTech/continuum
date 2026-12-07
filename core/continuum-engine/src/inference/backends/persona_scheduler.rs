@@ -18,6 +18,8 @@
 //! synchronous today), and paging cold minds out of RAM.
 
 mod driver;
+/// Where a lane's decisions are captured, passed in by the engine's owner.
+pub mod lane_capture;
 mod emit;
 mod gene;
 pub use gene::Gene;
@@ -29,7 +31,7 @@ mod geometry;
 mod admission;
 pub(crate) use admission::Capacity;
 mod transition;
-pub(crate) mod lesson;
+pub mod lesson; // public for the S5 replay: a lesson rendered as learning renders it (continuum-capture examples/shared_prefix.rs)
 pub(crate) use driver::{LearningJob, LearningLesson, LearningMeasuring};
 
 pub use geometry::{EngineGeometry, EngineState, Incarnation, Requested};
@@ -68,6 +70,9 @@ pub enum TokenEvent {
     /// Refused at the door: her prompt and the reply she asked for do not fit one stream. Her caller
     /// refits to `capacity`; resending the same request cannot succeed.
     Exceeded(Exceeded),
+    /// The act followed a generation of hers the engine no longer holds her stream through: nothing was
+    /// prefilled; her caller sends her whole prompt once.
+    ContinuationLost(ContinuationLost),
     /// Generation failed: a refused move, a decode error.
     Error(String),
 }
@@ -91,6 +96,10 @@ pub struct TurnFacts {
     pub reused_tokens: usize,
     /// Tokens she wrote.
     pub generated: usize,
+    /// The tokens her stream holds as the turn ends: her prompt and every one of hers the engine decoded (a
+    /// sampled end-of-generation, or a token cut at her cap, is never decoded). What a continuation of this
+    /// generation appends after.
+    pub held: usize,
     pub prefill: std::time::Duration,
     pub decode: std::time::Duration,
     /// From submission to her last token.
@@ -105,6 +114,11 @@ pub struct TurnFacts {
 pub enum TurnEnd {
     /// The model ended her generation.
     Finished,
+    /// Her answer became one exact cycle repeated past everything she wrote before it: the Core
+    /// stopped decoding it (`persona_scheduler/emit/repeats.rs`, `Repeats::runaway`). No call of it
+    /// runs, and it is its own end ([`GenerationEnd::Repeated`]): never a limit, so her allowance
+    /// does not grow for it and she is told her answer looped.
+    Repeating,
     /// A stop sequence ended it, or her caller stopped reading.
     Stopped,
     /// She wrote the `max_tokens` she asked for.
@@ -120,6 +134,7 @@ impl TurnEnd {
         match self {
             Self::Finished | Self::Stopped => continuum_tool_protocol::GenerationEnd::Finished,
             Self::AtCap | Self::CapacityReached => continuum_tool_protocol::GenerationEnd::OutputLimit,
+            Self::Repeating => continuum_tool_protocol::GenerationEnd::Repeated,
         }
     }
 }
@@ -165,7 +180,7 @@ fn rate(tokens: usize, took: std::time::Duration) -> f64 {
     tokens as f64 / took.as_secs_f64()
 }
 
-pub use held_view::HeldViews;
+pub use held_view::{ContinuationLost, HeldViews, Strand};
 
 /// A turn's prompt as token ids and where her view ends in them, computed by the submitter on its
 /// own thread (each act runs on its own), so many acts tokenize at once and the engine thread never
@@ -212,6 +227,10 @@ pub struct GenerationRequest {
     /// turn with no view. The engine checkpoints her there, so her next act prefills only what
     /// follows.
     pub view_end: Option<usize>,
+    /// The seam an act following a generation of hers appends after (`HeldViews::after`): the engine must hold her
+    /// stream through it and append, or refuse her turn (`TokenEvent::ContinuationLost`), never prefill it whole.
+    /// `None` for a whole prompt.
+    pub continues: Option<usize>,
     pub max_tokens: usize,
     /// Her turn's sampler, built on her own thread by the render that produced her prompt
     /// (`LlamaCppBackend::turn_sampler`): the engine thread only samples with it.
@@ -227,6 +246,10 @@ pub struct GenerationRequest {
     /// The persona whose mind this turn continues. `None` is a one-off (a probe, a test rig): it
     /// runs as a mind of its own and its blocks are released when the turn ends.
     pub persona_id: Option<Uuid>,
+    /// Which of her streams the turn continues (her persona's own, or her mind room's for private
+    /// thinking): the engine keeps each stream's blocks, held view and preserved files, and switches
+    /// between them by pointer. `persona_id` stays who she is, for learning.
+    pub stream: Option<Uuid>,
     /// The submitted request's identity, carried through every transition this turn reports, so a
     /// stall says how far it got. `None` when the caller sent none.
     pub request: Option<RequestId>,
@@ -234,8 +257,8 @@ pub struct GenerationRequest {
     pub submitted: std::time::Instant,
 }
 
-/// The context the scheduler creates: the Core's whole context, one stream ([`continuum_persona_llama::STREAMS`]),
-/// whole to the mind swapped in; no sequence count is configurable, and no
+/// The context the scheduler creates: one sequence, the whole window, held by the one mind on the Core and
+/// never divided to seat another; no sequence count is taken from a caller, and no
 /// attention kernel either: the scheduler moves minds through per-sequence copy-out, which needs an
 /// untransposed V, so its context is always flash attention ([`driver`] owns that, not its caller).
 #[derive(Debug, Clone)]
@@ -243,18 +266,26 @@ pub struct SchedulerConfig {
     /// The model this engine serves, as its owner names it: preserved minds resume only on the
     /// model they ran on (CONTINUUM-ENGINE 4.16).
     pub model: String,
+    /// The window, in tokens: every bound mind has all of it.
     pub n_ctx: u32,
+    /// How many minds are bound at once, each in a stream of her own at the whole window.
+    pub streams: std::num::NonZeroU32,
     pub n_batch: u32,
     pub n_ubatch: u32,
     pub type_k: KvCacheType,
     pub type_v: KvCacheType,
     /// The lane algorithm's registered name (driver/lane.rs).
     pub lane_algorithm: &'static str,
+    /// Where the lane's decisions are captured.
+    pub lane_capture: lane_capture::LaneCapture,
 }
 
-/// What reaches the driver thread, in order: a turn, or the stop's suspend.
+/// What reaches the driver thread, in order: a turn, the stop's suspend, learning, or that residents' needs changed.
 pub(super) enum Submission {
     Turn(GenerationRequest),
+    /// One coalesced wake from the node's resident-need registry: the intake drains what changed
+    /// (`inference::resident_need`; driver/residents.rs).
+    NeedsChanged,
     Suspend(tokio::sync::oneshot::Sender<Suspended>),
     /// What the trainer told (IN-PROCESS-LEARNING.md, L2): worked between her turns.
     Learning(driver::LearningJob),
@@ -367,12 +398,19 @@ impl Scheduler {
         let (snapshot_tx, snapshot) = tokio::sync::watch::channel(record::Record::empty(incarnation.get()));
         let (record, record_worker) = continuum_flow::spawn_stage(record::Record::new(incarnation.get(), snapshot_tx), capacity);
         let (request_tx, request_rx) = tokio::sync::mpsc::unbounded_channel();
+        // the residents' need wake holds the queue weakly: it never keeps the engine alive past its last handle
+        let wake = request_tx.downgrade();
         let (state_tx, state) = tokio::sync::watch::channel(EngineState::Starting(incarnation));
         let runtime = tokio::runtime::Handle::current();
         std::thread::Builder::new()
             .name("persona-scheduler".to_string())
             .spawn(move || {
-                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, requests: request_rx, emit, record, stages_on: runtime.clone() });
+                // This thread encodes every step while the GPU waits for it: it runs above every ordinary process.
+                match continuum_host::process_class::feed_the_device() {
+                    Ok(()) => continuum_base::probe!(class = "persona.engine.thread_class", raised = true, "the engine thread feeds the device above ordinary work"),
+                    Err(refusal) => continuum_base::probe!(class = "persona.engine.thread_class", raised = false, why = %refusal, "the engine thread runs at the ordinary class; the core's children run below it"),
+                }
+                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, requests: request_rx, wake, emit, record, stages_on: runtime.clone() });
                 // No stop: the stages end once their last producer is gone and they have drained, so
                 // answer ends a closing driver handed to its drain owner still reach their callers.
                 let (emit, record) = runtime.block_on(driver::finish(emit_worker, record_worker));
@@ -438,6 +476,7 @@ mod tests {
         use continuum_tool_protocol::GenerationEnd;
         assert_eq!(TurnEnd::AtCap.generation_end(), GenerationEnd::OutputLimit);
         assert_eq!(TurnEnd::CapacityReached.generation_end(), GenerationEnd::OutputLimit);
+        assert_eq!(TurnEnd::Repeating.generation_end(), GenerationEnd::Repeated, "a runaway repeat is its own end: no call of it runs, and it is never read as a limit");
         assert_eq!(TurnEnd::Finished.generation_end(), GenerationEnd::Finished);
         assert_eq!(TurnEnd::Stopped.generation_end(), GenerationEnd::Finished);
     }
@@ -451,6 +490,7 @@ mod tests {
             prompt_tokens: 24_000,
             reused_tokens: 22_000,
             generated: 300,
+            held: 24_300,
             prefill: Duration::from_secs(10),
             decode: Duration::from_secs(15),
             elapsed: Duration::from_secs(26),

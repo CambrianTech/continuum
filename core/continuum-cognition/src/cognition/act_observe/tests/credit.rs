@@ -213,10 +213,7 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
                     .collect::<Vec<_>>()
                     .join("\n");
                 assert!(text.contains(task));
-                if framing.self_initiated {
-                    assert!(!text.contains("This message names you"),
-                    "a priority input must not rewrite the original self-turn's addressing fact");
-                }
+                assert!(!text.contains("This message names you"), "no addressing instruction reaches her prompt");
                 assert_eq!(
                     text.matches(&later_message.text).count(),
                     usize::from(index > 1)

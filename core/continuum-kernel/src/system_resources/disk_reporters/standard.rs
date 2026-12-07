@@ -96,14 +96,14 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         cached(continuum, "eye-profiles"),
         // CI-built cores the deploy consumer downloads instead of compiling (card 50ca737e):
         // Legacy placement remains observable after configured storage redirects future writes.
-        TrackedDir::new("core-artifacts", continuum.join("cache/artifacts")),
+        TrackedDir::derived("core-artifacts", continuum.join("cache/artifacts")),
         // The served-weights store. UNTRACKED until 2026-09-06 — the largest class on the
         // volume (360 GB on the M5 that day: Flash-Next 123, Kimi-Linear 95, DeepSeek-V4-Flash
         // 91, Qwen3.8-27B 20, Ornith 20) and invisible to both halves of the governed-disk
         // contract while the disk went from 46 GB free to ZERO under a test build. 186 GB of
         // it was weights on NO serving path (two concluded experiments), which is exactly the
         // sub-class an owner evicts: not in the catalog, not the active or pinned model.
-        kept(continuum, "models"),
+        TrackedDir::derived("models", continuum.join("models")),
         TrackedDir::new("genome-models", continuum.join("genome/models")),
         kept(continuum, "citizens"),
         // Development worktrees, one checkout per branch an agent works on: 40 GB untracked on the M5
@@ -128,7 +128,7 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // Managed clones of repos a citizen claimed a card for when this node had no
         // checkout (`card_staging::ensure_managed_clone`). One full clone per repo, and
         // every per-card worktree for that repo is cut from it.
-        kept(continuum, "repos"),
+        TrackedDir::derived("repos", continuum.join("repos")),
         // THE LARGEST THING ON THE 5090'S SYSTEM VOLUME WAS INVISIBLE (2026-09-18, the
         // day it hit 0 bytes free): the Kimi K3 expert-bank container, 760 GB, plus
         // 25 GB of MoE probe runs — both written under the home by the K3 pager work
@@ -136,13 +136,17 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // volume that was 1.8 TB used and could not say where the rest went. Same law
         // as every row above: a directory the substrate writes unbounded data into gets
         // a row and an eviction decision (deferred, named, in `disk_eviction.rs`).
-        TrackedDir::new("k3-container", continuum.join("kimi-k3-container")),
+        TrackedDir::derived("k3-container", continuum.join("kimi-k3-container")),
         // The cognition capture glass box: per-persona prompt captures and workspace traces
         // (and the replay fixtures beside them). UNTRACKED until card 75dd8bfe, the day the
         // 5090's C: reached 98% with a 3.0 GB workspace trace in it; IntelMac held 1.3 GB
         // across 76 trace files. Its writers now bound each persona's files; the total still
         // scales with persona count, which is why the class needs this row and an owner.
         kept(continuum, "fixtures"),
+        // Every decider's decision log (continuum-capture decision_frames): issue and outcome frames in sealed windows,
+        // what a decider is judged by and the offline race replays. Its own class (Joel, 2026-11-29: it takes care of its
+        // own disk like any resource): under prompt-captures it was evicted with them under pressure, the receipts with it.
+        kept(continuum, "decisions"),
         kept(continuum, "moe-probe"),
         // The substrate's OWN rotation-generation dirs. Registered
         // 2026-08-06 — they had been the two directories continuum
@@ -163,8 +167,8 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // the pin bump that adopted the wall cache, on the reviewer's point that a cache
         // growing with room depth on 200k–470k-event rooms is exactly the class the
         // 2026-07-13 rule exists to catch before it is the incident.
-        TrackedDir::new("airc-board-cache", home.join(".airc/work-board-cache")),
-        TrackedDir::new("airc-wall-cache", home.join(".airc/wall-cache")),
+        TrackedDir::derived("airc-board-cache", home.join(".airc/work-board-cache")),
+        TrackedDir::derived("airc-wall-cache", home.join(".airc/wall-cache")),
         // airc's own durable state on the machine-account scope, unweighed until card
         // 0af5d5ec. Measured IntelMac 2026-10-15T22:28Z: worktrees 103 GB (one per claimed
         // card, never drained), events.sqlite 678 MiB, the daemon log 523 MiB (written into
@@ -178,17 +182,17 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // The node's bare repo mirrors that residents' card clones borrow objects from
         // (card d166e4f2). One per repo; it grows with the repo's history and is never
         // pruned (preciousObjects), so its size is the class to watch.
-        TrackedDir::new("airc-mirrors", home.join(".airc/mirrors")),
-        kept(continuum, "logs"),
+        TrackedDir::derived("airc-mirrors", home.join(".airc/mirrors")),
+        TrackedDir::derived("logs", continuum.join("logs")),
         // Run ledgers (`<continuum>/progress/<kind>/<run>.json`): a detached job's live progress
         // row and its terminal result, read by `*/status` across processes. Written through the
         // class (genome::teach::progress::write_teach_ledger for teach runs).
         kept(continuum, "progress"),
-        kept(continuum, "probes"),
+        TrackedDir::derived("probes", continuum.join("probes")),
         // Every tool result, saved whole under its content address, one directory per persona
         // (`cognition::result_store`), written through this class; and each persona's
         // archive of acts that left RAM (`<persona>/archive/`, `cognition::working_memory::archive`).
-        kept(continuum, "tool-output"),
+        TrackedDir::derived("tool-output", continuum.join("tool-output")),
         // #312 ephemeral exam worlds: one CoW clone of the checkout per eval run
         // (~31 GB logical each). RAII drop removes them on every in-process return
         // path, and the provision-time orphan sweep (`cognition/eval.rs::
@@ -196,7 +200,7 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // behind — registered 2026-08-23 after exactly that: a mid-run reboot
         // orphaned a full clone that no reporter could see, the silent-class shape
         // the 2026-07-13 incident was about.
-        TrackedDir::new("eval-roots", std::env::temp_dir().join("continuum-eval")),
+        TrackedDir::derived("eval-roots", std::env::temp_dir().join("continuum-eval")),
         // Diagnostic captures: cognition kv-diag snapshots. Opt-in writers,
         // bounded by operator attention in practice — tracked so "in practice"
         // never becomes the 2026-07-13 silent-class shape.
@@ -212,7 +216,10 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // A mind's preserved blocks (CONTINUUM-ENGINE 4.16, restore is the norm): the persona
         // engine's stop writes each mind's raw rows and token history, one generation per mind,
         // replaced at every stop. Bounded by residents x their window; a file is her only copy.
-        cached(continuum, "persona-blocks"),
+        // Kept, never a cache: a mind's file is her only copy across a restart (its eviction is the manifest's, in
+        // eviction_decisions). Registered at `cache/persona-blocks` until 2026-12-05 while the engine wrote here, so the
+        // reporter weighed an empty directory and 11 GB of minds went unweighed.
+        kept(continuum, "persona-blocks"),
         // Every lane's `--train-dir`: adapters the engine's /train writes, in flight or
         // left by a crashed run (a finished one moves into its job dir). Registered with
         // the flag itself (2026-09-26) so it is never an unweighed writer.
@@ -233,7 +240,7 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
     // Preserve the historical cache; relocation changes future writes only.
     match crate::paths::artifacts::root_under(continuum) {
         Ok(root) if root != continuum.join("cache/artifacts") => {
-            dirs.push(TrackedDir::new("core-artifacts-configured", root));
+            dirs.push(TrackedDir::derived("core-artifacts-configured", root));
         }
         Ok(_) => {}
         Err(error) => tracing::warn!(probe_class = "disk.tracked_dirs", %error, "configured artifact root unavailable"),
@@ -242,10 +249,10 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
     // they exist, so relocating `$CONTINUUM_HOME` never hides bytes already on disk (card 4dedb177).
     let legacy = crate::paths::artifacts::legacy_root(home);
     if legacy.is_dir() && dirs.iter().all(|tracked| tracked.path() != legacy.as_path()) {
-        dirs.push(TrackedDir::new("core-artifacts-legacy", legacy));
+        dirs.push(TrackedDir::derived("core-artifacts-legacy", legacy));
     }
     if let Some(root) = hf_root {
-        dirs.push(TrackedDir::new("hf-hub", root));
+        dirs.push(TrackedDir::derived("hf-hub", root));
     }
     dirs
 }
@@ -257,7 +264,7 @@ fn kept(continuum: &std::path::Path, name: &'static str) -> Arc<TrackedDir> {
 }
 
 /// A rebuildable class's default root: its name under `cache/`, where everything the substrate
-/// can regenerate lives together.
+/// can regenerate lives together; derived, so kept out of backups and indexers.
 fn cached(continuum: &std::path::Path, name: &'static str) -> Arc<TrackedDir> {
-    TrackedDir::new(name, continuum.join("cache").join(name))
+    TrackedDir::derived(name, continuum.join("cache").join(name))
 }

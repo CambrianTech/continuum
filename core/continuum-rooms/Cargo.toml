@@ -12,8 +12,10 @@ description = "A mind's rooms and cards: card holders, the handoff record, the r
 test-fixtures = []
 
 [dependencies]
+parking_lot.workspace = true
 continuum-base = { workspace = true }
 continuum-kernel = { workspace = true }
+continuum-host = { workspace = true }
 continuum-experience = { workspace = true }
 continuum-positron = { workspace = true }
 continuum-cli-lifecycle = { workspace = true }

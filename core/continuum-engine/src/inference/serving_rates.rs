@@ -6,14 +6,14 @@
 //! Neither rate comes from a generation's own timings: those count a stream's stalls behind
 //! its neighbours' prefill as decode, and read the in-flight count at the stream's end
 //! (Cormac on #4489: the M5's 27B decodes ~27 t/s alone, its timings-built curve read 6.7).
-//! One record per model in `state/serving-rates.json`, bounded by the models on the node.
+//! One record per model in `state/serving-rates.state`, bounded by the models on the node.
 
 use crate::inference::planning::service_rate::ModelRates;
 use crate::inference::decode_knee::DecodeCurve;
 use crate::inference::prefill_rate::PrefillPoint;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
-use continuum_saved_state::{OwnedFile, Rebuildable, Retention, SavedState, Singleton, Store};
+use continuum_saved_state::{OwnedFile, Positional, Rebuildable, Retention, SavedState, Singleton, Store};
 
 /// One model's measured rates.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -54,7 +54,7 @@ impl ServingRates {
 }
 
 static RATES: LazyLock<parking_lot::Mutex<BTreeMap<String, ServingRates>>> =
-    LazyLock::new(|| parking_lot::Mutex::new(STORE.load_rebuildable(&Singleton, &())));
+    LazyLock::new(|| parking_lot::Mutex::new(std::sync::Arc::unwrap_or_clone(STORE.load_rebuildable(&Singleton, &())).0));
 
 /// A server-total prefill rate measured over one busy window for `model`.
 pub fn observe_prefill(model: &str, tps: f64, now_ms: u64) {
@@ -63,7 +63,7 @@ pub fn observe_prefill(model: &str, tps: f64, now_ms: u64) {
         rates.entry(model.to_string()).or_default().prefill.observe(tps, now_ms);
         rates.clone()
     };
-    STORE.save_rebuildable(&Singleton, &(), &snapshot);
+    STORE.save_rebuildable(&Singleton, &(), &Positional(snapshot));
 }
 
 /// A clean per-stream decode rate for `model` with `streams` in flight.
@@ -82,7 +82,7 @@ pub fn observe_decode(model: &str, streams: u32, tps: f64, now_ms: u64) {
     );
     // written outside the lock (Cormac on #4489); reads are serialized by the knee's
     // in-flight flag, so one writer at a time
-    STORE.save_rebuildable(&Singleton, &(), &snapshot);
+    STORE.save_rebuildable(&Singleton, &(), &Positional(snapshot));
 }
 
 /// A prefill knee a busy window measured for `model`: kept with its rates so the next boot
@@ -97,7 +97,7 @@ pub fn observe_prefill_knee(model: &str, knee: u32) {
         record.prefill_knee = Some(knee);
         rates.clone()
     };
-    STORE.save_rebuildable(&Singleton, &(), &snapshot);
+    STORE.save_rebuildable(&Singleton, &(), &Positional(snapshot));
 }
 
 /// The prefill knee last measured for `model` on this node, this boot or an earlier one.
@@ -110,7 +110,7 @@ pub fn rates_for(model: &str) -> ModelRates {
     RATES.lock().get(model).map(ServingRates::as_model_rates).unwrap_or_default() // unwrap_or_default: an unmeasured model has no rates, and the rule reads that as unmeasured
 }
 
-/// This node's serving rates per model, saved through the one saved-state contract (`state/serving-rates.json`).
+/// This node's serving rates per model, saved through the one saved-state contract (`state/serving-rates.state`).
 struct Rates;
 impl SavedState for Rates {
     const KIND: &'static str = "serving-rates";
@@ -118,7 +118,7 @@ impl SavedState for Rates {
     const RETENTION: Retention = Retention::PerKey { bound: "one file per node, one record per model it has served" };
     type Key = Singleton;
     type Contract = ();
-    type Value = BTreeMap<String, ServingRates>;
+    type Value = Positional<BTreeMap<String, ServingRates>>;
     type Medium = OwnedFile;
     /// The file before the envelope was this value: adopted once, rewritten by the next save.
     fn upgrade(found: u32, old: serde_json::Value) -> Option<Self::Value> {
@@ -141,8 +141,8 @@ mod tests {
     fn the_prefill_knee_survives_a_reboot_and_an_older_record_reads_unmeasured() -> Result<(), serde_json::Error> {
         let dir = tempfile::tempdir().map_err(serde_json::Error::io)?;
         let rates = BTreeMap::from([("m".to_string(), ServingRates { prefill_knee: Some(4), ..ServingRates::default() })]);
-        continuum_saved_state::round_trip::every_outcome::<Rates>(dir.path(), Singleton, (), None, rates);
-        // The M5's own record before this field (state/serving-rates.json, 2026-10-25).
+        continuum_saved_state::round_trip::every_outcome::<Rates>(dir.path(), Singleton, (), None, Positional(rates));
+        // The M5's own record before this field (state/serving-rates.json, 2026-10-25, before the binary envelope).
         let older: BTreeMap<String, ServingRates> = serde_json::from_str(
             r#"{"m":{"prefill":{"samples":90,"tps_ema":373.1,"last_ms":1792958628941},"decode":{"points":{}}}}"#,
         )?;
