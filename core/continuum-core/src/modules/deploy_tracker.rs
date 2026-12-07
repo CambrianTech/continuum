@@ -716,7 +716,7 @@ impl ServiceModule for DeployTrackerModule {
             }
 
             // Check if a deploy claim is held — same guard as the actuator.
-            let now = continuum_base::EpochMs::now().millis();
+            let now = continuum_base::time::EpochMs::now().millis();
             let gate = continuum_cli_lifecycle::deploy_claim::in_flight(&self.root, now);
             if matches!(gate, continuum_cli_lifecycle::deploy_claim::DeployGate::InProgress { .. }) {
                 return Ok(CommandResult::Json(serde_json::json!({
