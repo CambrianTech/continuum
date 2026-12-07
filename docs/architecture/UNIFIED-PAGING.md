@@ -352,7 +352,7 @@ it could not hold its window at all). The fix is the OS's own:
   - unified (Apple): the stream's own K/V wraps an anonymous reserve-only mapping (`mmap` with no backing commit,
     viewed by the device without a copy), so its idle buffer costs no memory; her storage stays her sparse file;
   - CUDA: `cuMemAddressReserve` for the window, `cuMemCreate` + `cuMemMap` per granule as rows are written, unmapped
-    when she parks (her used rows already move to her pinned host block); ggml-cuda's VMM pool is the existing owner
+    when she parks (her used rows already move to host memory through the staging ring); ggml-cuda's VMM pool is the existing owner
     of this mechanism, extended rather than copied;
   - Metal on a discrete GPU (IntelMac's AMD): no device virtual memory. Open: the measured choice between device
     buffers grown in granules (a growth is one block transfer, fenced, between steps) and the cold prefix of her rows
