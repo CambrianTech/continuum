@@ -160,6 +160,7 @@ pub(super) async fn run_shell_command(
             return;
         }
     };
+    crate::system_resources::child_class::lower(child.id(), "shell_session");
 
     // Store PID for external kill capability
     if let Some(pid) = child.id() {

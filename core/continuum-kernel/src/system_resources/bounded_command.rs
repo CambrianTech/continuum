@@ -219,6 +219,9 @@ pub fn capture(program: &str, args: &[&str], timeout: Duration) -> Captured {
         Ok(c) => c,
         Err(e) => return Captured::Unstartable { error: e.to_string() },
     };
+    // A probe or a maintenance job (`airc work cleanup`'s `git gc`) never competes with the engine's step: on
+    // the M5, 2026-12-05, two cleanups at the core's priority took a step's encode from 6 ms to 30-60 ms.
+    super::child_class::lower(Some(child.id()), "bounded_command");
     let waited = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(Some(status)),
