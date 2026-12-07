@@ -19,7 +19,7 @@ impl Driver<'_, '_> {
         let switched = self.engine.active() != Some(turn.id);
         if switched {
             let switching = Instant::now();
-            self.switch_to(turn.id, turn.one_off)?;
+            self.switch_with_room(turn.id, turn.one_off)?;
             let took = switching.elapsed();
             self.record.send(record::Fact::Busy { started: switching, ended: switching + took, work: Work::Switch });
             self.lane.observe(Observation::SwitchedIn { mind: turn.id, took });
@@ -192,6 +192,7 @@ impl Driver<'_, '_> {
         let len = chunk.len();
         let labelled = learns.as_ref().map(|learns| learns.newest);
         let stepping = Instant::now();
+        self.room_for(turn.id, end)?;
         self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes), learns })?;
         if !last {
             self.engine.settle()?;
@@ -228,6 +229,7 @@ impl Driver<'_, '_> {
         let forward = Instant::now();
         let reused_before = self.engine.tier().graphs_reused();
         let encodes_before = llama::EncodeCounts::now();
+        self.room_for(turn.id, usize::from(pos) + 1)?;
         self.engine.submit(Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&turn.genes), learns: None })?;
         turn.spent.forward += forward.elapsed();
         turn.spent.graphs_reused += self.engine.tier().graphs_reused().saturating_sub(reused_before);

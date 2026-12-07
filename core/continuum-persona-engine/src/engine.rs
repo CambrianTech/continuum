@@ -157,6 +157,19 @@ where
         self.tier.blocks_for(mind)
     }
 
+    /// Make the active mind's first `rows` rows resident before the step that writes them ([`Tier::commit`]).
+    pub fn commit_active(&mut self, rows: u32) -> Result<(), DecodeError> {
+        let mind = self.active_mind()?;
+        Ok(self.tier.commit(mind, rows)?)
+    }
+
+    /// A parked mind's `unit` gives back the device memory under her rows from `keep` on ([`Tier::give_back`]); she
+    /// is in no role here, so nothing on the Core reads them.
+    pub fn give_back(&mut self, unit: &mut U, keep: u32) -> Result<usize, TierRefusal> {
+        let mind = unit.mind();
+        self.tier.give_back(mind, unit.blocks_mut(), keep)
+    }
+
     /// Whether the active mind's last submitted step has landed (`true` when none was submitted).
     pub fn decode_landed(&self) -> bool {
         self.decoding.as_ref().map_or(true, Completion::complete)
