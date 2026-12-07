@@ -187,9 +187,6 @@ pub(crate) fn verdict<K: SavedState>(header: &Header<'_>, key: &K::Key, live: &K
     if header.format > K::FORMAT {
         return Loaded::Newer { found: header.format, known: K::FORMAT };
     }
-    if header.format < K::FORMAT {
-        return Loaded::Older { found: header.format, known: K::FORMAT };
-    }
     let mut asked = Vec::new();
     if key.encode(&mut asked).is_err() || header.key != asked.as_slice() {
         return Loaded::Corrupt { cause: CorruptCause::OtherKey };
@@ -207,6 +204,12 @@ pub(crate) fn verdict<K: SavedState>(header: &Header<'_>, key: &K::Key, live: &K
         if age >= max_age {
             return Loaded::Stale { age, max_age };
         }
+    }
+    if header.format < K::FORMAT {
+        return match K::upgrade_body(header.format, header.body) {
+            Some(value) => Loaded::Upgraded { value, from: header.format },
+            None => Loaded::Older { found: header.format, known: K::FORMAT },
+        };
     }
     match K::Value::decode(header.body) {
         Ok(value) => Loaded::Matched(value),

@@ -127,13 +127,11 @@ impl Driver<'_, '_> {
         }
         let her = self.parked.remove(&id).ok_or(PreserveError::NotReturned)?;
         let (epoch, parts) = (her.epoch().0, her.into_parts());
-        let learning = parts.learning;
-        let leaving = preserve::Leaving { checkpoint: parts.tokens.view_checkpoint(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens() };
-        let preserved = store.hand_over(leaving, generation)?;
-        // her shadow's pair only once her blocks are durable in this generation: her pointer never names a pair of a
-        // generation her blocks did not reach (Codex, 2026-12-07)
-        self.keep_in_work(id, &learning, store.dir(), generation.number());
-        Ok(preserved)
+        // her shadow's pair is durable before her entry names it, and her entry is committed with every other mind's in the
+        // stop's one publish, which removes the pair it replaced (Codex, 2026-12-07)
+        let shadow = self.keep_in_work(id, parts.learning, store.dir(), generation);
+        let leaving = preserve::Leaving { checkpoint: parts.tokens.view_checkpoint(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens(), shadow };
+        Ok(store.hand_over(leaving, generation)?)
     }
 
     /// Take a submission into the frame loop: its token ids and its sampler, both built on her own

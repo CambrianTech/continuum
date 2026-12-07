@@ -57,6 +57,8 @@ pub(in crate::inference::backends::persona_scheduler) struct Leaving<'a> {
     pub held: &'a [i32],
     /// Her view-end checkpoint, when she keeps one under the genes her blocks were computed under.
     pub checkpoint: Option<LeavingCheckpoint<'a>>,
+    /// Her shadow's pair, already durable: written this stop, or the one she kept before.
+    pub shadow: Option<super::PreservedShadow>,
 }
 
 /// Her checkpoint as a stop hands it over: its rows and the tokens it holds through (exclusive end).
@@ -167,7 +169,7 @@ impl Preserved {
     /// Hand one mind over in `generation`: her history, then her blocks (record durable, KV file synced,
     /// unmapped and renamed), all under her custody. Returns her manifest entry, published with the stop's.
     pub(in crate::inference::backends::persona_scheduler) fn hand_over(&mut self, her: Leaving<'_>, generation: Generation) -> Result<PreservedMind, HandOverError> {
-        let Leaving { persona, epoch, basis, genes, blocks, held, checkpoint } = her;
+        let Leaving { persona, epoch, basis, genes, blocks, held, checkpoint, shadow } = her;
         self.take_custody(persona).map_err(HandOverError::Custody)?;
         let tokens = generation.tokens(persona);
         // her history's own bytes, written as they lie in memory: no per-token encode, no staging copy
@@ -193,6 +195,7 @@ impl Preserved {
             kv: in_kv.then_some(kv),
             tokens: Tokens::File { name: tokens, count: held.len() as u64 },
             checkpoint,
+            shadow,
         })
     }
 }

@@ -28,7 +28,7 @@ impl Driver<'_, '_> {
                 let first = MindId { persona: id, epoch: Epoch(1) };
                 let blocks = self.engine.blocks_for(first)?;
                 let tenure = if one_off { Tenure::OneOff } else { Tenure::Resident };
-                Mind::new(id, first.epoch, Parts { blocks, tokens: History::default(), genome: Basis::default(), learning: super::in_work::InWork::Ungrown, decode: tenure })
+                Mind::new(id, first.epoch, Parts { blocks, tokens: History::default(), genome: Basis::default(), learning: super::in_work::InWork::default(), decode: tenure })
             }
         };
         // a stream free: she binds beside the active mind in her own, and nobody moves out

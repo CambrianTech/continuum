@@ -143,6 +143,14 @@ pub trait SavedState {
     fn upgrade(_found: u32, _old: serde_json::Value) -> Option<Self::Value> {
         None
     }
+
+    /// The binary envelope's migration seam: the body of an envelope of format `found` (older than
+    /// [`Self::FORMAT`], its key and contract already matched) read into the current value, or `None` to
+    /// leave it `Older`. Loaded as `Upgraded` and rewritten at the current format by the next save. A
+    /// kind that adds a field upgrades here instead of starting every saved value over.
+    fn upgrade_body(_found: u32, _body: &[u8]) -> Option<Self::Value> {
+        None
+    }
 }
 
 /// An upgrade for a kind whose file before the envelope was exactly its value: adopts format 0,
