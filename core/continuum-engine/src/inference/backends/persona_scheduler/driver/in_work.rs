@@ -183,7 +183,7 @@ impl Driver<'_, '_> {
 
     /// Keep her shadow as her pair of `generation` in `home` (a stop's): said either way. A mind with no shadow grown this
     /// run keeps the pair she had.
-    pub(super) fn keep_in_work(&mut self, persona: PersonaId, learning: &InWork, home: &std::path::Path, generation: u64) {
+    pub(super) fn keep_in_work(&self, persona: PersonaId, learning: &InWork, home: &std::path::Path, generation: u64) {
         let shadow = match learning {
             InWork::Learning { shadow, .. } | InWork::Unpriced { shadow } => shadow,
             InWork::Ungrown | InWork::Refused => return,

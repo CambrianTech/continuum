@@ -41,6 +41,13 @@ fn pointer(home: &Path, persona: Uuid) -> PathBuf {
     home.join(format!("{persona}.iwp"))
 }
 
+/// A file just written, fenced through a writable handle (Windows flushes only through one: a read-only handle's sync
+/// is refused with OS error 5, Codex on the 5090, 2026-12-07).
+fn durable(path: &Path) -> io::Result<()> {
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    continuum_host::durable::fence(&file, path)
+}
+
 /// The pair her pointer names in `home`, when she has one.
 pub(in crate::inference::backends::persona_scheduler) fn kept(home: &Path, persona: Uuid) -> io::Result<Option<Kept>> {
     let bytes = match std::fs::read(pointer(home, persona)) {
@@ -66,7 +73,9 @@ pub(in crate::inference::backends::persona_scheduler) fn keep(
     flush().map_err(Unkept::Flush)?;
     let (weights, moments) = (home.join(adapter_name(persona, generation)), home.join(optimizer_name(persona, generation)));
     adapter.save(&weights).map_err(Unkept::Weights)?;
-    std::fs::copy(block, &moments).and_then(|_| std::fs::File::open(&moments)?.sync_all()).map_err(Unkept::Block)?;
+    durable(&weights).map_err(Unkept::Block)?;
+    std::fs::copy(block, &moments).map_err(Unkept::Block)?;
+    durable(&moments).map_err(Unkept::Block)?;
     continuum_host::durable::write_replace(&pointer(home, persona), &generation.to_le_bytes()).map_err(Unkept::Pointer)?;
     let ours = [weights, moments];
     let prefix = format!("{persona}.");

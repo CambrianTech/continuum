@@ -127,9 +127,13 @@ impl Driver<'_, '_> {
         }
         let her = self.parked.remove(&id).ok_or(PreserveError::NotReturned)?;
         let (epoch, parts) = (her.epoch().0, her.into_parts());
-        self.keep_in_work(id, &parts.learning, store.dir(), generation.number());
+        let learning = parts.learning;
         let leaving = preserve::Leaving { checkpoint: parts.tokens.view_checkpoint(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens() };
-        Ok(store.hand_over(leaving, generation)?)
+        let preserved = store.hand_over(leaving, generation)?;
+        // her shadow's pair only once her blocks are durable in this generation: her pointer never names a pair of a
+        // generation her blocks did not reach (Codex, 2026-12-07)
+        self.keep_in_work(id, &learning, store.dir(), generation.number());
+        Ok(preserved)
     }
 
     /// Take a submission into the frame loop: its token ids and its sampler, both built on her own
