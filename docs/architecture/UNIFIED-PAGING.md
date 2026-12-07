@@ -53,8 +53,8 @@ Built (`core/continuum-blocks`, the fork's persona storage):
 | An OS-locked lease per running core | `continuum-blocks/src/instances.rs` |
 | The OS calls for a writable file mapping, per OS | `continuum-host` (`mod.rs` logic, `unix.rs`/`windows.rs` calls) |
 
-Proposed: `Topology`, the `Cold` tier and per-volume tiers, the `Dma`, `DirectIo` and `Staged` links, a mind's
-storage as one object with an adapter per memory, the compute workspace as a block, and the remaining consumers
+Proposed: `Topology`, the `Cold` tier and per-volume tiers, the `Dma`, `DirectIo` and `Staged` links, virtual
+memory for minds (a physical page pool and page table, "A mind's memory"), the compute workspace as a block, and the remaining consumers
 (weights, experts, genes). Each is marked where it is described.
 
 ## Tiers and topology
@@ -276,114 +276,43 @@ fork 62923e28b): Qwen2.5-0.5B at 30k, hand-over 14-16 ms and restore 6.8-9.7 ms,
 the tokens after restore equal to the control's. Recurrent state by pointer took the 35B's switch from 3.16 ms to
 0.01 ms (fork b46a43f93, a08234c04).
 
-**Proposed: one storage object with an adapter per memory, never a branch.** Today `UnifiedTier::kv_memory` maps
-her storage as a file where the device views host memory, and elsewhere reserves her whole stream-sized storage in
-device memory for her life. On the 5090 that is a lifetime VRAM reservation per mind outside every ledger, which the
-driver spilled into shared memory until it lost the device (2f8bd03a1). The fix is the object:
-- `MindStorage` answers `storage_for(StorageAsk { mind, window })` with a held object whose drop returns its room,
-  and is a `Resident` reporting each mind's storage, tier and how it varies;
-- `Unified`: her storage a block over her mapped file; parked, the OS pages it;
-- `Dedicated`: the bound mind's place is the stream's own backing, the one physical KV and recurrent allocation the
-  context already holds, never memory beside it (Codex's review: one extra 9.28 GB slot beside the 30.8 GB Core
-  already oversubscribed the 34.2 GB card). Parked, her used rows are one pinned host block of the same layout,
-  leased as RAM; restore copies them into the stream's own memory and park copies them out, asynchronously on a copy
-  stream ordered by events (the last writer before park, restore before the first reader), every rebind through
-  `persona_moved()` so a CUDA graph never replays a stale address. A prefetch slot for the next mind exists only
-  where measured headroom allows it, as one elastic lease (floor one slot while a mind is bound, zero idle).
-- **Residency by row, not by stream (2026-12-07, from the 5090's receipts).** A parked mind's rows still in VRAM are a
-  clean cache: the host holds every row already (b9df84e51e, 15:58-16:13Z: KV in 7.91 TB over 1,766 switch-ins, KV out
-  0.26 GB total). So the stream's cells belong to whichever mind wrote them last; a switch-in uploads only her rows
-  another mind overwrote, and a switch-out writes only rows she wrote since her last save. Two residents' extents
-  (34,816 B a row; Kimi ~100k rows, Sahar 154-160k) summed 260,947 of 262,144 cells, then crossed it at 16:17:43Z by
-  1,593 rows at its 16:23Z peak (first crossing 16:17:43.717Z) and 11,507 over by 16:43Z (high-water extents, not
-  proof of live occupancy): past the stream's capacity only the overflow is re-uploaded, never her whole 3.5-5.5 GB
-  (on the 16:28-16:43Z trace an ideal dense-range model moves 511.83 GB against 8.273 TB observed; a model, not a
-  native result), and the lane's water-mark control (above) governs how often that is paid. Growth is not predicted
-  from a fixed window (a 60 s predictor's error rose from 14 to 447 rows on the next ten minutes); capacity is the
-  placer's authoritative count.
-- **Built instead of movable extents (2026-12-07, sage 92689117e, continuum 21026662d0): each mind's storage is her own
-  reserved range, committed on touch.** Variable extents in one per-layer buffer break batched attention: `get_k`/`get_v`
-  (llama-kv-cache.cpp:1458/1478) view every stream with one `kv_size` stride. So instead every mind keeps a stream-shaped
-  storage of her own whose address range is reserved for her whole window (`cuMemAddressReserve`) and whose 2 MiB
-  granules are committed only under the rows she touches; binding her points the stream's tensors at it
-  (`llama_persona_view::point`, the M5's pointer move), so a switch moves 0 bytes and upstream's geometry is unchanged.
-  - the mechanism is one ggml interface, `ggml-backend-reserve.h` (reserve, commit, decommit, committed), offered by a
-    backend through its registry's proc address; CUDA implements it in `ggml-cuda/reserve.{cuh,cu}`, a backend without
-    it allocates whole as always; `llama-reserve.{h,cpp}` lays a memory's tensors out in a reserved range and commits or
-    releases rows of a tensor;
-  - who commits: `find_slot` commits the rows a step writes and reads before it answers (the used rows padded as
-    `get_n_kv` pads them, plus the kernel's 512-row read padding), else it finds no slot; the K-shift commits every
-    row; a bind commits every row she holds before the stream views them. The context's own KV is reserved too, so it
-    costs ~0 once minds hold storage;
-  - giving back (the block layer's CUDA backend, below): `llama_persona_storage_demote(ctx, persona, keep)` gives back a parked mind's rows from `keep` on
-    (synchronize, read them to pinned host rows, unmap); her next bind commits and uploads exactly those rows. Partial
-    by design: a pair over the card by 0.3-0.47 GB (Codex, all 1,763 observations of streams-1653) gives back only its
-    newest rows, never a whole mind. Unmapping is the costly call (204.8 us a granule), so a parked mind keeps her
-    granules until pressure asks;
-  - her recurrent state stays whole per mind (small), a separate resident of the same controller;
-  - **memory is the OS's job, so here the block layer's** (Joel, 2026-12-07: "What kind of system would force everyone
-    using memory to think about where it's stored? That's the OS's job"). A consumer (the KV cache, a mind, the
-    scheduler, a feature) asks the block layer for bytes under a key, gets a handle and touches it. It never names a
-    tier, never commits, never catches a shortage, never states a cost or answers a shrink. Two wrong cuts on
-    2026-12-07 show the line: a driver loop that committed rows and evicted the coldest mind (deleted, 6c7fda3e6a), then
-    a per-mind `Resident` declaring places, cache-out ways and costs (a pager in every holder; never built). Instead:
-    - the block layer is the VM system: commit on touch is its page fault; it alone decides what is resident in VRAM,
-      pinned RAM or flash, from the touches it sees and the run queue (the prefetch oracle), and pages back on touch;
-    - it holds the engine's one claim on the node's authority; outside pressure arrives as that claim shrinking, and
-      it answers by paging its own blocks;
-    - the fork's reserve/commit/demote (`ggml-backend-reserve.h`, `llama_persona_storage_demote`) is its CUDA
-      backend, a mapped sparse file its unified-memory backend; the KV tensors view a block's address range, nothing
-      more;
-    - the A->B->A bench (Cormac's `llama-switch-bench`) gates keeping graphs across a pointer move.
-  - **Proposed, for review before code: the consumer's whole code.** A mind's KV storage is a region from the node's
-    one source, the existing `continuum_blocks::Regions` (the kernel's `Topology` implements it from the board's live
-    budgets):
-    ```rust
-    let kv = regions.region(PersonaBlocks::storage_bytes(ctx))?;   // address space, nothing committed
-    unsafe { native.attach_storage(ctx, kv.as_ptr(), kv.len()) }?;   // the fork's tensors view it; touching is all
-    ```
-    Nothing else in the tier, the engine or the driver. What moves under it, and is deleted above it:
-    - device virtual memory becomes a `Backing` of the block layer (reserved address space, committed on touch), its
-      CUDA calls an adapter the fork's `ggml-backend-reserve.h` provides; a mapped sparse file stays the unified
-      backing. `Topology` picks the backing per node; `KvHome`, `KvMemory` and `llama_persona_storage_reserve` go;
-    - `attach_storage` takes any region; on CUDA the region's backing is device memory, so the stream views it the same
-      way it views a mapped file on the M5;
-    - giving rows back and bringing them back is the pager's (`continuum_blocks::pager`), from the touches it sees and
-      the run queue, through the region's claim on the one grant owner; the fork's demote is that backing's link;
-    - open: `Subtree::ranked` has a consumer state each region's worth; worth should be the block layer's own
-      measurement (`life::worth`), so that is checked before this lands.
-- **The 5090's links, measured** (Codex, 16:16Z, 2 MiB host-to-device, serving live): pageable 13.54 GB/s, pinned
-  23.58 GB/s; one copy engine (`asyncEngineCount` 1), so upload and write-back share it and the order is the pager's;
-  one 2 MiB granule maps in 7.5 us plus 16.8 us for access, but unmaps in 204.8 us. So mappings are kept across
-  switches and residency changes rows inside them; a granule is unmapped only when the stream itself shrinks.
-- Step 1 (built, then superseded): no whole per-mind storage on a discrete GPU; rows copied through the stream's own
-  memory. Step 2 (built 2026-12-07, above): per-mind storage reserved for her window and committed on touch.
+**Virtual memory for minds, as RAGE virtualizes texture (Joel, 2026-12-07: "think of how elegant rage is and build
+our design").** One design for every node; a consumer holds an address and touches it, nothing else.
+- **Virtual.** Each mind's KV (and recurrent state) is a virtual range the size of her whole window: her address
+  space, never sized by memory (THE-LANE-ON-SAGE, the table's first two rows). The fork's tensors view it; upstream's
+  geometry and its one stride are unchanged, so a switch is pointing the stream at another range (0 bytes).
+- **Physical.** The device's memory for minds is one physical page cache of fixed granules, owned by the block layer
+  and sized by its one claim on the node's authority (SHARED-RESOURCES): RAGE's physical page texture. Nothing
+  allocates device memory per mind or per step, so nothing fails mid-step for memory.
+- **Page table.** Which granule backs which page of which range. On CUDA the GPU's MMU is the table: residency is
+  `cuMemMap` of a pool granule into her range and `cuMemUnmap` out (no copy); her bytes move only when a granule is
+  reused for another range (written back to her host form first, filled from it later, by DMA). On unified memory the
+  OS's mapping of her sparse file is the table and the OS pages it.
+- **Feedback.** Each step's touched rows (its `n_kv` range and the rows it writes) land in her block's life
+  (`Life::reads`), read one step late by the pager on its own worker; the step never waits for it (RAGE's feedback
+  buffer).
+- **Streamer.** The pager is the only thing that maps, unmaps or copies. It makes the next step's pages resident
+  before it runs, ordered by the lane's horizon (the run queue is the oracle; recency only past it), and pages out the
+  least worth when the pool is short. A miss is never a hole: the lane steps a ready mind while hers lands. Thrash is
+  answered by one global bias (how many minds are hot, how long a slice runs) between water marks, never by her detail.
+- **Primitives only below.** The fork offers a backend's virtual memory as primitives through
+  `ggml-backend-reserve.h`: reserve a range, create a granule, map a granule at an offset, unmap it. It decides
+  nothing. A backend without virtual memory (Metal on a discrete AMD) gets whole buffers until measured otherwise.
+- **The consumer's code.** `let kv = blocks.range(key, storage_bytes)` and `attach_storage(kv)`. It names no tier,
+  commits nothing, sees no shortage, states no cost.
 
-**Built on CUDA (2026-12-07; Joel, 2026-12-05): the stream's K/V is address space, committed on touch.** A mind's window is her address
-space, the model's whole window on every node, exactly as a process's is on a CPU core (THE-LANE-ON-SAGE, the table's
-first two rows): memory never sizes it, it decides which of her pages are resident. Today the context allocates the
-stream's own K/V for the whole window up front, one physical buffer per layer: idle on unified memory while a mind's
-mapped storage is bound (her file is sparse, so the OS already commits it on touch), and on a discrete device the
-whole window in VRAM whether she holds 4k or 200k (IntelMac's 4B: 262,144 x 32,768 B = 8 GiB on a 4 GiB Radeon, so
-it could not hold its window at all). The fix is the OS's own:
-- **Reserve, then commit.** Each layer's K and V for the stream are a reserved virtual range of the whole window;
-  physical pages are committed only for rows written. Attention already reads only the used cells (`n_kv`), so a
-  reserved, uncommitted tail is never touched by a kernel.
-- **Who commits:** the cache's slot search knows the row a step will write; committing the next chunk ahead of that
-  row is the pager's work between steps (as `llama_persona_grow_tokens` grows her history ahead of need), never on the
-  decode path. Committed bytes are the engine's holding on the authority; a parked mind's committed pages are what
-  demotes under pressure, coldest first.
-- **Per memory, one adapter each, never a branch in the cache:**
-  - unified (Apple): the stream's own K/V wraps an anonymous reserve-only mapping (`mmap` with no backing commit,
-    viewed by the device without a copy), so its idle buffer costs no memory; her storage stays her sparse file;
-  - CUDA: `cuMemAddressReserve` for the window, `cuMemCreate` + `cuMemMap` per granule as rows are written, unmapped
-    when she parks (her used rows already move to her pinned host block); ggml-cuda's VMM pool is the existing owner
-    of this mechanism, extended rather than copied;
-  - Metal on a discrete GPU (IntelMac's AMD): no device virtual memory. Open: the measured choice between device
-    buffers grown in granules (a growth is one block transfer, fenced, between steps) and the cold prefix of her rows
-    in host-visible memory the device reads over the bus. Both are measured on the Radeon before either is built.
-- **Validator:** a 262,144-window context on the 4B at 0, 4k and 64k used rows reports committed bytes equal to the
-  used rows' K/V within one granule, on the M5 and the 5090; decode tokens equal to the fully-allocated control.
+Receipts this rests on: the 5090 (Codex, 2026-12-07) moves 2 MiB host-to-device at 23.58 GB/s pinned against 13.54
+pageable, one copy engine; maps a granule in 7.5 us plus 16.8 us access and unmaps in 204.8 us, so the pager keeps a
+granule mapped while its range stays worth it; b9df84e51e copied 7.91 TB in 15 minutes re-uploading whole minds the
+card still held, and spent 828 s of 900 switching. Two residents' extents (34,816 B a row) summed past one stream's
+262,144 cells by at most 11,507 rows, so on this design only those pages move.
+
+How it was reached, 2026-12-07, kept so it is not repeated: whole stream-sized storage per mind (oversubscribed the
+card), rows copied through one stream (the 7.91 TB), commit on touch inside `find_slot` with a driver loop choosing
+who gives back (a consumer managing memory; deleted 6c7fda3e6a), then a `Resident` per mind declaring places, ways
+and costs (a pager in every holder; never built). Built and kept as primitives: the CUDA reserve and map calls
+(sage `ggml-cuda/reserve.cu`). To delete in this design's slices: the `find_slot` and K-shift commit hooks, the
+partial demote, `KvHome`/`KvMemory`, the Dedicated copy path.
 
 **Proposed: the compute workspace is a block.** A backend's shared compute buffer (serving's graphs and a learner's
 graph run in it) is a block keyed by its allocator generation and backing allocation, its size its region's size.
@@ -666,7 +595,9 @@ recurrent state over her own file. Next, one PR each, each deleting what it repl
 | Slice | Owner | Gate |
 |---|---|---|
 | `Topology` and tier budgets from `resources/free` | Fable | Mapping at 80% of the measured drive rate |
-| `MindStorage` with the Unified and Dedicated adapters | Fable, Codex | the 5090 with residents holds parked minds on pinned memory, shared GPU use flat, no driver loss; the M5 unchanged |
+| Virtual memory for minds, 1: the fork's primitives only (reserve, create, map, unmap); commit hooks and demote deleted | Fable | the 5090 builds; Metal unchanged |
+| 2: the physical page pool and page table in `continuum-blocks`, one claim on the authority; `blocks.range` for her KV; `KvHome`/`KvMemory` deleted | Fable, Codex | the fitting pair: 0 bytes per switch, pool held = pages touched |
+| 3: the pager maps the next step's pages from the horizon and pages out by worth; the copy path deleted | Fable, Codex | the over-budget trace: moved bytes = the overflow's pages, acts/h not lower |
 | The compute workspace as a block, its growth from a prepared claim | Fable, Codex, Cormac | placement's gate (SHARED-RESOURCES.md) |
 | Discrete tiers: `Dma`, `Staged`, the CUDA graph check | Codex | a swap hidden under decode on the 5090 |
 | Measure first on the 5090: pinned vs pageable host-to-device, `asyncEngineCount`, one 2 MiB VMM map/unmap | Codex | receipts posted; no link sized without them |
