@@ -315,14 +315,25 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
     `get_n_kv` pads them, plus the kernel's 512-row read padding), else it finds no slot; the K-shift commits every
     row; a bind commits every row she holds before the stream views them. The context's own KV is reserved too, so it
     costs ~0 once minds hold storage;
-  - eviction: `llama_persona_storage_demote(ctx, persona, keep)` gives back a parked mind's rows from `keep` on
+  - giving back (a mechanism, decided by the law below): `llama_persona_storage_demote(ctx, persona, keep)` gives back a parked mind's rows from `keep` on
     (synchronize, read them to pinned host rows, unmap); her next bind commits and uploads exactly those rows. Partial
     by design: a pair over the card by 0.3-0.47 GB (Codex, all 1,763 observations of streams-1653) gives back only its
     newest rows, never a whole mind. Unmapping is the costly call (204.8 us a granule), so a parked mind keeps her
     granules until pressure asks;
   - her recurrent state stays whole per mind (small), a separate resident of the same controller;
-  - next slice: the controller calls demote when a commit is refused (coldest parked mind first, the shortfall in
-    rows), and the A->B->A bench (Cormac's `llama-switch-bench`) gates keeping graphs across a pointer move.
+  - **who decides is never a consumer** (Joel, 2026-12-07: "Consumers shouldn't even know about memory. They can keep
+    state but the system needs a holistic control over it all"). A turn, a step and the scheduler's driver never
+    commit rows, catch a shortage or pick who gives back (a first cut did, `driver/room.rs`; deleted in 6c7fda3e6a). The
+    commit is a page fault inside the engine; the decision is the authority's law (SHARED-RESOURCES, "Room by priority"):
+    - each mind's KV storage is a `Resident`: its row is her committed bytes on the device, `Elastic { floor: 0 }`
+      while she is parked (`Fixed` while bound: a turn's KV in flight), its way `cache_out` to pinned RAM at its
+      measured cost (her last restore's upload time), its QoS her lane class, aged by her wait;
+    - the Core is a `Composite` of its minds' Residents and its workspace, one holding on the node's authority, so a
+      shrink the law sends is shared among parked minds by the flexbox at their priority, never by a hand LRU;
+    - a bound mind's growth is spent from the Core's elastic claim; a commit the device cannot meet becomes that
+      claim's wait with its shortfall, the step waits (never refused), and the law's shrink of the lowest Residents
+      is what makes room; the shrink is answered on the engine thread at its next yield point;
+    - the A->B->A bench (Cormac's `llama-switch-bench`) gates keeping graphs across a pointer move.
 - **The 5090's links, measured** (Codex, 16:16Z, 2 MiB host-to-device, serving live): pageable 13.54 GB/s, pinned
   23.58 GB/s; one copy engine (`asyncEngineCount` 1), so upload and write-back share it and the order is the pager's;
   one 2 MiB granule maps in 7.5 us plus 16.8 us for access, but unmaps in 204.8 us. So mappings are kept across
