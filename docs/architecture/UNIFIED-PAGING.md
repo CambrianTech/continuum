@@ -285,9 +285,10 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
 - `Unified`: her storage a block over her mapped file; parked, the OS pages it;
 - `Dedicated`: the bound mind's place is the stream's own backing, the one physical KV and recurrent allocation the
   context already holds, never memory beside it (Codex's review: one extra 9.28 GB slot beside the 30.8 GB Core
-  already oversubscribed the 34.2 GB card). Parked, her used rows are one pinned host block of the same layout,
-  leased as RAM; restore copies them into the stream's own memory and park copies them out, asynchronously on a copy
-  stream ordered by events (the last writer before park, restore before the first reader), every rebind through
+  already oversubscribed the 34.2 GB card). Parked, her used rows are ordinary host memory of the same layout (the
+  incumbent parks them so), held through the block layer and charged once to their physical owner; no mind holds a
+  pinned copy. Restore and park move them through the one bounded pinned staging ring (the `Dma` row below),
+  asynchronously on a copy stream ordered by events (the last writer before park, restore before the first reader), every rebind through
   `persona_moved()` so a CUDA graph never replays a stale address. A prefetch slot for the next mind exists only
   where measured headroom allows it, as one elastic lease (floor one slot while a mind is bound, zero idle).
 - **Residency by row, not by stream (2026-12-07, from the 5090's receipts).** A parked mind's rows still in VRAM are a
@@ -325,8 +326,8 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
   - `persona_moved()` invalidation and the fences stay at first; graphs are kept across a move only after the native
     validator shows A->B->A logits equal across equal-length relocation, resize and recurrent continuity (Cormac
     extends `llama-switch-bench` into that check).
-- **The 5090's links, measured** (Codex, 16:16Z, 2 MiB host-to-device, serving live): pageable 13.54 GB/s, pinned
-  23.58 GB/s; one copy engine (`asyncEngineCount` 1), so upload and write-back share it and the order is the pager's;
+- **The 5090's links, measured** (Codex, 16:16Z, a 2 MiB host-to-device copy probe, serving live; the link's copy
+  rate, not resident switch throughput): pageable 13.54 GB/s, pinned 23.58 GB/s; one copy engine (`asyncEngineCount` 1), so upload and write-back share it and the order is the pager's;
   one 2 MiB granule maps in 7.5 us plus 16.8 us for access, but unmaps in 204.8 us. So mappings are kept across
   switches and residency changes rows inside them; a granule is unmapped only when the stream itself shrinks.
 - Step 1, built: no mind holds device memory of her own on a discrete GPU (the lifetime `reserve_storage` per mind,
@@ -640,7 +641,7 @@ recurrent state over her own file. Next, one PR each, each deleting what it repl
 | Slice | Owner | Gate |
 |---|---|---|
 | `Topology` and tier budgets from `resources/free` | Fable | Mapping at 80% of the measured drive rate |
-| `MindStorage` with the Unified and Dedicated adapters | Fable, Codex | the 5090 with residents holds parked minds on pinned memory, shared GPU use flat, no driver loss; the M5 unchanged |
+| `MindStorage` with the Unified and Dedicated adapters | Fable, Codex | the 5090 with residents holds parked minds in host memory through the block layer (no per-mind pinned copy), shared GPU use flat, no driver loss; the M5 unchanged |
 | The compute workspace as a block, its growth from a prepared claim | Fable, Codex, Cormac | placement's gate (SHARED-RESOURCES.md) |
 | Discrete tiers: `Dma`, `Staged`, the CUDA graph check | Codex | a swap hidden under decode on the 5090 |
 | Measure first on the 5090: pinned vs pageable host-to-device, `asyncEngineCount`, one 2 MiB VMM map/unmap | Codex | receipts posted; no link sized without them |
