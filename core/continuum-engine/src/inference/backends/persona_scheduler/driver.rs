@@ -372,9 +372,11 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         // while deferred, the thread waits for EITHER a submission (a turn, or the stop's suspend) or
         // the stage's space: a wake on both, never a poll, and a stalled caller never blocks a stop.
         let holding = driver.holding();
-        // Learning between generations: with no turn, or when the lane owed the background class a step at its last
-        // choice and no generation is running. A running generation is never stepped around.
-        if !holding && driver.learning.waiting() && (turns.is_empty() || (driver.lane.learning_owed() && driver.generating(&turns).is_none())) {
+        // A detached seat can give its grant back at a serving step boundary. Compute still
+        // runs between generations under the lane's existing background entitlement.
+        if !holding && driver.learning.waiting()
+            && (driver.learning.release_ready() || turns.is_empty() || (driver.lane.learning_owed() && driver.generating(&turns).is_none()))
+        {
             driver.learn_next(&mut || requests.is_empty());
             continue;
         }

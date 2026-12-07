@@ -1475,6 +1475,23 @@ class (`SlotClass::decode_rank`: foreground for turn, fork and sidecar; backgrou
 probe), and a returned permit goes to a waiting foreground claim first. It converges onto the step loop and is
 deleted with the HTTP lanes.
 
+### Releasing a learning seat during serving
+
+A refused lesson can still hold an optimizer lease until the native tier acknowledges release.
+At a settled serving step, the lane must be able to dispatch that release while the current
+generation continues. The existing learning worker owns the operation. Preserve the order of
+operations on each seat, including checkpoints in flight. The tier settles any work that still
+references the shadow and reports whether it freed or retained it. Only a confirmed release
+returns the grant to the placer and wakes demand that can now fit. An activity change, a timeout
+or a refused step alone leaves the grant in custody.
+
+Price the lesson against the activity window whose served prefix it uses. Resume that window
+through the mind's paging owner, accounting for both the trip there and the return. A teaching
+turn uses the same rule. If the window is unavailable, preserve the current history and defer
+the lesson on its readiness event. The replay must keep a long resident turn decoding while
+another seat releases, then show the newly affordable work waking, both histories intact, and
+the memory ceiling respected throughout.
+
 ## 8. Engine configuration
 
 Configuration was decided in five places, with defaults between them: that is how the GPU matrix units stayed off,

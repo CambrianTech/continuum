@@ -57,6 +57,18 @@ pub(crate) struct Lesson {
 }
 
 impl Job {
+    fn seat_id(&self) -> SeatId {
+        match self {
+            Self::Measure(m) => m.seat,
+            Self::Learn(lesson) => lesson.seat,
+            Self::Unmeasured { seat, .. } => *seat,
+            Self::Told(Told::Measure(m)) => m.seat,
+            Self::Told(Told::Learn(lesson)) => lesson.seat,
+            Self::Told(Told::Seat(s)) => s.seat,
+            Self::Told(Told::Load { seat, .. } | Told::Checkpoint { seat, .. } | Told::Release { seat }) => *seat,
+        }
+    }
+
     /// What kind of job this is, for its timing probe.
     pub(crate) fn kind(&self) -> &'static str {
         match self {
@@ -114,7 +126,25 @@ impl Learning {
     }
 
     pub(super) fn queue(&mut self, job: Job) {
-        self.waiting.push_back(job);
+        if let Job::Told(Told::Release { seat }) = &job {
+            // A release follows all earlier work on its seat, including an uncommitted checkpoint.
+            let after_own = self.waiting.iter().rposition(|prior| prior.seat_id() == *seat).map_or(0, |i| i + 1);
+            let ready_releases = self.waiting.iter().take_while(|prior| self.can_release_between_steps(prior)).count();
+            self.waiting.insert(after_own.max(ready_releases), job);
+        } else {
+            self.waiting.push_back(job);
+        }
+    }
+
+    pub(super) fn release_ready(&self) -> bool {
+        self.waiting.front().is_some_and(|job| self.can_release_between_steps(job))
+    }
+
+    fn can_release_between_steps(&self, job: &Job) -> bool {
+        // Serving prefill can reference a continuous shadow. A quarantined shadow still needs
+        // a context-wide detach. Only a detached trait seat can yield its lease between steps.
+        matches!(job, Job::Told(Told::Release { seat })
+            if self.seats.get(seat).is_none_or(|entry| entry.kind == SeatKind::Trait && !matches!(entry.phase, Phase::Quarantined { .. })))
     }
 
     /// How many jobs wait: the learning backlog the lane counts in the background class.
@@ -678,6 +708,23 @@ fn holds_continuous<'e>(seats: impl IntoIterator<Item = &'e Entry>, mind: Person
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_release_precedes_compute_but_follows_its_checkpoint() {
+        let first = SeatId(uuid::Uuid::from_u128(1));
+        let second = SeatId(uuid::Uuid::from_u128(2));
+        let checkpoint = |seat| Job::Told(Told::Checkpoint { seat, into: "generation".into(), binding: "basis".into() });
+        let release = |seat| Job::Told(Told::Release { seat });
+        let mut learning = Learning::default();
+        learning.queue(checkpoint(first));
+        learning.queue(release(first));
+        assert!(!learning.release_ready());
+        learning.queue(release(second));
+        assert!(learning.release_ready());
+        assert_eq!(learning.waiting.pop_front().map(|job| job.seat_id()), Some(second));
+        assert_eq!(learning.waiting.pop_front().map(|job| job.kind()), Some("checkpoint"));
+        assert!(learning.release_ready());
+    }
 
     // what this catches (Codex's review of #6334): a second continuous seat for one mind, measured beside her seated one,
     // so her steps learned into one shadow and were said from the other. A trait seat beside it, or a continuous seat
