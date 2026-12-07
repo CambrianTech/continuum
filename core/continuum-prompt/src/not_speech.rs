@@ -444,13 +444,10 @@ fn opens_with_wrapped_peer_id(t: &str) -> bool {
     // catches 23, and the seven it adds cost ZERO false positives across 2,061 lines
     // from every peer in 24h — each one is a stacked prefix, nothing else.
     //
-    // Bounded rather than unbounded: the depth that occurs is small, and a fixed
-    // ceiling keeps this linear on adversarial input instead of trusting the shape
-    // of what a model might emit.
-    for _ in 0..MAX_WRAPPER_DEPTH {
-        if !t.starts_with('[') {
-            return false;
-        }
+    // Self-bounding: each peel shortens t, so the loop terminates when no more
+    // bracketed headers remain — adversarial input cannot infinite-loop because
+    // every iteration consumes at least one character of prefix.
+    while t.starts_with('[') {
         let Some(close) = t.find(']') else { return false };
         let header = &t[1..close];
         let body = t[close + 1..].trim_start();
@@ -471,11 +468,6 @@ fn opens_with_wrapped_peer_id(t: &str) -> bool {
     }
     false
 }
-
-/// How many stacked substrate wrappers to peel before giving up. This ceiling keeps the
-/// loop bounded on adversarial input; it is not a limit on what legitimate traffic looks
-/// like — every real stack observed so far fits within double digits.
-const MAX_WRAPPER_DEPTH: usize = 10; // bounded linear scan on adversarial input; max observed stack depth ~7 (card b8e2cb23)
 
 /// A delivery header naming a peer, as this substrate renders it: `peer <uuid>`.
 /// Requiring the literal keyword — not merely "a uuid appears in the brackets" —
