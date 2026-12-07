@@ -71,6 +71,11 @@ pub(crate) enum Heard {
     TooLong { position: Position, need: std::num::NonZeroU32 },
     /// A lesson was refused (the shadow is as it was): the bucket defers.
     StepRefused { position: Position, why: Arc<str> },
+    /// Learning `position`'s lesson on her own sequence would discard more of the `held` tokens she
+    /// holds (`shared` with the lesson) than its `reply` replaces, so it did not run and her context is
+    /// as it was. The trainer holds the bucket off until its rows change (until a lesson can run on a
+    /// sequence of its own, fa998f73).
+    HerContext { position: Position, shared: u64, held: u64, reply: u64 },
     /// The shadow's effects are uncertain: Release was told and its volatile progress is dropped.
     Uncertain,
     /// A generation was written into `into` holding `positions` and `steps` optimizer steps: the
@@ -300,11 +305,7 @@ impl<G: Send> SeatRun<G> {
             StepOutcome::TooLong { need } => Heard::TooLong { position, need: *need },
             StepOutcome::Uncertain { .. } => self.uncertain(port),
             StepOutcome::Refused { why } => Heard::StepRefused { position, why: Arc::clone(why) },
-            // the trainer's hold-off for this mind is Cormac's (#6286 review); until then it finishes the seat
-            StepOutcome::WouldCutHerContext { shared, held, reply } => Heard::StepRefused {
-                position,
-                why: format!("the lesson shares {shared} of the {held} tokens she holds and would discard more than its {reply}-token reply").into(),
-            },
+            StepOutcome::WouldCutHerContext { shared, held, reply } => Heard::HerContext { position, shared: *shared, held: *held, reply: *reply },
         })
     }
 

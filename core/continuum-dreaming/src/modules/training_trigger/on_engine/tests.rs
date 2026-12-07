@@ -15,17 +15,44 @@ fn the_next_lesson_is_past_the_journal_the_generation_and_the_seat() {
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
     let rows = vec![row(a, 1, 3), row(b, 0, 2)];
     let none = HashMap::new();
-    let position = next_lesson(&rows, &none, &none).expect("test: a waits");
+    let position = next_lesson(&rows, &none, &none, &HashMap::new()).expect("test: a waits");
     assert_eq!(position, Position { submission: a, learned: 1 }, "past the journal's cursor");
 
     let checkpointed = HashMap::from([(a, 2)]);
-    assert_eq!(next_lesson(&rows, &checkpointed, &none), Some(Position { submission: a, learned: 2 }), "past the generation");
+    assert_eq!(next_lesson(&rows, &checkpointed, &none, &HashMap::new()), Some(Position { submission: a, learned: 2 }), "past the generation");
 
     let progress = HashMap::from([(a, 3)]);
-    assert_eq!(next_lesson(&rows, &checkpointed, &progress), Some(Position { submission: b, learned: 0 }), "a is done this seat: b is next");
+    assert_eq!(next_lesson(&rows, &checkpointed, &progress, &HashMap::new()), Some(Position { submission: b, learned: 0 }), "a is done this seat: b is next");
 
     let progress = HashMap::from([(a, 3), (b, 2)]);
-    assert!(next_lesson(&rows, &checkpointed, &progress).is_none(), "nothing left");
+    assert!(next_lesson(&rows, &checkpointed, &progress, &HashMap::new()).is_none(), "nothing left");
+}
+
+// what this catches (Codex on the 5090, 2026-12-07: Kimi's four one-example submissions, one
+// WouldCutHerContext seated for 74-209 s each boot): a refusal for her context freezing the whole
+// bucket, the same refused position picked again because another row was added, a refused row never
+// picked again after it changed, or a submission's later position learned past its refused one.
+#[test]
+fn a_position_refused_for_her_context_is_skipped_only_while_its_row_is_unchanged() {
+    let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let none = HashMap::new();
+    let refused = HashMap::from([(a, HerContext { learned: 0, examples: 2 })]);
+    let rows = vec![row(a, 0, 2), row(b, 0, 1)];
+    assert_eq!(next_lesson(&rows, &none, &none, &refused), Some(Position { submission: b, learned: 0 }),
+        "another submission's position goes on; a's later position waits behind its refused one");
+
+    let rows = vec![row(a, 0, 2), row(b, 0, 1), row(c, 0, 1)];
+    let learned_b = HashMap::from([(b, 1)]);
+    assert_eq!(next_lesson(&rows, &none, &learned_b, &refused), Some(Position { submission: c, learned: 0 }),
+        "a row added after the refusal is learned; the refused position is not picked again");
+
+    let both = HashMap::from([(a, HerContext { learned: 0, examples: 2 }), (b, HerContext { learned: 0, examples: 1 })]);
+    assert!(next_lesson(&[row(a, 0, 2), row(b, 0, 1)], &none, &none, &both).is_none(), "every pending position refused: nothing is seated");
+
+    assert_eq!(next_lesson(&[row(a, 0, 3)], &none, &none, &refused), Some(Position { submission: a, learned: 0 }),
+        "a's row changed since the refusal: picked again, and the step's own check judges it");
+    assert_eq!(next_lesson(&[row(a, 1, 2)], &none, &none, &refused), Some(Position { submission: a, learned: 1 }),
+        "the refused position was passed: the next one is a different lesson");
 }
 
 mod whole_loop {
