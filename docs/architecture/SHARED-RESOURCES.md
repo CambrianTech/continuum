@@ -69,45 +69,52 @@ One shape for every place and every quantity:
   current unit and resizes it when its unit size changes (Cormac: asks through the authority's lock on every step
   cost more than they save). Per-run claims are for rare work (a checkpoint save).
 
-## Room by priority: holders are Residents
+## Room by priority: concerns in, decisions out
 
-Almost everything that holds memory is variable: a stream's KV sized for a window no occupant uses, a compute
-workspace sized for the largest prefill, an embedder's window between recalls, a lesson's rows. Only weights under
-live minds are fixed. So a holder is an object that reports and answers, control down and feedback up, in the shape
-of RAGE streaming the world around the player's view: the work someone waits on is in front of the camera.
+Joel, 2026-12-07: the nodes provide their concerns and what the governor needs to know; the governor, which sees
+every concern and the whole machine, makes the decisions and ranks priority. If learning or dreaming matters more
+now, or has simply waited a while, it fits them in. Neither side carries the other's knowledge.
+
+**A consumer states a concern, and is handed a handle.** It says what it is trying to do, never where bytes live:
 
 ```rust
-pub trait Resident<P, Q> {
-    fn report(&self, into: &mut Report<P, Q>);           // every place it holds on, one row each
-    fn shrink(&mut self, ask: ShrinkAsk<P, Q>) -> Given<Q>;   // give back the cheapest way it has; answers at once
-    fn grow(&mut self, grant: GrowGrant<P, Q>) -> Given<Q>;   // take room granted: expand a level, page back in
-}
-// a row: { place, held, want, varies: Fixed { why } | Elastic { floor, ways } | Whole { dependents, ways }, qos, waited }
-// Ways: resize (run on less where it is), cache out (its bytes down a tier), collapse (a cheaper level), each with its measured cost
-// Given: Released { way, freed, took } | Pending (until its fence) | Refused(why)
+let h = governor.concern(Concern {
+    key,                 // what: her KV, a lesson's rows, an embedder's window, a build
+    need: Need { floor, want },   // least to make progress, most it could use well
+    class,               // Interactive | Work | Learning | Background
+});
+h.estimate(work)         // facility: what would this much more work take? (N tokens, a lesson, a prefill)
+h.granted()              // read at its next yield point; fit the work to it (a smaller batch, fewer rows)
 ```
 
-- **The controller knows what truly varies.** Each row states it from the holder's own knowledge: `Fixed` (a base
-  model's weights under live minds, a turn's KV in flight) is never asked; `Elastic { floor, ways }` runs from its
-  floor up; `Whole` moves or caches out entire, asked only by a wait that outranks every dependent. A holder that has
-  not reported is `Fixed`: unknown is never room.
-- **The law shares a place by the flexbox.** When a wait is short, the passes run over every elastic holding and the
-  wait: floors first, then mins, then grow. A holder whose grant falls below what it holds is sent a shrink: a
-  request, never a reclamation. The wait is granted only from bytes released after a fence.
-- **Never evict, never abort: resize or cache out.** A holder answers a shrink by resizing, caching out (VRAM to
-  pinned to flash, paged back on its next touch with no recompute) or collapsing, the cheapest way by its measured
-  costs; what it chose and what it cost is the receipt the law learns from.
-- **Priority is QoS, then age.** A row's class (Interactive, Work, Utility, Background), aged by its wait within the
-  class, capped so an Interactive floor is never shrunk for anything below it. The same classes order the lane's
-  steps, so memory and compute agree.
-- **Fit is the share, not the ceiling.** A lesson is sized within what the passes grant its seat at its own priority,
-  so learning never takes a mind's window to train.
-- **It composes.** A part (her KV, her genes) is a Resident; a mind over her parts; the Core over its minds and
-  workspace; a node over its engines, embedder and builds; the grid over nodes. A parent folds its children's reports
-  and shares a shrink among them by the same flexbox; a child never writes that code.
-- **Everything feeds back.** No floor, want or priority is a constant: each is the last measurement (held from the
-  allocator, want from use), and every grant, shrink, wait and release is a record in the `decide` replay log that
-  the placement policy trains on.
+- **Floor and want are mostly facts, not guesses.** For a block the layer derives them (her KV's want is rows written
+  times the layout's bytes per row, its floor what a transfer still in flight holds) and updates them on the event
+  that changes them. Where a consumer must guess (a lesson's size, a build's peak), `estimate` gives it the layer's
+  best number, learned from the last measurements of the same key, so no consumer keeps a model of memory.
+- **The consumer's only duty is to fit its work to its grant** at its own yield points. It never answers a shrink,
+  picks a tier, or computes a cost. Moving bytes (cache out, page back, resize a view) is the block layer's work
+  under the handle.
+
+**The governor holds every concern and decides by four things it alone knows:**
+- **Fit.** Floors first in priority order, then wants, by the flexbox; a holding above its grant is shrunk by the
+  block layer, a holding below its want is grown when no wait needs the room (control both ways).
+- **Transfer.** Where a byte sits is decided by what it costs to bring back: the measured link (pointer on unified
+  memory, pinned DMA on a discrete GPU, flash), and how soon the run queue says it is needed. The block layer reports
+  the cost; the governor uses it.
+- **Priority with aging.** A class sets the base; an unserved concern accumulates cost while it waits and spends it
+  when served, like an RTOS run queue (stride or vruntime), so Learning and Background are never starved and win a
+  slice in due course. That is learning as PWM: a duty cycle, never a refusal.
+- **What is actually held.** Measured from the allocator and the OS (resident pages, VRAM), never a holder's word;
+  a concern that has not stated a need is fixed: unknown is never room.
+
+- **It composes.** A mind is one concern over her parts; the Core over its minds and workspace; a node over its
+  engines; the grid over nodes. A parent folds its children's needs; a child never writes the sharing code.
+- **Everything feeds back.** No floor, want or priority is a constant; every grant, shrink, wait and release is a
+  record in the `decide` replay log the placement policy trains on.
+- **Earlier shapes, now replaced.** A `Resident` trait in which each holder reported its ways and costs and answered
+  shrinks made every holder a pager (Joel 12-07: "what kind of system would force everyone using memory to think
+  about where it's stored?"); its ways and costs move into the block layer. The kernel's `hold_elastic` taking a
+  fixed floor and want at registration goes stale as she writes; its limits come from the block on each change.
 
 ## One authority, one ledger
 
