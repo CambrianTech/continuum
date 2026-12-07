@@ -127,6 +127,7 @@ impl Driver<'_, '_> {
         }
         let her = self.parked.remove(&id).ok_or(PreserveError::NotReturned)?;
         let (epoch, parts) = (her.epoch().0, her.into_parts());
+        self.keep_in_work(id, &parts.learning, store.dir(), generation.number());
         let leaving = preserve::Leaving { checkpoint: parts.tokens.view_checkpoint(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens() };
         Ok(store.hand_over(leaving, generation)?)
     }

@@ -16,6 +16,7 @@ use llama::{FreshGeometry, MemoryRole, Shadow, Walk};
 use super::Driver;
 use crate::inference::learning::InWorkPolicy;
 
+pub(super) mod kept;
 mod pace;
 
 /// Her learning slot in her unit.
@@ -48,6 +49,8 @@ enum Ungrowable {
     Unaddressable,
     /// The context already holds a shadow under her adapter's key.
     Retained,
+    /// Her kept pair could not be read or copied: its files are left as they are.
+    Kept(std::io::Error),
 }
 
 impl std::fmt::Display for Ungrowable {
@@ -60,6 +63,7 @@ impl std::fmt::Display for Ungrowable {
             Self::NoContext => f.write_str("the context holds no position to price a lesson at"),
             Self::Unaddressable => f.write_str("the context or the batch holds more positions than a lesson's rows count"),
             Self::Retained => f.write_str("the context already holds a shadow under her adapter's key"),
+            Self::Kept(why) => write!(f, "her kept shadow could not be read: {why}"),
         }
     }
 }
@@ -136,23 +140,62 @@ impl Driver<'_, '_> {
         }
     }
 
-    /// Her fresh shadow, retained on the context.
+    /// Her optimizer's block while this core runs: in its live directory, reclaimed with it.
+    fn block_path(&self, persona: PersonaId) -> std::path::PathBuf {
+        self.live.join(format!("{}.in-work.opt", persona.0))
+    }
+
+    /// Her shadow, retained on the context: the pair a stop kept for her when there is one (her weights read from it,
+    /// her block copied from it and restored), fresh otherwise.
     fn grow(&mut self, policy: &InWorkPolicy, mind: MindId) -> Result<Arc<Shadow>, Ungrowable> {
         let persona = mind.persona;
-        let geometry = FreshGeometry { rank: policy.rank, alpha: policy.alpha, targets: &policy.targets, seed: persona.0.as_u128() as u32, top_layers: policy.top_layers }; // as u32: 32 bits of her id seed her shadow
-        // written where only this core reads it, loaded, and removed: her shadow lives in memory and her gene block
-        let path = self.live.join(format!("{}.in-work.gguf", persona.0));
-        self.model.write_fresh_shadow(&path, &geometry).map_err(Ungrowable::Write)?;
-        let loaded = self.model.load_shadow(&path);
-        if let Err(kept) = std::fs::remove_file(&path) {
-            continuum_base::probe!(class = "learning.shadow_file.kept", path = %path.display(), error = %kept, "her fresh shadow's scratch file stays in the live directory");
-        }
-        let adapter = loaded.map_err(Ungrowable::Load)?;
-        let gene: Box<dyn llama::OptimizerStorage> = Box::new(continuum_persona_llama::GeneBlock::fresh(&self.live.join(format!("{}.in-work.opt", persona.0))));
+        let block = self.block_path(persona);
+        let pair = match self.store.as_ref() {
+            Some(store) => kept::kept(store.dir(), persona.0).map_err(Ungrowable::Kept)?,
+            None => None,
+        };
+        let (adapter, gene) = match pair {
+            Some(pair) => {
+                std::fs::copy(&pair.optimizer, &block).map_err(Ungrowable::Kept)?;
+                let adapter = self.model.load_shadow(&pair.adapter).map_err(Ungrowable::Load)?;
+                continuum_base::probe!(class = "learning.in_work.restored", persona = %persona.0, adapter = %pair.adapter.display(),
+                    "her shadow resumes from the pair her last stop kept: her weights and her moments of one generation");
+                (adapter, continuum_persona_llama::GeneBlock::restore(&block))
+            }
+            None => {
+                let geometry = FreshGeometry { rank: policy.rank, alpha: policy.alpha, targets: &policy.targets, seed: persona.0.as_u128() as u32, top_layers: policy.top_layers }; // as u32: 32 bits of her id seed her shadow
+                // written where only this core reads it, loaded, and removed: her shadow lives in memory and her gene block
+                let path = self.live.join(format!("{}.in-work.gguf", persona.0));
+                self.model.write_fresh_shadow(&path, &geometry).map_err(Ungrowable::Write)?;
+                let loaded = self.model.load_shadow(&path);
+                if let Err(kept) = std::fs::remove_file(&path) {
+                    continuum_base::probe!(class = "learning.shadow_file.kept", path = %path.display(), error = %kept, "her fresh shadow's scratch file stays in the live directory");
+                }
+                (loaded.map_err(Ungrowable::Load)?, continuum_persona_llama::GeneBlock::fresh(&block))
+            }
+        };
+        let gene: Box<dyn llama::OptimizerStorage> = Box::new(gene);
         let shadow = Arc::new(Shadow { adapter: Arc::new(adapter), optimizer: policy.optimizer, recompute: true, walk: Walk::default(), storage: Some(Box::new(std::sync::Mutex::new(gene))) });
         // the context holds her adapter while native code's optimizer names it, whatever becomes of her unit
         self.engine.retain_shadow(&shadow, Box::new(InPlace)).map_err(|_| Ungrowable::Retained)?;
         Ok(shadow)
+    }
+
+    /// Keep her shadow as her pair of `generation` in `home` (a stop's): said either way. A mind with no shadow grown this
+    /// run keeps the pair she had.
+    pub(super) fn keep_in_work(&mut self, persona: PersonaId, learning: &InWork, home: &std::path::Path, generation: u64) {
+        let shadow = match learning {
+            InWork::Learning { shadow, .. } | InWork::Unpriced { shadow } => shadow,
+            InWork::Ungrown | InWork::Refused => return,
+        };
+        let flush = || match &shadow.storage {
+            Some(storage) => storage.lock().map_err(|_| std::io::Error::other("her optimizer's storage lock was poisoned"))?.flush(),
+            None => Ok(()),
+        };
+        match kept::keep(home, persona.0, generation, &shadow.adapter, &self.block_path(persona), flush) {
+            Ok(()) => continuum_base::probe!(class = "learning.in_work.kept", persona = %persona.0, generation, "her shadow was kept with her: her next start resumes it"),
+            Err(why) => continuum_base::probe!(class = "learning.in_work.unkept", persona = %persona.0, why = %why, "her shadow was not kept at this stop: she resumes the pair kept before, if any"),
+        }
     }
 
     /// The most rows a step of hers may label without growing the compute the engine holds.

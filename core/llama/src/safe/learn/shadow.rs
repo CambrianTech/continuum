@@ -200,6 +200,18 @@ impl Model {
     }
 }
 
+impl LoraAdapter {
+    /// Write this adapter's weights to `path` (GGUF), read from wherever its tensors live.
+    pub fn save(&self, path: &Path) -> Result<(), LearnRefusal> {
+        let step = "save_adapter";
+        let native = c_path(path, step)?;
+        if unsafe { sys::llama_adapter_lora_save(self.ptr.as_ptr(), native.as_ptr()) } != 0 {
+            return Err(LearnRefusal { step, message: format!("native code could not save the adapter's weights to {}", path.display()) });
+        }
+        Ok(())
+    }
+}
+
 /// A fresh geometry's text, kept alive while native code reads it.
 struct FreshText {
     targets: CString,
