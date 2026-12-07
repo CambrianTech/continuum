@@ -169,12 +169,16 @@ impl Driver<'_, '_> {
         let limit = turn.boundaries.next_end(pos, turn.prompt.len());
         // As many tokens as the lane allows (`lane::step_tokens`): within every other mind's slack and the act bound.
         let end = pos.saturating_add(self.lane.step_tokens()).min(limit);
+        // her own prefill with labels on, into her shadow (MIND-PARTS §8c): her newest rows at her pace. A step whose
+        // only row is the one she samples from has nothing to learn.
+        let learns = if end - pos == 1 && end == turn.prompt.len() { None } else { self.in_work_learns(turn.id) };
+        // a labelled run ends its sequence's rows in a batch (the fork's batch init): the row she samples from
+        // follows in its own step (the M5 07:03Z: "position 10 follows a labelled run of sequence 0")
+        let end = if learns.is_some() && end == turn.prompt.len() { end - 1 } else { end };
         let chunk = &turn.prompt[pos..end];
         let last = end == turn.prompt.len();
         let from = Pos::try_from(pos).map_err(|_| TurnError::TooLong)?;
         let len = chunk.len();
-        // her own prefill with labels on, into her shadow (MIND-PARTS §8c): her newest rows at her pace
-        let learns = self.in_work_learns(turn.id);
         let labelled = learns.as_ref().map(|learns| learns.newest);
         let stepping = Instant::now();
         self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes), learns })?;
