@@ -6,16 +6,12 @@
 use super::*;
 use crate::genome::fine_tuning::types::{LoRAHyperparams, ScheduleParams, TrainingExample};
 
-/// One accepted submission still pending, as the learner needs it.
+/// One pending submission's payload, decoded from its row alone: her examples, her name and policy.
+/// Where it sits and how far it was learned are its [`Counted`] columns.
 #[derive(Debug, Clone)]
 pub(crate) struct Arrival {
-    pub(crate) id: Uuid,
-    pub(crate) sequence: u64,
-    pub(crate) key: BucketKey,
     pub(crate) persona_name: String,
     pub(crate) examples: Vec<TrainingExample>,
-    /// Examples already learned, in order.
-    pub(crate) learned: u32,
     pub(crate) lora: Option<LoRAHyperparams>,
     pub(crate) schedule: Option<ScheduleParams>,
 }
@@ -92,13 +88,9 @@ impl BucketColumns {
     }
 }
 
-/// Submission `row`, whose id is `id`, as the learner reads it.
-fn arrival_at(id: Uuid, row: Submission) -> Arrival {
+/// Submission `row`'s payload, as the learner reads it.
+fn arrival_at(row: Submission) -> Arrival {
     Arrival {
-        id,
-        sequence: row.sequence,
-        key: BucketKey { persona_id: row.persona_id, trait_kind: row.trait_kind, base_model: row.base_model },
-        learned: row.learned,
         persona_name: row.batch.persona_name,
         lora: row.batch.lora,
         schedule: row.batch.schedule,
@@ -197,7 +189,7 @@ impl DurableStore {
     /// read from it, never from her whole history.
     pub(in crate::modules::training_trigger) async fn arrival_of(&self, id: Uuid) -> Result<Arrival, JournalRead> {
         let row = self.submissions.find_by_id(id).await?.ok_or(JournalRead::Missing(id))?;
-        Ok(arrival_at(id, row))
+        Ok(arrival_at(row))
     }
 
     /// The examples submission `id` carries, pending or not: what a generation consumed from it.
@@ -287,8 +279,9 @@ pub(super) mod tests {
         let counts = store.pending_counts(&key).await.expect("test: counted");
         let mut from_rows = Vec::new();
         for row in [counted_id, legacy_id] {
-            let row = store.arrival_of(row).await.expect("test: its row");
-            from_rows.push(Counted { id: row.id, sequence: row.sequence, key: row.key.clone(), learned: row.learned, examples: row.examples.len() as u64 }); // as: a fixture count fits
+            let stored = store.submissions.find_by_id(row).await.expect("test: read").expect("test: its row");
+            let key = BucketKey { persona_id: stored.persona_id, trait_kind: stored.trait_kind, base_model: stored.base_model };
+            from_rows.push(Counted { id: row, sequence: stored.sequence, key, learned: stored.learned, examples: stored.batch.examples.len() as u64 }); // as: a fixture count fits
         }
         assert_eq!(counts, from_rows, "counted from the columns, the same as decoded from the rows");
         assert_eq!(counts.iter().map(|row| row.examples - u64::from(row.learned)).sum::<u64>(), 2 + 5, "unlearned from the counts");
@@ -380,14 +373,15 @@ pub(super) mod tests {
         drop(store);
         let reopened = DurableStore::new(adapter).await.expect("test: reopened");
         let captured = reopened.arrival_of(id).await.expect("test: capture before recovery");
-        assert_eq!(captured.learned, 0);
+        let captured_learned = reopened.pending_counts_all().await.expect("test: counted before recovery")[0].learned;
+        assert_eq!(captured_learned, 0);
         let generation = reopened.checkpoint_of(&key).await.expect("test: checkpoint query").expect("test: durable generation");
         assert_eq!((generation.name.as_str(), generation.steps), ("generation-1.gguf", 1));
         reopened.project(&generation).await.expect("test: recovery projection");
         reopened.project(&generation).await.expect("test: duplicate recovery");
         assert_eq!(reopened.pending_counts_all().await.expect("test: projected")[0].learned, 1);
         let checkpointed = generation.positions.iter().find(|p| p.submission == id).map(|p| p.learned);
-        let next = super::super::super::in_place::start(captured.learned, checkpointed, None);
+        let next = super::super::super::in_place::start(captured_learned, checkpointed, None);
         assert_eq!(next, 1, "the captured stale row must not replay example zero");
         assert_eq!(captured.examples[next as usize].prompt, "p1");
     }
