@@ -184,9 +184,11 @@ impl Driver<'_, '_> {
     /// Keep her shadow as her pair of `generation` in `home` (a stop's): said either way. A mind with no shadow grown this
     /// run keeps the pair she had.
     pub(super) fn keep_in_work(&self, persona: PersonaId, learning: &InWork, home: &std::path::Path, generation: u64) {
+        // only a shadow that committed a step has learned anything: one grown and never stepped (unpriced, or no step
+        // yet, so her block was never mapped) keeps the pair she had
         let shadow = match learning {
-            InWork::Learning { shadow, .. } | InWork::Unpriced { shadow } => shadow,
-            InWork::Ungrown | InWork::Refused => return,
+            InWork::Learning { shadow, said, .. } if *said > 0 => shadow,
+            InWork::Learning { .. } | InWork::Unpriced { .. } | InWork::Ungrown | InWork::Refused => return,
         };
         let flush = || match &shadow.storage {
             Some(storage) => storage.lock().map_err(|_| std::io::Error::other("her optimizer's storage lock was poisoned"))?.flush(),

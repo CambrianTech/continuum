@@ -72,11 +72,22 @@ pub(in crate::inference::backends::persona_scheduler) fn keep(
 ) -> Result<(), Unkept> {
     flush().map_err(Unkept::Flush)?;
     let (weights, moments) = (home.join(adapter_name(persona, generation)), home.join(optimizer_name(persona, generation)));
-    adapter.save(&weights).map_err(Unkept::Weights)?;
-    durable(&weights).map_err(Unkept::Block)?;
-    std::fs::copy(block, &moments).map_err(Unkept::Block)?;
-    durable(&moments).map_err(Unkept::Block)?;
-    continuum_host::durable::write_replace(&pointer(home, persona), &generation.to_le_bytes()).map_err(Unkept::Pointer)?;
+    let written = (|| {
+        adapter.save(&weights).map_err(Unkept::Weights)?;
+        durable(&weights).map_err(Unkept::Block)?;
+        std::fs::copy(block, &moments).map_err(Unkept::Block)?;
+        durable(&moments).map_err(Unkept::Block)?;
+        continuum_host::durable::write_replace(&pointer(home, persona), &generation.to_le_bytes()).map_err(Unkept::Pointer)
+    })();
+    if let Err(unkept) = written {
+        // her pointer still names the pair she had: this generation's files of hers are no one's
+        for path in [&weights, &moments] {
+            if let Err(left) = std::fs::remove_file(path).or_else(|missing| if missing.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(missing) }) {
+                continuum_base::probe!(class = "learning.in_work.unkept_file_left", path = %path.display(), error = %left, "an unkept pair's file stays in the preserved home");
+            }
+        }
+        return Err(unkept);
+    }
     let ours = [weights, moments];
     let prefix = format!("{persona}.");
     for entry in std::fs::read_dir(home).map_err(Unkept::Pointer)?.flatten() {
