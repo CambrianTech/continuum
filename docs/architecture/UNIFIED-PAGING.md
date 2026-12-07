@@ -440,6 +440,135 @@ otherwise her tokens travel and she is prefilled there, named as a cold start.
   current one on the same trace.
 - Live: misses and bytes moved per hour, and `busy_permille` (THE-LANE-ON-SAGE.md).
 
+## What the engines teach (read 2026-12-07)
+
+Joel, 2026-12-07: study how state-of-the-art engines handle memory, caches, data structures, GPU allocation and
+transfers, then keep the consumer's burden near zero so the RTOS can use these concerns. Sources were read as primary
+documents unless marked *secondhand*:
+- van Waveren, "Software Virtual Textures" (2012) and "id Tech 5 Challenges" (2009);
+- Karis, "Nanite: A Deep Dive" (SIGGRAPH 2021);
+- O'Donnell, "FrameGraph" (GDC 2017);
+- Epic's RDG, texture-streaming, virtual-shadow-map and Zen loader docs;
+- Microsoft's D3D12 residency and DirectStorage guidance;
+- NVIDIA's CUDA VMM and stream-ordered allocator guides;
+- the KV-cache systems that mirror game streaming in our field: Mooncake, LMCache, SGLang HiCache, vLLM's KV
+  connector, AttentionStore, InfiniGen. Dynamo's KVBM is secondhand.
+
+What each changes here:
+
+**The consumer's whole contract is a declaration and a handle (FrameGraph, RDG).**
+- A pass declares what it reads, writes and creates. The graph derives lifetimes, barriers and aliasing.
+- A handle is inert: RDG asserts if the real resource is taken outside the pass that declared it, so the engine can
+  move or alias anything between passes.
+- Here, the declaration is a mind step: the block handles it touches, each read, written or appended.
+- The controller plans the step in three phases:
+  1. setup: the declarations are collected;
+  2. compile: tiers are chosen, transfers ordered, scratch aliased, and unconsumed work culled (a prefetch or draft
+     with no consumer);
+  3. execute: an address is resolved only inside the step.
+- No consumer holds a device pointer across steps. Today the engine does: `persona_moved()` rebinding, and CUDA graphs
+  checked for stale addresses. The declaration removes that class of bug rather than checking for it.
+- Aliasing transient memory whose lifetimes never overlap took Frostbite's 4K frame from 1,042 MB to 472 MB. Our
+  transients are the prefill workspace, the compute buffer, the learning graph's workspace and the transfer staging.
+  Today each is sized alone.
+
+**Feedback is a touch report, read one step late, and it includes what is already resident (RAGE, Nanite).**
+- RAGE reads an 80x60 feedback buffer one frame late for about 0.5 ms of CPU. Nanite emits requests for resident pages
+  too, so their priority stays fresh.
+- Here, `Life::reads` is that report. Each step's touches land in its blocks' life and the controller reads them on
+  its own worker. The step never waits for the report.
+- Priority is how much the step gains (RAGE: the gap between wanted and resident detail, times samples), not recency
+  alone.
+
+**The run queue is the oracle; LRU is the fallback (AttentionStore).**
+- AttentionStore's scheduler-aware fetch and eviction is the published system closest to ours: hit rate 71-90%, time
+  to first token down 87%.
+- Our lane's horizon is an exact look-ahead, stronger than its queue window. `prefetch` and eviction both read it,
+  and recency matters only past the horizon.
+- No published system found schedules many persistent minds at every decode step with residency driven by that
+  scheduler. That is our ground.
+
+**A miss is never a hole, and for us the coarser mip is another mind.**
+- RAGE and Nanite keep a coarse root always resident and draw it while finer data streams.
+- Our serving contract says quality never yields, so a mind is never attended over a degraded copy of her own KV.
+  Lossy KV is allowed only after a quality gate shows it changes nothing she says.
+- Our answer to a miss is time, not detail: the lane steps a ready mind while hers lands. Her always-resident root is
+  her record and her newest tail, enough to admit her and start her prefetch.
+
+**Thrash is answered by a global bias with water marks, not by more evictions (RAGE §3.5, Unreal's pool).**
+- RAGE compares resident pages seen in feedback against a high and a low water mark and moves one global LOD bias.
+  64 physical pages degrade to blur, never to thrash. Unreal keeps a safety margin and bounds the requests in flight.
+- Our bias is the working set: how many minds are hot at once, and how long a slice runs. It is never her detail.
+- The 5090's window of 15:18-15:33Z (b9df84e51e) is the thrash RAGE's bias prevents: 3,480 swaps, 7.62 TB copied,
+  703 s switching.
+- The controller lowers the hot set or lengthens slices when switching would cost more than it serves, with hysteresis
+  from each block's measured thrash (`Block::paged`). This is the OS's load control and working-set rule
+  (DESIGN-AS-AN-OS).
+
+**A transfer overlaps the compute that needs it, layer by layer.**
+- LMCache, AttentionStore, Mooncake and vLLM's connector all compute layer N while layer N+1 loads. vLLM names the
+  hooks as engine seams: `start_load_kv`, `wait_for_layer_load`, `save_kv_layer`, `wait_for_save`.
+- Here, a switch-in on a discrete GPU costs max(0, upload of the layer − compute of the layer before) per layer,
+  rather than the whole 2.1-2.9 GiB up front.
+- On the 35B hybrid only 10 of 40 layers carry KV, so the earlier layers give the first upload its cover.
+- The staging is a ring of a layer or two (LMCache uses one layer), never a pinned copy per mind. The per-mind copy is
+  what starved the 5090's host to 311 MiB.
+- Mechanism: a per-layer event in the fork's graph, the `Dma` link's fence at layer granularity.
+
+**Pinned, batched, on a copy engine.**
+- The 5090's 2.8 GiB in 280 ms (about 10 GB/s) fits the driver staging pageable memory through its own small pinned
+  buffer, serialized on the stream (CUDA's sync-behavior notes). This is an inference until measured.
+- Pinned host memory on a non-default stream is the documented path to the link's rate. With `asyncEngineCount` 2,
+  copy-in, copy-out and decode all run at once.
+- DirectStorage: reads of at least 32 KiB, one fence per batch rather than per read, a queue about twice the requests
+  in flight, and roughly 128 MiB of staging to saturate.
+- Measure on the 5090 before sizing anything: pinned against pageable host-to-device, `asyncEngineCount`, and the
+  latency to map and unmap one 2 MiB VMM granule (no source gives that number).
+
+**Identity is content, so a block is the same block on every tier and node (vLLM, Mooncake, KVBM).**
+- A KV block's key is its parent's hash plus its tokens plus the adapter it was made under (vLLM puts the LoRA id in
+  it). A registered block is immutable.
+- So a shared prefix is one block mapped into several minds. CUDA VMM allows several virtual ranges over one physical
+  allocation, and Metal residency sets make membership an edit, so sharing needs no copy (S5 below the codec).
+- A grid lookup needs no path. Mooncake reaches a 55% hit rate on a pooled cache.
+- Its grid rule is ours: move the work to where her blocks are, or move her blocks, whichever measures cheaper
+  (transfer against recompute). This decision is latency-tolerant, so the grid can take it.
+
+**Compact below, native on the device (RAGE, Nanite, HiCache).**
+- RAGE keeps every tier below VRAM in its most compressed form and expands only on the last promote.
+- Nanite transcodes on the GPU at about 50 GB/s on PS5.
+- HiCache keeps a layer-first layout on the GPU and a page-first layout on the host, for up to 2x transfer rate.
+- Here, the host and flash forms of her rows are forms of her block (`Form`), made on the GPU at promote.
+- This does not break "a block's bytes are their native layout": each form is native to its tier, and the move
+  between forms is scheduled device work, never a CPU loop.
+- Not yet measured: how well KV compresses losslessly, and whether a page-first host form beats the native one on
+  the 5090's DMA.
+
+**Each block declares how it is invalidated (virtual shadow maps).**
+- Unreal keeps shadow pages until a declared cause invalidates them (Static, Rigid, Always).
+- Here:
+  - her KV is append-only: only her tail changes, and nothing below the first changed row (CONTINUUM-ENGINE §6, the
+    FIFO law);
+  - weights and registered prefix blocks are immutable;
+  - a gene's adapter is rewritten by each learning step, and its update invalidates only what was made from it.
+- The declaration tells the controller what it may keep without asking.
+- Unreal's lesson from going past the page maximum is corruption. Our hard cap is the placer's capacity, and the
+  answer at the cap is time (above), never an unfenced overwrite.
+
+**Debugging the planner (RDG, Destiny).**
+- RDG has an immediate mode: serial, no aliasing, no culling. It bisects a fault to the planner or the pass.
+- Destiny validates every resource access against frame-safe points at runtime.
+- Both belong here as SAGE observation: a serial, unaliased plan selectable for replay, and the life history already
+  recorded per block.
+
+**Group like minds (UE5 Mass archetypes).** Minds under the same model and gene set batch together. A change of gene
+set moves a mind between batches, and happens between steps, never inside one. This is the lane's batch choice, fed
+by the declarations.
+
+Latency-bound (stays beside the Core): the step's declaration, its per-layer fences, the staging ring. Distributable
+(any node): content-keyed blocks, the decision to move work or blocks, compression to and from cold forms, and
+prefix sharing across nodes.
+
 ## The order
 
 Built: the block layer, the Mapping and Exchange links, the pager (a `Readiness` leaf) and its learned start, a mind's KV and
@@ -451,6 +580,10 @@ recurrent state over her own file. Next, one PR each, each deleting what it repl
 | `MindStorage` with the Unified and Dedicated adapters | Fable, Codex | the 5090 with residents holds parked minds on pinned memory, shared GPU use flat, no driver loss; the M5 unchanged |
 | The compute workspace as a block, its growth from a prepared claim | Fable, Codex, Cormac | placement's gate (SHARED-RESOURCES.md) |
 | Discrete tiers: `Dma`, `Staged`, the CUDA graph check | Codex | a swap hidden under decode on the 5090 |
+| Measure first on the 5090: pinned vs pageable host-to-device, `asyncEngineCount`, one 2 MiB VMM map/unmap | Codex | receipts posted; no link sized without them |
+| `Dma` fenced per layer from a staging ring (no per-mind pinned copy) | Codex, Fable (fork graph events) | switch-in cost max(0, transfer − cover) per layer, measured |
+| The step's declaration: handles resolved only inside the step, transients aliased by planned lifetime | Fable | no device pointer held across steps; transient peak before/after |
+| Working-set control: hot-set size and slice length from water marks and measured thrash | Fable (lane), Codex (discrete) | bytes copied per hour on the 5090 falls with acts/h not lower |
 | The hot tier's models as blocks; its private copier deleted | Codex | load from flash at the drive's rate |
 | llama-server's page IO onto `Mapping`, or deleted with the HTTP lanes | Codex | no `fread` of a page body |
 | Genes and experts as blocks | Cormac (genes), the expert pager's owner | page-in at the link's rate |
