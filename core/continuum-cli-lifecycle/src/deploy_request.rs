@@ -55,11 +55,14 @@ pub fn record_deploy_request(root: &std::path::Path, tip_sha: &str) -> Result<Uu
             .args(["-C", &deploy_dir.to_string_lossy(), "status", "--porcelain"])
             .output();
 
-        if let Ok(out) if !out.status.success() {
+        if let Ok(out) = output {
             // git status failed — could be not a repo, but we treat it conservatively.
-            return Err("unable to check deploy tree state; the checkout may be corrupt".into());
-        } else {
-            let stdout = String::from_utf8_lossy(&output.stdout);
+            if !out.status.success() {
+                return Err("unable to check deploy tree state; the checkout may be corrupt".into());
+            }
+
+
+            let stdout = String::from_utf8_lossy(&out.stdout);
             if !stdout.trim().is_empty() {
                 return Err(format!(
                     "deploy tree is dirty (uncommitted changes present). \
@@ -76,8 +79,8 @@ pub fn record_deploy_request(root: &std::path::Path, tip_sha: &str) -> Result<Uu
         let content = std::fs::read_to_string(&claim_path).ok();
         if let Some(body) = content {
             // If it parses as a DeployClaim, check if the owner is alive.
-            if let Ok(claim): Result<continuum_cli_lifecycle::deploy_claim::DeployClaim, _> =
-                serde_json::from_str(&body)
+            if let Ok(claim) = serde_json::from_str::<crate::deploy_claim::DeployClaim>(&body)
+
             {
                 let now_ms = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -85,7 +88,7 @@ pub fn record_deploy_request(root: &std::path::Path, tip_sha: &str) -> Result<Uu
                     .as_millis() as u64;
 
                 // Use the same decide logic: if it's InProgress, refuse.
-                use continuum_cli_lifecycle::deploy_claim::{decide, DeployGate};
+                use crate::deploy_claim::{decide, DeployGate};
                 let gate = decide(Some(&claim), true, now_ms); // assume alive for simplicity
                 if matches!(gate, DeployGate::InProgress { .. }) {
                     return Err(format!(
@@ -94,11 +97,6 @@ pub fn record_deploy_request(root: &std::path::Path, tip_sha: &str) -> Result<Uu
                          The actuator cannot start a second deploy.",
                         claim.target_sha
                     ));
-                }
-            } else if let Ok(gate) = serde_json::from_str::<DeployGate>(&body) {
-                // Legacy format: direct DeployGate.
-                if matches!(gate, DeployGate::InProgress { .. }) {
-                    return Err("a deploy is already in flight; wait for it to complete".into());
                 }
             } else {
                 // Unparseable claim file — refuse to be safe.
@@ -129,7 +127,7 @@ pub fn record_deploy_request(root: &std::path::Path, tip_sha: &str) -> Result<Uu
         .unwrap_or_default()
         .as_millis() as u64;
 
-    use continuum_cli_lifecycle::deploy_tracker::DeployRequest;
+    use crate::deploy_tracker::DeployRequest;
     let request = DeployRequest::new(tip_sha, now_ms);
 
     // Write-then-rename for atomicity.
@@ -164,13 +162,13 @@ pub async fn handle_node_deploy(params: Value) -> Result<serde_json::Value, Stri
     })?;
 
     // Determine the continuum root (~/.continuum).
-    let root = std::env::var("CONTINUUM_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            std::env::var("HOME").map(std::path::PathBuf::from).unwrap_or_default()
-                .map(|h| h.join(".continuum"))
-                .unwrap_or_default()
-        });
+    let root = if let Ok(home) = std::env::var("CONTINUUM_HOME") {
+        PathBuf::from(home)
+    } else if let Ok(home_dir) = std::env::var("HOME") {
+        PathBuf::from(home_dir).join(".continuum")
+    } else {
+        PathBuf::new()
+    };
 
     let request_id = record_deploy_request(&root, &req_params.tip)?;
 
