@@ -138,6 +138,8 @@ pub(crate) struct SeatRun<G> {
     within: Option<std::num::NonZeroU32>,
     /// The reply rows one tile of a lesson learns at once, as the engine measured it within its fit.
     tile: Option<std::num::NonZeroU32>,
+    /// The device workspace that tile measured: each lesson's tile is sized from what the lease holds by this.
+    tile_bytes: u64,
 }
 
 impl<G: Send> SeatRun<G> {
@@ -145,7 +147,7 @@ impl<G: Send> SeatRun<G> {
     pub(crate) fn measure(port: &dyn LearnPort, measure: Measure) -> Result<Self, NotTold> {
         let seat = measure.seat;
         port.tell(Learning::Measure(measure))?;
-        Ok(Self { seat, phase: Phase::Measuring, before: Phase::Measuring, in_flight: None, progress: HashMap::new(), checkpoints: VecDeque::new(), guards: Vec::new(), workspace: None, within: None, tile: None })
+        Ok(Self { seat, phase: Phase::Measuring, before: Phase::Measuring, in_flight: None, progress: HashMap::new(), checkpoints: VecDeque::new(), guards: Vec::new(), workspace: None, within: None, tile: None, tile_bytes: 0 })
     }
 
     /// Whether a lesson can be told now: seated, none in flight.
@@ -156,6 +158,21 @@ impl<G: Send> SeatRun<G> {
     /// The workspace lease each lesson's admission is a view over, once seated.
     pub(crate) fn workspace(&self) -> Option<&G> {
         self.workspace.as_ref()
+    }
+
+    /// The workspace lease, to settle a shrink its holder deferred to a lesson boundary.
+    pub(crate) fn workspace_mut(&mut self) -> Option<&mut G> {
+        self.workspace.as_mut()
+    }
+
+    /// The lesson rows the seat was loaded within.
+    pub(crate) fn within(&self) -> Option<std::num::NonZeroU32> {
+        self.within
+    }
+
+    /// The measured tile and the device workspace it took: the per-row cost the elastic lease is priced at.
+    pub(crate) fn measured_tile(&self) -> Option<(std::num::NonZeroU32, u64)> {
+        self.tile.map(|tile| (tile, self.tile_bytes))
     }
 
     /// What each submission has learned since the newest saved generation.
@@ -200,13 +217,15 @@ impl<G: Send> SeatRun<G> {
     }
 
     /// Learn the lesson at `position` (the example `position.learned` of its submission).
-    pub(crate) fn learn(&mut self, port: &dyn LearnPort, position: Position, lesson: Lesson, admission: Box<dyn ReplyAdmission>) -> Result<StepId, NotTold> {
+    /// `held` is what her workspace lease holds now: the lesson's tile is sized from it.
+    pub(crate) fn learn(&mut self, port: &dyn LearnPort, position: Position, lesson: Lesson, held: u64, admission: Box<dyn ReplyAdmission>) -> Result<StepId, NotTold> {
         if !self.ready() {
             return Err(NotTold::OutOfOrder("a lesson while not seated or another is in flight"));
         }
         let step = StepId(Uuid::new_v4());
-        let Some(within) = self.within else { return Err(NotTold::OutOfOrder("a lesson before the seat was loaded")) };
-        port.tell(Learning::Learn(Learn { seat: self.seat, step, lesson, within, admission }))?;
+        let (Some(within), Some(measured)) = (self.within, self.tile) else { return Err(NotTold::OutOfOrder("a lesson before the seat was loaded")) };
+        let tile = tile_within(measured, self.tile_bytes, held);
+        port.tell(Learning::Learn(Learn { seat: self.seat, step, lesson, within, tile, admission }))?;
         self.in_flight = Some((step, position));
         Ok(step)
     }
@@ -265,6 +284,7 @@ impl<G: Send> SeatRun<G> {
                 self.phase = Phase::Loaded;
                 self.within = Some(*lesson_rows);
                 self.tile = Some(*reply_rows);
+                self.tile_bytes = workspace.iter().filter(|row| !row.host && row.role.leases()).map(|row| row.bytes).sum();
                 Heard::LeaseSeat { optimizer: optimizer.clone(), workspace: workspace.clone() }
             }
             SeatState::Seated { optimizer } => {
@@ -379,3 +399,15 @@ impl<G: Send> SeatRun<G> {
 
 #[cfg(test)]
 mod tests;
+
+/// The reply rows a tile learns within `held` bytes, the `measured` tile having taken `bytes`: priced linearly through
+/// zero, which overstates a small tile's cost per row (it carries a fixed part), so the tile never outgrows what is held.
+/// At least one row. A measured tile that grew nothing (`bytes` 0, within the buffer serving holds) stays as measured.
+pub(crate) fn tile_within(measured: std::num::NonZeroU32, bytes: u64, held: u64) -> std::num::NonZeroU32 {
+    if bytes == 0 {
+        return measured;
+    }
+    let rows = u128::from(held) * u128::from(measured.get()) / u128::from(bytes);
+    let rows = u32::try_from(rows).map_or(u32::MAX, |rows| rows);
+    std::num::NonZeroU32::MIN.saturating_add(rows.saturating_sub(1))
+}

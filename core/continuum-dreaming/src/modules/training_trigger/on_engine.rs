@@ -28,6 +28,7 @@ use crate::inference::training_admission::TrainingWait;
 use crate::resources::{Ask, AskTicket, Free, LeaseGuard, ResourceKind};
 use crate::inference::learning::FreshShadow;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
+mod elastic;
 
 /// The disk class the engine writes generations into and the trainer writes their manifests into.
 const ENGINE_TRAIN: &str = "engine-train";
@@ -94,6 +95,8 @@ struct EngineSeat {
     /// The weight rows the engine measured for this seat: part of the whole seat a hold for memory
     /// waits for, since seating it again leases them again.
     weights: Vec<MemoryRow>,
+    /// Its elastic workspace lease's holder (`elastic`): grown and shrunk by the governor at lesson boundaries.
+    lease: Arc<elastic::LessonLease>,
 }
 
 /// A generation the engine saved: where, how many optimizer steps it holds, and the positions it
@@ -566,6 +569,7 @@ impl TrainingTriggerState {
             checkpoint_told_at: None,
             seated_rows: Vec::new(),
             weights: Vec::new(),
+            lease: Arc::default(),
         };
         self.on_engine.seats.lock().insert(SeatId(id), seat);
         Ok(())
@@ -777,9 +781,10 @@ impl TrainingTriggerState {
         // told to finish while the lesson was read: it finishes instead, as if told before
         if !held.finishing {
             if let Some((position, lesson)) = lesson {
+                let within = elastic::at_boundary(&self.authority.resources, held, rows.len());
                 let workspace = held.run.workspace().ok_or(OnEngineError::Unanswered("a ready seat holds no workspace lease"))?;
                 let admission = workspace.view().map_err(OnEngineError::Coverage)?;
-                held.run.learn(port.as_ref(), position, lesson, Box::new(admission))?;
+                held.run.learn(port.as_ref(), position, lesson, within, Box::new(admission))?;
                 return Ok(());
             }
         }

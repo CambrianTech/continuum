@@ -51,6 +51,7 @@ pub(crate) struct Lesson {
     pub(crate) seat: SeatId,
     pub(crate) step: StepId,
     pub(crate) rendered: Rendered,
+    pub(crate) tile: std::num::NonZeroU32,
     pub(crate) admission: Box<dyn ReplyAdmission>,
 }
 
@@ -438,7 +439,7 @@ impl Driver<'_, '_> {
     }
 
     fn lesson(&mut self, lesson: Lesson, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) {
-        let Lesson { seat, step, rendered, admission } = lesson;
+        let Lesson { seat, step, rendered, tile, admission } = lesson;
         let refused = |why: String| say(Said::Step { seat, step, outcome: StepOutcome::Refused { why: why.into() } });
         let Some(entry) = self.learning.seats.remove(&seat) else {
             return refused("a lesson for a seat never seated".into());
@@ -452,7 +453,7 @@ impl Driver<'_, '_> {
             }
         };
         // Taken out while she learns (binding her needs the whole driver); put back whatever happens.
-        let (outcome, quarantined) = self.learn_seated(Seated { mind, rows, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait);
+        let (outcome, quarantined) = self.learn_seated(Seated { mind, rows, tile, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait);
         let phase = if quarantined.is_some() { Phase::Quarantined { shadow, retained: true } } else { Phase::Seated { shadow } };
         self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase });
         if let Some(why) = quarantined {
@@ -483,7 +484,7 @@ impl Driver<'_, '_> {
         // the lesson's context, so the reply is her reply rows alone and restores no tail (her next turn
         // rewinds to the checkpoint kept where her own history and the lesson part)
         let reply = match self.engine.active_mut() {
-            Some(her) => reply_for(mind, her.parts().tokens.tokens(), seated.rendered, seated.rows.reply()),
+            Some(her) => reply_for(mind, her.parts().tokens.tokens(), seated.rendered, seated.tile),
             None => return refused("she was not bound after reaching the lesson's context".into()),
         };
         let Some(reply) = reply else {
@@ -642,6 +643,8 @@ fn would_cut_her_context(held: &[i32], LessonPrefix { shared, last_context }: Le
 struct Seated<'a> {
     mind: PersonaId,
     rows: LessonRows,
+    /// The reply rows a tile learns at once, as the trainer sized it from what her lease holds now.
+    tile: std::num::NonZeroU32,
     shadow: &'a Shadow,
     rendered: &'a Rendered,
 }

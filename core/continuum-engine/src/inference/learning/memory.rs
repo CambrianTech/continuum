@@ -40,12 +40,9 @@ impl LearningMemory {
                 (0, None) => {}
                 (bytes, Some((_, reserved, guard))) if *reserved == bytes => {
                     let view = guard.view().ok_or("learning grant retired")?;
-                    if view.kind() != resource
-                        || view.bytes_at(continuum_base::time::EpochMs::now().millis()) < bytes
-                    {
-                        return Err(
-                            "learning grant has insufficient coverage for this memory class",
-                        );
+                    // an elastic lease may hold less than measured: the tile was sized to what it holds
+                    if view.kind() != resource {
+                        return Err("learning grant covers another memory class");
                     }
                     views.push((kind, bytes, view));
                 }

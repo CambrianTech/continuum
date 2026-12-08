@@ -182,6 +182,9 @@ pub struct Learn {
     /// The lesson rows the seat was loaded within ([`SeatState::Loaded`]'s `lesson_rows`): the port
     /// renders the lesson within them, so it learns exactly what the seat was measured for.
     pub within: std::num::NonZeroU32,
+    /// The reply rows one tile learns at once: sized by the trainer from the bytes her elastic workspace lease holds
+    /// now, so it grows when the governor offers room and shrinks when it asks some back.
+    pub tile: std::num::NonZeroU32,
     /// A non-owning view of this step's workspace lease: native code asks it before the workspace grows.
     pub admission: Box<dyn ReplyAdmission>,
 }

@@ -27,7 +27,7 @@ impl LearnPort for LlamaCppBackend {
             Learning::Learn(learn) => {
                 let rendered = lesson::render_within(&learn.lesson, learn.within, |request| self.rendered_prompt(request), |text| self.model.tokenize(text, true, true).map_err(LessonRefusal::Template));
                 match rendered {
-                    Ok(rendered) => LearningJob::Learn(LearningLesson { seat: learn.seat, step: learn.step, rendered, admission: learn.admission }),
+                    Ok(rendered) => LearningJob::Learn(LearningLesson { seat: learn.seat, step: learn.step, rendered, tile: learn.tile, admission: learn.admission }),
                     Err(refused) => {
                         say(Said::Step { seat: learn.seat, step: learn.step, outcome: StepOutcome::Refused { why: refused.to_string().into() } });
                         return Ok(());
