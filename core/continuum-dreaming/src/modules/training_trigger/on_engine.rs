@@ -899,23 +899,27 @@ impl TrainingTriggerState {
         let free = free_now(&self.authority);
         let available = |kind| free.kind(kind).map_or(0, |governed| governed.available); // a kind not governed leases nothing
         let fit = Fit { vram: available(ResourceKind::Vram), ram: available(ResourceKind::Ram) };
-        let leased = {
+        let attempt = {
             let reserves = self.on_engine.reserves.lock();
             let reserve = reserves.get(key).map_or(&[][..], Vec::as_slice); // map_or: no reserve is an empty one
             lease_memory_within(&self.authority, reserve, ask.consumer, ask.rows.iter().cloned())
         };
-        match leased {
-            Ok(leased) => Ok(leased),
-            Err(SeatRefusal::AwaitingMemory(_)) => match self.on_engine.seats.lock().get_mut(&seat).and_then(|held| held.run.refit(port.as_ref(), fit)) {
-                Some(told) => {
-                    continuum_base::probe!(class = "training.on_engine.refit", persona = %key.persona_id, vram = fit.vram, ram = fit.ram,
-                        "short of memory: the seat is measured again within what is free now, a smaller tile of her reply");
-                    told.map_err(|untold| Refit::Failed(untold.into()))?;
-                    Err(Refit::Told)
-                }
-                None => self.lease(port, key, ask).map_err(Refit::Failed),
-            },
-            Err(_) => self.lease(port, key, ask).map_err(Refit::Failed),
+        let Err(SeatRefusal::AwaitingMemory(_)) = attempt else { return attempt.or_else(|_| self.lease(port, key, ask).map_err(Refit::Failed)) };
+        // past what is free: a smaller tile measured within it. Within it already, or one row: she seats unreserved, what
+        // she takes charged and said, never a wait or a reprice loop (Joel 12-08: "Rigid is failure"; 5090: 13 reprices)
+        let over = [ResourceKind::Vram, ResourceKind::Ram].into_iter().any(|kind| leased(ask.rows, kind).is_none_or(|bytes| bytes > available(kind)));
+        match over.then(|| self.on_engine.seats.lock().get_mut(&seat).and_then(|held| held.run.refit(port.as_ref(), fit))).flatten() {
+            Some(told) => {
+                continuum_base::probe!(class = "training.on_engine.refit", persona = %key.persona_id, vram = fit.vram, ram = fit.ram,
+                    "short of memory: the seat is measured again within what is free now, a smaller tile of her reply");
+                told.map_err(|untold| Refit::Failed(untold.into()))?;
+                Err(Refit::Told)
+            }
+            None => {
+                continuum_base::probe!(class = "training.on_engine.unreserved", persona = %key.persona_id, vram = fit.vram, ram = fit.ram,
+                    "she seats without reserving: what she takes is charged and said, the device's allocator is the bound");
+                Ok(LeasedMemory { rows: Vec::new(), leases: Vec::new(), held: Vec::new() }) // no row reserved: each allocation is said as growth
+            }
         }
     }
 

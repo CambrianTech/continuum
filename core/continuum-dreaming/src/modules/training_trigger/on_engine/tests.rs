@@ -268,15 +268,14 @@ mod held_off {
         kept.measured();
     }
 
-    // what this catches (the 5090, 2026-11-26: 97 Loaded, 0 Seated in four minutes): a seat whose
-    // optimizer was refused was held for that lease alone, so its own weights, freed by its release,
-    // covered the hold, and it was measured, loaded and refused again in a loop. It waits until the
-    // whole seat (weights, optimizer and workspace) fits.
+    // what this catches (the 5090 12-08 15:10-15:25Z: 13 Loaded on one seat, nothing learned; Joel: "Rigid is
+    // failure"): a seat whose optimizer does not fit what is free, already at one row, was released to wait for its
+    // whole seat. It seats now, unreserved: what it takes is charged and said, the device's allocator is the bound.
     #[tokio::test]
-    async fn a_seat_refused_its_optimizer_waits_for_the_whole_seat_not_its_own_freed_weights() {
+    async fn a_one_row_seat_short_of_memory_seats_unreserved_instead_of_waiting() {
         use std::num::NonZeroU32;
         let (state, key, _home, _dir, _guard) = waiting().await;
-        let occupied = crate::inference::training_admission::try_training_memory(&state.authority.resources, Admission::Free(&state.authority.serving), "occupier", crate::resources::ResourceKind::Vram, 600 << 20)
+        let _occupied = crate::inference::training_admission::try_training_memory(&state.authority.resources, Admission::Free(&state.authority.serving), "occupier", crate::resources::ResourceKind::Vram, 600 << 20)
             .expect("test: the authority answers")
             .expect("test: 600 MiB of the 1 GiB is granted");
         let kept = Arc::new(Kept::default());
@@ -285,24 +284,13 @@ mod held_off {
         let seat = kept.measured();
         let vram = |role, bytes| vec![MemoryRow { device: "CUDA0".into(), buffer_type: "CUDA0".into(), role, bytes, host: false }];
         state.on_said(&port, Said::Seat { seat, state: SeatState::Measured { weights: vram(MemoryRole::Weights, 300 << 20) } }).await;
-        assert!(matches!(kept.0.lock().last(), Some(Learning::Load { .. })), "its weights fit: it loads");
-        // what this catches: a lesson sized past the governed device (the 5090's 1.9 TB lesson, held
-        // as a defect forever). The engine is told the room beside her weights: 1 GiB less 300 MiB.
         assert!(
             matches!(kept.0.lock().last(), Some(Learning::Load { fit, .. }) if fit.vram == (1 << 30) - (300 << 20)),
-            "the load carries what the device governs beside the seat's weights"
+            "its weights fit: it loads, told the room beside them"
         );
         let loaded = SeatState::Loaded { optimizer: vram(MemoryRole::OptimizerStatic, 200 << 20), workspace: vram(MemoryRole::SharedComputeGrowth, 1 << 20), reply_rows: NonZeroU32::MIN, lesson_rows: NonZeroU32::MIN };
         state.on_said(&port, Said::Seat { seat, state: loaded }).await;
-        assert!(matches!(kept.0.lock().last(), Some(Learning::Release { .. })), "its optimizer refused: the seat is let go");
-        let told = kept.told();
-        state.on_said(&port, Said::Seat { seat, state: SeatState::Released }).await;
-        assert_eq!(kept.told(), told, "its own freed weights do not seat it again: the whole seat does not fit");
-
-        drop(occupied);
-        state.on_free(&port, "qwen").await;
-        assert_eq!(kept.told(), told + 1, "the whole seat fits: measured again");
-        kept.measured();
+        assert!(matches!(kept.0.lock().last(), Some(Learning::Seat(_))), "201 MiB past 124 MiB free at one row: she seats, never released to wait");
     }
 
     // what this catches (Codex on 9d856843): a release said while the refused seat was still being
@@ -324,52 +312,6 @@ mod held_off {
         state.on_said(&port, Said::Seat { seat, state: SeatState::Released }).await;
         assert_eq!(kept.told(), told + 1, "its Released finds the memory free and seats it again");
         kept.measured();
-    }
-
-    // what this catches (Codex's contract for the trainer, 2026-11-26): serving holds the device, a seat
-    // refused its optimizer asks for its whole seat and waits; the release grants that ask at once (a
-    // competing taker finds nothing), and the seat is measured, loaded and seated on stages carved from the
-    // grant, with no second ask and nothing of the reserve left over.
-    #[tokio::test]
-    async fn a_seat_waits_on_its_ask_and_seats_on_the_carved_grant_without_asking_again() {
-        use std::num::NonZeroU32;
-        let (state, key, _home, _dir, _guard) = waiting().await;
-        let free_vram = |state: &Arc<TrainingTriggerState>| state.authority.resources.board().kinds.iter().find(|k| k.kind == crate::resources::ResourceKind::Vram).map(|k| k.available_bytes);
-        let occupied = crate::inference::training_admission::try_training_memory(&state.authority.resources, Admission::Free(&state.authority.serving), "occupier", crate::resources::ResourceKind::Vram, 600 << 20)
-            .expect("test: the authority answers")
-            .expect("test: 600 MiB of the 1 GiB is granted");
-        let kept = Arc::new(Kept::default());
-        let port: Arc<dyn LearnPort> = kept.clone();
-        state.seat_bucket(&port, &key).await.expect("test: the bucket seats");
-        let seat = kept.measured();
-        let vram = |role, bytes| vec![MemoryRow { device: "CUDA0".into(), buffer_type: "CUDA0".into(), role, bytes, host: false }];
-        let measured = SeatState::Measured { weights: vram(MemoryRole::Weights, 300 << 20) };
-        let loaded = || SeatState::Loaded { optimizer: vram(MemoryRole::OptimizerStatic, 200 << 20), workspace: vram(MemoryRole::SharedComputeGrowth, 1 << 20), reply_rows: NonZeroU32::MIN, lesson_rows: NonZeroU32::MIN };
-        state.on_said(&port, Said::Seat { seat, state: measured.clone() }).await;
-        state.on_said(&port, Said::Seat { seat, state: loaded() }).await;
-        assert!(matches!(kept.0.lock().last(), Some(Learning::Release { .. })), "its optimizer refused: let go, its whole seat asked for");
-        state.on_said(&port, Said::Seat { seat, state: SeatState::Released }).await;
-
-        drop(occupied);
-        let competing = crate::inference::training_admission::try_training_memory(&state.authority.resources, Admission::Free(&state.authority.serving), "competitor", crate::resources::ResourceKind::Vram, 600 << 20)
-            .expect("test: the authority answers");
-        assert!(competing.is_err(), "the release granted the seat's ask at once: a competing taker finds nothing");
-        assert_eq!(free_vram(&state), Some((1 << 30) - (501 << 20)), "the whole seat (300 + 200 + 1 MiB) is the seat's reserve");
-        // another taker holds everything free beside the reserve: only the reserve can seat her now
-        let rest = crate::inference::training_admission::try_training_memory(&state.authority.resources, Admission::Free(&state.authority.serving), "competitor", crate::resources::ResourceKind::Vram, (1 << 30) - (501 << 20))
-            .expect("test: the authority answers")
-            .expect("test: what is free beside the reserve is granted");
-
-        let told = kept.told();
-        state.on_free(&port, "qwen").await;
-        assert_eq!(kept.told(), told + 1, "its grant seats it again");
-        let seat = kept.measured();
-        state.on_said(&port, Said::Seat { seat, state: measured }).await;
-        assert!(matches!(kept.0.lock().last(), Some(Learning::Load { .. })), "its weights are carved from the reserve: it loads");
-        state.on_said(&port, Said::Seat { seat, state: loaded() }).await;
-        assert!(matches!(kept.0.lock().last(), Some(Learning::Seat(_))), "its optimizer and workspace are carved too: it seats");
-        assert_eq!(free_vram(&state), Some(0), "every stage spent the reserve, nothing more was asked and nothing is left over");
-        drop(rest);
     }
 
     /// Sahar seated on 501 MiB of the 1 GiB with three lessons, her seating measured at `seating`, and her
