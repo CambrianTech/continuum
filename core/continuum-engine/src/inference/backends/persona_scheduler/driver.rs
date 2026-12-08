@@ -379,7 +379,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         // Learning between generations: with no turn, or when the lane owed the background class a step at its last
         // choice and no generation is running. A running generation is never stepped around.
         if !holding && driver.learning.waiting() && (turns.is_empty() || (driver.lane.learning_owed() && driver.generating(&turns).is_none())) {
-            driver.learn_next(&mut || requests.is_empty());
+            driver.learn_next(&mut || requests.is_empty(), !turns.is_empty());
             continue;
         }
         if holding || turns.is_empty() {

@@ -169,12 +169,13 @@ impl Driver<'_, '_> {
         Ok(Some(Box::new(std::sync::Mutex::new(block))))
     }
 
-    /// Work the oldest waiting job. `go_on` says whether no turn waits.
-    pub(super) fn learn_next(&mut self, go_on: &mut dyn FnMut() -> bool) {
+    /// Work the oldest waiting job. `go_on` says whether no new turn arrived; `turns_wait` whether turns were
+    /// already waiting when the lane gave learning this slice (a lesson's context then advances one batch).
+    pub(super) fn learn_next(&mut self, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) {
         // timed whole: the lane's background class counts it as service and learns a job's cost
         let started = std::time::Instant::now();
         let kind = self.learning.waiting.front().map(Job::kind);
-        self.work_next(go_on);
+        self.work_next(go_on, turns_wait);
         let took = started.elapsed();
         self.record.send(super::super::record::Fact::Busy { started, ended: started + took, work: crate::inference::engine_time::Work::Learn });
         self.lane.learned(took);
@@ -186,7 +187,7 @@ impl Driver<'_, '_> {
         self.on_board.read(self.engine.tier());
     }
 
-    fn work_next(&mut self, go_on: &mut dyn FnMut() -> bool) {
+    fn work_next(&mut self, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) {
         let Some(job) = self.learning.waiting.pop_front() else { return };
         match job {
             Job::Measure(sized) => self.measure(sized),
@@ -200,7 +201,7 @@ impl Driver<'_, '_> {
             Job::Told(Told::Checkpoint { seat, into, binding }) => self.checkpoint(seat, &into, &binding),
             Job::Told(Told::Release { seat }) => self.release(seat),
             Job::Told(Told::Demote { seat }) => self.demote(seat),
-            Job::Learn(lesson) => self.lesson(lesson, go_on),
+            Job::Learn(lesson) => self.lesson(lesson, go_on, turns_wait),
             // A lesson is rendered before it is queued; one that arrives unrendered is refused.
             told @ Job::Told(Told::Learn(_)) => told.refuse("the lesson reached the engine unrendered"),
         }
@@ -424,7 +425,7 @@ impl Driver<'_, '_> {
         say(Said::Seat { seat, state: SeatState::Released });
     }
 
-    fn lesson(&mut self, lesson: Lesson, go_on: &mut dyn FnMut() -> bool) {
+    fn lesson(&mut self, lesson: Lesson, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) {
         let Lesson { seat, step, rendered, admission } = lesson;
         let refused = |why: String| say(Said::Step { seat, step, outcome: StepOutcome::Refused { why: why.into() } });
         let Some(entry) = self.learning.seats.remove(&seat) else {
@@ -439,7 +440,7 @@ impl Driver<'_, '_> {
             }
         };
         // Taken out while she learns (binding her needs the whole driver); put back whatever happens.
-        let (outcome, quarantined) = self.learn_seated(Seated { mind, rows, shadow: &shadow, rendered: &rendered }, admission, go_on);
+        let (outcome, quarantined) = self.learn_seated(Seated { mind, rows, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait);
         let phase = if quarantined.is_some() { Phase::Quarantined { shadow, retained: true } } else { Phase::Seated { shadow } };
         self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase });
         if let Some(why) = quarantined {
@@ -451,7 +452,7 @@ impl Driver<'_, '_> {
     /// Bind her, attach her shadow, learn one rendered lesson, and take the shadow off: the step's
     /// outcome, and why the seat is quarantined when native code could not confirm her restoration or
     /// the shadow's detach.
-    fn learn_seated(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool) -> (StepOutcome, Option<Arc<str>>) {
+    fn learn_seated(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> (StepOutcome, Option<Arc<str>>) {
         let refused = |why: String| (StepOutcome::Refused { why: why.into() }, None);
         if let Err(unbound) = self.switch_to(seated.mind, false) {
             return refused(format!("she could not be bound to learn: {unbound}"));
@@ -459,8 +460,10 @@ impl Driver<'_, '_> {
         let mind = mind_of(seated.mind);
         // native learning begins only when her state ends at the lesson's context: what she holds of it
         // is reused, the rest prefilled forward-only (no shadow, no gradient)
-        match self.bring_to_lesson_context(seated.rendered) {
+        match self.bring_to_lesson_context(seated.rendered, go_on, turns_wait) {
             Ok(()) => {}
+            // a turn waits: what was prefilled is hers (appended to her history), so the lesson told again starts there
+            Err(Unbrought::Yielded) => return (StepOutcome::Unchanged, None),
             Err(Unbrought::WouldCut(cut)) => return (cut, None),
             Err(Unbrought::Refused(why)) => return refused(format!("she could not be brought to the lesson's context: {why}")),
         }
@@ -509,7 +512,12 @@ impl Driver<'_, '_> {
     /// lesson from scratch (the 5090, 2026-11-26: seats quoted 244 GB to 48.8 TB of workspace, a
     /// 100k-token lesson measured as a 100k-row training graph). Gradients do not reach the context's
     /// own keys and values: the frozen-prefix approximation that makes learning a small addition.
-    fn bring_to_lesson_context(&mut self, rendered: &Rendered) -> Result<(), Unbrought> {
+    ///
+    /// A turn waiting between two batches ends it there (the Core yields at every step, Joel 2026-12-08: "A long
+    /// wait seems like a segfault"): each batch prefilled is already appended to her history, so nothing is lost
+    /// and the lesson told again starts from what she holds. Before this a cold lesson prefilled its whole
+    /// context in one job (the M5 2026-12-07 07:21Z: 79.6 s on the engine thread while a turn waited).
+    fn bring_to_lesson_context(&mut self, rendered: &Rendered, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> Result<(), Unbrought> {
         let her = self.engine.active_mut().ok_or("she is not bound")?;
         let prefix = lesson_prefix(her.parts().tokens.tokens(), rendered)?;
         let LessonPrefix { shared, last_context } = prefix;
@@ -551,6 +559,12 @@ impl Driver<'_, '_> {
         let context: Arc<[i32]> = Arc::from(rendered.tokens.get(..last_context).ok_or("the lesson ends before its reply")?);
         let mut pos = shared;
         while pos < last_context {
+            // a new turn stops it before any batch; turns already waiting get the Core back after this slice's one batch
+            if !go_on() || (turns_wait && pos > shared) {
+                continuum_base::probe!(class = "learning.lesson.yielded", at = pos, of = last_context, from = shared,
+                    "a turn waits: the lesson's context prefill yields between batches, what it prefilled kept as hers");
+                return Err(Unbrought::Yielded);
+            }
             let end = last_context.min(pos + self.batch.get());
             let at = llama::Pos::try_from(pos).map_err(|_| "a lesson longer than a sequence can address".to_string())?;
             self.engine
@@ -565,9 +579,11 @@ impl Driver<'_, '_> {
 }
 
 /// Why she was not brought to a lesson's context: the lesson would cut hers (a typed step outcome the
-/// trainer holds the lesson off on, Cormac on #6286), or the engine refused a step of it.
+/// trainer holds the lesson off on, Cormac on #6286), a turn waited between two batches of its prefill, or
+/// the engine refused a step of it.
 enum Unbrought {
     WouldCut(StepOutcome),
+    Yielded,
     Refused(String),
 }
 

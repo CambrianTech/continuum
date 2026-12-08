@@ -159,7 +159,9 @@ impl Driver<'_, '_> {
         let answer = emit::AnswerSeq(self.answers);
         let halt = Arc::new(emit::Halt::default());
         self.emit.send(emit::Out::Open { answer, persona: id.0, sink: req.response_tx.clone(), stops: req.stop_sequences.clone().into(), halt: Arc::clone(&halt) });
-        let submitted = Instant::now();
+        // her wait starts when she asked, never when this thread got to her: a turn queued behind a learning job
+        // (the M5 2026-12-07 07:21Z: 79.6 s) said wait_ms 0 when it was timed from the drain
+        let submitted = req.submitted;
         if one_off { self.live_one_offs.insert(id); }
         // a resident hosted here: her turn is aged from her eligibility, composing included, at her folded need
         let ready_since = match self.hosted.admitted(id, answer, submitted) {
