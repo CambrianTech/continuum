@@ -55,11 +55,11 @@ impl LearnPace {
     }
 
     /// A step of `rows`, `labelled` of them learning, in `took`: what learning added, against the serving the cycle
-    /// spent, moves the share, and the next cycle starts.
-    pub(in super::super) fn learned(&mut self, rows: u32, labelled: u32, took: Duration) {
+    /// spent, moves the share, and the next cycle starts. Returns what learning added: the lane charges it to learning.
+    pub(in super::super) fn learned(&mut self, rows: u32, labelled: u32, took: Duration) -> Duration {
         let (served_rows, cycle_ms) = std::mem::replace(&mut self.served, (0, 0.0));
         if served_rows == 0 {
-            return; // nothing served to set it against: the share holds (this_step never learns before a served step)
+            return took; // nothing served to set it against: all of it is learning's (this_step never learns before a served step)
         }
         let added_ms = took.as_secs_f64() * 1e3 - f64::from(rows) * cycle_ms / served_rows as f64; // as f64: a row count, exact to 2^53
         if added_ms <= cycle_ms {
@@ -75,6 +75,7 @@ impl LearnPace {
         }
         continuum_base::probe!(class = "learning.pace", rows, labelled, added_ms, cycle_ms, newest = self.newest.get(), every = self.every.get(),
             "a learning step's added time against its cycle's serving cost, and the share that follows");
+        Duration::from_secs_f64((added_ms / 1e3).clamp(0.0, took.as_secs_f64()))
     }
 }
 

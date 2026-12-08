@@ -116,8 +116,10 @@ impl Driver<'_, '_> {
             pace.served(rows, took);
             return;
         };
-        pace.learned(rows, labelled.get().min(rows), took);
+        let added = pace.learned(rows, labelled.get().min(rows), took);
         let (shadow, said_before) = (Arc::clone(shadow), *said);
+        // learning's share of the Core is the lane's to keep (its background class): what this step added is charged there
+        self.lane.learned(added);
         match self.engine.shadow_committed(mind, &shadow) {
             Ok(steps) if steps > said_before => {
                 if let Some(Growth::Learning { said, .. }) = self.engine.active_mut().map(|her| &mut her.parts_mut().learning.now) {
