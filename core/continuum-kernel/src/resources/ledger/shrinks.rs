@@ -43,7 +43,43 @@ pub struct ShrinkDue {
     pub to: u64,
 }
 
+/// How a holder's completion of a deferred shrink settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Completed {
+    /// The lease now holds `remaining` bytes: what its holder measured still resident after its fence.
+    Settled { remaining: u64 },
+    /// Measured at nothing: its claim, lease and entry are gone, as a release. Its holder asks again before it
+    /// touches the memory (no claim is kept for zero bytes, and no byte is reserved that it does not hold).
+    Released,
+    /// Its fence freed nothing: it keeps all it holds, declared fixed as a refusal is, and the gap goes to the
+    /// elastic leases left.
+    Kept,
+    /// Not the shrink the law is asking now: answered already, or the lease was declared anew or offered room
+    /// since. Nothing changed (Codex: a late or repeated completion, above all one after a regrowth).
+    Outdated,
+}
+
 impl ResourceLeaseLedger {
+    /// Complete the deferred shrink `due` with `resident`, the bytes its holder measured still held after its
+    /// fence. Applied once, against the ask that is still standing: the core's entry still asks this lease to
+    /// shrink to `due.to`. The bytes freed are what the lease held past `resident`, never more.
+    pub fn complete_shrink(&mut self, due: &ShrinkDue, resident: u64) -> Result<Completed, LeaseError> {
+        let held = self.leases.get(&due.lease_id).ok_or_else(|| LeaseError::MissingLease { lease_id: due.lease_id.clone() })?;
+        let had = self.held_bytes(held);
+        let standing = held.ask() == due.ask && due.to < had && matches!(self.core.status(due.ask), Some(Status::Resize { to, .. }) if to.0 == due.to);
+        if !standing {
+            return Ok(Completed::Outdated);
+        }
+        if resident >= had {
+            self.refused(&due.lease_id)?;
+            return Ok(Completed::Kept);
+        }
+        Ok(match self.shrink(&due.lease_id, had - resident)? {
+            0 => Completed::Released,
+            remaining => Completed::Settled { remaining },
+        })
+    }
+
     /// Mark `lease_id` elastic: the law may ask it to give back down to `elastic.floor`.
     pub fn make_elastic(&mut self, lease_id: &str, elastic: Elastic) -> Result<(), LeaseError> {
         let held = self.leases.get(lease_id).ok_or_else(|| LeaseError::MissingLease { lease_id: lease_id.to_owned() })?;

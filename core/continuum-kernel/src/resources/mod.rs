@@ -203,7 +203,7 @@ pub use consumer::{
     ConsumerFootprint, ReclaimOutcome, ReclaimReason, ReclaimRequest, ReclaimStatus,
     ResourceConsumer,
 };
-pub use ledger::{CarveError, Elastic, GrowDue, LeaseView, ShrinkDue};
+pub use ledger::{CarveError, Completed, Elastic, GrowDue, LeaseView, ShrinkDue};
 pub use daemon::ask::{Ask, AskTicket};
 pub use daemon::shrink::{Grown, Holder};
 pub use daemon::{DaemonConfig, Free, KindFree, LeaseGuard, LeasePoolView, ReplacementBudget, ResidencyGuard, ResidentFloor, ResourceDaemon, FREE};

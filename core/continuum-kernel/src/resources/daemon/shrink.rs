@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use super::super::consumer::{ReclaimOutcome, ReclaimStatus};
-use super::super::ledger::{Elastic, GrowDue, ShrinkDue};
+use super::super::ledger::{Completed, Elastic, GrowDue, ShrinkDue};
 use super::super::lease::LeaseError;
 use super::{LeaseGuard, ResourceDaemon};
 
@@ -30,6 +30,35 @@ pub trait Holder: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grown {
     pub now: u64,
+}
+
+impl LeaseGuard {
+    /// Complete the deferred shrink `due` this guard's holder answered, at `resident` bytes measured after its fence
+    /// (one shrink path: the lease's own). Applied once under the governor lock against the ask still standing; a
+    /// late or repeated completion is [`Completed::Outdated`] and changes nothing. Settled at nothing, the lease is
+    /// gone and this guard releases nothing more.
+    pub fn complete_shrink(&mut self, due: &ShrinkDue, resident: u64) -> Result<Completed, LeaseError> {
+        if due.lease_id != self.lease_id {
+            return Err(LeaseError::MissingLease { lease_id: due.lease_id.clone() });
+        }
+        let completed = {
+            let mut governor = self.daemon.governor.lock();
+            let completed = governor.complete_shrink(due, resident)?;
+            if completed != Completed::Outdated {
+                self.daemon.publish_locked(&governor);
+            }
+            completed
+        };
+        continuum_base::probe!(class = "resources.shrink.completed", lease = %due.lease_id, kind = ?due.kind, held = due.held, to = due.to, resident, completed = ?completed,
+            "a holder completed a deferred shrink after its fence");
+        if completed == Completed::Released {
+            self.released = true;
+        }
+        if completed != Completed::Outdated {
+            self.daemon.deliver_resizes(); // the room freed is offered or granted, the gap asked of the rest
+        }
+        Ok(completed)
+    }
 }
 
 impl ResourceDaemon {
@@ -114,3 +143,6 @@ impl ResourceDaemon {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

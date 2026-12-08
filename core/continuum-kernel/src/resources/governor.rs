@@ -367,6 +367,11 @@ impl ResourceGovernor {
         self.ledger.make_elastic(lease_id, elastic)
     }
 
+    /// A holder completed a deferred shrink (the ledger's `complete_shrink`).
+    pub fn complete_shrink(&mut self, due: &super::ledger::ShrinkDue, resident: u64) -> Result<super::ledger::Completed, LeaseError> {
+        self.ledger.complete_shrink(due, resident)
+    }
+
     /// A holder refused to give back (the ledger's `refused`).
     pub fn refused(&mut self, lease_id: &str) -> Result<(), LeaseError> {
         self.ledger.refused(lease_id)

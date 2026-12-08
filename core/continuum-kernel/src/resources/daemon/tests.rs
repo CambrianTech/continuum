@@ -94,7 +94,7 @@
         }
     }
 
-    fn req(consumer: &str, bytes: u64, ttl_ms: u64, policy: ReclaimPolicy) -> LeaseRequest {
+    pub(super) fn req(consumer: &str, bytes: u64, ttl_ms: u64, policy: ReclaimPolicy) -> LeaseRequest {
         LeaseRequest {
             consumer_id: consumer.into(),
             kind: ResourceKind::Vram,
@@ -731,9 +731,9 @@
     }
 
     /// A holder that answers the law as scripted and counts what it was asked.
-    struct Answering {
-        asked: std::sync::Mutex<Vec<crate::resources::ShrinkDue>>,
-        answer: ReclaimOutcome,
+    pub(super) struct Answering {
+        pub(super) asked: std::sync::Mutex<Vec<crate::resources::ShrinkDue>>,
+        pub(super) answer: ReclaimOutcome,
     }
 
     impl crate::resources::Holder for Answering {
@@ -747,7 +747,7 @@
         }
     }
 
-    fn vram_free(daemon: &ResourceDaemon) -> Option<u64> {
+    pub(super) fn vram_free(daemon: &ResourceDaemon) -> Option<u64> {
         daemon.board().kinds.iter().find(|k| k.kind == ResourceKind::Vram).map(|k| k.available_bytes)
     }
 

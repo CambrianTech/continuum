@@ -24,7 +24,7 @@ use ts_rs::TS;
 use continuum_sage::place::{Act, AskId, Bytes, Need, PlacerCore, TakeAsk};
 
 pub use asks::{Asked, CarveError};
-pub use shrinks::{Elastic, GrowDue, ShrinkDue};
+pub use shrinks::{Completed, Elastic, GrowDue, ShrinkDue};
 
 use super::arbiter::{ArbiterContext, LeaseArbiter};
 use super::consumer::ConsumerFootprint;
