@@ -27,6 +27,10 @@ pub(super) struct Held {
     /// Its entry in the core, by which it is committed, shrunk, split and released. Private to this file and
     /// fixed for the lease's life: `HeldLeases` indexes leases by it (Fable on #6287 at d8fbe6bc5c).
     ask: AskId,
+    /// The issue number of the newest shrink the law said to this lease (0: none yet). A completion answers one
+    /// issue: a shrink settled, regrown and asked again at the same target is a new issue, so a duplicate of the
+    /// first cannot settle the second (Codex on 9dd3982f27, the ABA).
+    pub(super) shrink_issued: u64,
 }
 
 /// A lease's identity, owner and terms: what the core does not hold. Its bytes are never here.
@@ -70,7 +74,7 @@ impl Held {
             expires_at_ms: lease.expires_at_ms,
             reclaim_policy: lease.reclaim_policy,
         };
-        Self { meta, view: None, landed_from: None, ask }
+        Self { meta, view: None, landed_from: None, ask, shrink_issued: 0 }
     }
 
     pub(super) fn ask(&self) -> AskId {

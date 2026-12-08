@@ -52,8 +52,31 @@ async fn a_shrink_completed_at_nothing_releases_the_lease() {
     let (daemon, mut optimizer, mut turn, due) = deferred();
     assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: standing"), Completed::Released);
     let _granted = turn.granted().expect("test: the turn is granted");
+    assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: the guard answers"), Completed::Outdated, "a repeat after the release settles nothing");
     drop(optimizer);
     assert_eq!(vram_free(&daemon), Some(300), "the turn's 700 held, the optimizer's 600 back whole");
+}
+
+// what this catches (Codex on 9dd3982f27, the ABA): a lease settled, regrown, and asked again at the same held and
+// target. A duplicate of the first completion matched the second ask by lease and target and released bytes in use.
+// Each shrink is its own issue: the duplicate is Outdated and the second settles only by its own completion.
+#[tokio::test]
+async fn a_duplicate_completion_never_settles_a_later_shrink_to_the_same_target() {
+    let (daemon, mut optimizer, mut turn, first) = deferred();
+    assert_eq!(optimizer.complete_shrink(&first, 300).expect("test: standing"), Completed::Settled { remaining: 300 });
+    drop(turn.granted().expect("test: the first turn is granted")); // and done: its room is free again
+    let holder = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 0, status: ReclaimStatus::Deferred, detail: None } });
+    daemon.hold_elastic(&optimizer, Elastic { floor: 0, want: 0, priority: 10 }, holder.clone()).expect("test: declared anew");
+    let Ok(Ask::Waiting { ticket: mut second_turn, .. }) = daemon.ask(&req("serving", 850, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the second turn waits") };
+    second_turn.prioritize(200);
+    daemon.deliver_resizes();
+    let second = holder.asked.lock().expect("test: the holder's log").first().cloned().expect("test: the law asked again"); // expect: the test's own lock
+    assert_eq!((second.held, second.to), (300, 150));
+    assert_ne!(second.issue, first.issue, "a new issue");
+    let stale = ShrinkDue { held: second.held, to: second.to, ..first.clone() };
+    assert_eq!(optimizer.complete_shrink(&stale, 0).expect("test: held"), Completed::Outdated, "the first issue's duplicate, even at the second's numbers");
+    assert_eq!(optimizer.bytes(), 300, "nothing in use released");
+    assert_eq!(optimizer.complete_shrink(&second, 150).expect("test: standing"), Completed::Settled { remaining: 150 });
 }
 
 // what this catches (Codex): a late completion landing after the lease was declared anew (its holder asked to grow

@@ -41,6 +41,8 @@ pub struct ShrinkDue {
     pub kind: ResourceKind,
     pub held: u64,
     pub to: u64,
+    /// Which shrink of this lease this is: its completion settles this issue and no other.
+    pub issue: u64,
 }
 
 /// How a holder's completion of a deferred shrink settled.
@@ -61,12 +63,12 @@ pub enum Completed {
 
 impl ResourceLeaseLedger {
     /// Complete the deferred shrink `due` with `resident`, the bytes its holder measured still held after its
-    /// fence. Applied once, against the ask that is still standing: the core's entry still asks this lease to
-    /// shrink to `due.to`. The bytes freed are what the lease held past `resident`, never more.
+    /// fence. Applied once, against the ask that is still standing: `due` is the newest shrink issued to this
+    /// lease and the core's entry still asks it to shrink to `due.to`. The bytes freed are what the lease held past `resident`, never more.
     pub fn complete_shrink(&mut self, due: &ShrinkDue, resident: u64) -> Result<Completed, LeaseError> {
         let held = self.leases.get(&due.lease_id).ok_or_else(|| LeaseError::MissingLease { lease_id: due.lease_id.clone() })?;
         let had = self.held_bytes(held);
-        let standing = held.ask() == due.ask && due.to < had && matches!(self.core.status(due.ask), Some(Status::Resize { to, .. }) if to.0 == due.to);
+        let standing = held.ask() == due.ask && held.shrink_issued == due.issue && due.to < had && matches!(self.core.status(due.ask), Some(Status::Resize { to, .. }) if to.0 == due.to);
         if !standing {
             return Ok(Completed::Outdated);
         }
@@ -115,7 +117,10 @@ impl ResourceLeaseLedger {
                 let Some((lease_id, held)) = self.leases.by_ask(continuum_sage::place::AskId { owner, seq }) else { continue };
                 let holds = self.held_bytes(held);
                 if to.0 < holds {
-                    shrinks.push(ShrinkDue { ask: held.ask(), lease_id: lease_id.clone(), kind: place, held: holds, to: to.0 });
+                    let (lease_id, ask) = (lease_id.clone(), held.ask());
+                    let Some(held) = self.leases.get_mut(&lease_id) else { continue };
+                    held.shrink_issued += 1;
+                    shrinks.push(ShrinkDue { ask, lease_id, kind: place, held: holds, to: to.0, issue: held.shrink_issued });
                 } else {
                     if let Some(view) = held.view.as_ref() {
                         view.bytes.store(holds, Ordering::Release); // the offer is charged: its view says so

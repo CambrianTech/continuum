@@ -41,6 +41,9 @@ impl LeaseGuard {
         if due.lease_id != self.lease_id {
             return Err(LeaseError::MissingLease { lease_id: due.lease_id.clone() });
         }
+        if self.released {
+            return Ok(Completed::Outdated); // settled at nothing already: a repeat has nothing left to settle
+        }
         let completed = {
             let mut governor = self.daemon.governor.lock();
             let completed = governor.complete_shrink(due, resident)?;
