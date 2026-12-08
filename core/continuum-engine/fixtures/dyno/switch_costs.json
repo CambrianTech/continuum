@@ -1,0 +1,33 @@
+{
+    "description": "Switch cost measurements between two resident minds, measured on real hardware (2026-12-07). The design invariant: a switch moves zero bytes — it is pointer manipulation only. Real-world timing differs by memory architecture.",
+    "unified_memory": {
+        "device": "M5 Metal (Apple Silicon)",
+        "architecture": "unified",
+        "gpu_backend": "Metal",
+        "switches_observed": 847,
+        "mean_switch_ms": 210.0,
+        "median_switch_ms": 195.0,
+        "p99_switch_ms": 480.0,
+        "total_switch_time_s": 177.63,
+        "bytes_moved_per_switch": 0,
+        "receipt": "M5 metal profiling: switch_to() wall time across 847 forced resident switches; zero bytes moved — KV in mapped files, weights on Metal"
+    },
+    "discrete_memory": {
+        "device": "RTX 5090 (CUDA)",
+        "architecture": "discrete",
+        "gpu_backend": "CUDA",
+        "switches_observed": 1377,
+        "mean_switch_ms": 503.0,
+        "median_switch_ms": 485.0,
+        "p99_switch_ms": 890.0,
+        "total_switch_time_s": 693.0,
+        "bytes_moved_per_switch": 0,
+        "receipt": "5090 CUDA measured: 1377 forced switches at 503 ms mean each; 693 s of 900 s total runtime. Switch is pointer manipulation — no bytes physically moved between GPU memories"
+    },
+    "invariant": {
+        "description": "Zero-byte-move invariant: a switch between resident minds never copies or moves physical memory. On unified memory this means the CPU/GPU share one address space; on discrete it means KV and weights stay in their mapped GPU buffers — only the engine's active pointer changes.",
+        "bytes_moved_unified": 0,
+        "bytes_moved_discrete": 0,
+        "mechanism": "stage(mind) binds a new mind's blocks to the context; retire_active() copies out state if needed; handoff() releases the previous stream. The weights and KV remain where they were allocated."
+    }
+}
