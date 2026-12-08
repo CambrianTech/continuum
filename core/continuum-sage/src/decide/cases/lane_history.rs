@@ -143,6 +143,10 @@ pub struct LaneHistory<K> {
     switch_fit: Ridge<2, 1>,
     /// Bytes a move out copies on this Core: the running mind's leaving, which any switch pays beside her coming in.
     leaving: Ewma,
+    /// Who holds the Core and her engine time on it since she was brought in: her tenure, which a switch away from
+    /// her is weighed against (`lane::tenure`). `None` until the first switch-in is seen. Not saved: a restart
+    /// brings every mind in again.
+    holder: Option<(K, Duration)>,
 }
 
 /// The name the history's saved state is refused under.
@@ -194,7 +198,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
 
     pub fn new(views: Views) -> Self {
         let rate = || Ewma::new(views.rates);
-        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), curve: ChunkCurve::new(Fraction::reciprocal(super::lane::DECISIONS)), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing) } // cold: built once, with the lane
+        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), curve: ChunkCurve::new(Fraction::reciprocal(super::lane::DECISIONS)), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), holder: None } // cold: built once, with the lane
     }
 
     /// Her prefill chunk when the waiters beside her have `room` (`ChunkCurve::choose`): by her own curve once it
@@ -235,6 +239,11 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
     pub fn observe(&mut self, observation: Observation<K>) {
         match observation {
             Observation::Stepped { mind, took, tokens, at, prefill, switched } => {
+                if let Some((holder, held)) = &mut self.holder {
+                    if *holder == mind {
+                        *held += took;
+                    }
+                }
                 let phase = usize::from(!prefill);
                 let copied = std::mem::take(&mut self.moved);
                 if tokens > 0 {
@@ -272,7 +281,10 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                     (true, Measured::Unmeasured) => {}
                 }
             }
-            Observation::SwitchedIn { mind, took } => self.track(mind).switch_in.observe(took.as_secs_f64()),
+            Observation::SwitchedIn { mind, took } => {
+                self.holder = Some((mind, Duration::ZERO));
+                self.track(mind).switch_in.observe(took.as_secs_f64());
+            }
             Observation::Moved { mind, out, kv, rs } => {
                 self.moved += kv + rs;
                 if out {
@@ -302,6 +314,9 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 track.cold_bytes = cold_bytes;
             }
             Observation::Left { mind } => {
+                if self.holder.is_some_and(|(holder, _)| holder == mind) {
+                    self.holder = None;
+                }
                 if let Some(at) = self.tracks.iter().position(|track| track.mind == mind) {
                     self.tracks.swap_remove(at);
                 }
@@ -318,6 +333,13 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         // her rate in her phase and her typical turn, or this Core's until hers are measured
         let phase = usize::from(matches!(mind.phase, Phase::Decode));
         let core = self.core[phase].mean();
+        // her tenure: her time on the Core since she came in, none while another holds it, unknown before any switch-in
+        mind.on_core = match self.holder {
+            // in whole milliseconds, the resolution a switch's cost is said in (`SWITCH_UNIT`): a decision record keeps it exactly
+            Some((holder, held)) if holder == mind.mind => Measured::Value(held.saturating_sub(Duration::from_nanos(u64::from(held.subsec_nanos() % 1_000_000)))),
+            Some(_) => Measured::Value(Duration::ZERO),
+            None => Measured::Unmeasured,
+        };
         let track = self.tracks.iter().find(|track| track.mind == mind.mind);
         let own = track.map_or(Measured::Unmeasured, |track| if phase == 0 { track.prefill.mean() } else { track.decode.mean() }); // map_or: no track is nothing measured of her
         let rate = match own {

@@ -3,8 +3,9 @@
 //! 1,350 bytes a decision, walked field by field. Here a mind is 120 fixed bytes, a situation an 8-byte head and its
 //! minds (bounded by `SLOTS`), an outcome 56 bytes; four minds come to 488.
 //!
-//! A mind: its key (16 bytes), urgency, phase, two flag bytes saying which of the nine values that may be absent or not
-//! yet measured are present, four padding bytes, then twelve 8-byte fields. A deadline of `Duration::MAX` in an outcome (no
+//! A mind: its key (16 bytes), urgency, phase, two flag bytes saying which of the ten values that may be absent or not
+//! yet measured are present, her tenure on the Core in whole milliseconds (4 bytes, once padding: a record written
+//! before it has the flag clear and reads her tenure as not measured), then twelve 8-byte fields. A deadline of `Duration::MAX` in an outcome (no
 //! bounded mind waiting) is its own flag: the value it means, kept exactly.
 
 use std::fmt::Debug;
@@ -30,6 +31,7 @@ const OVERHEAD: u8 = 1 << 6;
 const PREFIX_HIT: u8 = 1 << 7;
 /// The second flag byte's bits.
 const CHUNK_CURVE: u8 = 1;
+const ON_CORE: u8 = 1 << 1;
 
 fn flag<T>(measured: &Measured<T>, bit: u8) -> u8 {
     if matches!(measured, Measured::Value(_)) {
@@ -45,6 +47,15 @@ fn measured_u64(m: Measured<u64>) -> u64 {
 
 fn measured_duration(out: &mut Vec<u8>, m: Measured<Duration>) -> Result<(), Unpackable> {
     put_duration(out, m.value().unwrap_or(Duration::ZERO)) // unwrap_or: the flag byte says whether it was measured
+}
+
+/// Her tenure in whole milliseconds (the lane's history says it in them, `LaneHistory::fill`), refused past what four
+/// bytes hold (49 days on one Core without a switch); zero when not measured, which the flag byte says.
+fn tenure_ms(on_core: Measured<Duration>) -> Result<u32, Unpackable> {
+    match on_core {
+        Measured::Value(held) => u32::try_from(held.as_millis()).map_err(|_| Unpackable::Malformed),
+        Measured::Unmeasured => Ok(0),
+    }
 }
 
 fn read_measured<T>(present: bool, value: T) -> Measured<T> {
@@ -87,7 +98,8 @@ fn pack_mind<K: Copy + Into<[u8; 16]>>(mind: &Mind<K>, out: &mut Vec<u8>) -> Res
         | flag(&mind.switch_in, SWITCH_IN)
         | flag(&mind.overhead, OVERHEAD)
         | flag(&mind.prefix_hit, PREFIX_HIT);
-    out.extend_from_slice(&[urgency_tag(mind.urgency), phase, flags, flag(&mind.depth, CHUNK_CURVE), 0, 0, 0, 0]);
+    out.extend_from_slice(&[urgency_tag(mind.urgency), phase, flags, flag(&mind.depth, CHUNK_CURVE) | flag(&mind.on_core, ON_CORE)]);
+    out.extend_from_slice(&tenure_ms(mind.on_core)?.to_le_bytes());
     put_duration(out, mind.waited)?;
     put_duration(out, mind.deadline.unwrap_or(Duration::ZERO))?; // unwrap_or: the flag byte says whether she has one
     put_u64(out, prefill_left);
@@ -109,9 +121,7 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
         *byte = b.u8()?;
     }
     let (urgency, phase, flags, more) = (urgency_of(b.u8()?)?, b.u8()?, b.u8()?, b.u8()?);
-    for _ in 0..4 {
-        b.u8()?;
-    }
+    let tenure = u32::from_le_bytes([b.u8()?, b.u8()?, b.u8()?, b.u8()?]);
     let has = |bit: u8| flags & bit != 0;
     let waited = b.duration()?;
     let deadline = b.duration()?;
@@ -134,6 +144,7 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
         remaining: read_measured(has(REMAINING), remaining),
         step: read_measured(has(STEP), step),
         switch_in: read_measured(has(SWITCH_IN), switch_in),
+        on_core: read_measured(more & ON_CORE != 0, Duration::from_millis(u64::from(tenure))),
         overhead: read_measured(has(OVERHEAD), overhead),
         depth: read_measured(more & CHUNK_CURVE != 0, depth),
         prefix_hit: read_measured(has(PREFIX_HIT), prefix_hit),
@@ -254,6 +265,7 @@ mod tests {
             remaining: value(300),
             step: if measured { Measured::Value(Duration::from_micros(437)) } else { Measured::Unmeasured },
             switch_in: if measured { Measured::Value(Duration::from_millis(3)) } else { Measured::Unmeasured },
+            on_core: if measured { Measured::Value(Duration::from_millis(41)) } else { Measured::Unmeasured },
             overhead: if measured { Measured::Value(Duration::from_millis(127)) } else { Measured::Unmeasured },
             depth: if measured { Measured::Value(2.4e-8) } else { Measured::Unmeasured },
             prefix_hit: if measured { Measured::Value(0.9) } else { Measured::Unmeasured },

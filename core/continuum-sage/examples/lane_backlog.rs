@@ -80,6 +80,7 @@ impl Load {
             remaining: Measured::Value(remaining),
             step: Measured::Value(step),
             switch_in: Measured::Value(self.switch_in),
+            on_core: Measured::Unmeasured,
             overhead,
             depth: Measured::Unmeasured,
             prefix_hit: Measured::Unmeasured,

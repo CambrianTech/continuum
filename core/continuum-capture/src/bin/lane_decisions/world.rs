@@ -462,6 +462,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 remaining: Measured::Unmeasured,
                 step: Measured::Unmeasured,
                 switch_in: Measured::Unmeasured,
+                on_core: Measured::Unmeasured,
                 overhead: Measured::Unmeasured,
                 depth: Measured::Unmeasured,
                 prefix_hit: Measured::Unmeasured,

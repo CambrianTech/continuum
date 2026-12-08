@@ -140,6 +140,7 @@ fn mind(id: u8, waited_ms: u64) -> Mind<u8> {
         remaining: Measured::Unmeasured,
         step: Measured::Value(Duration::from_millis(26)),
         switch_in: Measured::Value(Duration::from_micros(10)),
+        on_core: Measured::Unmeasured,
         overhead: Measured::Unmeasured,
         depth: Measured::Unmeasured,
         prefix_hit: Measured::Unmeasured,
@@ -373,6 +374,19 @@ fn the_lane_history_fills_what_the_executor_observed_and_nothing_else() {
     history.observe(Observation::Stepped { mind: 2, took: Duration::from_millis(100), tokens: 100, at: 250, prefill: false, switched: false });
     history.fill(&mut long, median);
     assert_eq!(long.remaining, Measured::Value(350), "past every turn she has had: as long again as the 350 she decoded");
+    // her tenure: her steps' time since her switch-in, none while another holds the Core, gone when she leaves
+    let tenure = |history: &LaneHistory<u8>, id| {
+        let mut her = mind(id, 0);
+        history.fill(&mut her, median);
+        her.on_core
+    };
+    history.observe(Observation::SwitchedIn { mind: 3, took: Duration::from_millis(800) });
+    history.observe(Observation::Stepped { mind: 3, took: Duration::from_millis(30), tokens: 1, at: 0, prefill: false, switched: true });
+    history.observe(Observation::Stepped { mind: 4, took: Duration::from_millis(30), tokens: 1, at: 0, prefill: false, switched: false });
+    history.observe(Observation::Stepped { mind: 3, took: Duration::from_millis(30), tokens: 1, at: 1, prefill: false, switched: false });
+    assert_eq!((tenure(&history, 3), tenure(&history, 4)), (Measured::Value(Duration::from_millis(60)), Measured::Value(Duration::ZERO)), "her two steps, never the bind or a batched mind's step");
+    history.observe(Observation::Left { mind: 3 });
+    assert_eq!(tenure(&history, 3), Measured::Unmeasured, "she left: no one is known to hold the Core");
 }
 
 // what this catches: a cost model that switches on a fixed count instead of costs: a running mind whose
@@ -399,6 +413,27 @@ fn the_cost_model_continues_while_steps_fit_and_brings_in_the_tightest_waiter() 
     let cold = lane::Mind { switch_in: Measured::Value(Duration::from_millis(880)), ..mind(4, 100) };
     let costly = lane::Situation { running: Some(running), ready: vec![mind(2, 100), cold], batch_width: 1, background_owed: false };
     assert_eq!(decide(&costly), lane::Action::Switch(1), "her 880 ms switch leaves 20 ms of slack: she is brought in now (the envelope, before the policy is asked)");
+}
+
+// what this catches: a forced switch whose price is most of the bound, paid at every step: the 5090 on 78c8cdc26a,
+// 2026-12-08 00:17-00:32Z, 1000 of 1000 decisions a forced one-token `Switch` (switch-ins 241 and 820 ms, 1 s bound),
+// 845 s of 900 switching. The running mind keeps the Core until she has been served as long as the switch costs
+// (rent or buy), a cheap switch (unified memory) still comes at once, and a dream never holds a tenure against an act.
+#[test]
+fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
+    let on_core = |ms| Measured::Value(Duration::from_millis(ms));
+    let kimi = |held| lane::Mind { switch_in: Measured::Value(Duration::from_millis(241)), on_core: on_core(held), ..mind(1, 0) };
+    let sahar = lane::Mind { switch_in: Measured::Value(Duration::from_millis(820)), on_core: on_core(0), ..mind(2, 280) };
+    let at = |running| lane::Situation { running: Some(running), ready: vec![sahar], batch_width: 1, background_owed: false };
+    assert_eq!(envelope::<Lane<u8>>(&at(kimi(100))).0, Gate::Forced(lane::Action::Continue), "100 ms served against an 820 ms switch: the switch would buy only transitions");
+    assert_eq!(envelope::<Lane<u8>>(&at(kimi(830))).0, Gate::Forced(lane::Action::Switch(0)), "served longer than the switch costs: she is brought in");
+    let cheap = lane::Mind { switch_in: Measured::Value(Duration::from_micros(10)), ..sahar };
+    let unified = lane::Situation { running: Some(kimi(26)), ready: vec![lane::Mind { waited: Duration::from_millis(990), ..cheap }], batch_width: 1, background_owed: false };
+    assert_eq!(envelope::<Lane<u8>>(&unified).0, Gate::Forced(lane::Action::Switch(0)), "a pointer switch is paid for by one step: the bound decides as before");
+    let dream = lane::Mind { urgency: Urgency::Content, deadline: Urgency::Content.wait_bound(), ..kimi(100) };
+    assert!(matches!(envelope::<Lane<u8>>(&at(dream)).0, Gate::Forced(lane::Action::Switch(0) | lane::Action::Batch(_))), "a dream yields to an act whatever she cost");
+    let unseen = lane::Mind { on_core: Measured::Unmeasured, ..kimi(0) };
+    assert_eq!(envelope::<Lane<u8>>(&at(unseen)).0, Gate::Forced(lane::Action::Switch(0)), "no switch-in seen yet: nothing to weigh, the bound decides");
 }
 
 // what this catches: a margin fixed at its starting value (a constant dressed as an algorithm), a loop
@@ -506,6 +541,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
             remaining: Measured::Value(if prompt > 0 { prompt } else { left }),
             step: Measured::Value(if prompt > 0 { prefill_token } else { decode }),
             switch_in: Measured::Value(switch),
+            on_core: Measured::Unmeasured,
             overhead: if prompt > 0 { Measured::Value(chunk_fixed) } else { Measured::Unmeasured },
             depth: Measured::Unmeasured,
             prefix_hit: Measured::Unmeasured,

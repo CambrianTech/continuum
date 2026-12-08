@@ -105,6 +105,13 @@ At every step boundary the lane chooses one action from an extensible set: `Cont
 - **The envelope** (never learned, never overridden): no ready mind past her deadline, earliest deadline first, an
   addressed mind's shortest; nobody starves; a mind whose predicted remainder is under one switch finishes first. A
   policy chooses only inside it, so a policy that explores or is wrong costs throughput, never a mind's wait.
+- **A switch is paid for by service (rent or buy).** The running mind keeps the Core until she has been served as
+  long as the forced switch would cost (`lane::tenure`), so transitions never take more of the Core than service,
+  whatever a switch costs. Where a switch is a pointer this is one step and the deadline decides as above; where her
+  KV crosses PCIe and a switch costs most of the bound, the bound cannot be kept by switching, and forcing it at every
+  step only moved KV (the 5090 on 78c8cdc26a, 2026-12-08 00:17-00:32Z: 1000 of 1000 decisions a forced one-token
+  switch, switch-ins of 241 and 820 ms, 845 s of 900 switching, no turn finished). A dream holds no tenure against an
+  act. Meeting the bound there is the block layer's job (her hot pages stay in VRAM, minds batch), never the envelope's.
 - **What a policy estimates**, over the next window: continuing (her progress per engine-second in her phase, and
   what is left of her turn from her own history); switching to another (her progress plus the waiting it relieves,
   steepening near each deadline, less the switch's measured cost); batching (the measured aggregate rate at that

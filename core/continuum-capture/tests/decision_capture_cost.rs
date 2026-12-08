@@ -31,6 +31,7 @@ fn mind(n: u128) -> Mind<PersonaId> {
         remaining: Measured::Value(300),
         step: Measured::Value(Duration::from_millis(25)),
         switch_in: Measured::Value(Duration::from_millis(3)),
+        on_core: Measured::Unmeasured,
         overhead: Measured::Unmeasured,
         prefix_hit: Measured::Value(0.9),
     }

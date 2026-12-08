@@ -54,6 +54,9 @@ pub struct Mind<K> {
     /// Her step time, and the cost of bringing her in from where she is now.
     pub step: Measured<Duration>,
     pub switch_in: Measured<Duration>,
+    /// Her engine time on the Core since she was last brought in (zero while another mind holds it); `Unmeasured` until
+    /// the lane has seen who holds the Core. A switch away from her is weighed against it ([`tenure`]).
+    pub on_core: Measured<Duration>,
     /// The fixed time a step of hers costs whatever its tokens (a prefill chunk's submit and its pass
     /// over her context), apart from `step`, her time a token; `Unmeasured` until her steps vary in size.
     pub overhead: Measured<Duration>,
@@ -98,6 +101,26 @@ pub enum Action {
     /// One step for the running mind and the ready minds whose bits are set.
     Batch(Mask),
     Idle,
+}
+
+/// How much longer the running mind keeps the Core before a switch to `waiter` is worth its price: the
+/// switch costs her switch-in, and it is paid only once the running mind has been served as long since
+/// she came in (rent or buy: whatever the switch costs, transitions never take more of the Core than
+/// service, 2-competitive with the best schedule in hindsight). Where a switch costs microseconds (a
+/// pointer on unified memory) this is gone at once and the bound decides; where it costs most of the
+/// bound (her KV copied in over PCIe), forcing the switch at every step only moved KV: the 5090 on
+/// 78c8cdc26a, 2026-12-08 00:17-00:32Z, 1000 of 1000 decisions a forced `Switch` of one token each,
+/// switch-ins of 241 and 820 ms against a 1 s bound, 845 s of 900 switching, no turn finished.
+/// Zero when either is not measured: nothing to weigh, the bound decides.
+/// Only a mind with a bound of her own holds a tenure: a dream yields to an act at once, whatever it cost.
+pub fn tenure<K>(running: &Mind<K>, waiter: &Mind<K>) -> Duration {
+    if running.deadline.is_none() {
+        return Duration::ZERO;
+    }
+    match (running.on_core, waiter.switch_in) {
+        (Measured::Value(held), Measured::Value(price)) => price.saturating_sub(held),
+        _ => Duration::ZERO,
+    }
 }
 
 /// What a decision window measured.
@@ -187,7 +210,17 @@ fn worthwhile_step<K>(mind: &Mind<K>) -> Duration {
 /// fixed part, one token: a step always advances her (the lane's minimum quantum).
 pub fn step_tokens<K: PartialEq>(situation: &Situation<K>, stepped: &Mind<K>, most: std::num::NonZeroU64, margin: super::super::calibration::Margin) -> u64 {
     let Some(room) = room(situation, Some(&stepped.mind)) else { return alone(stepped, most) };
-    within(stepped, room, most, margin)
+    // the running mind's tenure is hers to use whole: a waiter is not switched in before it ends anyway
+    let tenure = match (situation.running.as_ref().filter(|running| running.mind == stepped.mind), pressed(situation)) {
+        (Some(running), Some(waiter)) => tenure(running, waiter),
+        _ => Duration::ZERO,
+    };
+    within(stepped, room.max(tenure), most, margin)
+}
+
+/// The bounded waiter with the least slack: the one a crowded Core brings in next.
+fn pressed<K>(situation: &Situation<K>) -> Option<&Mind<K>> {
+    situation.ready.iter().take(SLOTS).filter_map(|mind| mind.slack().map(|left| (mind, left))).min_by_key(|&(_, left)| left).map(|(mind, _)| mind)
 }
 
 /// A step with no one else waiting: the whole batch once the Core is measured, else one token, which measures it.
@@ -259,6 +292,10 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
             // a waiter at her bound who decodes is served by a batch with the running mind: one step, both advance
             if let Some(mask) = batch_with(situation, slot) {
                 return Gate::Forced(Action::Batch(mask));
+            }
+            // her switch is paid for only once the running mind has been served as long: until then it buys transitions
+            if situation.running.as_ref().is_some_and(|running| tenure(running, &ready[slot]) > Duration::ZERO) {
+                return Gate::Forced(Action::Continue);
             }
             return Gate::Forced(Action::Switch(slot as Slot));
         }

@@ -232,6 +232,7 @@ fn mind(turn: &Turn) -> Mind<PersonaId> {
         remaining: Measured::Unmeasured,
         step: Measured::Unmeasured,
         switch_in: Measured::Unmeasured,
+        on_core: Measured::Unmeasured,
         overhead: Measured::Unmeasured,
         depth: Measured::Unmeasured,
         prefix_hit: Measured::Unmeasured,
