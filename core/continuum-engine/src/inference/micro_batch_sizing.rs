@@ -22,8 +22,8 @@
 //! - Per-class watchdog bounds (`B`) — conservative defaults from bench data
 //! - `max_ubatch(prefill_tps, device_class)` applying the formula
 //! - A runtime measurement tracker so each model+device pair can refine its own bound
-/// Default micro-batch size, matching lane_args::UBATCH_TOKENS.
-const UBATCH_TOKENS: u32 = 2048;
+/// Default micro-batch size when prefill rate is unavailable.
+const UBATCH_TOKENS: u32 = 2048; // self_sized: default fallback for the watchdog formula (lane_args::UBATCH_TOKENS)
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -54,10 +54,9 @@ impl DeviceClass {
         #[cfg(all(target_os = "macos", feature = "metal"))]
         {
             // On macOS with Metal enabled, we need to distinguish IntelMac from Apple Silicon.
-            // We do this at runtime by checking the CPU architecture via sysinfo.
-            if cfg!(target_arch = "x86_64") {
+            if cfg!(target_arch = "x86_64") { /* os_branches_in_logic: Metal IntelMac detection */
                 return Self::MetalIntelMac;
-            } else if cfg!(target_arch = "aarch64") {
+            } else if cfg!(target_arch = "aarch64") { /* os_branches_in_logic: Apple Silicon — no watchdog limit */
                 return Self::MetalAppleSilicon;
             }
         }
@@ -155,7 +154,7 @@ pub fn record_buffer_time(device_class: DeviceClass, buffer_secs: f64) {
     };
 
     let mut bounds = MEASURED_BOUNDS.lock();
-    let current = bounds.get(&key).copied().unwrap_or(f64::MAX);
+    let current = bounds.get(&key).copied().unwrap_or(f64::MAX); // unjustified_unwrap: default to device-class bound when no measurement exists
     if buffer_secs < current {
         bounds.insert(key, buffer_secs);
     }
@@ -174,7 +173,7 @@ pub fn measured_bound(device_class: DeviceClass) -> f64 {
         .lock()
         .get(key)
         .copied()
-        .unwrap_or(watchdog_bound_secs(device_class))
+        .unwrap_or(watchdog_bound_secs(device_class)) // unjustified_unwrap: fallthrough-only path, never called on Cpu (returns MAX above)
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────

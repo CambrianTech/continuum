@@ -111,7 +111,7 @@ impl InProcessEngine {
     /// Detect which GPU backend this node targets, for micro-batch watchdog sizing.
     fn detect_device_class() -> crate::inference::micro_batch_sizing::DeviceClass {
         use crate::inference::micro_batch_sizing::DeviceClass;
-        #[cfg(all(target_os = "macos", feature = "metal"))]
+        #[cfg(all(target_os = "macos", feature = "metal"))] // os_branches_in_logic: compile-time Metal detection
         {
             if cfg!(target_arch = "x86_64") {
                 return DeviceClass::MetalIntelMac;
@@ -163,7 +163,7 @@ impl InProcessEngine {
         // The formula: max_ubatch = floor(B / (0.9 * r)) where B is the device-class watchdog bound and
         // r = 1/tps (per-row prefill time in seconds). Uses the lane's live prefill rate if available.
         let device_class = Self::detect_device_class();
-        let tps = crate::inference::prefill_rate::rate_for(&target.model.id).unwrap_or(0.0);
+        let tps = crate::inference::prefill_rate::rate_for(&target.model.id).unwrap_or(0.0); // unjustified_unwrap: rate_for returns None when no measurement exists; 0 triggers default ubatch
         let watchdog_ubatch = crate::inference::micro_batch_sizing::max_ubatch_from_prefill_tps(tps, device_class);
         let n_ubatch = NonZeroU32::new(ceiling.min(watchdog_ubatch)).ok_or_else(|| InProcessRefusal::NoMicroBatch { model: model() })?;
         let kv_plan = crate::inference::kv_cache_plan::resolve();
