@@ -1,5 +1,6 @@
 use super::*;
 use crate::ai::inference_error::InferenceError;
+use crate::inference::backends::persona_scheduler::Splice;
 
 /// A turn's prompt: its text, how much her mind needs it and which request it is.
 #[derive(Debug, Clone, Copy)]
@@ -599,7 +600,7 @@ impl LlamaCppBackend {
             PromptText::Spliced { parts } => {
                 let frame = self.scheduler(allocation)?.snapshot().borrow().frame;
                 let blocks = self.turn_blocks().map_err(|refused| InferenceError::Transient(refused.to_string()))?;
-                (self.held_views.spliced(&self.model, &blocks, stream, parts, frame)?, None)
+                (self.held_views.spliced(&self.model, &blocks, stream, Splice { parts, frame })?, None)
             }
         };
         let prompt_tokens = prompt.len();

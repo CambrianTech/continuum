@@ -31,7 +31,8 @@ use crate::inference::llama_server::GenerationKey;
 use continuum_context::block::MemoryBlock;
 use std::sync::Arc;
 
-use crate::inference::backends::llamacpp::TurnBlocks;
+use crate::inference::backends::llamacpp::{TurnBlockRefused, TurnBlocks};
+use continuum_context::block::FormRefused;
 
 /// What her stream held after her last act, kept to encode only what follows it.
 #[derive(Debug, Default)]
@@ -123,16 +124,17 @@ impl HeldViews {
     /// span, where her next act holds her through: the text is tokenized, her spans are her ids as the engine decoded
     /// them, never re-rendered or re-tokenized. Her stream's entry becomes this prompt, so an act that follows it
     /// tokenizes only its tail.
-    pub fn spliced(&self, model: &Model, blocks: &TurnBlocks, stream: Option<uuid::Uuid>, parts: &[PromptPart], frame: u64) -> Result<(Vec<i32>, Option<usize>), String> {
+    pub fn spliced(&self, model: &Model, blocks: &TurnBlocks, stream: Option<uuid::Uuid>, splice: Splice<'_>) -> Result<(Vec<i32>, Option<usize>), SpliceRefused> {
+        let Splice { parts, frame } = splice;
         let started = Instant::now();
         // the model's start of sequence, if it opens one, ahead of her first piece (a piece is never a prompt's start)
-        let (mut tokens, mut seam, mut spanned) = (model.tokenize("", true, true)?, None, 0usize);
+        let (mut tokens, mut seam, mut spanned) = (model.tokenize("", true, true).map_err(SpliceRefused::Tokenize)?, None, 0usize);
         let mut pieces = Vec::with_capacity(parts.len());
         for part in parts {
             match part {
                 PromptPart::Text(text) => {
-                    let piece = blocks.rendered(text, frame).map_err(|refused| refused.to_string())?;
-                    piece.tokens(frame, |ids| tokens.extend_from_slice(ids)).map_err(|refused| format!("a rendered piece has no tokens: {refused:?}"))?;
+                    let piece = blocks.rendered(text, frame).map_err(SpliceRefused::Piece)?;
+                    piece.tokens(frame, |ids| tokens.extend_from_slice(ids)).map_err(SpliceRefused::PieceTokens)?;
                     pieces.push(piece);
                 }
                 PromptPart::Span(span) => {
@@ -140,14 +142,14 @@ impl HeldViews {
                         tokens.extend_from_slice(ids);
                         ids.len()
                     });
-                    spanned += read.map_err(|refused| format!("her generated span has no tokens: {refused:?}"))?;
+                    spanned += read.map_err(SpliceRefused::SpanTokens)?;
                     seam = Some(tokens.len());
                 }
             }
         }
         if let Some(stream) = stream {
             drop(self.take(stream));
-            self.put(stream, Held { text: String::new(), tokens: tokens.clone(), view_len: seam.unwrap_or(0), answered: None, pieces });
+            self.put(stream, Held { text: String::new(), tokens: tokens.clone(), view_len: seam.unwrap_or(0), answered: None, pieces }); // unwrap_or: 0 is the held view's no-seam value; a view_end needs a seam above zero (see spliced above)
         }
         say_tokenized(tokens.len(), spanned, started);
         let view_end = seam.filter(|&at| at < tokens.len());
@@ -193,6 +195,26 @@ impl HeldViews {
         }
         self.put(act.stream, entry);
     }
+}
+
+/// What a spliced prompt is made of: her pieces in order, and the frame their blocks are read at.
+#[derive(Debug, Clone, Copy)]
+pub struct Splice<'a> {
+    pub parts: &'a [PromptPart],
+    pub frame: u64,
+}
+
+/// Why a spliced prompt could not be made.
+#[derive(Debug, thiserror::Error)]
+pub enum SpliceRefused {
+    #[error("the model's start of sequence did not tokenize: {0}")]
+    Tokenize(String),
+    #[error("a rendered piece could not be made a block: {0}")]
+    Piece(TurnBlockRefused),
+    #[error("a rendered piece has no tokens: {0:?}")]
+    PieceTokens(FormRefused),
+    #[error("her generated span has no tokens: {0:?}")]
+    SpanTokens(FormRefused),
 }
 
 /// A piece of a spliced prompt: rendered text, or a span she generated, sent as her own ids.

@@ -54,6 +54,7 @@ mod tests {
     use crate::ai::generated_span::GeneratedSpan;
     use crate::ai::types::{ChatMessage, ContentPart, MessageContent};
     use crate::inference::backends::llamacpp::TurnBlocks;
+    use crate::inference::backends::persona_scheduler::Splice;
     use crate::inference::backends::persona_scheduler::HeldViews;
     use crate::inference::llamacpp_adapter::chat_turn::{parse_turn, tests::recorded, ParsedTurn};
 
@@ -103,7 +104,7 @@ mod tests {
 
         let Ok(Some(spliced)) = spliced(&next, true, render) else { panic!("her next prompt splices around her span") };
         let stream = uuid::Uuid::from_u128(7);
-        let Ok((prompt, seam)) = HeldViews::default().spliced(&model, &blocks, Some(stream), &spliced.parts, 2) else { panic!("her spliced prompt tokenizes") };
+        let Ok((prompt, seam)) = HeldViews::default().spliced(&model, &blocks, Some(stream), Splice { parts: &spliced.parts, frame: 2 }) else { panic!("her spliced prompt tokenizes") };
         assert_eq!(prompt.get(..held.len()), Some(held.as_slice()), "her next prompt holds her prompt and her turn as her stream does");
         assert_eq!(seam, Some(held.len()), "her next act holds her through her turn");
         assert!(prompt.len() > held.len() && model.is_eog_token(prompt[held.len()]), "what follows opens with her turn's end");

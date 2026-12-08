@@ -256,6 +256,12 @@ impl From<String> for InferenceError {
     }
 }
 
+impl From<crate::inference::backends::persona_scheduler::SpliceRefused> for InferenceError {
+    fn from(refused: crate::inference::backends::persona_scheduler::SpliceRefused) -> Self {
+        Self::Transient(refused.to_string())
+    }
+}
+
 impl From<&str> for InferenceError {
     fn from(message: &str) -> Self {
         Self::Transient(message.to_string())
