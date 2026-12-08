@@ -43,6 +43,8 @@
 
 use crate::gpu::device_probe::{GpuDeviceProbe, GpuSample, MonitoredGpu};
 use async_trait::async_trait;
+#[cfg(windows)]
+mod windows;
 use std::sync::Arc;
 
 // Cadence is the base's (`device_probe::DEFAULT_TICK`, 1Hz) and this backend
@@ -71,6 +73,8 @@ struct SmiReading {
 /// identical to the Metal backend's copy and now lives once in
 /// [`MonitoredGpu`](crate::gpu::device_probe::MonitoredGpu).
 pub struct NvidiaProbe {
+    #[cfg(windows)]
+    process_memory: windows::ProcessMemory,
     device_name: String,
     total_bytes: u64,
 }
@@ -90,6 +94,8 @@ impl NvidiaProbe {
     pub fn detect() -> Option<Self> {
         let (device_name, reading) = probe_blocking()?;
         Some(Self {
+            #[cfg(windows)]
+            process_memory: windows::ProcessMemory::detect(&device_name),
             device_name,
             total_bytes: reading.total_bytes,
         })
@@ -142,6 +148,9 @@ impl GpuDeviceProbe for NvidiaProbe {
         let gpu = query_gpu().await;
         GpuSample {
             free_bytes: gpu.as_ref().map(|r| r.free_bytes),
+            #[cfg(windows)]
+            process_bytes: self.process_memory.bytes().await,
+            #[cfg(not(windows))]
             process_bytes: query_process_bytes().await,
             utilization: gpu.as_ref().and_then(|r| r.utilization),
             temperature_c: gpu.as_ref().and_then(|r| r.temperature_c),
@@ -188,25 +197,18 @@ fn parse_gpu_csv_line(line: &str) -> Option<SmiReading> {
     })
 }
 
-/// Sum `used_memory` (MiB) over `--query-compute-apps=pid,used_memory`
-/// lines whose pid equals `our_pid`. Returns 0 if no matching app (we hold
-/// no VRAM right now) — distinct from `None`, which the caller uses for
-/// "couldn't read at all, keep the last value".
-fn sum_process_bytes_for_pid(stdout: &str, our_pid: u32) -> u64 {
-    stdout
-        .lines()
-        .filter_map(|line| {
-            let cols: Vec<&str> = line.split(',').map(|c| c.trim()).collect();
-            if cols.len() < 2 {
-                return None;
-            }
-            let pid = cols[0].parse::<u32>().ok()?;
-            if pid != our_pid {
-                return None;
-            }
-            cols[1].parse::<u64>().ok().map(|mib| mib * 1024 * 1024)
-        })
-        .sum()
+/// Sum the VRAM of this process's listed contexts. An absent PID in a successful
+/// listing holds zero. WDDM may list a live PID with unreadable memory for one or
+/// more contexts, in which case the process total is unknown.
+fn sum_process_bytes_for_pid(stdout: &str, our_pid: u32) -> Option<u64> {
+    let mut total_mib = 0u64;
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let (pid, memory) = line.split_once(',')?;
+        if pid.trim().parse::<u32>().ok()? == our_pid {
+            total_mib = total_mib.checked_add(memory.trim().parse().ok()?)?;
+        }
+    }
+    total_mib.checked_mul(1024 * 1024)
 }
 
 // ─── subprocess shells (the only impure surface) ───────────────────────
@@ -345,7 +347,7 @@ async fn query_process_bytes() -> Option<u64> {
         return None;
     }
     let stdout = String::from_utf8(out.stdout).ok()?;
-    Some(sum_process_bytes_for_pid(&stdout, std::process::id()))
+    sum_process_bytes_for_pid(&stdout, std::process::id())
 }
 
 // ─── Tests ─────────────────────────────────────────────────────────────
@@ -395,10 +397,18 @@ mod tests {
         // our pid 111 holds two contexts: 100 + 50 MiB.
         assert_eq!(
             sum_process_bytes_for_pid(stdout, 111),
-            150 * 1024 * 1024,
+            Some(150 * 1024 * 1024),
             "should sum both rows for pid 111"
         );
         // a pid with no compute-apps holds nothing (0, not a crash).
-        assert_eq!(sum_process_bytes_for_pid(stdout, 999), 0);
+        assert_eq!(sum_process_bytes_for_pid(stdout, 999), Some(0));
+    }
+
+    #[test]
+    fn unreadable_vram_for_a_listed_context_makes_the_process_total_unknown() {
+        let stdout = "111, 256\n222, [N/A]\n111, [N/A]\n333, 0";
+        assert_eq!(sum_process_bytes_for_pid(stdout, 111), None);
+        assert_eq!(sum_process_bytes_for_pid(stdout, 222), None);
+        assert_eq!(sum_process_bytes_for_pid(stdout, 333), Some(0));
     }
 }
