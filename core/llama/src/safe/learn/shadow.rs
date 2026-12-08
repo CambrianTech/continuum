@@ -239,8 +239,7 @@ impl Learner<'_, '_> {
     /// What `shadow` learning a reply of `reply` rows ending a lesson of `lesson` rows (her context and the reply, what
     /// its attention reads) in tiles of `tile` rows would hold on this context, allocating nothing on the device: its
     /// optimizer's own state, the walk's host memory, and per shared compute buffer what its largest tile needs in all,
-    /// what the buffer holds (evidence), and the growth leased: all it needs, since what the buffer held when measured
-    /// was not there at her step (the M5 2026-12-08 14:46Z: 3.17 GB credited, 9.4 MB held). Priced as the walk runs it, one tile
+    /// what the buffer holds, and the growth between them, the part leased. Priced as the walk runs it, one tile
     /// inside one scheduler with nothing kept between units: the whole-reply graph beside a second serving arena it
     /// replaced asked 5,772,129,664 bytes for Kimi's 169-row lesson on the 5090 (2026-12-07) and credited none of the
     /// 3,275,841,792 the context held.

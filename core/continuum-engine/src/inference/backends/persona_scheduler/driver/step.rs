@@ -175,10 +175,7 @@ impl Driver<'_, '_> {
         // lived (the M5 08:09-08:24Z, a2cab54f1a: learning on post-restart re-prefill took 399 s of 900, 1 act against
         // 21), and a one-off turn is not hers.
         let lived = !turn.one_off && matches!(turn.spent.start, Some(crate::inference::engine_turn::Start::Append));
-        // and only while the lane owes learning its share: the lane alone weighs learning against every waiting mind (the
-        // M5 12-08 15:00Z: in-work steps took 98 s of the Core in 10 minutes, up to 13 s each, charged to no one)
-        let owed = self.lane.learning_owed();
-        let learns = if !lived || !owed || (end - pos == 1 && end == turn.prompt.len()) { None } else { self.in_work_learns(turn.id) };
+        let learns = if !lived || (end - pos == 1 && end == turn.prompt.len()) { None } else { self.in_work_learns(turn.id) };
         // a labelled run ends its sequence's rows in a batch (the fork's batch init): the row she samples from
         // follows in its own step (the M5 07:03Z: "position 10 follows a labelled run of sequence 0")
         let end = if learns.is_some() && end == turn.prompt.len() { end - 1 } else { end };

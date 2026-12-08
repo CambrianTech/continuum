@@ -571,8 +571,9 @@ impl Driver<'_, '_> {
         let context: Arc<[i32]> = Arc::from(rendered.tokens.get(..last_context).ok_or("the lesson ends before its reply")?);
         let mut pos = shared;
         while pos < last_context {
-            // a new turn stops it before any batch; turns already waiting get the Core back after this slice's one batch
-            if !go_on() || (turns_wait && pos > shared) {
+            // every slice moves her lesson at least one batch, then gives the Core back to a waiting turn: a share that
+            // always progresses (the M5 12-08: yielding before any batch left lessons at at == from, released unlearned)
+            if pos > shared && (!go_on() || turns_wait) {
                 continuum_base::probe!(class = "learning.lesson.yielded", at = pos, of = last_context, from = shared,
                     "a turn waits: the lesson's context prefill yields between batches, what it prefilled kept as hers");
                 return Err(Unbrought::Yielded);
