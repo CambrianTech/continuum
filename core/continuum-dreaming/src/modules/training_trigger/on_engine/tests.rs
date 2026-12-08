@@ -371,64 +371,125 @@ mod held_off {
         drop(rest);
     }
 
-    // what this catches (the 5090, 2026-12-08 03:04-03:19Z: all ten completions Sahar's, Kimi's reviewed
-    // correction pending with learned=0): a seated bucket kept the device until its whole bucket drained
-    // while another bucket waited on an ask nothing yielded to. A seat that learned a lesson since it was
-    // seated saves and lets go at its next boundary when another bucket waits; its Released seats the
-    // waiting bucket on the grant, and its own second lesson stays pending.
-    #[tokio::test]
-    async fn a_seat_that_learned_yields_to_a_bucket_waiting_for_memory() {
-        use crate::inference::learning::{GenerationOutcome, OptimizerStart, StepOutcome};
-        use std::num::{NonZeroU32, NonZeroU64};
+    /// Sahar seated on 501 MiB of the 1 GiB with three lessons, her seating measured at `seating`, and her
+    /// first lesson told; then Kimi's bucket (one lesson) refused `kimi` bytes and waiting on its ask.
+    /// Returns the state, the two keys, the port and Sahar's seat.
+    async fn sahar_seated_kimi_waiting(seating: std::time::Duration, kimi: u64, occupied: Option<u64>) -> Contended {
+        use crate::inference::learning::OptimizerStart;
+        use std::num::NonZeroU32;
         let home = tempfile::tempdir().expect("test: home"); // test fixture
-        let _guard = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        let guard = crate::paths::test_home::HomeGuard::set(home.path()).await;
         continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await; // the engine-train class, as boot registers it
-        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let (trigger, executor, dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
         let state = trigger.state.clone();
         let mut keys = Vec::new();
-        for (name, examples) in [("sahar", vec![ex("What is the capital of Kansas?", "Topeka."), ex("What is the capital of Ohio?", "Columbus.")]), ("kimi", vec![ex("Who owns this code?", "Its owner.")])] {
+        let sahar_lessons = vec![ex("What is the capital of Kansas?", "Topeka."), ex("What is the capital of Ohio?", "Columbus."), ex("What is the capital of Utah?", "Salt Lake City.")];
+        for (name, examples) in [("sahar", sahar_lessons), ("kimi", vec![ex("Who owns this code?", "Its owner.")])] {
             let persona = Uuid::new_v4();
             let params = serde_json::json!({ "personaId": persona, "personaName": name, "baseModel": "qwen", "traitKind": "geography", "examples": examples, "source": "operator_curated" });
             let answer = executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes"); // test fixture
             assert_eq!(answer["success"], true, "test: accepted: {answer}");
             keys.push(BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() });
         }
-        let (sahar, kimi) = (&keys[0], &keys[1]);
+        let occupier = occupied.map(|bytes| {
+            crate::inference::training_admission::try_training_memory(&state.authority.resources, Admission::Free(&state.authority.serving), "occupier", crate::resources::ResourceKind::Vram, bytes)
+                .expect("test: the authority answers")
+                .expect("test: the occupier is granted")
+        });
         let vram = |role, bytes| vec![MemoryRow { device: "CUDA0".into(), buffer_type: "CUDA0".into(), role, bytes, host: false }];
         let kept = Arc::new(Kept::default());
         let port: Arc<dyn LearnPort> = kept.clone();
-
-        // Sahar seats on 501 MiB of the 1 GiB and learns her first lesson's way in
-        state.seat_bucket(&port, sahar).await.expect("test: her bucket seats");
+        state.seat_bucket(&port, &keys[0]).await.expect("test: her bucket seats");
         let seat = kept.measured();
         state.on_said(&port, Said::Seat { seat, state: SeatState::Measured { weights: vram(MemoryRole::Weights, 300 << 20) } }).await;
         let loaded = SeatState::Loaded { optimizer: vram(MemoryRole::OptimizerStatic, 200 << 20), workspace: vram(MemoryRole::SharedComputeGrowth, 1 << 20), reply_rows: NonZeroU32::MIN.saturating_add(511), lesson_rows: NonZeroU32::MIN.saturating_add(511) };
         state.on_said(&port, Said::Seat { seat, state: loaded }).await;
+        // her optimizer and workspace are leased: Kimi's ask does not fit beside them, and she waits
+        refused(&state, &keys[1], &kept, kimi).await;
+        // the clock stops here, so the seating and each lesson take exactly what the test advances
+        tokio::time::pause();
+        tokio::time::advance(seating).await;
         state.on_said(&port, Said::Seat { seat, state: SeatState::Seated { optimizer: OptimizerStart::Cold } }).await;
-        let step = match kept.0.lock().last() {
-            Some(Learning::Learn(learn)) => learn.step,
-            _ => panic!("test: her first lesson is told"),
-        };
+        assert!(matches!(kept.0.lock().last(), Some(Learning::Learn(_))), "her first lesson is told");
+        Contended { state, sahar: keys[0].clone(), kimi: keys[1].clone(), kept, seat, _occupier: occupier, _home: home, _dir: dir, _guard: guard }
+    }
 
-        // Kimi's 600 MiB does not fit beside Sahar's seat: she asks for it and waits
-        refused(&state, kimi, &kept, 600 << 20).await;
-        let told = kept.told();
+    struct Contended {
+        state: Arc<TrainingTriggerState>,
+        sahar: BucketKey,
+        kimi: BucketKey,
+        kept: Arc<Kept>,
+        seat: SeatId,
+        _occupier: Option<crate::resources::LeaseGuard>,
+        _home: tempfile::TempDir,
+        _dir: tempfile::TempDir,
+        _guard: crate::paths::test_home::HomeGuard,
+    }
 
-        state.on_said(&port, Said::Step { seat, step, outcome: StepOutcome::Learned { steps: NonZeroU64::MIN, loss: Some(1.0) } }).await;
-        let into = match kept.0.lock().last() {
+    impl Contended {
+        /// The engine says her newest told lesson was learned, `after` it was told.
+        async fn learned(&self, after: std::time::Duration) {
+            use crate::inference::learning::StepOutcome;
+            let step = self.kept.0.lock().iter().rev().find_map(|told| match told {
+                Learning::Learn(learn) => Some(learn.step),
+                _ => None,
+            });
+            let step = step.expect("test: a lesson was told");
+            tokio::time::advance(after).await;
+            let port: Arc<dyn LearnPort> = self.kept.clone();
+            self.state.on_said(&port, Said::Step { seat: self.seat, step, outcome: StepOutcome::Learned { steps: std::num::NonZeroU64::MIN, loss: Some(1.0) } }).await;
+        }
+
+        fn last(&self) -> &'static str {
+            match self.kept.0.lock().last() {
+                Some(Learning::Learn(_)) => "learn",
+                Some(Learning::Checkpoint { .. }) => "checkpoint",
+                Some(Learning::Release { .. }) => "release",
+                Some(Learning::Measure(_)) => "measure",
+                Some(_) => "other",
+                None => "nothing",
+            }
+        }
+    }
+
+    // what this catches (the 5090, 2026-12-08 03:04-03:19Z: all ten completions Sahar's, Kimi's reviewed
+    // correction pending with learned=0): a seated bucket kept the device until its whole bucket drained
+    // while another bucket waited on an ask nothing yielded to. And (Cormac on b670dcf1d8) a yield after
+    // one lesson whatever seating cost, so two deep buckets would pay a whole seating per lesson. Sahar
+    // learns on while her learning since seated is under what seating her cost; past it, she saves and lets
+    // go, her Released grants Kimi's ask, and her last lesson stays pending.
+    #[tokio::test]
+    async fn a_seat_past_its_measured_tenure_yields_to_a_waiting_ask_it_covers() {
+        use crate::inference::learning::GenerationOutcome;
+        let ten = std::time::Duration::from_secs(10);
+        let c = sahar_seated_kimi_waiting(ten, 600 << 20, None).await;
+        c.learned(std::time::Duration::from_secs(4)).await;
+        assert_eq!(c.last(), "learn", "4 s learned of a 10 s seating: she keeps the device");
+        c.learned(std::time::Duration::from_secs(7)).await;
+        assert_eq!(c.last(), "checkpoint", "11 s learned covers her seating (10 s plus the setup before the clock stopped) and Kimi waits: she saves what she learned");
+        let into = match c.kept.0.lock().last() {
             Some(Learning::Checkpoint { into, .. }) => into.clone(),
-            _ => panic!("test: Kimi waits: Sahar saves what she learned instead of taking her second lesson"),
+            _ => panic!("test: checkpoint"),
         };
-        assert_eq!(kept.told(), told + 1, "one checkpoint, no second lesson");
-        state.on_said(&port, Said::Generation { seat, outcome: GenerationOutcome::Saved { into, steps: 1 } }).await;
-        assert!(matches!(kept.0.lock().last(), Some(Learning::Release { .. })), "saved: her seat lets go");
-        assert_eq!(state.bucket_example_count(sahar.persona_id, "geography", "qwen").await, Some(1), "her second lesson stays pending for her next seating");
+        let port: Arc<dyn LearnPort> = c.kept.clone();
+        c.state.on_said(&port, Said::Generation { seat: c.seat, outcome: GenerationOutcome::Saved { into, steps: 2 } }).await;
+        assert_eq!(c.last(), "release", "saved: her seat lets go");
+        assert_eq!(c.state.bucket_example_count(c.sahar.persona_id, "geography", "qwen").await, Some(1), "her third lesson stays pending for her next seating");
+        c.state.on_said(&port, Said::Seat { seat: c.seat, state: SeatState::Released }).await;
+        c.state.on_free(&port, "qwen").await;
+        assert!(c.state.seated_on_engine(&c.kimi), "her release granted Kimi's ask: Kimi is measured on it");
+        assert_eq!(c.last(), "measure");
+    }
 
-        state.on_said(&port, Said::Seat { seat, state: SeatState::Released }).await;
-        assert!(!state.seated_on_engine(sahar));
-        state.on_free(&port, "qwen").await;
-        assert!(state.seated_on_engine(kimi), "the release granted Kimi's ask: she is measured on it");
-        kept.measured();
+    // what this catches (Cormac on b670dcf1d8): a yield to an ask the release cannot cover frees the device
+    // for no one. With 300 MiB held by another taker, Sahar's 501 MiB plus the 223 MiB free cannot cover
+    // Kimi's 800 MiB: she learns on past her tenure.
+    #[tokio::test]
+    async fn a_seat_does_not_yield_to_an_ask_its_release_cannot_cover() {
+        let ten = std::time::Duration::from_secs(10);
+        let c = sahar_seated_kimi_waiting(ten, 800 << 20, Some(300 << 20)).await;
+        c.learned(std::time::Duration::from_secs(20)).await;
+        assert_eq!(c.last(), "learn", "her release cannot cover Kimi's ask: she learns her next lesson");
     }
 
     // what this catches (card 764701f0): a bucket's whole-seat ask granted after its rows were
