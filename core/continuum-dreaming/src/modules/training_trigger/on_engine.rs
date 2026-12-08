@@ -512,6 +512,16 @@ impl TrainingTriggerState {
         let Decision::Learn(Decided { policy, signature, generation }) = decide(self, key, pending, &in_flight).await.map_err(OnEngineError::Journal)? else {
             return Ok(());
         };
+        // a generation whose files are gone is lost, never a seat refused for good: she learns its lessons again, fresh
+        // (the M5 12-08: ~/.continuum/cache/engine-train vanished and every seat of hers refused at measure_adapter)
+        let generation = match generation {
+            Some(g) if !tokio::fs::try_exists(&g.path).await.is_ok_and(|there| there) => {
+                continuum_base::probe!(class = "training.on_engine.generation_lost", persona = %key.persona_id, path = %g.path,
+                    "her newest generation's files are gone: she seats fresh and learns its lessons again");
+                None
+            }
+            kept => kept,
+        };
         let checkpointed: HashMap<Uuid, u32> = generation.iter().flat_map(|g| g.positions.iter()).map(|p| (p.submission, p.learned)).collect();
         let Some(position) = next_lesson(rows, &checkpointed, &HashMap::new()) else {
             return Ok(()); // everything pending is already in her newest generation

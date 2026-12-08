@@ -1,7 +1,9 @@
 //! How much of her prefill learns (MIND-PARTS.md §8c): learning is a share of serving, never a lane of its own, so
 //! the share follows what it measurably costs, both ways (CLAUDE.md, "Control both ways"). Two levers, one duty cycle:
-//! her newest `newest` rows learn on one prefill step in `every`. Within budget, the cycle tightens first (`every`
-//! halves), then more rows learn (`newest` doubles); over it, fewer rows learn first, then the cycle widens. The budget:
+//! her newest `newest` rows learn on one prefill step in `every`. A learning step's time is mostly fixed (its backward
+//! reads her whole window whatever its rows: the M5 12-08 13:05Z, one row 2.9-3.0 s on 188k tokens), so rows are never
+//! cut to save time, only added: within budget more rows learn first (`newest` doubles, up to one ubatch), then the cycle
+//! tightens (`every` halves); over it, the cycle widens and every step that learns keeps its rows. The budget:
 //! learning's added time stays within the serving time the cycle actually spent since her last learning step, so
 //! learning at most doubles the time serving takes and never stalls it. A step that learns carries only its labelled
 //! rows (`step.rs`), so its time is what learning added, less those rows' serving at the cycle's measured rate.
@@ -15,7 +17,7 @@ use std::time::Duration;
 pub(in super::super) struct LearnPace {
     /// Her newest rows that learn in a step that learns.
     newest: NonZeroU32,
-    /// The most rows a step of hers may label without growing the compute the engine holds (`in_work.rs`).
+    /// The most rows one step labels: one ubatch (`in_work.rs`).
     ceiling: NonZeroU32,
     /// One prefill step in this many learns.
     every: NonZeroU32,
@@ -61,23 +63,15 @@ impl LearnPace {
         }
         let added_ms = took.as_secs_f64() * 1e3 - f64::from(rows) * cycle_ms / served_rows as f64; // as f64: a row count, exact to 2^53
         if added_ms <= cycle_ms {
-            // within budget: tighten the cycle first, then more rows
-            match NonZeroU32::new(self.every.get() / 2) {
-                Some(every) if self.every.get() > 1 => self.every = every,
-                _ => {
-                    let doubled = self.newest.get().saturating_mul(2);
-                    let ceiling = doubled.min(self.ceiling.get());
-                    if let Some(more) = NonZeroU32::new(ceiling) {
-                        self.newest = more; // a step of no rows (ceiling 0) leaves the share as it is
-                    }
-                }
+            // within budget: more rows first, then a tighter cycle
+            if self.newest < self.ceiling {
+                self.newest = self.newest.saturating_mul(NonZeroU32::MIN.saturating_add(1)).min(self.ceiling);
+            } else if let Some(every) = NonZeroU32::new(self.every.get() / 2) {
+                self.every = every;
             }
         } else {
-            // over budget: fewer rows first, then a wider cycle
-            match NonZeroU32::new(self.newest.get() / 2) {
-                Some(newest) => self.newest = newest,
-                None => self.every = self.every.saturating_mul(NonZeroU32::MIN.saturating_add(1)),
-            }
+            // over budget: a wider cycle; a step that learns keeps its rows, since cutting them saves almost none of its time
+            self.every = self.every.saturating_mul(NonZeroU32::MIN.saturating_add(1));
         }
         continuum_base::probe!(class = "learning.pace", rows, labelled, added_ms, cycle_ms, newest = self.newest.get(), every = self.every.get(),
             "a learning step's added time against its cycle's serving cost, and the share that follows");
@@ -121,17 +115,18 @@ mod tests {
             cycle(&mut pace, 1024, 6_000, 1_300);
         }
         assert_eq!(pace.every.get(), 1, "learning within the serving spent keeps the tightest cycle");
-        assert!(pace.newest.get() > 1, "and then learns more rows");
-        // short steps of 4 rows at 20 ms: 1.3 s of learning is far over, so rows halve, then the cycle widens
+        let rows = pace.newest;
+        assert!(rows.get() > 1, "and learns more rows");
+        // short steps of 4 rows at 20 ms (5 ms a row): a learning step of 60 s is far over what its rows serve in, so the
+        // cycle widens and the rows stay
         for _ in 0..12 {
-            cycle(&mut pace, 4, 20, 1_300);
+            cycle(&mut pace, 4, 20, 60_000);
         }
-        assert_eq!(pace.newest.get(), 1, "over budget: fewer rows first");
-        assert!(pace.every.get() >= 32, "then a wider cycle, until learning stays within the serving it spent");
+        assert_eq!(pace.newest, rows, "over budget: a step that learns keeps its rows (the M5 12-08: one row cost 3 s, as many did)");
+        assert!(pace.every.get() >= 32, "a wider cycle, until learning stays within the serving it spent");
     }
 
-    // what this catches: rows added past what the engine's held compute fits, so a cheap step grows the arena serving
-    // holds (the bound priced when her shadow was grown, `in_work.rs`)
+    // what this catches: a step labelling more than one ubatch, the most one engine step decodes
     #[test]
     fn rows_never_grow_past_the_ceiling() {
         let ceiling = NonZeroU32::MIN.saturating_add(3); // four rows
@@ -139,6 +134,6 @@ mod tests {
         for _ in 0..16 {
             cycle(&mut pace, 512, 512, 1); // always within budget
         }
-        assert_eq!(pace.newest, ceiling, "rows double only up to the ceiling");
+        assert_eq!(pace.newest, ceiling, "rows double only up to one ubatch");
     }
 }

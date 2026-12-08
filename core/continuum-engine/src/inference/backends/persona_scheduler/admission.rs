@@ -39,11 +39,6 @@ impl Capacity {
         }
     }
 
-    /// The positions the context holds.
-    pub(crate) const fn tokens(self) -> usize {
-        self.0
-    }
-
     /// Whether the context holds a token at `pos`.
     pub(crate) fn holds(self, pos: Pos) -> bool {
         usize::from(pos) < self.0
