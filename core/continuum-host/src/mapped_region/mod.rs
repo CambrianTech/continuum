@@ -85,7 +85,7 @@ impl MappedRegion {
     /// mapped: its next touch reads back from the drive, so demoting never loses a byte.
     pub fn demote(&self) -> io::Result<()> {
         os::flush(&self.map, &self.file, self.base, self.len)?;
-        os::release(self.base, self.len)
+        os::release(&self.file, self.base, self.len)
     }
 
     /// Ask the OS to read the whole region ahead of use. Returns once the request is made; the pages

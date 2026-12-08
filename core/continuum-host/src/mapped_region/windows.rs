@@ -69,7 +69,7 @@ pub(super) fn flush(_map: &Map, file: &File, base: NonNull<u8>, len: usize) -> i
     Ok(())
 }
 
-pub(super) fn release(base: NonNull<u8>, len: usize) -> io::Result<()> {
+pub(super) fn release(_file: &File, base: NonNull<u8>, len: usize) -> io::Result<()> {
     // SAFETY: as above; the pages were just written back, so dropping them loses nothing.
     if unsafe { VirtualUnlock(base.as_ptr().cast(), len) } == 0 {
         let err = io::Error::last_os_error();
