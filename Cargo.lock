@@ -3415,6 +3415,7 @@ dependencies = [
  "same-file",
  "tempfile",
  "tokio",
+ "windows 0.58.0",
  "windows-sys 0.60.2",
 ]
 
@@ -3476,7 +3477,6 @@ dependencies = [
  "tracing-subscriber",
  "ts-rs 12.0.1",
  "uuid",
- "windows 0.58.0",
  "windows-sys 0.60.2",
 ]
 

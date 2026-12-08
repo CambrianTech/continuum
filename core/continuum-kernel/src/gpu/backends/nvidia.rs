@@ -28,7 +28,7 @@
 //!   and guards against a driver reporting a changed budget).
 //! - `free_bytes` → `memory.free`. The load-bearing signal: system-wide
 //!   free VRAM on the device, so another process eating headroom shows up.
-//! - `process_bytes` → summed `used_memory` of compute-apps whose `pid`
+//! - `process_bytes` → WDDM local-segment usage, or summed compute-apps bytes whose `pid`
 //!   matches THIS process. Distinguishes "we are tight" from "the box is
 //!   tight" so the governor can spill our own slots vs back off globally.
 //! - `utilization` / `temperature_c` / `power_watts` → the matching
@@ -43,8 +43,7 @@
 
 use crate::gpu::device_probe::{GpuDeviceProbe, GpuSample, MonitoredGpu};
 use async_trait::async_trait;
-#[cfg(windows)]
-mod windows;
+use continuum_host::nvidia_memory::{DriverModel, ProcessMemory, ProcessReading};
 use std::sync::Arc;
 
 // Cadence is the base's (`device_probe::DEFAULT_TICK`, 1Hz) and this backend
@@ -73,14 +72,26 @@ struct SmiReading {
 /// identical to the Metal backend's copy and now lives once in
 /// [`MonitoredGpu`](crate::gpu::device_probe::MonitoredGpu).
 pub struct NvidiaProbe {
-    #[cfg(windows)]
-    process_memory: windows::ProcessMemory,
+    process_memory: ProcessMemory,
     device_name: String,
     total_bytes: u64,
 }
 
 /// An NVIDIA device under the shared monitoring machinery.
 pub type NvidiaMonitor = MonitoredGpu<NvidiaProbe>;
+
+fn driver_model() -> Option<DriverModel> {
+    let driver = crate::system_resources::bounded_command::probe(
+        "nvidia-smi",
+        &["--query-gpu=driver_model.current", "--format=csv,noheader"],
+        NVIDIA_PROBE_TIMEOUT,
+    );
+    match driver.stdout_if_ok()?.lines().next()?.trim() {
+        "WDDM" => Some(DriverModel::Display),
+        "TCC" => Some(DriverModel::Compute),
+        _ => None,
+    }
+}
 
 impl NvidiaProbe {
     /// Probe for an NVIDIA device. `None` when `nvidia-smi` is absent or its
@@ -94,8 +105,7 @@ impl NvidiaProbe {
     pub fn detect() -> Option<Self> {
         let (device_name, reading) = probe_blocking()?;
         Some(Self {
-            #[cfg(windows)]
-            process_memory: windows::ProcessMemory::detect(&device_name),
+            process_memory: ProcessMemory::detect(&device_name, driver_model),
             device_name,
             total_bytes: reading.total_bytes,
         })
@@ -141,17 +151,17 @@ impl GpuDeviceProbe for NvidiaProbe {
     ///
     /// The two queries fail INDEPENDENTLY, and the `GpuSample` shape carries that
     /// faithfully: a `--query-gpu` hiccup leaves `free`/`utilization`/thermals
-    /// `None` while a successful compute-apps query still reports
+    /// `None` while a successful process-local reading still reports
     /// `process_bytes`. Neither failure invents a value — the base keeps whatever
     /// it last measured for the terms that went missing.
     async fn sample(&self) -> GpuSample {
         let gpu = query_gpu().await;
         GpuSample {
             free_bytes: gpu.as_ref().map(|r| r.free_bytes),
-            #[cfg(windows)]
-            process_bytes: self.process_memory.bytes().await,
-            #[cfg(not(windows))]
-            process_bytes: query_process_bytes().await,
+            process_bytes: match self.process_memory.reading() {
+                ProcessReading::Host(bytes) => bytes,
+                ProcessReading::ComputeTable => query_process_bytes().await,
+            },
             utilization: gpu.as_ref().and_then(|r| r.utilization),
             temperature_c: gpu.as_ref().and_then(|r| r.temperature_c),
             power_watts: gpu.as_ref().and_then(|r| r.power_watts),
