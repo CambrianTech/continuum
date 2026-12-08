@@ -332,6 +332,11 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
     or by the governor evicting the coldest overlapping extent (flex shrink, the bound mind's floor her extent);
   - what loads is started on the copy stream from the lane's horizon during the current mind's decode, through the
     staging ring, fenced per layer (the `Dma` row below).
+  - invariants (Codex's review of f3a3c66f1b): a retained range names a logical row interval and her KV generation,
+    invalidated by any rewrite or rewind; an upload into a physical overlap waits for the last current reader's fence
+    on that layer, and the next reader waits for the copy's; a device-to-device growth is disjoint or overlap-safe;
+    an extent (room) is distinct from initialized cells, including scattered cells after a restore; her recurrent
+    state is accounted separately from her rows; the ~1.8 GB overlap is geometry until measured.
 
 - **Handles both ways: the governor and each holder call into each other (Joel, 2026-12-07; proposed, Codex and
   Cormac to review).** The block above still sizes her storage up front: the core asks the fork
