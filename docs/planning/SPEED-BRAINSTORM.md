@@ -351,3 +351,27 @@ pager shows whole lines only: a result whose second line is 65k chars got a 392-
 ## Ideas from anyone (append below)
 
 - 
+
+### Qwen4-35B-A3B: what its shape lets our engine do (Joel, 2026-12-08: "far more ways to optimize this one")
+
+Its GGUF header (ggml-org/Qwen4-35B-A3B-GGUF, arch `qwen4exp`, read 2026-12-08 03:00Z): 40 layers, one attention
+layer in four (2 KV heads x 256) with a sparse indexer (top_k 2048, compress ratios per layer), 30 recurrent layers
+(ssm inner 4096, state 128), 256 routed experts (8 used) plus one shared, hyper-connections (4, low rank 256), a 20B
+PLE n-gram table at IQ4_NL read lazily from disk, an MTP head, 1M context. Each lever below is an idea until its
+validator posts numbers:
+- **Residency by touch for real.** The indexer picks 2,048 rows per step, so most of a long window is not read on a
+  given step. Her KV pages to host or flash by measured touch (UNIFIED-PAGING), and the window is her address
+  space, not her residency: a 1M window costs only the rows she reads.
+- **Switches nearly free.** About 10 KB of KV per token plus fixed recurrent state means a mind's switch-in is a
+  fraction of the 27B's 2.2-8.6 GB. The lane's tenure shrinks with it, and batching more minds per step becomes the
+  common case.
+- **Experts placed by use (S8).** 8 of 256 experts are used per token. Route histograms per mind decide which
+  experts stay in VRAM, so a small card holds the hot experts and streams the rest.
+- **The PLE table as a block.** The 20B n-gram table is lazily mapped. Its pages belong to the block layer
+  (residency measured by the OS, prefetched by the next tokens' n-grams), never a private mmap left to chance.
+- **Learning is cheaper.** LoRA on about 3B active parameters (attention, shared expert, hyper-connections), not
+  27B dense, gives smaller optimizer state and lesson workspace, so more learning fits beside serving.
+- **MTP draft from the shipped head**, sized from the slot (plan line 11). Measure acceptance on our residents'
+  acts, not a chat benchmark.
+- **One model on every node.** Q2_K keeps about 17 GB resident, so the M5, the 5090 and smaller nodes run one
+  family; a lesson learned on one node's genome applies on another without conversion.
