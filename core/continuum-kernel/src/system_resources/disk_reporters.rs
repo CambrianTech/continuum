@@ -284,6 +284,8 @@ mod change_feed;
 mod size_tree;
 mod standard;
 pub use standard::standard_tracked_dirs;
+mod relocate;
+pub use relocate::{moved_classes, relocate_class, relocate_classes, RelocateRefused, Relocated};
 pub use class_writer::ClassWriter;
 /// A value an owned child process keeps until its tree has ended (see
 /// `inference::continuum_process::holding`): the cargo-target lease is one. Defined here because

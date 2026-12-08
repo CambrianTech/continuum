@@ -481,6 +481,15 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // SAME TrackedDir instances to build eviction pools over (one
     // measurement per cache class, shared by reporter + pool).
     let tracked_dirs = continuum_core::system_resources::install_tracked_dirs(tracked_dirs).await?;
+    // A class whose root moved has its files moved once, before any writer of it starts (the engine, the
+    // trainer and the engine-train cleaner all start below): engine-train left cache/ on 2026-12-08.
+    for (class, relocated) in continuum_core::system_resources::disk_reporters::relocate_classes(&home) {
+        match relocated {
+            Ok(relocated) => continuum_base::probe!(class = "disk.class.relocated", class_name = class, ?relocated, "a moved class's files are in its root"),
+            Err(refused) => continuum_base::probe!(class = "disk.class.relocate_refused", class_name = class, %refused,
+                "a moved class's files stay partly at its old root: nothing is overwritten, the next boot tries again"),
+        }
+    }
     let configured_root = std::env::current_dir().map_err(|error| error.to_string())
         .and_then(|cwd| continuum_core::paths::cargo::target_dir(&cwd))
         ;

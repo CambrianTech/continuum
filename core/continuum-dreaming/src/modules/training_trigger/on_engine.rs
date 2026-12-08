@@ -29,9 +29,9 @@ use crate::resources::{Ask, AskTicket, Free, LeaseGuard, ResourceKind};
 use crate::inference::learning::FreshShadow;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 mod elastic;
+mod lost;
 
-/// The disk class the engine writes generations into and the trainer writes their manifests into.
-const ENGINE_TRAIN: &str = "engine-train";
+use super::ENGINE_TRAIN;
 
 /// Why the trainer could not take a seat's next act.
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +42,8 @@ pub(crate) enum OnEngineError {
     /// The learner could not read the journal's example counts.
     #[error("her rows: {0}")]
     Rows(#[from] super::durable::JournalRead),
+    #[error("her generations: {0}")]
+    Generations(#[from] super::durable::GenerationsRefused),
     #[error("its memory was not leased: {0}")]
     Lease(SeatRefusal),
     /// The leases do not cover what the engine measured.
@@ -521,15 +523,11 @@ impl TrainingTriggerState {
         let Decision::Learn(Decided { policy, signature, generation }) = decide(self, key, pending, &in_flight).await.map_err(OnEngineError::Journal)? else {
             return Ok(());
         };
-        // a generation whose files are gone is lost, never a seat refused for good: she learns its lessons again, fresh
-        // (the M5 12-08: ~/.continuum/cache/engine-train vanished and every seat of hers refused at measure_adapter)
-        let generation = match generation {
-            Some(g) if !tokio::fs::try_exists(&g.path).await.is_ok_and(|there| there) => {
-                continuum_base::probe!(class = "training.on_engine.generation_lost", persona = %key.persona_id, path = %g.path,
-                    "her newest generation's files are gone: she seats fresh and learns its lessons again");
-                None
-            }
-            kept => kept,
+        // a generation whose files are gone is lost: its lessons are pending again and she seats fresh (lost.rs)
+        let recounted;
+        let (generation, rows) = match lost::newest(&store, key, generation).await? {
+            lost::Newest::Kept(generation) => (generation, rows),
+            lost::Newest::Lost => { recounted = self.counts_of(key).await?; (None, recounted.as_slice()) }
         };
         let checkpointed: HashMap<Uuid, u32> = generation.iter().flat_map(|g| g.positions.iter()).map(|p| (p.submission, p.learned)).collect();
         let Some(position) = next_lesson(rows, &checkpointed, &HashMap::new()) else {

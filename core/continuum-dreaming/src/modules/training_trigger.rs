@@ -60,6 +60,9 @@ use crate::runtime::{CommandExecutor, CommandResult, LateBound, ModuleConfig, Mo
 use crate::sdk_codegen::DynCommand;
 
 mod durable;
+/// The disk class the engine writes generations into and the trainer writes their manifests into (kept: her learned
+/// state, `disk_reporters::standard`).
+pub(crate) const ENGINE_TRAIN: &str = "engine-train";
 pub mod trainer;
 /// The engine-train cleaner: a component that releases shadows nothing holds, on its own worker.
 pub mod cleaner;

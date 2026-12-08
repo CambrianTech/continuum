@@ -65,6 +65,28 @@ impl LearnCheckpoint {
     }
 }
 
+/// Why `forget_lost` or `relocate_generation` wrote nothing.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum GenerationsRefused {
+    /// The store's own reads answer in text.
+    #[error("the trainer's store failed: {0}")]
+    Store(String),
+    #[error("the trainer's rows could not be read or written: {0}")]
+    Orm(#[from] crate::orm::store::OrmStoreError),
+    #[error("{0} is not UTF-8, and a generation's path is stored as text")]
+    NotUtf8(std::path::PathBuf),
+}
+
+/// What `forget_lost` did: whether it removed her row, and of the submissions the row counted, how many returned to
+/// pending, how many were purged, and how many another owner holds (retired, carried, dispatched).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Forgotten {
+    pub(crate) row: bool,
+    pub(crate) returned: u32,
+    pub(crate) purged: u32,
+    pub(crate) owned_elsewhere: u32,
+}
+
 /// What a confirmed generation is, as the learner that published it describes it.
 pub(crate) struct Generation {
     pub(crate) name: String,
@@ -160,6 +182,56 @@ impl DurableStore {
         self.learn_checkpoints.update_fields(id, &fields).await.map_err(|e| e.to_string())
     }
 
+    /// `key`'s newest generation `lost` is gone from disk: what it held is learning she no longer has. Every submission
+    /// it counted returns to pending with nothing learned (no generation of the bucket survives it: each replaces the
+    /// last), and the row naming it is removed, in one commit, so her next generation never merges the lost positions
+    /// and a restart never skips the lessons. Only while the row still names `lost`: a newer generation is left alone.
+    /// A submission retired, carried to another base or dispatched keeps its state; its owner is not this bucket's
+    /// learning. Refused without a write if any read fails, so it is tried again at her next seat.
+    pub(in crate::modules::training_trigger) async fn forget_lost(&self, key: &BucketKey, lost: &str) -> Result<Forgotten, GenerationsRefused> {
+        let Some(row) = self.checkpoint_of(key).await.map_err(GenerationsRefused::Store)? else { return Ok(Forgotten::default()) };
+        if row.name != lost {
+            return Ok(Forgotten::default()); // a newer generation was committed: it is hers
+        }
+        let mut forgotten = Forgotten { row: true, ..Forgotten::default() };
+        let mut operations = Vec::with_capacity(row.positions.len() + 1);
+        for position in &row.positions {
+            let Some(mut submission) = self.submissions.find_by_id(position.submission).await? else {
+                forgotten.purged += 1; // purged: its examples are gone with it
+                continue;
+            };
+            if submission.retirement_id.is_some() || submission.carried_to.is_some() || submission.dispatch_id.is_some() {
+                forgotten.owned_elsewhere += 1;
+                continue;
+            }
+            if submission.learned == 0 {
+                continue;
+            }
+            submission.learned = 0;
+            submission.is_pending = !submission.batch.examples.is_empty();
+            operations.push(self.submissions.update_op(position.submission, &submission)?);
+            forgotten.returned += 1;
+        }
+        operations.push(self.learn_checkpoints.delete_op(entity_id(&row.base).map_err(GenerationsRefused::Store)?));
+        crate::orm::store::commit(&self.adapter, operations).await?;
+        Ok(forgotten)
+    }
+
+    /// Point `key`'s generation `name` at `moved`, where its files are now (its class moved: engine-train left `cache/` on
+    /// 2026-12-08, and boot moved the files). Only while the row still names it; returns the row as it now stands.
+    pub(in crate::modules::training_trigger) async fn relocate_generation(&self, key: &BucketKey, name: &str, moved: &std::path::Path) -> Result<Option<LearnCheckpoint>, GenerationsRefused> {
+        #[derive(Serialize)]
+        struct Moved {
+            path: String,
+        }
+        let Some(mut row) = self.checkpoint_of(key).await.map_err(GenerationsRefused::Store)?.filter(|row| row.name == name) else {
+            return Ok(None); // a newer generation was committed: it is hers
+        };
+        row.path = moved.to_str().ok_or_else(|| GenerationsRefused::NotUtf8(moved.to_path_buf()))?.to_owned();
+        self.learn_checkpoints.update_fields(entity_id(&row.base).map_err(GenerationsRefused::Store)?, &Moved { path: row.path.clone() }).await?;
+        Ok(Some(row))
+    }
+
     /// Apply `checkpoint`'s positions to its submissions (monotonic, so applying again is harmless).
     pub(in crate::modules::training_trigger) async fn project(&self, checkpoint: &LearnCheckpoint) -> Result<(), String> {
         for position in &checkpoint.positions {
@@ -223,5 +295,60 @@ mod tests {
         store.record_candidate(&g1, trial).await.expect("test: g1's receipt");
         let now = store.checkpoint_of(&key).await.expect("test: read").expect("test: row");
         assert_eq!((now.name.as_str(), now.learned(), now.candidate_trial, now.candidate_at), ("g2", competence + 2, Some(trial), competence));
+    }
+
+    // what this catches: a lost generation's lessons never relearned (her journal still counted them learned, so the
+    // seat started past them), her next generation merging the lost positions as if it held them, the loss reported at
+    // every reseat because the row stayed, and a loss resetting a newer generation or a row another owner holds
+    #[tokio::test]
+    async fn a_lost_generation_returns_its_lessons_to_pending_once() {
+        let (adapter, _dir) = crate::orm::store::fresh_adapter().await;
+        let store = DurableStore::new(adapter).await.expect("test: store");
+        let key = BucketKey { persona_id: Uuid::new_v4(), trait_kind: "code".into(), base_model: "qwen".into() };
+        let (whole, whole_row) = super::super::arrivals::tests::submission(1, 2);
+        let (part, part_row) = super::super::arrivals::tests::submission(2, 3);
+        let (retired, mut retired_row) = super::super::arrivals::tests::submission(3, 1);
+        retired_row.retirement_id = Some(Uuid::new_v4());
+        for (id, row) in [(whole, &whole_row), (part, &part_row), (retired, &retired_row)] {
+            store.submissions.save(id, row).await.expect("test: saved");
+        }
+        let purged = Uuid::new_v4(); // counted by the generation, gone from the journal since
+        let positions = [(whole, 2), (part, 1), (retired, 1), (purged, 2)].map(|(submission, learned)| Position { submission, learned });
+        store.commit_checkpoint(&key, generation("g1"), &positions).await.expect("test: g1");
+        assert!(!store.submissions.find_by_id(whole).await.expect("test: read").expect("test: row").is_pending, "projected: all learned");
+
+        assert_eq!(store.forget_lost(&key, "g0").await.expect("test: not hers"), Forgotten::default(), "a name the row does not hold forgets nothing");
+        let forgotten = store.forget_lost(&key, "g1").await.expect("test: forgotten");
+        assert_eq!(forgotten, Forgotten { row: true, returned: 2, purged: 1, owned_elsewhere: 1 });
+        for id in [whole, part] {
+            let row = store.submissions.find_by_id(id).await.expect("test: read").expect("test: row");
+            assert_eq!((row.learned, row.is_pending), (0, true), "her lost lessons are pending again");
+        }
+        assert_eq!(store.submissions.find_by_id(retired).await.expect("test: read").expect("test: row").learned, 1, "a retired row keeps its state");
+        assert!(store.checkpoint_of(&key).await.expect("test: read").is_none(), "the pointer is cleared");
+        assert_eq!(store.forget_lost(&key, "g1").await.expect("test: again"), Forgotten::default(), "a second loss report is nothing");
+
+        store.commit_checkpoint(&key, generation("g2"), &[Position { submission: part, learned: 1 }]).await.expect("test: g2");
+        let g2 = store.checkpoint_of(&key).await.expect("test: read").expect("test: g2 row");
+        assert_eq!(g2.positions, vec![Position { submission: part, learned: 1 }], "her next generation claims only what it holds");
+        assert_eq!(store.forget_lost(&key, "g1").await.expect("test: stale"), Forgotten::default(), "a stale loss never resets a newer generation");
+        assert!(store.checkpoint_of(&key).await.expect("test: read").is_some());
+    }
+
+    // what this catches: her generation's row pointing into the cache root after the class moved (every seat then read
+    // it lost and forgot her learning though its files stood in the new root), and a stale relocation moving a newer row
+    #[tokio::test]
+    async fn a_moved_generation_is_relocated_only_while_it_is_hers() {
+        let (adapter, _dir) = crate::orm::store::fresh_adapter().await;
+        let store = DurableStore::new(adapter).await.expect("test: store");
+        let key = BucketKey { persona_id: Uuid::new_v4(), trait_kind: "code".into(), base_model: "qwen".into() };
+        store.commit_checkpoint(&key, generation("g1"), &[]).await.expect("test: g1");
+        let moved = std::path::Path::new("/home/engine-train/g1.checkpoint");
+        let row = store.relocate_generation(&key, "g1", moved).await.expect("test: relocated").expect("test: hers");
+        assert_eq!(row.path, "/home/engine-train/g1.checkpoint");
+        assert_eq!(store.checkpoint_of(&key).await.expect("test: read").expect("test: row").path, row.path, "durable");
+        store.commit_checkpoint(&key, generation("g2"), &[]).await.expect("test: g2");
+        assert!(store.relocate_generation(&key, "g1", moved).await.expect("test: stale").is_none());
+        assert_eq!(store.checkpoint_of(&key).await.expect("test: read").expect("test: row").path, "/train/g2.checkpoint", "a newer row is left");
     }
 }

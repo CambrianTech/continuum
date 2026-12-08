@@ -220,10 +220,12 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // eviction_decisions). Registered at `cache/persona-blocks` until 2026-12-05 while the engine wrote here, so the
         // reporter weighed an empty directory and 11 GB of minds went unweighed.
         kept(continuum, "persona-blocks"),
-        // Every lane's `--train-dir`: adapters the engine's /train writes, in flight or
-        // left by a crashed run (a finished one moves into its job dir). Registered with
-        // the flag itself (2026-09-26) so it is never an unweighed writer.
-        cached(continuum, "engine-train"),
+        // In-place learning's files: each bucket's shadow in flight and her learned generations
+        // (`<stem>-<id>.gguf.checkpoint`, the newest named by her LearnCheckpoint row). Kept, never a
+        // cache: a generation is the only copy of what she learned. Registered at `cache/engine-train`
+        // until 2026-12-08, so the reporter tagged it CACHEDIR and backups skipped it (the M5, Fable);
+        // boot moves the old directory here once (`relocate_class`).
+        kept(continuum, "engine-train"),
         // Saved state (`continuum_saved_state`): each kind's envelope files, one per key, bounded
         // by the keys its Retention names. `state/` holds the node's measured serving state
         // (decode knee, prefill rate, serving rates, lane footprint) beside the other node state
