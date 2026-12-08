@@ -288,12 +288,15 @@
             let fresh = crate::inference::learning::FreshShadow { name: "loaded".into(), rank: 4, alpha: 8.0, targets: vec!["attn_q".into()], top_layers: 0, seed: 7 };
             assert!(port.tell(Learning::Measure(Measure { seat: loaded, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson() })).is_ok());
             assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Measured { .. }, .. }));
-            // what this catches (the 5090, 2026-11-26: a lesson measured past the whole device was parked):
-            // a seat with no room beside its weights measured at the whole lesson. Its probes end at her
-            // reply alone, and the trainer's hold decides what that costs.
+            // what this catches (the 5090, 2026-11-26: a lesson measured past the whole device was parked; Codex
+            // 2026-12-08: a zero fit kept the whole tile): a seat with no room beside its weights learns her reply
+            // in one-row tiles, her whole lesson still read, and the trainer's hold decides what that costs.
             assert!(port.tell(Learning::Load { seat: loaded, fit: Fit { vram: 0, ram: 0 } }).is_ok());
             match next(&mut heard).await {
-                Said::Seat { state: SeatState::Loaded { reply_rows, lesson_rows, .. }, .. } => assert_eq!(lesson_rows, reply_rows, "no room: the lesson is sized to her reply alone"),
+                Said::Seat { state: SeatState::Loaded { reply_rows, lesson_rows, .. }, .. } => {
+                    assert_eq!(reply_rows.get(), 1, "no room: her reply learns one row per tile");
+                    assert!(lesson_rows > reply_rows, "no room: her whole lesson is still read");
+                }
                 other => panic!("expected Loaded, heard {other:?}"),
             }
             // A repeated Measure whose lesson cannot render (no reply of hers) on that loaded seat keeps it.

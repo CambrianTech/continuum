@@ -894,16 +894,19 @@ impl TrainingTriggerState {
     /// [`Self::lease`], except that a seat refused for memory whose tile can still shrink is told the fit free now
     /// ([`SeatRun::refit`]) instead of holding off for the whole seat.
     fn lease_or_refit(&self, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey, ask: Lease<'_>) -> Result<LeasedMemory, Refit> {
-        let rows = self.on_engine.seats.lock().get(&seat).map(|held| held.weights.clone());
-        let refit = rows.map(|weights| fit_beside(&free_now(&self.authority), &weights));
+        // what leases now (its weights already leased), never the ceiling everything demotable would free: a tile sized
+        // to the ceiling measured as fitting and was refused again (the M5 12-08 14:23Z: fit 26.7 GB, 5.1 GB free)
+        let free = free_now(&self.authority);
+        let available = |kind| free.kind(kind).map_or(0, |governed| governed.available); // a kind not governed leases nothing
+        let fit = Fit { vram: available(ResourceKind::Vram), ram: available(ResourceKind::Ram) };
         let leased = {
             let reserves = self.on_engine.reserves.lock();
             let reserve = reserves.get(key).map_or(&[][..], Vec::as_slice); // map_or: no reserve is an empty one
             lease_memory_within(&self.authority, reserve, ask.consumer, ask.rows.iter().cloned())
         };
-        match (leased, refit) {
-            (Ok(leased), _) => Ok(leased),
-            (Err(SeatRefusal::AwaitingMemory(_)), Some(fit)) => match self.on_engine.seats.lock().get_mut(&seat).and_then(|held| held.run.refit(port.as_ref(), fit)) {
+        match leased {
+            Ok(leased) => Ok(leased),
+            Err(SeatRefusal::AwaitingMemory(_)) => match self.on_engine.seats.lock().get_mut(&seat).and_then(|held| held.run.refit(port.as_ref(), fit)) {
                 Some(told) => {
                     continuum_base::probe!(class = "training.on_engine.refit", persona = %key.persona_id, vram = fit.vram, ram = fit.ram,
                         "short of memory: the seat is measured again within what is free now, a smaller tile of her reply");
@@ -912,7 +915,7 @@ impl TrainingTriggerState {
                 }
                 None => self.lease(port, key, ask).map_err(Refit::Failed),
             },
-            (Err(_), _) => self.lease(port, key, ask).map_err(Refit::Failed),
+            Err(_) => self.lease(port, key, ask).map_err(Refit::Failed),
         }
     }
 
