@@ -206,6 +206,7 @@ pub fn arch_from_gguf_string(arch: &str) -> Arch {
         "qwen2" => Arch::Qwen2,
         "qwen3" | "qwen3moe" => Arch::Qwen3,
         "qwen35" | "qwen3.5" => Arch::Qwen35,
+        "qwen4exp" | "qwen4" => Arch::Qwen4,
         "llama" => Arch::Llama,
         "deepseek" | "deepseek2" => Arch::Deepseek,
         "mistral" | "mixtral" => Arch::Mistral,

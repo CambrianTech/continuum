@@ -40,6 +40,9 @@ pub enum Arch {
     Qwen2,
     Qwen3,
     Qwen35,
+    /// Qwen4 (GGUF `qwen4exp`): hybrid MoE, one attention layer in four with a sparse indexer, a lazily read PLE
+    /// n-gram table, 1M context. Its own line: its memory layout and chat template differ from Qwen3.5's.
+    Qwen4,
     Llama,
     Claude,
     Gpt,
