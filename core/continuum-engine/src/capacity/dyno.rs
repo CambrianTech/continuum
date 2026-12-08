@@ -38,6 +38,7 @@
 pub mod conservation;
 pub mod expected;
 pub mod recorded;
+pub mod switch_cost;
 
 mod batch;
 mod knee;

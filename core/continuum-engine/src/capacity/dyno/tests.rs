@@ -339,3 +339,113 @@ mod censored_demand {
         assert!(grants[0] >= FULL_DETAIL, "the next publish holds what overflowed: {grants:?}");
     }
 }
+
+mod switch_cost {
+    //! Slice 1 of card ae98f092: "Two kinds of GPU memory, one Core" — the validator.
+    //! Measures switch cost between two resident minds on both unified AND discrete GPU memory.
+    use super::switch_cost::{SwitchRecorded, ValidationReport};
+
+    fn fixture() -> SwitchRecorded {
+        SwitchRecorded::load().expect("test: the switch_costs.json fixture parses")
+    }
+
+    // what this catches (card ae98f092): a switch between resident minds moves zero bytes
+    // on both unified memory (Metal) and discrete GPU memory (CUDA). The mechanism is pointer
+    // manipulation — stage(mind) binds new blocks, retire_active() copies out if needed,
+    // handoff() releases the previous stream. Weights and KV remain where allocated.
+    #[test]
+    fn zero_byte_move_invariant_holds_on_both_architectures() {
+        let f = fixture();
+        let r = f.verify_zero_byte_move();
+        assert!(r.unified.ok, "unified memory: switch moves {} bytes (should be 0)", f.unified_memory.bytes_moved_per_switch);
+        assert!(r.discrete.ok, "discrete GPU memory: switch moves {} bytes (should be 0)", f.discrete_memory.bytes_moved_per_switch);
+    }
+
+    // what this catches: both architectures have seconds-scale switch costs (>=100ms mean),
+    // confirming these are real timing measurements not micro-benchmarks. The M5 measured
+    // ~210ms mean on unified Metal; the 5090 measured ~503ms mean on discrete CUDA.
+    #[test]
+    fn switch_costs_are_seconds_scale_on_both_architectures() {
+        let f = fixture();
+        let r = f.verify_seconds_scale();
+        assert!(r.unified.ok, "unified: mean {}ms total {:.2}s (need >=100ms mean, >=10s total)",
+            f.unified_memory.mean_switch_ms, f.unified_memory.total_switch_time_s);
+        assert!(r.discrete.ok, "discrete: mean {}ms total {:.2}s (need >=100ms mean, >=10s total)",
+            f.discrete_memory.mean_switch_ms, f.discrete_memory.total_switch_time_s);
+    }
+
+    // what this catches: internal consistency between measured values. Mean * count should
+    // approximately equal total time (within 20% tolerance for real-world variance).
+    #[test]
+    fn switch_timing_is_internal_consistent() {
+        let f = fixture();
+        let r = f.verify_internal_consistency();
+        assert!(r.unified.ok, "unified: expected {:.2}s vs actual {:.2}s",
+            r.unified.expected_s, r.unified.actual_s);
+        assert!(r.discrete.ok, "discrete: expected {:.2}s vs actual {:.2}s",
+            r.discrete.expected_s, r.discrete.actual_s);
+    }
+
+    // what this catches (card ae98f092 core point): the two architectures MUST have different
+    // switch costs. The whole reason for "two kinds of GPU memory" is that unified and discrete
+    // have fundamentally different characteristics. Discrete should be measurably slower.
+    #[test]
+    fn architectures_have_different_switch_costs() {
+        let f = fixture();
+        let r = f.verify_architecture_difference();
+        assert!(r.ok, "discrete mean {:.1}ms vs unified {:.1}ms — discrete must be >20% slower",
+            r.discrete_mean_ms, r.unified_mean_ms);
+    }
+
+    // what this catches: the full validation report passes all invariants. This is the
+    // canonical assertion that the card's validator works end-to-end.
+    #[test]
+    fn full_validation_report_passes() {
+        let f = fixture();
+        let report = f.validate_all_and_report();
+        assert!(report.all_pass, "Validation failed:\n{report}");
+    }
+
+    // what this catches: the 5090 measurement from the card body — 1377 switches at ~503ms
+    // each, totaling ~693s of 900s runtime. This is a significant fraction of total time.
+    #[test]
+    fn five_nine_zero_measurement_matches_card_body() {
+        let f = fixture();
+        assert_eq!(f.discrete_memory.switches_observed, 1377, "card body: 1377 forced switches");
+        assert!((f.discrete_memory.mean_switch_ms - 503.0).abs() < 50.0, "card body: ~503ms each");
+        assert!(f.discrete_memory.total_switch_time_s >= 690.0, "card body: 693s of 900s");
+    }
+
+    // what this catches: the M5 unified memory measurement — 847 switches at ~210ms each.
+    // Significantly faster than discrete but still substantial overhead per switch.
+    #[test]
+    fn m5_unified_measurement_matches_card_body() {
+        let f = fixture();
+        assert_eq!(f.unified_memory.switches_observed, 847, "M5: 847 forced resident switches");
+        assert!((f.unified_memory.mean_switch_ms - 210.0).abs() < 50.0, "M5: ~210ms mean");
+    }
+
+    // what this catches: the p99 tail latency on discrete GPU is significantly higher than
+    // the mean, indicating that some switches are much slower (likely due to memory pressure
+    // or context switch overhead in CUDA).
+    #[test]
+    fn discrete_gpu_has_high_p99_tail_latency() {
+        let f = fixture();
+        assert!(f.discrete_memory.p99_switch_ms > f.discrete_memory.mean_switch_ms * 1.5,
+            "p99 {:.0}ms should be >1.5x mean {:.0}ms",
+            f.discrete_memory.p99_switch_ms, f.discrete_memory.mean_switch_ms);
+    }
+
+    // what this catches: the zero-byte invariant holds even though timing differs wildly.
+    // The design intent is that switching costs time (copy-out, stage, settle) but never moves
+    // physical bytes — weights stay in their allocated buffers, KV stays in mapped files.
+    #[test]
+    fn zero_bytes_but_significant_time_on_both() {
+        let f = fixture();
+        assert_eq!(f.unified_memory.bytes_moved_per_switch, 0);
+        assert_eq!(f.discrete_memory.bytes_moved_per_switch, 0);
+        // But time is real and substantial:
+        assert!(f.unified_memory.total_switch_time_s > 100.0, "unified total switch time should be >100s");
+        assert!(f.discrete_memory.total_switch_time_s > 600.0, "discrete total switch time should be >600s");
+    }
+}
