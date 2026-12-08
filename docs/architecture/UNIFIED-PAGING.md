@@ -316,6 +316,23 @@ driver spilled into shared memory until it lost the device (2f8bd03a1). The fix 
   file's pages as the host side: pageable, staged by the driver, correct but not overlapped. The bounded pinned
   staging ring that overlaps them with decode is the next slice, measured against this one (a 6.41 GB restore is
   ~0.47 s at the 13.54 GB/s Codex measured for warm pageable H2D). The one-off's scratch key is not built yet.
+- **Extents inside the incumbent allocation: a switch moves only what was overwritten (proposed 2026-12-08, Codex
+  reviewing).** On the 5090 one Core stream sized for her window is overwritten by whichever mind is bound, so every
+  load copies her whole rows (`persona_commit_load`; a save already copies only her delta). Measured 01:48Z on
+  925b81c128: 956 MiB physically free of 32,607 (nvidia-smi; under WDDM `cudaMemGetInfo` reads 25.9 GB free and is
+  not a budget), one async engine; Sahar's rows ~8.6 GB and Kimi's ~2.2 GB against the ~9 GB stream. So the arena is
+  the stream's own allocation, never memory beside it:
+  - each hot mind's rows are an extent of it, her cells sized to the extent (not the window: the window is her address
+    space, the extent her residency), her stream's tensors views at its offset, bound by pointer as `persona_view`
+    binds a mapped file, every rebind through `persona_moved()`;
+  - the stream remembers which mind's rows each range still holds, so a returning mind loads only the ranges another
+    overwrote, plus nothing she wrote (her delta went out at park): Sahar and Kimi overlap by ~1.8 GB, so a switch
+    moves that instead of 2.2-8.6 GB, and nothing where both fit;
+  - she outgrows her extent by a device-to-device move into a larger one, old and new both charged until its fence,
+    or by the governor evicting the coldest overlapping extent (flex shrink, the bound mind's floor her extent);
+  - what loads is started on the copy stream from the lane's horizon during the current mind's decode, through the
+    staging ring, fenced per layer (the `Dma` row below).
+
 - **Handles both ways: the governor and each holder call into each other (Joel, 2026-12-07; proposed, Codex and
   Cormac to review).** The block above still sizes her storage up front: the core asks the fork
   `llama_persona_storage_bytes`, maps her whole window, and charges it whole though the file is sparse. That
