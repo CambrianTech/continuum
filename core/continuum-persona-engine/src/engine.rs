@@ -340,6 +340,12 @@ where
         self.tier.committed(mind, shadow)
     }
 
+    /// Page a retained `shadow`'s optimizer out between lessons; it stays retained.
+    pub fn demote_shadow(&mut self, mind: MindId, shadow: &T::Shadow) -> Result<T::Demoted, TierRefusal> {
+        self.decoding = None;
+        self.tier.demote(mind, shadow)
+    }
+
     /// Retain a shadow on the tier with the lease that pays for its optimizer.
     pub fn retain_shadow(&mut self, shadow: &T::Shadow, lease: T::Lease) -> Result<(), T::Lease> {
         self.tier.retain(shadow, lease)

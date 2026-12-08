@@ -335,6 +335,7 @@ fn said_kind(said: &Said) -> &'static str {
             SeatState::Kept { .. } => "kept",
             SeatState::Released => "released",
             SeatState::Quarantined { .. } => "quarantined",
+            SeatState::Demoted { .. } => "demoted",
         },
         Said::Step { outcome, .. } => match outcome {
             StepOutcome::Learned { .. } => "learned",
@@ -673,6 +674,11 @@ impl TrainingTriggerState {
                 continuum_base::probe!(class = "training.on_engine.unsaved", persona = %key.persona_id, reason = %why,
                     "a checkpoint was refused; the seat is let go and its lessons are learned again from the last committed generation");
                 self.let_go(port, seat);
+                Ok(())
+            }
+            Heard::Demoted { resident } => {
+                continuum_base::probe!(class = "training.on_engine.demoted", persona = %key.persona_id, seat = %seat.0, resident,
+                    "her optimizer was paged out between lessons; the seat stays seated");
                 Ok(())
             }
             Heard::Uncertain => {

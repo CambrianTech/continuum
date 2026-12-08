@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
 use continuum_persona_engine::residency::{Execute, Learns, Native, TierRefusal};
-use llama::{Finished, Label, Learner, MemoryRow, OptimizerLease, Progress, Reply, ReplyAdmission, Shadow};
+use llama::{Demoted, Finished, Label, Learner, MemoryRow, OptimizerLease, Progress, Reply, ReplyAdmission, Shadow};
 
 use super::{refused, UnifiedTier, TIER};
 
@@ -40,6 +40,7 @@ impl Learns for UnifiedTier<'_, '_> {
     type Admission = Box<dyn ReplyAdmission>;
     type Learned = Finished;
     type Row = MemoryRow;
+    type Demoted = Demoted;
 
     fn attach(&mut self, mind: MindId, shadow: &Shadow) -> Result<(), TierRefusal> {
         self.settle()?;
@@ -82,6 +83,11 @@ impl Learns for UnifiedTier<'_, '_> {
     fn save(&mut self, mind: MindId, shadow: &Shadow, into: &Path, binding: &str) -> Result<u64, TierRefusal> {
         self.settle()?;
         Learner::new(self.ctx).save_generation(&shadow.adapter, into, binding).map_err(|refusal| reported(mind, "the engine could not save the generation", refusal))
+    }
+
+    fn demote(&mut self, mind: MindId, shadow: &Shadow) -> Result<Demoted, TierRefusal> {
+        self.settle()?;
+        shadow.demote_optimizer().map_err(|failed| reported(mind, "her optimizer block could not be paged out", failed))
     }
 
     fn retain(&mut self, shadow: &Shadow, lease: Box<dyn OptimizerLease>) -> Result<(), Box<dyn OptimizerLease>> {

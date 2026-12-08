@@ -33,7 +33,7 @@ mod lesson;
 mod walk;
 pub use walk::{WalkUnit, Walked, Walking};
 mod storage;
-pub use storage::{Flushed, OptimizerBlock, OptimizerStorage, OptimizerStore};
+pub use storage::{Demoted, Flushed, OptimizerBlock, OptimizerStorage, OptimizerStore};
 
 use super::*;
 

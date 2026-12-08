@@ -71,6 +71,9 @@ pub enum Learning {
     Checkpoint { seat: SeatId, into: PathBuf, binding: Arc<str> },
     /// Let the seat go: its optimizer and its lease are released once native code frees them.
     Release { seat: SeatId },
+    /// Page a seated shadow's optimizer out between lessons: it stays seated, its next lesson faults it back
+    /// (a yield that is a page move, never a checkpoint and a seating). Says [`SeatState::Demoted`].
+    Demote { seat: SeatId },
 }
 
 /// A seat to measure: whose, which shadow, how it learns, and the lesson it is sized for.
@@ -217,6 +220,9 @@ pub enum SeatState {
     Loaded { optimizer: Vec<MemoryRow>, workspace: Vec<MemoryRow>, reply_rows: std::num::NonZeroU32, lesson_rows: std::num::NonZeroU32 },
     /// Retained: lessons may be learned into it.
     Seated { optimizer: OptimizerStart },
+    /// Still seated, its optimizer paged out: `resident` bytes of it remain in memory, as the OS measured after the
+    /// demote. What its optimizer lease may shrink to; its next lesson faults the rest back.
+    Demoted { resident: u64 },
     /// Ended with nothing held: the trainer may release every guard for the seat. Said only once
     /// the engine dropped its last native reference to the shadow.
     Refused { why: Arc<str> },

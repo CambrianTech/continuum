@@ -60,6 +60,8 @@ pub trait Learns: Execute {
 
     /// One row of memory the backend measured.
     type Row;
+    /// What a demote of a shadow's optimizer did.
+    type Demoted;
 
     /// Attach `shadow` alone, at full scale: native code measures and trains only an attached shadow.
     /// Until [`Self::detach`] confirms it off, the shadow must not be dropped.
@@ -86,6 +88,10 @@ pub trait Learns: Execute {
     /// Retain `shadow` with the lease that pays for its optimizer. One already retained hands the
     /// new lease back.
     fn retain(&mut self, shadow: &Self::Shadow, lease: Self::Lease) -> Result<(), Self::Lease>;
+
+    /// Page a retained `shadow`'s optimizer out between lessons, the engine settled first; it stays retained, and its
+    /// next lesson faults the pages back.
+    fn demote(&mut self, mind: MindId, shadow: &Self::Shadow) -> Result<Self::Demoted, TierRefusal>;
 
     /// Release `shadow` once native code frees its optimizer: its lease comes back to drop. Refused
     /// (and still retained) while native code holds it.

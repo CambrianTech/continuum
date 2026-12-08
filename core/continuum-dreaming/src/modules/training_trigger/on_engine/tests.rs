@@ -54,6 +54,7 @@ mod whole_loop {
                 Learning::Learn(_) => "learn",
                 Learning::Checkpoint { .. } => "checkpoint",
                 Learning::Release { .. } => "release",
+                Learning::Demote { .. } => "demote",
             }).collect()
         }
 

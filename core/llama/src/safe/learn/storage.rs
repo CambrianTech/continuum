@@ -26,6 +26,20 @@ pub trait OptimizerStorage: Send {
     /// Write what the optimizer changed through to the memory's backing (a file's pages to the file), so a copy taken
     /// now holds every committed step. Called with the engine settled.
     fn flush(&mut self) -> std::io::Result<()>;
+    /// Write what the optimizer changed through to the backing, then give up its resident pages; the next step's read
+    /// faults them back (UNIFIED-PAGING.md, a page move, never an encoding). Called with the engine settled. Answers
+    /// the bytes still resident after, as the OS measures them: what the holder's lease may shrink to.
+    fn demote(&mut self) -> std::io::Result<Demoted>;
+}
+
+/// What a demote of a shadow's optimizer state did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Demoted {
+    /// Its pages were written back and given up; `resident` bytes remain in memory, measured by the OS.
+    Paged { resident: u64 },
+    /// It has no block of ours: native code holds its state (a device that cannot map host memory, until the
+    /// staging ring carries it), so there is nothing here to page.
+    NotGiven,
 }
 
 /// A shadow's storage, held where native code can reach it through one pointer for the optimizer's life.
@@ -61,5 +75,13 @@ impl super::Shadow {
         let Some(store) = &self.storage else { return Ok(Flushed::NoBlock) };
         let mut store = store.lock().map_err(|_| std::io::Error::other("her optimizer store was poisoned by a panic"))?;
         store.flush().map(|()| Flushed::Written)
+    }
+
+    /// Page her optimizer block out between lessons: written back, its resident pages given up. Call with the engine
+    /// settled, so no step is reading or writing it.
+    pub fn demote_optimizer(&self) -> std::io::Result<Demoted> {
+        let Some(store) = &self.storage else { return Ok(Demoted::NotGiven) };
+        let mut store = store.lock().map_err(|_| std::io::Error::other("her optimizer store was poisoned by a panic"))?;
+        store.demote()
     }
 }

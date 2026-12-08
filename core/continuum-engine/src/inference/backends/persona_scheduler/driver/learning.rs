@@ -64,6 +64,7 @@ impl Job {
             Job::Told(Told::Seat(_)) => "seat",
             Job::Told(Told::Checkpoint { .. }) => "checkpoint",
             Job::Told(Told::Release { .. }) => "release",
+            Job::Told(Told::Demote { .. }) => "demote",
         }
     }
 
@@ -80,7 +81,7 @@ impl Job {
             Job::Told(Told::Load { seat, .. }) => say(Said::Seat { seat, state: SeatState::Kept { why } }),
             Job::Told(Told::Seat(seated)) => say(Said::Seat { seat: seated.seat, state: SeatState::Kept { why } }),
             Job::Told(Told::Checkpoint { seat, .. }) => say(Said::Generation { seat, outcome: GenerationOutcome::Refused { why } }),
-            Job::Told(Told::Release { seat }) => say(Said::Seat { seat, state: SeatState::Kept { why } }),
+            Job::Told(Told::Release { seat }) | Job::Told(Told::Demote { seat }) => say(Said::Seat { seat, state: SeatState::Kept { why } }),
         }
     }
 }
@@ -198,6 +199,7 @@ impl Driver<'_, '_> {
             Job::Told(Told::Seat(seated)) => self.seat(seated),
             Job::Told(Told::Checkpoint { seat, into, binding }) => self.checkpoint(seat, &into, &binding),
             Job::Told(Told::Release { seat }) => self.release(seat),
+            Job::Told(Told::Demote { seat }) => self.demote(seat),
             Job::Learn(lesson) => self.lesson(lesson, go_on),
             // A lesson is rendered before it is queued; one that arrives unrendered is refused.
             told @ Job::Told(Told::Learn(_)) => told.refuse("the lesson reached the engine unrendered"),
@@ -361,6 +363,21 @@ impl Driver<'_, '_> {
             _ => GenerationOutcome::Refused { why: "checkpoint of a seat not seated".into() },
         };
         say(Said::Generation { seat, outcome });
+    }
+
+    /// Page a seated shadow's optimizer out: it stays seated. A device whose optimizer is native memory (no block of
+    /// ours, until the staging ring carries it) keeps it, said as Kept, so the trainer's lease stays whole.
+    fn demote(&mut self, seat: SeatId) {
+        let state = match self.learning.seats.get(&seat) {
+            Some(Entry { mind, phase: Phase::Seated { shadow }, .. }) => match self.engine.demote_shadow(mind_of(*mind), shadow) {
+                Ok(llama::Demoted::Paged { resident }) => SeatState::Demoted { resident },
+                Ok(llama::Demoted::NotGiven) => SeatState::Kept { why: "her optimizer is native memory on this device: nothing of ours to page".into() },
+                Err(refusal) => SeatState::Kept { why: refusal.to_string().into() },
+            },
+            Some(_) => SeatState::Kept { why: "demote of a seat not seated".into() },
+            None => SeatState::Refused { why: "demote of a seat this engine does not hold".into() },
+        };
+        say(Said::Seat { seat, state });
     }
 
     fn release(&mut self, seat: SeatId) {

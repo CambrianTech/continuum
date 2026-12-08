@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
 use continuum_blocks::{Region, TierKind};
-use llama::{OptimizerBlock, OptimizerStorage};
+use llama::{Demoted, OptimizerBlock, OptimizerStorage};
 
 /// One page on every host this runs on; a multiple of every buffer type's alignment.
 const HEADER: usize = 16_384;
@@ -163,6 +163,22 @@ impl OptimizerStorage for GeneBlock {
             },
         }
     }
+
+    /// The block's dirty pages to its file, then its resident pages given up (the block layer's msync and release);
+    /// the resident bytes after are the OS's count. A block never asked for was not given: native code holds the state.
+    fn demote(&mut self) -> std::io::Result<Demoted> {
+        match &self.region {
+            None => Ok(Demoted::NotGiven),
+            Some(region) => match region.backing() {
+                continuum_blocks::Backing::Mapped(map) => {
+                    map.demote()?;
+                    let resident = u64::try_from(map.resident()?).map_err(std::io::Error::other)?;
+                    Ok(Demoted::Paged { resident })
+                }
+                continuum_blocks::Backing::Host { .. } => Err(std::io::Error::other("her optimizer block is host memory with no file to page to")),
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -176,6 +192,33 @@ mod tests {
     fn steps_of(block: &OptimizerBlock) -> i64 {
         // SAFETY: the slot is inside the block's mapped header while the GeneBlock holding it lives
         unsafe { *block.steps.as_ptr() }
+    }
+
+    // what this catches: a yield that loses her optimizer's moments, or one that pages nothing out. A written block
+    // demotes to its file (the OS counts fewer resident bytes, never more than before) and reads back byte for byte.
+    #[test]
+    fn a_demoted_block_gives_up_its_pages_and_reads_back_whole() {
+        let (bytes, layout) = (1usize << 20, 0xd0d0_u64);
+        let path = scratch("demote");
+        let mut block = GeneBlock::fresh(&path);
+        let given = block.map(bytes, layout, 64).expect("test: a fresh block maps");
+        // SAFETY: `given` is the block's own mapped payload, `bytes` long, while `block` lives
+        let payload = unsafe { std::slice::from_raw_parts_mut(given.data.as_ptr(), bytes) };
+        for (at, byte) in payload.iter_mut().enumerate() {
+            *byte = (at % 251) as u8;
+        }
+        let before = match &block.region {
+            Some(region) => match region.backing() {
+                continuum_blocks::Backing::Mapped(map) => map.resident().expect("test: residency measured"),
+                continuum_blocks::Backing::Host { .. } => panic!("test: a gene block is mapped"),
+            },
+            None => panic!("test: mapped"),
+        };
+        let Demoted::Paged { resident } = block.demote().expect("test: it demotes") else { panic!("test: a mapped block pages") };
+        assert!(resident < before as u64, "paged out: {resident} resident of {before} before");
+        assert!(payload.iter().enumerate().all(|(at, byte)| *byte == (at % 251) as u8), "every byte reads back from its file");
+        drop(block);
+        let _ = std::fs::remove_file(&path); // test scratch
     }
 
     // what this catches (Codex on 577e6909fa): a truncated saved block zero-extended and admitted as restored, a file

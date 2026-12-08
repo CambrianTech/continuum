@@ -42,6 +42,8 @@ enum Phase {
     /// Seat was told under those leases.
     Seating,
     Seated,
+    /// Demote was told: no lesson until the engine says it paged her optimizer out (or kept it).
+    Demoting,
     /// Release was told.
     Releasing,
     /// The engine holds it until it proves its memory released: its guards stay held.
@@ -88,6 +90,8 @@ pub(crate) enum Heard {
     Quarantined { why: Arc<str> },
     /// Released: native code freed its memory and its guards are dropped.
     Released,
+    /// Its optimizer was paged out and it is still seated: `resident` bytes of it remain, as the OS measured.
+    Demoted { resident: u64 },
 }
 
 /// Why the trainer could not tell this seat something now.
@@ -214,6 +218,16 @@ impl<G: Send> SeatRun<G> {
         Ok(true)
     }
 
+    /// Page the seated shadow's optimizer out between lessons; it stays seated (a yield that is a page move).
+    pub(crate) fn demote(&mut self, port: &dyn LearnPort) -> Result<(), NotTold> {
+        if !self.ready() {
+            return Err(NotTold::OutOfOrder("a demote while not seated or with a lesson in flight"));
+        }
+        port.tell(Learning::Demote { seat: self.seat })?;
+        self.told(Phase::Demoting);
+        Ok(())
+    }
+
     /// Let the seat go.
     pub(crate) fn release(&mut self, port: &dyn LearnPort) -> Result<(), NotTold> {
         if matches!(self.phase, Phase::Releasing | Phase::Gone) {
@@ -275,6 +289,10 @@ impl<G: Send> SeatRun<G> {
             SeatState::Released => {
                 self.gone();
                 Heard::Released
+            }
+            SeatState::Demoted { resident } => {
+                self.phase = Phase::Seated;
+                Heard::Demoted { resident: *resident }
             }
         }
     }
