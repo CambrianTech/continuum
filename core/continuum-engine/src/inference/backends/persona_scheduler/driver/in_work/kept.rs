@@ -25,8 +25,7 @@ pub(in crate::inference::backends::persona_scheduler) enum Unkept {
 /// A file just written, fenced through a writable handle (Windows flushes only through one: a read-only handle's sync
 /// is refused with OS error 5, Codex on the 5090, 2026-12-07).
 fn durable(path: &Path) -> io::Result<()> {
-    let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
-    continuum_host::durable::fence(&file, path)
+    continuum_host::durable::fence_path(path)
 }
 
 /// Write `adapter` (her shadow's weights) and the block at `block` (her optimizer's, flushed by `flush` first) as her pair

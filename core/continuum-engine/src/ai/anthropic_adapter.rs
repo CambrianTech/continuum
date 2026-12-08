@@ -49,7 +49,7 @@ impl AnthropicAdapter {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(120))
             .build()
-            .expect("Failed to create HTTP client");
+            .expect("Failed to create HTTP client"); // expect: a client builder with only a timeout fails only if the TLS backend cannot initialize, which no request could survive
 
         // Both model ids come from the registry. Panics (loudly) if the
         // registry wasn't initialized before adapter construction —
@@ -58,16 +58,16 @@ impl AnthropicAdapter {
         let default_model = reg
             .provider("anthropic")
             .and_then(|p| p.default_model.clone())
-            .expect("anthropic provider has no default_model in the Rust catalog (catalog.rs)");
+            .expect("anthropic provider has no default_model in the Rust catalog (catalog.rs)"); // expect: the catalog ships anthropic with a default model; a miss is a boot-order or catalog defect that must stop construction
         let health_check_model = reg
             .models_for_provider("anthropic")
             .min_by(|a, b| {
                 a.cost_input_per_1k
                     .partial_cmp(&b.cost_input_per_1k)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(std::cmp::Ordering::Equal) // unwrap_or: an unordered NaN price ties, so the min keeps the first model
             })
             .map(|m| m.id.clone())
-            .expect("anthropic has no models registered");
+            .expect("anthropic has no models registered"); // expect: the catalog ships anthropic models; none registered is a catalog defect that must stop construction
 
         Self {
             api_key: None,
@@ -137,7 +137,7 @@ impl AnthropicAdapter {
                                         "tool_use_id": tool_use_id,
                                         "content": content
                                     });
-                                    if is_error.unwrap_or(false) {
+                                    if is_error.unwrap_or(false) { // unwrap_or: a tool result that does not say it failed did not fail
                                         obj["is_error"] = json!(true);
                                     }
                                     Some(obj)
@@ -165,7 +165,7 @@ impl AnthropicAdapter {
                                             "type": "image",
                                             "source": {
                                                 "type": "base64",
-                                                "media_type": image.mime_type.as_deref().unwrap_or("image/png"),
+                                                "media_type": image.mime_type.as_deref().unwrap_or("image/png"), // unwrap_or: an image that names no type is sent as the PNG the encoder produces
                                                 "data": b64
                                             }
                                         }))
@@ -315,8 +315,8 @@ impl AIProviderAdapter for AnthropicAdapter {
         let request_id = request
             .request_id
             .clone()
-            .unwrap_or_else(|| format!("req-{}", continuum_base::time::EpochMs::now().millis()));
-        let model = request.model.as_deref().unwrap_or(&self.default_model);
+            .unwrap_or_else(|| format!("req-{}", continuum_base::time::EpochMs::now().millis())); // unwrap_or_else: a caller that sets no id gets a fresh one stamped from the clock
+        let model = request.model.as_deref().unwrap_or(&self.default_model); // unwrap_or: a request that names no model runs on the adapter default
 
         // Build messages and extract system prompt
         let (messages, msg_system) = self.format_messages(&request.messages);
@@ -347,7 +347,7 @@ impl AIProviderAdapter for AnthropicAdapter {
             "model": model,
             "messages": messages,
             "max_tokens": max_tokens,
-            "temperature": request.temperature.unwrap_or(0.7)
+            "temperature": request.temperature.unwrap_or(0.7) // unwrap_or: the provider API requires a temperature; 0.7 is its documented default
         });
 
         // Add system prompt if present
@@ -412,7 +412,7 @@ impl AIProviderAdapter for AnthropicAdapter {
 
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
+            let body = response.text().await.unwrap_or_default(); // unwrap_or_default: the status is already in the error; an unreadable body adds nothing to it
             return Err(format!("Anthropic returned {}: {}", status, body));
         }
 
@@ -463,7 +463,7 @@ impl AIProviderAdapter for AnthropicAdapter {
                 total_tokens: u.input_tokens + u.output_tokens,
                 estimated_cost: Some(self.calculate_cost(u.input_tokens, u.output_tokens, model)),
             })
-            .unwrap_or_default();
+            .unwrap_or_default(); // unwrap_or_default: a response with no usage block reports none
 
         Ok(TextGenerationResponse {
             text,
@@ -512,7 +512,7 @@ impl AIProviderAdapter for AnthropicAdapter {
         let result = self
             .client
             .post("https://api.anthropic.com/v1/messages")
-            .header("x-api-key", self.api_key.as_deref().unwrap_or_default())
+            .header("x-api-key", self.api_key.as_deref().unwrap_or_default()) // unwrap_or_default: a missing key sends none and the provider answers 401, which is the refusal returned
             .header("anthropic-version", "2023-06-01")
             .header("Content-Type", "application/json")
             .json(&json!({

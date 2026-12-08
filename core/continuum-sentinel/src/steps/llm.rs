@@ -33,7 +33,7 @@ pub async fn execute(
     ctx: &mut ExecutionContext,
     pipeline_ctx: &PipelineContext<'_>,
 ) -> Result<StepResult, String> {
-    let is_agent = params.agent_mode.unwrap_or(false);
+    let is_agent = params.agent_mode.unwrap_or(false); // unwrap_or: a step that does not set agent_mode is the generate mode
 
     if is_agent {
         execute_agent_mode(params, index, ctx, pipeline_ctx).await
@@ -78,7 +78,7 @@ async fn execute_generate_mode(
             adapters
                 .iter()
                 .map(|adapter| {
-                    let raw = serde_json::to_string(adapter)
+                    let raw = serde_json::to_string(adapter) // pipeline text boundary: the adapter config is interpolated as text, then decoded typed
                         .map_err(|e| format!("[{}] active adapter does not encode: {e}", pipeline_ctx.handle_id))?;
                     let interpolated = interpolation::interpolate(&raw, ctx);
                     serde_json::from_str::<continuum_engine::ai::ActiveAdapterRequest>(&interpolated) // decode boundary: the step's adapter config, typed
@@ -102,7 +102,7 @@ async fn execute_generate_mode(
         active_adapters,
         ..Default::default()
     };
-    let ai_params = serde_json::to_value(&request).map_err(|e| format!("[{}] request does not encode: {e}", pipeline_ctx.handle_id))?;
+    let ai_params = serde_json::to_value(&request).map_err(|e| format!("[{}] request does not encode: {e}", pipeline_ctx.handle_id))?; // command wire: the ai/generate module takes its params as the JSON the command decodes
 
     let (module, cmd) = pipeline_ctx
         .registry
@@ -238,7 +238,7 @@ async fn execute_agent_mode(
     let success = json
         .get("success")
         .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .unwrap_or(false); // unwrap_or: a reply without a success flag did not succeed
     let text = json
         .get("text")
         .and_then(|v| v.as_str())
@@ -247,12 +247,12 @@ async fn execute_agent_mode(
         .get("error")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    let iterations = json.get("iterations").and_then(|v| v.as_u64()).unwrap_or(0);
+    let iterations = json.get("iterations").and_then(|v| v.as_u64()).unwrap_or(0); // unwrap_or: a reply without an iteration count ran none
     let tool_calls_count = json
         .get("toolCalls")
         .and_then(|v| v.as_array())
         .map(|a| a.len())
-        .unwrap_or(0);
+        .unwrap_or(0); // unwrap_or: a reply without a tool-call list made none
 
     log.info(&format!(
         "[{}] LLM agent step complete: success={}, iterations={}, tool_calls={}, {}ms",

@@ -28,9 +28,8 @@ impl ModelEncoder {
             hash.update(bytes);
         }
         let digest: [u8; 32] = hash.finalize().into();
-        let mut leading = [0u8; 8];
-        leading.copy_from_slice(&digest[..8]);
-        Ok(Self { model, revision: Revision(u64::from_le_bytes(leading)) })
+        let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = digest;
+        Ok(Self { model, revision: Revision(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])) })
     }
 }
 

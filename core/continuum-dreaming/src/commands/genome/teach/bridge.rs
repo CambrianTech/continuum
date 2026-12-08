@@ -241,7 +241,7 @@ impl Preparation {
             )
             .map_err(CommandError::Invalid)?;
             self.submission.examples = dataset.examples;
-            let source = serde_json::to_string(&self.source_tasks)
+            let source = serde_json::to_string(&self.source_tasks) // disk format: the source tasks are stored as text in the candidate evidence row
                 .map_err(|e| CommandError::Internal(e.to_string()))?;
             let evidence = Evidence {
                 producer: PRODUCER.into(),
@@ -268,7 +268,7 @@ impl Preparation {
                 })?;
             metadata.insert(
                 EVIDENCE_KEY.into(),
-                serde_json::to_value(evidence)
+                serde_json::to_value(evidence) // disk format: the evidence is stored as a JSON value in the candidate metadata row
                     .map_err(|e| CommandError::Internal(e.to_string()))?,
             );
             self.service
@@ -285,7 +285,7 @@ fn request_hash(p: &GenomeTeachParams) -> Result<String, CommandError> {
     let mut normalized = p.clone();
     normalized.detach = None;
     normalized.run_id = None;
-    serde_json::to_string(&normalized)
+    serde_json::to_string(&normalized) // content-hash boundary: the digest is defined over the request's JSON text
         .map(|s| content_hash_sha256(&s))
         .map_err(|e| CommandError::Invalid(e.to_string()))
 }
@@ -342,7 +342,7 @@ fn candidate_evidence(candidate: &DatasetCandidate) -> Result<Evidence, CommandE
         .ok_or_else(|| {
             CommandError::Invalid("candidate is not a published GenomeTeach candidate".into())
         })?;
-    let evidence: Evidence = serde_json::from_value(value.clone())
+    let evidence: Evidence = serde_json::from_value(value.clone()) // disk format: the evidence row is read back from the candidate metadata JSON
         .map_err(|e| CommandError::Invalid(format!("invalid teach candidate provenance: {e}")))?;
     if evidence.producer != PRODUCER {
         return Err(CommandError::Invalid(
@@ -428,7 +428,7 @@ where
     .map_err(|e| CommandError::Internal(e.to_string()))??;
     let mut result = evidence.result;
     result.run_id = p.run_id;
-    let request = serde_json::to_value(&candidate.submission)
+    let request = serde_json::to_value(&candidate.submission) // command wire: submit_training takes its request as the JSON the command decodes
         .map_err(|e| CommandError::Internal(e.to_string()))?;
     let (submission, submission_error) =
         match crate::persona::training_producer::submit_training(conn, request).await {
