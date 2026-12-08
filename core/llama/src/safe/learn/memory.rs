@@ -20,8 +20,9 @@ pub enum MemoryRole {
     SharedComputeRequired,
     /// Shared workspace the context already holds: evidence, never a further lease.
     SharedComputeHeld,
-    /// What the buffer must grow past what it holds for that tile (`required - held`): the leased part, since the
-    /// allocator frees what it holds before it allocates the larger buffer (ggml-alloc's realloc).
+    /// What learning leases of the buffer for that tile: all it requires. What the buffer held when measured is
+    /// serving's, and serving shrinks it before her step as it likes (the M5 2026-12-08 14:46Z: measured beside
+    /// 3.17 GB held, so 0 B leased; at her step it held 9.4 MB, and the 138 MB her 7-row reply needed was refused).
     SharedComputeGrowth,
 }
 
@@ -60,20 +61,11 @@ pub struct MemoryRow {
 }
 
 impl MemoryRow {
-    /// One growth row per shared compute buffer `rows` require: what it must grow past what it holds, zero when the
-    /// buffer holds enough. A buffer with no held row holds nothing.
+    /// One growth row per shared compute buffer `rows` require: all it requires (see [`MemoryRole::SharedComputeGrowth`]).
     pub fn growths(rows: &[MemoryRow]) -> Vec<MemoryRow> {
-        let same = |a: &MemoryRow, b: &MemoryRow| a.device == b.device && a.buffer_type == b.buffer_type && a.host == b.host;
         rows.iter()
             .filter(|row| row.role == MemoryRole::SharedComputeRequired)
-            .map(|required| {
-                let held = rows.iter().filter(|row| row.role == MemoryRole::SharedComputeHeld && same(row, required)).map(|row| row.bytes).max();
-                let bytes = match held {
-                    Some(held) => required.bytes.saturating_sub(held),
-                    None => required.bytes,
-                };
-                MemoryRow { role: MemoryRole::SharedComputeGrowth, bytes, ..required.clone() }
-            })
+            .map(|required| MemoryRow { role: MemoryRole::SharedComputeGrowth, ..required.clone() })
             .collect()
     }
 }
