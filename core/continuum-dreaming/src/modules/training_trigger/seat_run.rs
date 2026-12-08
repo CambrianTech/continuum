@@ -42,8 +42,6 @@ enum Phase {
     /// Seat was told under those leases.
     Seating,
     Seated,
-    /// Demote was told: no lesson until the engine says it paged her optimizer out (or kept it).
-    Demoting,
     /// Release was told.
     Releasing,
     /// The engine holds it until it proves its memory released: its guards stay held.
@@ -216,16 +214,6 @@ impl<G: Send> SeatRun<G> {
         port.tell(Learning::Checkpoint { seat: self.seat, into, binding })?;
         self.checkpoints.push_back(self.positions());
         Ok(true)
-    }
-
-    /// Page the seated shadow's optimizer out between lessons; it stays seated (a yield that is a page move).
-    pub(crate) fn demote(&mut self, port: &dyn LearnPort) -> Result<(), NotTold> {
-        if !self.ready() {
-            return Err(NotTold::OutOfOrder("a demote while not seated or with a lesson in flight"));
-        }
-        port.tell(Learning::Demote { seat: self.seat })?;
-        self.told(Phase::Demoting);
-        Ok(())
     }
 
     /// Let the seat go.

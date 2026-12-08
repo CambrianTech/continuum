@@ -111,27 +111,6 @@ fn seated(port: &Port) -> SeatRun<G> {
     run
 }
 
-// what this catches: a yield that took a lesson while her optimizer was being paged out, or one that ended the seat. A
-// seated shadow told Demote takes no lesson until the engine answers; Demoted leaves it seated and ready, holding every
-// lease, and Kept (a device whose optimizer is native memory) returns it to where it was.
-#[test]
-fn a_demoted_seat_stays_seated_and_takes_no_lesson_until_the_engine_answers() {
-    let port = Port::default();
-    let mut run = seated(&port);
-    let id = run.seat;
-    run.demote(&port).expect("test: seated with nothing in flight, so it demotes");
-    assert_eq!(port.told.lock().last(), Some(&Told::Demote(id)));
-    assert!(!run.ready(), "no lesson while her optimizer is being paged out");
-    assert!(run.demote(&port).is_err(), "a second demote before the answer is out of order");
-    assert_eq!(run.hear(&port, &Said::Seat { seat: id, state: SeatState::Demoted { resident: 4096 } }), Some(Heard::Demoted { resident: 4096 }));
-    assert!(run.ready(), "paged out, still seated: her next lesson faults it back");
-    assert_eq!(run.held(), 3, "a demote gives back no guard: its lease shrinks through the authority");
-
-    run.demote(&port).expect("test: seated again");
-    assert!(matches!(run.hear(&port, &Said::Seat { seat: id, state: SeatState::Kept { why: "native memory".into() } }), Some(Heard::Kept { .. })));
-    assert!(run.ready(), "kept: where it was, seated");
-}
-
 fn learned(steps: u64, loss: f64) -> StepOutcome {
     StepOutcome::Learned { steps: NonZeroU64::new(steps).expect("test: at least one step"), loss: Some(loss) }
 }
