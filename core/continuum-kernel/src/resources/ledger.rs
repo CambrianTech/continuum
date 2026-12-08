@@ -700,6 +700,9 @@ impl ResourceLeaseLedger {
         // never more than the lease held: a holder that over-reports must not tell the core it freed more
         // than the lease was (Fable on #6287)
         let freed_bytes = freed_bytes.min(had);
+        if let Some(held) = self.leases.get_mut(lease_id) {
+            held.shrink_issued += 1; // given back: a shrink asked before is answered, settled or superseded
+        }
         if freed_bytes > 0 {
             self.core.apply(&Act::Shrunk { ask, place: kind, by: Bytes(freed_bytes) });
         }

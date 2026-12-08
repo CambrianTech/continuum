@@ -99,3 +99,14 @@ async fn a_shrink_whose_fence_freed_nothing_is_kept() {
     assert_eq!(optimizer.bytes(), 600);
     assert!(turn.granted().is_none());
 }
+
+// what this catches (Codex on db09663685): a completion landing after the lease was declared anew but before the
+// law's next ask was collected. The core re-raises the same target at once, so the old ask looked standing at its
+// old issue. The re-declaration advances the lease's epoch in its own section: the old completion is Outdated.
+#[tokio::test]
+async fn a_completion_between_a_redeclaration_and_the_next_collection_is_outdated() {
+    let (daemon, mut optimizer, _turn, due) = deferred();
+    daemon.governor.lock().make_elastic(optimizer.lease_id(), Elastic { floor: 0, want: 0, priority: 10 }).expect("test: declared anew, nothing collected yet");
+    assert_eq!(optimizer.complete_shrink(&due, 0).expect("test: held"), Completed::Outdated);
+    assert_eq!(optimizer.bytes(), 600, "nothing given back on a superseded ask");
+}

@@ -27,9 +27,10 @@ pub(super) struct Held {
     /// Its entry in the core, by which it is committed, shrunk, split and released. Private to this file and
     /// fixed for the lease's life: `HeldLeases` indexes leases by it (Fable on #6287 at d8fbe6bc5c).
     ask: AskId,
-    /// The issue number of the newest shrink the law said to this lease (0: none yet). A completion answers one
-    /// issue: a shrink settled, regrown and asked again at the same target is a new issue, so a duplicate of the
-    /// first cannot settle the second (Codex on 9dd3982f27, the ABA).
+    /// The lease's resize epoch: advanced by every mutation that supersedes a shrink asked of it (a shrink
+    /// collected, any bytes given back, a re-declaration, a refusal), in the same section as that mutation. A
+    /// completion settles only the epoch its ask was collected at, so a duplicate, or one landing after the lease
+    /// changed and before the next ask is collected, settles nothing (Codex on 9dd3982f27 and db09663685).
     pub(super) shrink_issued: u64,
 }
 
