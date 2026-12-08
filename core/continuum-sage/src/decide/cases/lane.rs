@@ -357,7 +357,10 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         if !outranked {
             admissible.push(Action::Continue);
         }
-        admissible.extend(switches);
+        // A policy's switch away from her is paid for by her service exactly as a forced one is: left to choose, the
+        // 5090's linear-UCB switched away 2,032 times in 1,011 s, 2,006 of them after one token, 459 of 528 engine
+        // seconds moving KV (Codex, 2026-12-08 02:45Z, trace 13b11d05fe28403b). Outranked, the class decides.
+        admissible.extend(switches.filter(|action| outranked || !matches!(action, Action::Switch(slot) if tenure(running, &ready[*slot as usize]) > Duration::ZERO)));
         // the running mind and the ready minds of the top class that decode, as many as the streams beside her hold:
         // a batch is one decode step, so a mind still prefilling is never in one
         let decoding = |mind: &Mind<K>| matches!(mind.phase, Phase::Decode);

@@ -434,6 +434,13 @@ fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
     assert!(matches!(envelope::<Lane<u8>>(&at(dream)).0, Gate::Forced(lane::Action::Switch(0) | lane::Action::Batch(_))), "a dream yields to an act whatever she cost");
     let unseen = lane::Mind { on_core: Measured::Unmeasured, ..kimi(0) };
     assert_eq!(envelope::<Lane<u8>>(&at(unseen)).0, Gate::Forced(lane::Action::Switch(0)), "no switch-in seen yet: nothing to weigh, the bound decides");
+    // what this catches (the 5090, 2026-12-08 02:28-02:43Z: linear-UCB chose 2,032 one-token switches): a policy is
+    // never offered a switch the running mind's service has not yet paid for, only a forced one was held to it
+    let calm = |running| lane::Situation { running: Some(running), ready: vec![lane::Mind { waited: Duration::ZERO, ..sahar }], batch_width: 1, background_owed: false };
+    let (gate, offered) = envelope::<Lane<u8>>(&calm(kimi(100)));
+    assert_eq!((gate, offered), (Gate::Choose, vec![lane::Action::Continue]), "unpaid: the policy may only continue her");
+    let (gate, offered) = envelope::<Lane<u8>>(&calm(kimi(830)));
+    assert_eq!((gate, offered), (Gate::Choose, vec![lane::Action::Continue, lane::Action::Switch(0)]), "paid: the switch is the policy's to weigh");
 }
 
 // what this catches: a margin fixed at its starting value (a constant dressed as an algorithm), a loop
