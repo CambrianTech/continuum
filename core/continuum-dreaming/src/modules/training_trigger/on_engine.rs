@@ -298,6 +298,12 @@ struct Lease<'a> {
     whole: &'a [MemoryRow],
 }
 
+/// A seat lease that did not lease: told a smaller fit, or failed as a lease fails.
+enum Refit {
+    Told,
+    Failed(OnEngineError),
+}
+
 /// What the authority refused: `needed` bytes of `kind`, of the `capacity` it governs of that kind
 /// (`None` when it governs none).
 struct Short {
@@ -639,8 +645,15 @@ impl TrainingTriggerState {
             Heard::LeaseSeat { optimizer, workspace, .. } => {
                 // The whole seat: what seating it again takes, its weights included.
                 let whole = self.whole_seat(seat, &optimizer, &workspace);
-                let optimizer = self.lease(port, key, Lease { consumer: &consumer, rows: &optimizer, whole: &whole })?;
-                let workspace = self.lease(port, key, Lease { consumer: &format!("{consumer}:workspace"), rows: &workspace, whole: &whole })?;
+                // short of memory with a tile that can shrink: measured again within what is free now, never a wait
+                // for the whole seat (the M5 12-08: 8 seats sized from one picture, the last 1 GB short, waited idle)
+                let leased = self.lease_or_refit(port, seat, key, Lease { consumer: &consumer, rows: &optimizer, whole: &whole })
+                    .and_then(|optimizer| Ok((optimizer, self.lease_or_refit(port, seat, key, Lease { consumer: &format!("{consumer}:workspace"), rows: &workspace, whole: &whole })?)));
+                let (optimizer, workspace) = match leased {
+                    Ok(leased) => leased,
+                    Err(Refit::Told) => return Ok(()),
+                    Err(Refit::Failed(failed)) => return Err(failed),
+                };
                 let view = optimizer.view().map_err(OnEngineError::Coverage)?;
                 self.with_seat(seat, |held| {
                     held.seated_rows = whole;
@@ -876,6 +889,31 @@ impl TrainingTriggerState {
             }
             OnEngineError::Lease(refusal)
         })
+    }
+
+    /// [`Self::lease`], except that a seat refused for memory whose tile can still shrink is told the fit free now
+    /// ([`SeatRun::refit`]) instead of holding off for the whole seat.
+    fn lease_or_refit(&self, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey, ask: Lease<'_>) -> Result<LeasedMemory, Refit> {
+        let rows = self.on_engine.seats.lock().get(&seat).map(|held| held.weights.clone());
+        let refit = rows.map(|weights| fit_beside(&free_now(&self.authority), &weights));
+        let leased = {
+            let reserves = self.on_engine.reserves.lock();
+            let reserve = reserves.get(key).map_or(&[][..], Vec::as_slice); // map_or: no reserve is an empty one
+            lease_memory_within(&self.authority, reserve, ask.consumer, ask.rows.iter().cloned())
+        };
+        match (leased, refit) {
+            (Ok(leased), _) => Ok(leased),
+            (Err(SeatRefusal::AwaitingMemory(_)), Some(fit)) => match self.on_engine.seats.lock().get_mut(&seat).and_then(|held| held.run.refit(port.as_ref(), fit)) {
+                Some(told) => {
+                    continuum_base::probe!(class = "training.on_engine.refit", persona = %key.persona_id, vram = fit.vram, ram = fit.ram,
+                        "short of memory: the seat is measured again within what is free now, a smaller tile of her reply");
+                    told.map_err(|untold| Refit::Failed(untold.into()))?;
+                    Err(Refit::Told)
+                }
+                None => self.lease(port, key, ask).map_err(Refit::Failed),
+            },
+            (Err(_), _) => self.lease(port, key, ask).map_err(Refit::Failed),
+        }
     }
 
     /// `key`'s competence signature over the rows `counted`: the one minted for these same rows if there

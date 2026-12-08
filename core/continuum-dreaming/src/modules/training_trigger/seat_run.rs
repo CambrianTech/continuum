@@ -136,6 +136,8 @@ pub(crate) struct SeatRun<G> {
     workspace: Option<G>,
     /// The lesson rows the engine loaded the seat within: every Learn renders its lesson within them.
     within: Option<std::num::NonZeroU32>,
+    /// The reply rows one tile of a lesson learns at once, as the engine measured it within its fit.
+    tile: Option<std::num::NonZeroU32>,
 }
 
 impl<G: Send> SeatRun<G> {
@@ -143,7 +145,7 @@ impl<G: Send> SeatRun<G> {
     pub(crate) fn measure(port: &dyn LearnPort, measure: Measure) -> Result<Self, NotTold> {
         let seat = measure.seat;
         port.tell(Learning::Measure(measure))?;
-        Ok(Self { seat, phase: Phase::Measuring, before: Phase::Measuring, in_flight: None, progress: HashMap::new(), checkpoints: VecDeque::new(), guards: Vec::new(), workspace: None, within: None })
+        Ok(Self { seat, phase: Phase::Measuring, before: Phase::Measuring, in_flight: None, progress: HashMap::new(), checkpoints: VecDeque::new(), guards: Vec::new(), workspace: None, within: None, tile: None })
     }
 
     /// Whether a lesson can be told now: seated, none in flight.
@@ -172,6 +174,16 @@ impl<G: Send> SeatRun<G> {
         self.guards.push(weights);
         self.told(Phase::Loading);
         Ok(())
+    }
+
+    /// Measure the loaded shadow again within a smaller `fit`: what it measured did not lease beside what others took
+    /// since, and a smaller tile of her reply learns the same step. `None` when its tile is one row already: a smaller
+    /// fit cannot shrink it, and the seat waits for its memory instead.
+    pub(crate) fn refit(&mut self, port: &dyn LearnPort, fit: Fit) -> Option<Result<(), NotTold>> {
+        if self.phase != Phase::Loaded || self.tile.is_none_or(|rows| rows.get() <= 1) {
+            return None;
+        }
+        Some(port.tell(Learning::Load { seat: self.seat, fit }).map_err(NotTold::from).map(|()| self.told(Phase::Loading)))
     }
 
     /// Seat the loaded shadow under its `optimizer` and `workspace` leases, with `lease` the engine's
@@ -249,9 +261,10 @@ impl<G: Send> SeatRun<G> {
                 self.phase = Phase::Measured;
                 Heard::LeaseWeights(weights.clone())
             }
-            SeatState::Loaded { optimizer, workspace, lesson_rows, .. } => {
+            SeatState::Loaded { optimizer, workspace, lesson_rows, reply_rows } => {
                 self.phase = Phase::Loaded;
                 self.within = Some(*lesson_rows);
+                self.tile = Some(*reply_rows);
                 Heard::LeaseSeat { optimizer: optimizer.clone(), workspace: workspace.clone() }
             }
             SeatState::Seated { optimizer } => {

@@ -123,6 +123,13 @@ impl Learning {
 }
 
 /// One seat: whose, how it learns, how long a lesson it is sized for, and how far along it is.
+/// A seat's own facts, its shadow loaded and not yet measured within a fit.
+struct Unmeasured {
+    mind: PersonaId,
+    optimizer: Optimizer,
+    rows: LessonRows,
+}
+
 struct Entry {
     mind: PersonaId,
     optimizer: Optimizer,
@@ -254,6 +261,9 @@ impl Driver<'_, '_> {
         };
         let source = match entry.phase {
             Phase::Measured { source } => source,
+            // loaded already, told a smaller fit (what it measured no longer leases beside what others took since):
+            // its shadow is measured again within it, a smaller tile of her reply, never reloaded
+            Phase::Loaded { shadow } => return self.measure_seat(seat, Unmeasured { mind: entry.mind, optimizer: entry.optimizer, rows: entry.rows }, shadow, fit),
             phase => return self.keep(seat, Entry { phase, ..entry }, "load of a seat past measuring"),
         };
         let loaded = match &source {
@@ -287,23 +297,30 @@ impl Driver<'_, '_> {
             }
             Err(why) => return say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } }),
         };
-        let mind = mind_of(entry.mind);
-        let measured = self.engine.attach_shadow(mind, &shadow).and_then(|()| self.measure_within(mind, &shadow, entry.rows, fit));
+        self.measure_seat(seat, Unmeasured { mind: entry.mind, optimizer: entry.optimizer, rows: entry.rows }, shadow, fit);
+    }
+
+    /// Measure a loaded `shadow` within `fit` and say it Loaded: on its first load, and again when the trainer tells
+    /// a smaller fit because what it measured no longer leases beside what others took since.
+    fn measure_seat(&mut self, seat: SeatId, entry: Unmeasured, shadow: Arc<Shadow>, fit: Fit) {
+        let Unmeasured { mind: persona, optimizer: rate, rows: entry_rows } = entry;
+        let mind = mind_of(persona);
+        let measured = self.engine.attach_shadow(mind, &shadow).and_then(|()| self.measure_within(mind, &shadow, entry_rows, fit));
         // Off the context before the shadow can be dropped; if that is not confirmed, the engine
         // holds it until a release proves it off.
         if let Err(attached) = self.engine.detach_shadow(mind) {
-            self.learning.seats.insert(seat, Entry { phase: Phase::Quarantined { shadow, retained: false }, ..entry });
+            self.learning.seats.insert(seat, Entry { mind: persona, optimizer: rate, rows: entry_rows, phase: Phase::Quarantined { shadow, retained: false } });
             return say(Said::Seat { seat, state: SeatState::Quarantined { why: attached.to_string().into() } });
         }
         match measured {
             Ok((optimizer, workspace, rows)) => {
                 let bytes = |role: llama::MemoryRole| optimizer.iter().chain(&workspace).filter(|row| row.role == role && !row.host).map(|row| row.bytes).sum::<u64>();
-                continuum_base::probe!(class = "learning.seat.measured", persona = %entry.mind.0, reply_rows = rows.reply().get(), lesson_rows = rows.whole().get(),
+                continuum_base::probe!(class = "learning.seat.measured", persona = %persona.0, reply_rows = rows.reply().get(), lesson_rows = rows.whole().get(),
                     optimizer_device = bytes(llama::MemoryRole::OptimizerStatic), workspace_required = bytes(llama::MemoryRole::SharedComputeRequired),
                     workspace_held = bytes(llama::MemoryRole::SharedComputeHeld), workspace_growth = bytes(llama::MemoryRole::SharedComputeGrowth),
                     host = optimizer.iter().chain(&workspace).filter(|row| row.host && row.role.leases()).map(|row| row.bytes).sum::<u64>(),
                     "what one learning step was measured to need, by role: where its memory goes");
-                self.learning.seats.insert(seat, Entry { rows, phase: Phase::Loaded { shadow }, ..entry });
+                self.learning.seats.insert(seat, Entry { mind: persona, optimizer: rate, rows, phase: Phase::Loaded { shadow } });
                 say(Said::Seat { seat, state: SeatState::Loaded { optimizer, workspace, reply_rows: rows.reply(), lesson_rows: rows.whole() } });
             }
             Err(refusal) => {
@@ -324,11 +341,7 @@ impl Driver<'_, '_> {
         let mut rows = rows;
         loop {
             let (optimizer, workspace) = self.engine.measure_shadow(mind, shadow, rows)?;
-            let tile = rows.reply().get();
-            let smaller = fit.overshoot(&[&optimizer, &workspace]).and_then(|over| {
-                let scaled = (f64::from(tile) / over) as u32; // floor; an infinite overshoot is 0
-                LessonRows::new(std::num::NonZeroU32::new(scaled.min(tile / 2))?, rows.whole())
-            });
+            let smaller = fit.overshoot(&[&optimizer, &workspace]).and_then(|over| LessonRows::new(smaller_tile(rows.reply(), over)?, rows.whole()));
             match smaller {
                 Some(next) => rows = next,
                 None => return Ok((optimizer, workspace, rows)),
@@ -635,6 +648,14 @@ struct Seated<'a> {
 /// Her reply on her own sequence: from the longest prefix she holds of the lesson (never past the
 /// token before her reply, whose label is the reply's first token), the lesson's tokens with a label
 /// on every one whose next token is hers, and the tail she held past that prefix, restored after.
+/// The next tile to probe for a reply measured `over` times past its fit: scaled down by the overshoot, at most half
+/// the last and at least one row; `None` at one row, where a smaller fit cannot shrink it.
+fn smaller_tile(tile: std::num::NonZeroU32, over: f64) -> Option<std::num::NonZeroU32> {
+    let half = std::num::NonZeroU32::new(tile.get() / 2)?;
+    let scaled = (f64::from(tile.get()) / over) as u32; // floor; an infinite overshoot is 0
+    std::num::NonZeroU32::new(scaled.clamp(1, half.get()))
+}
+
 fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, tile: std::num::NonZeroU32) -> Option<LearnReply> {
     let last_context = rendered.reply_from.checked_sub(1)?;
     let n_cached = common_prefix(held, &rendered.tokens).min(last_context);
@@ -652,6 +673,18 @@ fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, tile: std::num::No
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches (Codex on 5e4c8c1429, 2026-12-08): an overshoot past the tile (a zero fit is infinite) floored
+    // the probe to 0 rows, and the measure kept the whole 3,059-row tile instead of probing one row
+    #[test]
+    fn a_tile_past_its_fit_shrinks_to_one_row_and_stops_there() {
+        let rows = |n| std::num::NonZeroU32::new(n).expect("test: rows");
+        assert_eq!(smaller_tile(rows(3059), f64::INFINITY), Some(rows(1)), "a zero fit probes one row");
+        assert_eq!(smaller_tile(rows(3059), 4000.0), Some(rows(1)), "past the tile, one row");
+        assert_eq!(smaller_tile(rows(3059), 1.5), Some(rows(1529)), "at most half the last");
+        assert_eq!(smaller_tile(rows(3059), 4.0), Some(rows(764)), "scaled by the overshoot");
+        assert_eq!(smaller_tile(rows(1), f64::INFINITY), None, "one row is terminal");
+    }
 
     // what this catches (the M5, 2026-11-27 04:28Z): a lesson of another context cutting her whole held
     // history for its own (Aiko: 226,638 held, 1 shared, her next turn prefilled all of it), while a
