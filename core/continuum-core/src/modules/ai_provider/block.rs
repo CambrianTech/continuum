@@ -171,11 +171,15 @@ impl AIProviderModule {
 
         if get_secret("ANTHROPIC_API_KEY").is_some() {
             self.log().info("Registering Anthropic adapter");
-            let mut a = AnthropicAdapter::new();
-            match a.initialize().await {
-                Ok(()) => registry.register(Arc::new(a), 1),
+            match AnthropicAdapter::new() {
+                Ok(mut a) => match a.initialize().await {
+                    Ok(()) => registry.register(Arc::new(a), 1),
+                    Err(e) => self.log().warn(&format!(
+                        "Anthropic initialize failed: {e} — not registered"
+                    )),
+                },
                 Err(e) => self.log().warn(&format!(
-                    "Anthropic initialize failed: {e} — not registered"
+                    "Anthropic adapter could not be built: {e} — not registered"
                 )),
             }
         }

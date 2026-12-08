@@ -42,8 +42,8 @@ struct Held {
     text: String,
     /// Her last act's prompt tokens; once she is answered, her strand: the prompt and her decoded generation.
     tokens: Vec<i32>,
-    /// Where the view `text` ends in `tokens`.
-    view_len: usize,
+    /// Where the view `text` ends in `tokens`; `None` for an entry that holds no view text (spliced, continued).
+    view_len: Option<usize>,
     /// The answered generation `tokens` ends with; `None` until her act is answered.
     answered: Option<GenerationKey>,
     /// The rendered pieces her last spliced prompt was built from, tokenized once and held here so her next splice
@@ -105,7 +105,11 @@ impl HeldViews {
         let kept = self.take(stream).filter(|kept| !kept.text.is_empty() && view.as_bytes().starts_with(kept.text.as_bytes()));
         let (mut tokens, from) = match kept {
             Some(mut kept) => {
-                kept.tokens.truncate(kept.view_len);
+                // an entry with no view (a spliced prompt's, or a continuation's) keeps every token; `prepare` reads
+                // only entries that hold view text, which always carry their length
+                if let Some(view_len) = kept.view_len {
+                    kept.tokens.truncate(view_len);
+                }
                 (kept.tokens, kept.text.len())
             }
             None => (Vec::new(), 0),
@@ -114,7 +118,7 @@ impl HeldViews {
         tokens.extend(model.tokenize(view.get(from..).unwrap_or(""), from == 0, true)?); // unwrap_or: a view no longer than what was kept adds nothing
         let view_len = tokens.len();
         tokens.extend(model.tokenize(prompt.get(view.len()..).unwrap_or(""), false, true)?); // unwrap_or: a view as long as the prompt leaves nothing after it
-        self.put(stream, Held { text: view.to_owned(), tokens: tokens.clone(), view_len, answered: None, pieces: Vec::new() });
+        self.put(stream, Held { text: view.to_owned(), tokens: tokens.clone(), view_len: Some(view_len), answered: None, pieces: Vec::new() });
         say_tokenized(tokens.len(), reused, started);
         let view_end = (view_len > 0 && view_len < tokens.len()).then_some(view_len);
         Ok((tokens, view_end))
@@ -149,7 +153,7 @@ impl HeldViews {
         }
         if let Some(stream) = stream {
             drop(self.take(stream));
-            self.put(stream, Held { text: String::new(), tokens: tokens.clone(), view_len: seam.unwrap_or(0), answered: None, pieces }); // unwrap_or: 0 is the held view's no-seam value; a view_end needs a seam above zero (see spliced above)
+            self.put(stream, Held { text: String::new(), tokens: tokens.clone(), view_len: seam, answered: None, pieces });
         }
         say_tokenized(tokens.len(), spanned, started);
         let view_end = seam.filter(|&at| at < tokens.len());
@@ -179,7 +183,7 @@ impl HeldViews {
         }
         held.tokens.extend(tail);
         let tokens = held.tokens.clone();
-        self.put(stream, Held { text: String::new(), tokens: held.tokens, view_len: seam, answered: None, pieces: held.pieces });
+        self.put(stream, Held { text: String::new(), tokens: held.tokens, view_len: Some(seam), answered: None, pieces: held.pieces });
         say_tokenized(tokens.len(), seam, started);
         Ok(Ok((tokens, seam)))
     }
@@ -268,7 +272,7 @@ mod tests {
     fn only_the_generation_her_stream_ends_with_is_followed() {
         let views = HeldViews::default();
         let her = uuid::Uuid::from_u128(1);
-        views.put(her, Held { text: "view".into(), tokens: vec![1, 2, 3], view_len: 2, answered: None, pieces: Vec::new() });
+        views.put(her, Held { text: "view".into(), tokens: vec![1, 2, 3], view_len: Some(2), answered: None, pieces: Vec::new() });
         let (first, second) = (GenerationKey::of("act-1"), GenerationKey::of("act-2"));
         let act = |generation| Strand { stream: her, generation, prompt_tokens: 3 };
         views.answered(act(first), &[7, 8], 5);

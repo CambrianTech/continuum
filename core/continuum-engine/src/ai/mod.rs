@@ -17,7 +17,7 @@
 //! deepseek.initialize().await?;
 //! registry.register(Arc::new(deepseek), 0);
 //!
-//! let mut anthropic = AnthropicAdapter::new();
+//! let mut anthropic = AnthropicAdapter::new()?;
 //! anthropic.initialize().await?;
 //! registry.register(Arc::new(anthropic), 1);
 //!
@@ -56,7 +56,7 @@ pub use adapter::{
     AIProviderAdapter, AdapterCapabilities, AdapterConfig, AdapterRegistry, AdapterSelectionError,
     ApiStyle, LoRAAdapterInfo, LoRACapabilities,
 };
-pub use anthropic_adapter::AnthropicAdapter;
+pub use anthropic_adapter::{AnthropicAdapter, AnthropicInitError};
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use heuristic_adapter::{
     HeuristicInferenceAdapter, HEURISTIC_DEFAULT_MODEL, HEURISTIC_PROVIDER_ID,

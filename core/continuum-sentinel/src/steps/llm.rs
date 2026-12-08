@@ -11,6 +11,17 @@ use crate::interpolation;
 use crate::types::{step_err, ExecutionContext, PipelineContext, StepResult};
 use continuum_kernel::runtime::CommandResult;
 
+/// What `ai/agent` answers; the wire may omit any field.
+#[derive(serde::Deserialize)]
+struct AgentReply {
+    success: Option<bool>,
+    text: Option<String>,
+    error: Option<String>,
+    iterations: Option<u64>,
+    #[serde(rename = "toolCalls")]
+    tool_calls: Option<Vec<Value>>,
+}
+
 /// LLM step configuration extracted from PipelineStep::Llm
 pub struct LlmStepParams<'a> {
     pub prompt: &'a str,
@@ -33,12 +44,10 @@ pub async fn execute(
     ctx: &mut ExecutionContext,
     pipeline_ctx: &PipelineContext<'_>,
 ) -> Result<StepResult, String> {
-    let is_agent = params.agent_mode.unwrap_or(false); // unwrap_or: a step that does not set agent_mode is the generate mode
-
-    if is_agent {
-        execute_agent_mode(params, index, ctx, pipeline_ctx).await
-    } else {
-        execute_generate_mode(params, index, ctx, pipeline_ctx).await
+    match params.agent_mode {
+        Some(true) => execute_agent_mode(params, index, ctx, pipeline_ctx).await,
+        // a step that sets no agent_mode is the generate mode
+        Some(false) | None => execute_generate_mode(params, index, ctx, pipeline_ctx).await,
     }
 }
 
@@ -235,27 +244,19 @@ async fn execute_agent_mode(
 
     let duration_ms = start.elapsed().as_millis() as u64;
 
-    let success = json
-        .get("success")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false); // unwrap_or: a reply without a success flag did not succeed
-    let text = json
-        .get("text")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let error = json
-        .get("error")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let iterations = json.get("iterations").and_then(|v| v.as_u64()).unwrap_or(0); // unwrap_or: a reply without an iteration count ran none
-    let tool_calls_count = json
-        .get("toolCalls")
-        .and_then(|v| v.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0); // unwrap_or: a reply without a tool-call list made none
+    // The reply as the wire may leave it: every field the agent may omit is an Option.
+    let reply: AgentReply = <AgentReply as serde::Deserialize>::deserialize(&json) // wire decode: ai/agent's reply arrives as TypeScript JSON over the socket
+        .map_err(|e| step_err(pipeline_ctx.handle_id, "LLM agent step", format!("reply does not decode: {e}")))?;
+    let success = match reply.success {
+        Some(true) => true,
+        // a reply that says it failed, or says nothing, did not succeed
+        Some(false) | None => false,
+    };
+    let AgentReply { text, error, iterations, tool_calls, .. } = reply;
+    let tool_calls_count = tool_calls.map(|calls| calls.len());
 
     log.info(&format!(
-        "[{}] LLM agent step complete: success={}, iterations={}, tool_calls={}, {}ms",
+        "[{}] LLM agent step complete: success={}, iterations={:?}, tool_calls={:?}, {}ms",
         pipeline_ctx.handle_id, success, iterations, tool_calls_count, duration_ms
     ));
 
