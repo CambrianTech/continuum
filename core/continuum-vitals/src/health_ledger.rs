@@ -261,6 +261,15 @@ pub(crate) fn note_lane_sample(lanes: u64) {
 /// thirty-two 1-lane samples during a relaunch ten minutes later — touches exactly TWO
 /// buckets, so it is below [`sustained_buckets`] and yields `None`. Volume buys nothing;
 /// only MINUTES do.
+
+/// Read the lane buckets for this window — a public accessor for external callers.
+pub fn read_lane_buckets() -> [u64; LANE_BUCKETS] {
+    let mut out = [0u64; LANE_BUCKETS];
+    for (i, slot) in LEDGER.lane_bucket_max.iter().enumerate() {
+        out[i] = slot.load(Ordering::Relaxed);
+    }
+    out
+}
 pub fn lanes_sustained_of(buckets: &[u64; LANE_BUCKETS]) -> Option<u64> {
     let mut seen: Vec<u64> = buckets.iter().copied().filter(|&v| v > 0).collect();
     if seen.len() < sustained_buckets() {
@@ -440,6 +449,11 @@ pub fn snapshot_minds_and_reset() -> Vec<(uuid::Uuid, MindHour)> {
     let out: Vec<(uuid::Uuid, MindHour)> = MINDS.iter().map(|e| (*e.key(), e.value().clone())).collect();
     MINDS.clear();
     out
+}
+
+/// Non-destructive read of all per-mind data for this hour.
+pub fn read_minds_snapshot() -> Vec<(uuid::Uuid, MindHour)> {
+    MINDS.iter().map(|e| (*e.key(), e.value().clone())).collect()
 }
 
 /// The hour's numbers, as read at the tick.
