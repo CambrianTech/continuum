@@ -79,6 +79,11 @@ struct EngineSeat {
     /// No more lessons for this seat (one was too long or refused): what it learned is saved and it
     /// is let go, and the next pass seats the bucket again sized for what waits.
     finishing: bool,
+    /// Lessons this seat learned since it was seated: its rent. A seat that has paid it yields to a bucket
+    /// waiting for memory at its next boundary, instead of holding the device until its own bucket drains
+    /// (the 5090, 2026-12-08 03:04-03:19Z: every completion Sahar's, Kimi's 36,176,000-byte optimizer
+    /// waiting, while 3 of Sahar's 7 optimizer leases would have covered it).
+    learned: u32,
     /// The weight rows the engine measured for this seat: part of the whole seat a hold for memory
     /// waits for, since seating it again leases them again.
     weights: Vec<MemoryRow>,
@@ -175,6 +180,11 @@ impl OnEngine {
     /// Whether any bucket waits for memory.
     fn waits_for_memory(&self) -> bool {
         self.held_off.lock().values().any(|hold| matches!(hold, HeldOff::Asked { .. }))
+    }
+
+    /// Whether a bucket other than `key` waits for memory: what a seat that paid its rent yields to.
+    fn waits_besides(&self, key: &BucketKey) -> bool {
+        self.held_off.lock().iter().any(|(waiting, hold)| waiting != key && matches!(hold, HeldOff::Asked { .. }))
     }
 
     /// The buckets whose asks were granted and that hold no seat, their grants taken into their reserves
@@ -514,6 +524,7 @@ impl TrainingTriggerState {
             checkpointed,
             names: VecDeque::new(),
             finishing: false,
+            learned: 0,
             weights: Vec::new(),
         };
         self.on_engine.seats.lock().insert(SeatId(id), seat);
@@ -601,7 +612,14 @@ impl TrainingTriggerState {
                 self.on_engine.release_reserve(key); // every stage is leased: what is left of the reserve goes back
                 Ok(())
             }
-            Heard::Seated { .. } | Heard::Learned { .. } | Heard::Again { .. } => self.advance(port, seat, key).await,
+            Heard::Learned { .. } => {
+                self.with_seat(seat, |held| {
+                    held.learned = held.learned.saturating_add(1);
+                    Ok(())
+                });
+                self.advance(port, seat, key).await
+            }
+            Heard::Seated { .. } | Heard::Again { .. } => self.advance(port, seat, key).await,
             Heard::TooLong { .. } | Heard::StepRefused { .. } => {
                 self.with_seat(seat, |held| {
                     held.finishing = true;
@@ -639,8 +657,19 @@ impl TrainingTriggerState {
     }
 
     /// Tell the seat's next act: its next lesson, or (none waiting, or finishing) a checkpoint of
-    /// what it learned, or its release.
+    /// what it learned, or its release. A seat that learned a lesson since it was seated finishes when
+    /// another bucket waits for memory: learning is time-shared at lesson boundaries
+    /// (IN-PROCESS-LEARNING.md, "The law"), and its lessons stay pending for its next seating.
     async fn advance(self: &Arc<Self>, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey) -> Result<(), OnEngineError> {
+        let waited_on = self.on_engine.waits_besides(key);
+        self.with_seat(seat, |held| {
+            if waited_on && held.learned > 0 && !held.finishing {
+                held.finishing = true;
+                continuum_base::probe!(class = "training.on_engine.yielded", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %seat.0, learned = held.learned,
+                    "another bucket waits for memory: this seat saves what it learned and lets go; its pending lessons wait for its next seating");
+            }
+            Ok(())
+        });
         // counted, never decoded: on the 5090 each lesson read and freed her whole history (card d1e5675c)
         let rows = self.counts_of(key).await?;
         let next = {

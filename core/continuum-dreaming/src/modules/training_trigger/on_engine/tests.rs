@@ -371,6 +371,66 @@ mod held_off {
         drop(rest);
     }
 
+    // what this catches (the 5090, 2026-12-08 03:04-03:19Z: all ten completions Sahar's, Kimi's reviewed
+    // correction pending with learned=0): a seated bucket kept the device until its whole bucket drained
+    // while another bucket waited on an ask nothing yielded to. A seat that learned a lesson since it was
+    // seated saves and lets go at its next boundary when another bucket waits; its Released seats the
+    // waiting bucket on the grant, and its own second lesson stays pending.
+    #[tokio::test]
+    async fn a_seat_that_learned_yields_to_a_bucket_waiting_for_memory() {
+        use crate::inference::learning::{GenerationOutcome, OptimizerStart, StepOutcome};
+        use std::num::{NonZeroU32, NonZeroU64};
+        let home = tempfile::tempdir().expect("test: home"); // test fixture
+        let _guard = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await; // the engine-train class, as boot registers it
+        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let state = trigger.state.clone();
+        let mut keys = Vec::new();
+        for (name, examples) in [("sahar", vec![ex("What is the capital of Kansas?", "Topeka."), ex("What is the capital of Ohio?", "Columbus.")]), ("kimi", vec![ex("Who owns this code?", "Its owner.")])] {
+            let persona = Uuid::new_v4();
+            let params = serde_json::json!({ "personaId": persona, "personaName": name, "baseModel": "qwen", "traitKind": "geography", "examples": examples, "source": "operator_curated" });
+            let answer = executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes"); // test fixture
+            assert_eq!(answer["success"], true, "test: accepted: {answer}");
+            keys.push(BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() });
+        }
+        let (sahar, kimi) = (&keys[0], &keys[1]);
+        let vram = |role, bytes| vec![MemoryRow { device: "CUDA0".into(), buffer_type: "CUDA0".into(), role, bytes, host: false }];
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+
+        // Sahar seats on 501 MiB of the 1 GiB and learns her first lesson's way in
+        state.seat_bucket(&port, sahar).await.expect("test: her bucket seats");
+        let seat = kept.measured();
+        state.on_said(&port, Said::Seat { seat, state: SeatState::Measured { weights: vram(MemoryRole::Weights, 300 << 20) } }).await;
+        let loaded = SeatState::Loaded { optimizer: vram(MemoryRole::OptimizerStatic, 200 << 20), workspace: vram(MemoryRole::SharedComputeGrowth, 1 << 20), reply_rows: NonZeroU32::MIN.saturating_add(511), lesson_rows: NonZeroU32::MIN.saturating_add(511) };
+        state.on_said(&port, Said::Seat { seat, state: loaded }).await;
+        state.on_said(&port, Said::Seat { seat, state: SeatState::Seated { optimizer: OptimizerStart::Cold } }).await;
+        let step = match kept.0.lock().last() {
+            Some(Learning::Learn(learn)) => learn.step,
+            _ => panic!("test: her first lesson is told"),
+        };
+
+        // Kimi's 600 MiB does not fit beside Sahar's seat: she asks for it and waits
+        refused(&state, kimi, &kept, 600 << 20).await;
+        let told = kept.told();
+
+        state.on_said(&port, Said::Step { seat, step, outcome: StepOutcome::Learned { steps: NonZeroU64::MIN, loss: Some(1.0) } }).await;
+        let into = match kept.0.lock().last() {
+            Some(Learning::Checkpoint { into, .. }) => into.clone(),
+            _ => panic!("test: Kimi waits: Sahar saves what she learned instead of taking her second lesson"),
+        };
+        assert_eq!(kept.told(), told + 1, "one checkpoint, no second lesson");
+        state.on_said(&port, Said::Generation { seat, outcome: GenerationOutcome::Saved { into, steps: 1 } }).await;
+        assert!(matches!(kept.0.lock().last(), Some(Learning::Release { .. })), "saved: her seat lets go");
+        assert_eq!(state.bucket_example_count(sahar.persona_id, "geography", "qwen").await, Some(1), "her second lesson stays pending for her next seating");
+
+        state.on_said(&port, Said::Seat { seat, state: SeatState::Released }).await;
+        assert!(!state.seated_on_engine(sahar));
+        state.on_free(&port, "qwen").await;
+        assert!(state.seated_on_engine(kimi), "the release granted Kimi's ask: she is measured on it");
+        kept.measured();
+    }
+
     // what this catches (card 764701f0): a bucket's whole-seat ask granted after its rows were
     // retired. The grant is taken into its reserve and the bucket is seated again, finds nothing to
     // learn and seats nothing, and the reserve stayed pinned with no seat to spend it. Now it goes back.
