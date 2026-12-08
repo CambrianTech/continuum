@@ -27,6 +27,8 @@ pub struct LearnReply {
     /// One per token: the target after it.
     pub labels: Vec<Label>,
     pub restore: Vec<i32>,
+    /// The rows one tile of the reply learns at once: its workspace is one tile's (`LearnRun::tile`).
+    pub tile: std::num::NonZeroU32,
 }
 
 fn reported(mind: MindId, reason: &'static str, refusal: impl std::fmt::Display) -> TierRefusal {
@@ -114,6 +116,12 @@ impl Learns for UnifiedTier<'_, '_> {
         let native = Reply { seq: stream.seq(), n_cached: reply.n_cached, tokens: &reply.tokens, labels: &reply.labels, restore: &reply.restore };
         let mut learner = Learner::new(self.ctx);
         let mut run = learner.begin(shadow, admission, &native).map_err(|refused| (reported(mind, "the reply did not begin", refused.refusal), refused.admission))?;
+        // a reply native code cannot tile learns nothing and is said: drained, it only restores her served tail
+        if let Err(untiled) = run.tile(reply.tile) {
+            continuum_base::probe!(class = "learning.reply.untiled", mind = ?mind, tile = reply.tile.get(), refusal = %untiled,
+                "native code refused the reply's tiles: it drains and restores, nothing learned");
+            run.drain();
+        }
         loop {
             if !go_on() {
                 run.drain();

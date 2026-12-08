@@ -455,6 +455,18 @@ pub struct LearnRun<'l, 'c, 'm> {
 }
 
 impl LearnRun<'_, '_, '_> {
+    /// Learn the reply through the exact walk in tiles of `rows` (the fork's `llama_opt_learn_tile`): each tile's
+    /// forward, then the reverses last to first with gradients carried into the earlier tiles, one optimizer update,
+    /// the same step as the whole reply in one graph. Its workspace is one tile's, never the whole reply's. Call before
+    /// the first step.
+    pub fn tile(&mut self, rows: std::num::NonZeroU32) -> Result<(), LearnRefusal> {
+        if unsafe { sys::llama_opt_learn_tile(self.learner.ctx.as_ptr(), rows.get()) } {
+            Ok(())
+        } else {
+            Err(self.learner.refusal("learn_tile"))
+        }
+    }
+
     /// One chunk: a gradient chunk or the stable restoration. After the run ended, its end again:
     /// native code is never stepped past a terminal status.
     pub fn step(&mut self) -> Result<Progress, LearnRefusal> {
