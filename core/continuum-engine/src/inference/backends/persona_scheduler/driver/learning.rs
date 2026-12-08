@@ -321,8 +321,9 @@ impl Driver<'_, '_> {
                     workspace_held = bytes(llama::MemoryRole::SharedComputeHeld), workspace_growth = bytes(llama::MemoryRole::SharedComputeGrowth),
                     host = optimizer.iter().chain(&workspace).filter(|row| row.host && row.role.leases()).map(|row| row.bytes).sum::<u64>(),
                     "what one learning step was measured to need, by role: where its memory goes");
-                self.learning.seats.insert(seat, Entry { mind: persona, optimizer: rate, rows, phase: Phase::Loaded { shadow } });
-                say(Said::Seat { seat, state: SeatState::Loaded { optimizer, workspace, reply_rows: rows.reply(), lesson_rows: rows.whole() } });
+                // her whole reply kept: a refit measures from it again, and it bounds what an elastic workspace wants
+                self.learning.seats.insert(seat, Entry { mind: persona, optimizer: rate, rows: entry_rows, phase: Phase::Loaded { shadow } });
+                say(Said::Seat { seat, state: SeatState::Loaded { optimizer, workspace, reply_rows: rows.reply(), lesson_rows: rows.whole(), reply: entry_rows.reply() } });
             }
             Err(refusal) => {
                 // Detached: the last reference goes before the trainer hears nothing remains.

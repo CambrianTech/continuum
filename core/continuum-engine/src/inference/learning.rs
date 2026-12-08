@@ -220,7 +220,15 @@ pub enum SeatState {
     /// `workspace` is sized for a reply of up to `reply_rows` tokens in a lesson of `lesson_rows`
     /// (within the Load's fit); a longer reply is [`StepOutcome::TooLong`], and every Learn carries
     /// `lesson_rows` as its `within`.
-    Loaded { optimizer: Vec<MemoryRow>, workspace: Vec<MemoryRow>, reply_rows: std::num::NonZeroU32, lesson_rows: std::num::NonZeroU32 },
+    Loaded {
+        optimizer: Vec<MemoryRow>,
+        workspace: Vec<MemoryRow>,
+        /// The tile measured within the fit: the reply rows one tile learns at once.
+        reply_rows: std::num::NonZeroU32,
+        lesson_rows: std::num::NonZeroU32,
+        /// Her whole reply: the most rows a tile can usefully learn at once, what an elastic workspace wants at most.
+        reply: std::num::NonZeroU32,
+    },
     /// Retained: lessons may be learned into it.
     Seated { optimizer: OptimizerStart },
     /// Still seated, its optimizer paged out: `resident` bytes of it remain in memory, as the OS measured after the

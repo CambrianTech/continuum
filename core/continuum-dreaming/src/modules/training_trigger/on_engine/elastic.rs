@@ -48,8 +48,9 @@ pub(super) fn device_guard(leased: &mut LeasedMemory) -> Option<&mut LeaseGuard>
 }
 
 /// At a lesson boundary: settle a shrink the coming lesson honours (resident at what it is sized within), then declare
-/// the lease's floor, want and priority anew. The floor is one row at the measured tile's cost per row, the want the
-/// whole lesson at it, the priority the bucket's pending rows (lower gives back first and grows last; below the
+/// the lease's floor, want and priority anew. The floor is one row at the measured tile's cost per row, the want her
+/// whole reply at it (only her reply's rows learn: wanting the whole lesson, her context included, grew one seat's
+/// workspace to 24.8 GB on the M5 12-08 17:58:52Z), the priority the bucket's pending rows (lower gives back first and grows last; below the
 /// fixed holding's top rank).
 pub(super) fn declare(daemon: &ResourceDaemon, holder: &Arc<LessonLease>, guard: &mut LeaseGuard, measured: (NonZeroU32, u64), whole: NonZeroU32, pending: usize) {
     let (tile, bytes) = measured;
@@ -58,9 +59,14 @@ pub(super) fn declare(daemon: &ResourceDaemon, holder: &Arc<LessonLease>, guard:
     }
     let asked = holder.asked.lock().take(); // taken out: the holder lock is released before the governor runs
     if let Some(due) = asked {
-        let settled = guard.complete_shrink(&due, due.to);
-        continuum_base::probe!(class = "learning.lease.shrunk", lease = %due.lease_id, held = due.held, to = due.to, settled = ?settled,
-            "the governor asked her workspace back: her next lesson's tile is sized within what it left");
+        // settled at what is resident, never at the target asked: the shared compute buffer only grows (ggml's allocator
+        // keeps its high-water mark), so nothing is given back until the engine measures and releases what learning
+        // grew it by (Codex on 33adf7dfe4). Settled at what the lease holds, the governor asks the rest of the gap of
+        // the other elastic leases.
+        let resident = guard.bytes();
+        let settled = guard.complete_shrink(&due, resident);
+        continuum_base::probe!(class = "learning.lease.kept", lease = %due.lease_id, held = due.held, to = due.to, resident, settled = ?settled,
+            "the governor asked her workspace back; what it grew stays resident in the shared buffer until the engine releases it");
     }
     let per_row = bytes.div_ceil(u64::from(tile.get()));
     let elastic = Elastic { floor: per_row, want: per_row.saturating_mul(u64::from(whole.get())), priority: u8::try_from(pending).map_or(u8::MAX - 1, |rank| rank.min(u8::MAX - 1)) };
@@ -73,7 +79,7 @@ pub(super) fn declare(daemon: &ResourceDaemon, holder: &Arc<LessonLease>, guard:
 /// At `held`'s lesson boundary: its workspace lease declared anew, and the bytes the coming lesson's tile is sized
 /// within (all the measured tile took when nothing varies: the tile stays as measured).
 pub(super) fn at_boundary(daemon: &ResourceDaemon, held: &mut super::EngineSeat, pending: usize) -> u64 {
-    let (Some(measured), Some(whole)) = (held.run.measured_tile(), held.run.within()) else { return 0 };
+    let (Some(measured), Some(whole)) = (held.run.measured_tile(), held.run.reply()) else { return 0 };
     let Some(guard) = held.run.workspace_mut().and_then(device_guard) else { return measured.1 };
     declare(daemon, &held.lease, guard, measured, whole, pending);
     held.lease.within(guard)
@@ -123,21 +129,27 @@ mod tests {
         let asked = holder.asked.lock().clone().expect("test: the law asked");
 
         declare(&daemon, &holder, &mut guard, measured, whole, 1);
-        assert_eq!(guard.bytes(), 300, "settled at the boundary at what her next tile is held to");
-        let turn_lease = turn.granted().expect("test: the turn is granted from what she gave back");
+        assert_eq!(guard.bytes(), 1_000, "settled at what is resident, never claimed freed at the target asked");
+        assert!(turn.granted().is_none(), "nothing was given back: the turn still waits for real room");
         assert_eq!(guard.complete_shrink(&asked, 0).expect("test: held"), Completed::Outdated, "a repeat frees nothing twice");
-        assert_eq!(guard.bytes(), 300);
+        assert_eq!(guard.bytes(), 1_000);
+    }
 
-        drop(turn_lease);
-        assert_eq!(guard.bytes(), 1_000, "the room returns the moment it is released: she grows back to her want at once");
-
-        let Ok(Ask::Waiting { ticket: second, .. }) = daemon.ask(&req("serving", 300, ReclaimPolicy::Pinned)) else { panic!("test: a second turn waits") };
-        second.prioritize(200);
-        assert_eq!(holder.within(&guard), 700, "asked back again, by what this turn needs only");
-        declare(&daemon, &holder, &mut guard, measured, whole, 1);
-        assert_eq!(guard.bytes(), 700, "settled at the next boundary");
-        drop(second);
-        declare(&daemon, &holder, &mut guard, measured, whole, 1);
-        assert_eq!(guard.bytes(), 1_000, "the waiter gone: grown back, never left at what one shrink took");
+    // what this catches (Codex on 33adf7dfe4; the M5 12-08 17:58:52Z, one seat's workspace grown to 24.8 GB): a want
+    // priced over the whole lesson, her context included, when only her reply's rows learn. A long context with a short
+    // reply wants the reply at its cost per row.
+    #[tokio::test]
+    async fn a_long_context_with_a_short_reply_wants_only_the_reply() {
+        use super::{declare, LessonLease};
+        use crate::resources::{DaemonConfig, LeaseRequest, MockCapacitySource, ReclaimPolicy, ResourceDaemon, ResourceKind};
+        use std::sync::Arc;
+        let daemon = ResourceDaemon::start(vec![Arc::new(MockCapacitySource::new(ResourceKind::Vram, 1 << 30))], vec![], DaemonConfig::default());
+        let mut guard = daemon
+            .acquire_guarded(&LeaseRequest { consumer_id: "learning:her:workspace".into(), kind: ResourceKind::Vram, bytes: 100, ttl_ms: u64::MAX, reclaim_policy: ReclaimPolicy::Graceful })
+            .expect("test: her workspace fits");
+        let holder = Arc::new(LessonLease::default());
+        // one row measured at 100 bytes; her reply is 3 rows, read after a 165,255-row context
+        declare(&daemon, &holder, &mut guard, (NonZeroU32::MIN, 100), NonZeroU32::new(3).expect("test: nonzero"), 1);
+        assert_eq!(guard.bytes(), 300, "her reply's three rows, never her context's");
     }
 }

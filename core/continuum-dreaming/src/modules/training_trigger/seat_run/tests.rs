@@ -88,7 +88,7 @@ fn measured(port: &Port) -> SeatRun<G> {
 const ROOM: Fit = Fit { vram: u64::MAX, ram: u64::MAX };
 
 fn loaded() -> SeatState {
-    SeatState::Loaded { optimizer: Vec::new(), workspace: Vec::new(), reply_rows: NonZeroU32::MIN, lesson_rows: NonZeroU32::MIN }
+    SeatState::Loaded { optimizer: Vec::new(), workspace: Vec::new(), reply_rows: NonZeroU32::MIN, lesson_rows: NonZeroU32::MIN, reply: NonZeroU32::MIN }
 }
 
 fn lesson() -> Lesson {

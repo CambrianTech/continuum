@@ -140,6 +140,8 @@ pub(crate) struct SeatRun<G> {
     tile: Option<std::num::NonZeroU32>,
     /// The device workspace that tile measured: each lesson's tile is sized from what the lease holds by this.
     tile_bytes: u64,
+    /// Her whole reply's rows: the most a tile can usefully learn at once.
+    reply: Option<std::num::NonZeroU32>,
 }
 
 impl<G: Send> SeatRun<G> {
@@ -147,7 +149,7 @@ impl<G: Send> SeatRun<G> {
     pub(crate) fn measure(port: &dyn LearnPort, measure: Measure) -> Result<Self, NotTold> {
         let seat = measure.seat;
         port.tell(Learning::Measure(measure))?;
-        Ok(Self { seat, phase: Phase::Measuring, before: Phase::Measuring, in_flight: None, progress: HashMap::new(), checkpoints: VecDeque::new(), guards: Vec::new(), workspace: None, within: None, tile: None, tile_bytes: 0 })
+        Ok(Self { seat, phase: Phase::Measuring, before: Phase::Measuring, in_flight: None, progress: HashMap::new(), checkpoints: VecDeque::new(), guards: Vec::new(), workspace: None, within: None, tile: None, tile_bytes: 0, reply: None })
     }
 
     /// Whether a lesson can be told now: seated, none in flight.
@@ -165,9 +167,9 @@ impl<G: Send> SeatRun<G> {
         self.workspace.as_mut()
     }
 
-    /// The lesson rows the seat was loaded within.
-    pub(crate) fn within(&self) -> Option<std::num::NonZeroU32> {
-        self.within
+    /// Her whole reply's rows, as the seat was loaded: what its elastic workspace wants at most.
+    pub(crate) fn reply(&self) -> Option<std::num::NonZeroU32> {
+        self.reply
     }
 
     /// The measured tile and the device workspace it took: the per-row cost the elastic lease is priced at.
@@ -280,10 +282,11 @@ impl<G: Send> SeatRun<G> {
                 self.phase = Phase::Measured;
                 Heard::LeaseWeights(weights.clone())
             }
-            SeatState::Loaded { optimizer, workspace, lesson_rows, reply_rows } => {
+            SeatState::Loaded { optimizer, workspace, lesson_rows, reply_rows, reply } => {
                 self.phase = Phase::Loaded;
                 self.within = Some(*lesson_rows);
                 self.tile = Some(*reply_rows);
+                self.reply = Some(*reply);
                 self.tile_bytes = workspace.iter().filter(|row| !row.host && row.role.leases()).map(|row| row.bytes).sum();
                 Heard::LeaseSeat { optimizer: optimizer.clone(), workspace: workspace.clone() }
             }

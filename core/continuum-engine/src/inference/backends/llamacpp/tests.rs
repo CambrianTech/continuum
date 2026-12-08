@@ -247,7 +247,7 @@
             assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Kept { .. }, .. }), "a Seat before its Load is kept, never ended");
             assert!(port.tell(Learning::Load { seat, fit: ROOM }).is_ok());
             let (within, tile) = match next(&mut heard).await {
-                Said::Seat { state: SeatState::Loaded { optimizer, workspace, lesson_rows, reply_rows }, .. } => {
+                Said::Seat { state: SeatState::Loaded { optimizer, workspace, lesson_rows, reply_rows, .. }, .. } => {
                     assert!(!optimizer.is_empty() && !workspace.is_empty(), "optimizer and workspace measured");
                     (lesson_rows, reply_rows)
                 }
