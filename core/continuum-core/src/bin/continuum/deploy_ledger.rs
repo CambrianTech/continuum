@@ -172,6 +172,19 @@ impl ConsumeLedger {
     pub(super) fn observe_running(&mut self, running: &str) -> bool {
         if self.refusal.as_ref().is_some_and(|r| r.resolved_by(running)) {
             self.refusal = None;
+            // Clear stale failure records and resource deferrals when an incident
+            /// is resolved by adoption. These entries were for builds that never
+            /// landed on this box; keeping them after resolution causes the health
+            /// check to report "Unknown" indefinitely (no active refusal, but
+            /// non-zero failures/deferrals remain). We preserve records only for
+            /// the build matching what's actually running — those are the ones
+            /// that could still be retried on this box.
+            if !self.failures.is_empty() {
+                self.failures.retain(|build, _| continuum_cli_lifecycle::deploy_tracker::same_commit(running, build));
+            }
+            if !self.resource_deferrals.is_empty() {
+                self.resource_deferrals.retain(|build, _| continuum_cli_lifecycle::deploy_tracker::same_commit(running, build));
+            }
             true
         } else {
             false
