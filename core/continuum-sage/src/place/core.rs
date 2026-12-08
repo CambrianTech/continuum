@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use super::claim::{Claim, ClaimId, Generation, Need, Owner};
 use super::component::{Act, AskId, Asks, Domain, Shortfall, Status};
-use super::ledger::{Answer, GrowTo, Ledger, NeverNow, Refusal, ShrinkTo};
+use super::ledger::{Answer, Elasticity, GrowTo, Ledger, NeverNow, Refusal, ShrinkTo};
 use super::quantity::Quantity;
 use super::recording::{Recorded, Recording};
 
@@ -109,7 +109,7 @@ impl<D: Domain> PlacerCore<D> {
             }
             &Act::Room { place, capacity, budget } => self.ledger.place(place, capacity, budget, &mut self.never),
             &Act::Elastic { ask, place, floor, want, priority } => {
-                self.told(ask, |ledger, id| ledger.elastic(id, place, floor, want, priority));
+                self.told(ask, |ledger, id| ledger.elastic(id, Elasticity { place, floor, want, priority }));
                 // a holding declared anew answers to the law afresh: a shrink asked before no longer stands,
                 // so the next one is said even at the same target
                 if let Some(table) = self.owners.get_mut(&ask.owner) {

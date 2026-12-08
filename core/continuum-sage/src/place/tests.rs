@@ -496,8 +496,8 @@ mod room_by_priority {
         hold(&mut ledger, CORE, 17_402 * MB);
         let kv = hold(&mut ledger, CORE, 8_704 * MB);
         let workspace = hold(&mut ledger, CORE, 3_124 * MB);
-        assert_eq!(ledger.elastic(kv, Tier::Vram, Bytes(2_048 * MB), Bytes(2_048 * MB), 8), Ok(()));
-        assert_eq!(ledger.elastic(workspace, Tier::Vram, Bytes(1_024 * MB), Bytes(1_024 * MB), 6), Ok(()));
+        assert_eq!(ledger.elastic(kv, Elasticity { place: Tier::Vram, floor: Bytes(2_048 * MB), want: Bytes(2_048 * MB), priority: 8 }), Ok(()));
+        assert_eq!(ledger.elastic(workspace, Elasticity { place: Tier::Vram, floor: Bytes(1_024 * MB), want: Bytes(1_024 * MB), priority: 6 }), Ok(()));
         (ledger, kv, workspace)
     }
 
@@ -548,8 +548,8 @@ mod room_by_priority {
     fn room_no_wait_needs_grows_holdings_toward_their_want_and_a_wait_takes_it_back() {
         let (mut ledger, kv, workspace) = the_5090();
         let free = 400 * 1024;
-        assert_eq!(ledger.elastic(kv, Tier::Vram, Bytes(2_048 * MB), Bytes(8_704 * MB + free), 8), Ok(()));
-        assert_eq!(ledger.elastic(workspace, Tier::Vram, Bytes(1_024 * MB), Bytes(3_124 * MB + free), 6), Ok(()));
+        assert_eq!(ledger.elastic(kv, Elasticity { place: Tier::Vram, floor: Bytes(2_048 * MB), want: Bytes(8_704 * MB + free), priority: 8 }), Ok(()));
+        assert_eq!(ledger.elastic(workspace, Elasticity { place: Tier::Vram, floor: Bytes(1_024 * MB), want: Bytes(3_124 * MB + free), priority: 6 }), Ok(()));
         let mut grows = Vec::new();
         ledger.grows(&mut grows);
         assert_eq!(grows, vec![GrowTo { id: kv, place: Tier::Vram, to: Bytes(8_704 * MB + free) }], "the higher holding takes all the room");

@@ -43,6 +43,15 @@ pub struct GrowTo<P, Q> {
     pub to: Q,
 }
 
+/// What an elastic holding declares of itself: it runs on `floor` up to `want` on `place`, at `priority`.
+#[derive(Debug, Clone, Copy)]
+pub struct Elasticity<P, Q> {
+    pub place: P,
+    pub floor: Q,
+    pub want: Q,
+    pub priority: u8,
+}
+
 /// One elastic holding as declared: it runs on `floor` up to `want` on `place`, at `priority`.
 #[derive(Debug, Clone, Copy)]
 struct Declared<P, Q> {
@@ -76,7 +85,8 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
     /// Mark committed claim `id` elastic on `place`: it can run on `floor` up to `want` there, at `priority`.
     /// Refused for a claim not committed or not on the place, a floor above what it holds there, or a want
     /// below its floor.
-    pub fn elastic(&mut self, id: ClaimId, place: P, floor: Q, want: Q, priority: u8) -> Result<(), Refusal> {
+    pub fn elastic(&mut self, id: ClaimId, holding: Elasticity<P, Q>) -> Result<(), Refusal> {
+        let Elasticity { place, floor, want, priority } = holding;
         let held = self.committed_on(id, place)?;
         if floor > held || want < floor {
             return Err(Refusal::NotOnPlace(id));

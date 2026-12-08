@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 mod elastic;
 mod room;
-pub use elastic::{GrowTo, ShrinkTo};
+pub use elastic::{Elasticity, GrowTo, ShrinkTo};
 
 use super::claim::{Claim, ClaimId, Expiry, Generation, Need, Owner};
 use super::quantity::Quantity;

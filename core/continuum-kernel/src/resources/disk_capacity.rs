@@ -33,12 +33,18 @@ impl CapacitySource for DiskCapacitySource {
     /// so a block never takes the drive past what a deploy or a build may use. No published sample yet: nothing to
     /// grant against, so 0, and a region waits for the monitor's first publish.
     fn ceiling_bytes(&self) -> u64 {
-        self.drive().map_or(0, |drive| ceiling(drive.total_bytes))
+        match self.drive() {
+            Some(drive) => ceiling(drive.total_bytes),
+            None => 0, // the trait's no-sample value: a ceiling of nothing grants nothing until the monitor publishes
+        }
     }
 
     /// Everyone's bytes on the drive as last published, `total − available`.
     fn used_bytes(&self) -> u64 {
-        self.drive().map_or(0, |drive| drive.total_bytes.saturating_sub(drive.available_bytes))
+        match self.drive() {
+            Some(drive) => drive.total_bytes.saturating_sub(drive.available_bytes),
+            None => 0, // the trait's no-sample value: nothing is counted used before the monitor publishes
+        }
     }
 }
 

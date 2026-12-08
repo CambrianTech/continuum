@@ -826,7 +826,8 @@
             ReclaimOutcome::released(due.held - due.to)
         }
         fn grow(&self, due: &crate::resources::GrowDue) -> crate::resources::Grown {
-            self.offers.lock().expect("test: the holder's log").push(due.clone()); // expect: the test's own lock
+            let offer = due.clone();
+            self.offers.lock().expect("test: the holder's log").push(offer); // expect: the test's own lock
             crate::resources::Grown { now: self.held + (due.to - self.held) / 2 }
         }
     }
@@ -843,7 +844,8 @@
         let window = daemon.acquire_guarded(&req("embed", 300, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the window fits");
         let free = vram_free(&daemon).expect("test: vram is told");
         let holder = Arc::new(TakesHalf { held: 300, offers: std::sync::Mutex::new(Vec::new()) });
-        daemon.hold_elastic(&window, crate::resources::Elastic { floor: 100, want: 300 + free, priority: 10 }, holder.clone()).expect("test: elastic");
+        let shared = Arc::clone(&holder);
+        daemon.hold_elastic(&window, crate::resources::Elastic { floor: 100, want: 300 + free, priority: 10 }, shared).expect("test: elastic");
         daemon.deliver_resizes();
         let offers = holder.offers.lock().expect("test: the holder's log").clone(); // expect: the test's own lock
         assert_eq!(offers.iter().map(|offer| offer.to).collect::<Vec<_>>(), vec![300 + free], "offered all the room, once");
