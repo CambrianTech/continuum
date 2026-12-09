@@ -176,6 +176,7 @@ pub mod consumer;
 pub mod daemon;
 pub mod governor;
 pub mod lease;
+pub mod mapped;
 pub mod ledger;
 pub mod observed;
 pub mod mode_policy;

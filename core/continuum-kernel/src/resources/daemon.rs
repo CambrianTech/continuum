@@ -589,6 +589,9 @@ impl ResourceDaemon {
                 g.set_physical_sample(*kind, *sample);
                 g.set_backing(*kind, *backing);
             }
+            if let Some(walk) = super::mapped::latest() {
+                g.set_mapped(walk);
+            }
             // Feed the self-declared attribution axis: each consumer's freshly-polled
             // residency. Surfaces per-consumer on the board (the WHO); the physical
             // total above is what drives `available`.
@@ -637,6 +640,7 @@ impl ResourceDaemon {
                     place = account.place.label(),
                     physical = ?account.physical,
                     ours = ?account.ours,
+                    mapped = ?account.mapped,
                     placed = account.placed,
                     external = ?account.external,
                     unowned = ?account.unowned,

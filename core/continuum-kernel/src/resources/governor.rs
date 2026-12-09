@@ -126,6 +126,11 @@ impl ResourceGovernor {
         self.ledger.set_physical_sample(kind, sample)
     }
 
+    /// Take the latest walk of this process's mapped files (`resources/mapped`).
+    pub fn set_mapped(&mut self, reading: super::mapped::MappedReading) {
+        self.ledger.set_mapped(reading);
+    }
+
     /// The holder of `lease_id` declares its bytes resident.
     pub fn landed(&mut self, lease_id: &str, from: super::observed::Observed) -> Result<(), LeaseError> {
         self.ledger.landed(lease_id, from)

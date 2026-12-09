@@ -133,3 +133,30 @@ fn the_probe_gate_reports_an_octave_or_a_change_of_shape_and_nothing_less() {
     l.acquire(&req("embed", ResourceKind::Vram, 10, ReclaimPolicy::Graceful), "e".into(), 0).expect("test: fits");
     assert!(shape_at(&mut l, 1_000, 10).moved_from(&zero), "a new holder is an event");
 }
+
+// what this catches (the M5, 2026-12-09 18:13:58Z, build 9a1bcc407f: ours 8.75 GB beside an RSS of 27.5 GiB,
+// 30.2 GiB of mapped weights and storage read as another process's): host memory's account holds this
+// process's mapped files, so `external` loses them and `unowned` gains them until a holder places them; a
+// place files never map into carries no mapped term; and before the first walk the holding is unknown, never
+// the footprint alone.
+#[test]
+fn host_memory_holds_the_files_this_process_maps() {
+    let ram = |l: &ResourceLeaseLedger| l.accounts().into_iter().find(|account| account.place == ResourceKind::Ram).expect("test: RAM is a place");
+    let mut l = ResourceLeaseLedger::new();
+    l.set_capacity(ResourceKind::Ram, 64_000);
+    assert!(l.set_physical_sample(ResourceKind::Ram, sample(55_000, 9_000, obs(1))));
+    assert!(l.set_physical_sample(ResourceKind::Vram, sample(4_000, 1_000, obs(1))));
+    let before = ram(&l);
+    assert_eq!((before.mapped, before.unowned, before.external), (Some(Reading::Unavailable), None, External::Unavailable), "no walk yet: unknown");
+    assert_eq!(vram(&l).mapped, None, "a discrete device has no mapped term");
+    assert_eq!(vram(&l).unowned, Some(1_000), "and its account is unchanged");
+
+    l.set_mapped(crate::resources::mapped::MappedReading { resident: 30_000, observed: obs(2) });
+    let after = ram(&l);
+    assert_eq!(after.mapped, Some(Reading::Measured(30_000)));
+    assert_eq!(after.external, External::Measured(55_000 - 9_000 - 30_000), "external = physical - (ours + mapped)");
+    assert_eq!(after.unowned, Some(39_000), "unowned = ours + mapped - placed");
+
+    l.set_mapped(crate::resources::mapped::MappedReading { resident: 1, observed: obs(1) });
+    assert_eq!(ram(&l).mapped, Some(Reading::Measured(30_000)), "an older walk never replaces a newer one");
+}

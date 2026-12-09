@@ -42,3 +42,10 @@ pub(super) fn footprint(pid: u32) -> Option<u64> {
     }
     u64::try_from(counters.PrivateUsage).ok()
 }
+
+/// No reading yet: a mapped view's resident pages need `QueryWorkingSetEx` per page and its file
+/// `GetMappedFileNameW` per region, which is a design of its own for a process mapping tens of GB
+/// (card owned by Codex, the 5090). Unknown, never zero.
+pub(super) fn mapped(_pid: u32) -> Option<Vec<(super::FileIdentity, u64)>> {
+    None
+}
