@@ -58,14 +58,14 @@ pub fn feed_the_device() -> Result<(), RaiseRefusal> {
     thread_os::feed_the_device()
 }
 
-#[cfg(test)]
+// The one test reads a child's nice value, which only the Unix adapters set.
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
 
     // what this catches: a mind's child left at its parent's priority beside serving (the M5,
     // 2026-11-10, a resident build at the engine's priority dropped decode to 3.4 tokens/s). The
     // child reports a lower priority than this process, wherever an adapter sets one.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn a_child_runs_below_its_parent() {
         use tokio::io::AsyncWriteExt;

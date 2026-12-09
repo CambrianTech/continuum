@@ -258,10 +258,7 @@ impl ServiceModule for CitizenHealthModule {
             let named: Vec<String> = stuck.iter().map(|a| a.line()).collect();
             said.push_str(&format!(" · residents stuck: {}", named.join("; ")));
         }
-        said.push_str(&continuum_cli_lifecycle::deploy_health::read(
-            &crate::paths::continuum_root(),
-            env!("CONTINUUM_BUILD_GIT_SHA"),
-        ).line(EpochMs::now().millis()));
+        said.push_str(&deploy_now().line);
         crate::modules::grid::say_in_org_room(&said).await;
         Ok(())
     }
@@ -272,10 +269,7 @@ impl ServiceModule for CitizenHealthModule {
                 let mut h = assemble(Read::Peek);
                 h.review_queue = super::review_queue::read().await;
                 let v = verdict(&h);
-                let deploy = continuum_cli_lifecycle::deploy_health::read(
-                    &crate::paths::continuum_root(),
-                    env!("CONTINUUM_BUILD_GIT_SHA"),
-                );
+                let deploy = deploy_now();
                 CommandResult::json(&serde_json::json!({
                     // BOTH NUMBERS, because the gap between them is the diagnosis and a
                     // machine reader must not be left with the one the verdict did NOT use.
@@ -305,10 +299,10 @@ impl ServiceModule for CitizenHealthModule {
                     "moves_opportunity": h.moves_opportunity, "moves_failure": h.moves_failure,
                     "oldest_dormant_turn_age_ms": h.oldest_dormant_turn_age_ms,
                     "window_secs": h.window_secs,
-                    "verdict": v.as_str(), "line": format!("{}{}", line(&h, &v), deploy.line(EpochMs::now().millis())),
+                    "verdict": v.as_str(), "line": format!("{}{}", line(&h, &v), deploy.line),
                     // The last closed hour, so a read just after a close still sees a full hour.
                     "last_hour": LAST_HOUR.lock().as_ref().map(|hour| line(hour, &verdict(hour))),
-                    "deploy": deploy,
+                    "deploy": deploy.health, "deploy_capacity_now": deploy.capacity,
                     "note": "counters since the last hourly tick (not reset by this read)"
                 }))
             }
@@ -340,4 +334,23 @@ pub(super) fn peek_for_test() -> CitizenHealth {
 #[cfg(test)]
 pub(super) fn last_hour_for_test() -> Option<CitizenHealth> {
     LAST_HOUR.lock().clone()
+}
+
+/// The node's deploy health as said now: the consumer's receipts and the hold (`deploy_health`), and,
+/// for a volume-capacity refusal, that volume as the disk monitor last published it, so a day-old
+/// refusal is never told as today's disk (IntelMac 2026-12-06). Reads only: no disk is sampled here.
+struct DeployNow {
+    health: continuum_cli_lifecycle::deploy_health::DeployHealth,
+    capacity: Option<continuum_cli_lifecycle::deploy_health::CapacityNow>,
+    line: String,
+}
+
+fn deploy_now() -> DeployNow {
+    let now_ms = EpochMs::now().millis();
+    let health = continuum_cli_lifecycle::deploy_health::read(&crate::paths::continuum_root(), env!("CONTINUUM_BUILD_GIT_SHA"), now_ms);
+    let capacity = health
+        .capacity_probe()
+        .map(|(path, projected)| crate::paths::artifacts::published_capacity(path, projected));
+    let line = health.line(now_ms, capacity.as_ref());
+    DeployNow { health, capacity, line }
 }

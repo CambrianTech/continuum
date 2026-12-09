@@ -1,5 +1,6 @@
 //! Published release staging uses the configured storage tier and the existing
 //! projected-capacity policy. This is admission, not a reservation or an evictor.
+use continuum_cli_lifecycle::deploy_health::CapacityNow;
 use continuum_cli_lifecycle::prebuilt_artifact::{
     PublishedCoreError, ResourceCondition, ResourceDeferral,
 };
@@ -109,6 +110,36 @@ pub async fn check_capacity(path: &Path, projected_bytes: u64) -> Result<(), Pub
         .check(projected_bytes)
 }
 
+/// The capacity a reader is told, from what the disk monitor last published for `path`'s volume and
+/// judged by the same rule as a write (`check_volume`). It starts no probe: `DiskPressureMonitor` owns
+/// sampling, every 30 s, so a health reader asked often never drives the disk (Codex on #6366).
+/// Before the monitor's first publish, or for a path that does not resolve, it says so.
+pub fn published_capacity(path: &Path, projected_bytes: u64) -> CapacityNow {
+    match super::cargo::physical_root(path) {
+        Ok(physical) => judge_published(
+            crate::system_resources::DiskPressureMonitor::volume_for(&physical).as_ref(),
+            projected_bytes,
+        ),
+        Err(reason) => CapacityNow::Unmeasured { reason },
+    }
+}
+
+/// PURE: a published volume sample judged for `projected_bytes` more.
+fn judge_published(
+    drive: Option<&crate::system_resources::drives::DriveInfo>,
+    projected_bytes: u64,
+) -> CapacityNow {
+    match drive {
+        None => CapacityNow::Unmeasured {
+            reason: "the disk monitor has published no sample of this volume yet".into(),
+        },
+        Some(drive) => match check_volume(drive, projected_bytes) {
+            Ok(()) => CapacityNow::Admits,
+            Err(reason) => CapacityNow::Refuses { reason },
+        },
+    }
+}
+
 /// Preserve a filesystem's own full/quota signal even when global volume free
 /// space still looks sufficient. A later volume observation cannot erase it.
 pub async fn write_failure(
@@ -177,6 +208,25 @@ fn check_volume(
 mod tests {
     use super::*;
     use crate::system_resources::drives::{DriveInfo, DriveKind, DriveRole};
+
+    // what this catches (Codex on #6366): a health read that sampled the disk itself, or judged a
+    // published sample by a different rule than a write. The published sample is judged by
+    // check_volume, the same rule, and no sample yet is said as unmeasured, never as room.
+    #[test]
+    fn published_capacity_judges_the_monitors_sample_by_the_write_rule() {
+        let drive = |available_bytes| DriveInfo {
+            mount: "/".into(),
+            total_bytes: 1000,
+            available_bytes,
+            role: DriveRole::System,
+            kind: DriveKind::Unknown,
+        };
+        assert!(matches!(judge_published(None, 0), CapacityNow::Unmeasured { .. }));
+        assert_eq!(judge_published(Some(&drive(500)), 10), CapacityNow::Admits);
+        let full = drive(10);
+        assert!(check_volume(&full, 0).is_err(), "the fixture is a refusing volume");
+        assert!(matches!(judge_published(Some(&full), 0), CapacityNow::Refuses { .. }));
+    }
 
     // Published b475 repeatedly filled the home drive although configured storage
     // was available. Check placement and admission on the selected volume, including

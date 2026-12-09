@@ -1,5 +1,11 @@
 //! Durable refusal evidence carried by the existing deploy consumer ledger.
 //! The consumer owns writes; health readers must not clear evidence or retry a deploy.
+//!
+//! A refusal is a dated receipt: what was measured, and when. It is never read as the node's state
+//! now. Two other facts are told beside it, each from its own owner: an intentional hold on the node
+//! (`deploy_hold_file`), and the volume a capacity refusal named, measured again by the caller
+//! ([`CapacityNow`]). IntelMac, 2026-12-06: a 12-05 refusal ("used 491.7 GB of 500 GB") was still
+//! advertised at 20:00Z with 139 GB free and a measurer's trial deliberately off canary.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +31,15 @@ pub enum DeployHealth {
     Running,
     Blocked {
         refusal: DeployRefusal,
+        /// The volume this refusal measured, when it was a volume-capacity refusal: the caller
+        /// measures it again ([`DeployHealth::capacity_probe`]), so the line says what holds now.
+        deferral: Option<crate::prebuilt_artifact::ResourceDeferral>,
+    },
+    /// The node is held on purpose (an operator, or a measurer's lease): the request waits by
+    /// intent. A refusal from before the hold is kept as its dated receipt.
+    Held {
+        hold: crate::deploy_tracker::Hold,
+        prior: Option<DeployRefusal>,
     },
     Pending {
         request: crate::deploy_tracker::DeployRequest,
@@ -34,10 +49,22 @@ pub enum DeployHealth {
     },
 }
 
-/// Read the existing request and consumer receipt. Missing evidence while a
+/// The volume a capacity refusal named, as its owner last published it
+/// (`continuum_kernel::paths::artifacts::published_capacity`, read from the disk monitor's sample):
+/// this crate does not measure disks, and a health read never starts a sample.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "now", rename_all = "snake_case")]
+pub enum CapacityNow {
+    Admits,
+    Refuses { reason: String },
+    /// No published sample to judge (the monitor has not published one, or the path does not resolve).
+    Unmeasured { reason: String },
+}
+
+/// Read the existing request, consumer receipt and deploy hold. Missing evidence while a
 /// request stands is unknown, including when a full disk prevented its write.
-/// This projection never changes either file or takes ownership from the consumer.
-pub fn read(root: &std::path::Path, running: &str) -> DeployHealth {
+/// This projection never changes any file or takes ownership from the consumer.
+pub fn read(root: &std::path::Path, running: &str, now_ms: u64) -> DeployHealth {
     let state = root.join("state");
     let request_text = match std::fs::read_to_string(state.join("deploy-request.json")) {
         Ok(text) => text,
@@ -95,10 +122,26 @@ pub fn read(root: &std::path::Path, running: &str) -> DeployHealth {
     {
         return DeployHealth::Running;
     }
-    if let Some(refusal) = receipt.refusal {
-        if refusal.request == request.tip_sha && !refusal.resolved_by(running) {
-            return DeployHealth::Blocked { refusal };
-        }
+    let refusal = receipt
+        .refusal
+        .filter(|r| r.request == request.tip_sha && !r.resolved_by(running));
+    // an unreadable hold file holds (`HoldRead::honored`), so it is said as a hold, never skipped
+    if let Some(hold) = crate::deploy_hold_file::read(&state)
+        .honored()
+        .filter(|h| h.is_active(now_ms))
+    {
+        return DeployHealth::Held { hold, prior: refusal };
+    }
+    if let Some(refusal) = refusal {
+        let deferral = receipt
+            .resource_deferrals
+            .get(&refusal.build)
+            .filter(|d| {
+                refusal.kind == RefusalKind::ResourceAdmission
+                    && d.condition == crate::prebuilt_artifact::ResourceCondition::VolumeCapacity
+            })
+            .cloned();
+        return DeployHealth::Blocked { refusal, deferral };
     }
     if !receipt.resource_deferrals.is_empty()
         || receipt.failures_by_build.values().any(|count| *count > 0)
@@ -111,15 +154,33 @@ pub fn read(root: &std::path::Path, running: &str) -> DeployHealth {
 }
 
 impl DeployHealth {
-    pub fn line(&self, now_ms: u64) -> String {
+    /// The volume to read the published capacity of, and the bytes its refusal projected: only a
+    /// volume-capacity refusal has one (a filesystem or operational refusal clears by explicit retry).
+    pub fn capacity_probe(&self) -> Option<(&std::path::Path, u64)> {
+        match self {
+            Self::Blocked { deferral: Some(d), .. } => Some((d.path.as_path(), d.projected_bytes)),
+            _ => None,
+        }
+    }
+
+    /// `capacity`: [`Self::capacity_probe`]'s volume as its owner last published it.
+    pub fn line(&self, now_ms: u64, capacity: Option<&CapacityNow>) -> String {
         match self {
             Self::NoRequest | Self::Running => String::new(),
-            Self::Blocked { refusal } => format!(
-                " · deploy blocked: {:?} for {}s: {}",
-                refusal.kind,
-                now_ms.saturating_sub(refusal.since_ms) / 1_000,
-                refusal.reason
-            ),
+            Self::Blocked { refusal, .. } => {
+                let now = match capacity {
+                    Some(CapacityNow::Admits) => "; the volume admits it now".to_string(),
+                    Some(CapacityNow::Refuses { reason }) => format!("; the volume still refuses it: {reason}"),
+                    Some(CapacityNow::Unmeasured { reason }) => format!("; the volume now: {reason}"),
+                    None => String::new(),
+                };
+                format!(" · deploy blocked {}s: {}{now}", now_ms.saturating_sub(refusal.since_ms) / 1_000, refusal.receipt(now_ms))
+            }
+            Self::Held { hold, prior } => {
+                let stale = if hold.is_stale(now_ms) { " (stale: confirm it is still real)" } else { "" };
+                let prior = prior.as_ref().map_or_else(String::new, |r| format!("; before it, {}", r.receipt(now_ms)));
+                format!(" · deploy held {}s{stale}: {}{prior}", now_ms.saturating_sub(hold.created_ms) / 1_000, hold.reason)
+            }
             Self::Pending { request } => format!(
                 " · deploy pending: {} for {}s",
                 request.tip_sha,
@@ -178,6 +239,11 @@ impl DeployRefusal {
         }
     }
 
+    /// The refusal as its receipt: what was refused and how long ago it was last measured.
+    pub fn receipt(&self, now_ms: u64) -> String {
+        format!("{:?} measured {}s ago: {}", self.kind, now_ms.saturating_sub(self.observed_ms) / 1_000, self.reason)
+    }
+
     /// Installer handoff is not confirmation. Only an observed running revision
     /// satisfying this incident's requested build resolves the evidence.
     pub fn resolved_by(&self, running: &str) -> bool {
@@ -201,12 +267,12 @@ mod tests {
         let ledger_path = state.join("deploy-consume-attempts.json");
         std::fs::write(&request_path, r#"{"tip_sha":"docs-tip","requested_ms":10}"#)?;
         assert!(matches!(
-            read(root.path(), "old"),
+            read(root.path(), "old", 30),
             DeployHealth::Unknown { .. }
         ));
         std::fs::write(&ledger_path, "{")?;
         assert!(matches!(
-            read(root.path(), "old"),
+            read(root.path(), "old", 30),
             DeployHealth::Unknown { .. }
         ));
         let refusal = DeployRefusal::observe(
@@ -223,17 +289,17 @@ mod tests {
         }))?;
         std::fs::write(&ledger_path, &evidence)?;
         assert!(matches!(
-            read(root.path(), "old"),
+            read(root.path(), "old", 30),
             DeployHealth::Blocked { .. }
         ));
         assert!(matches!(
-            read(root.path(), "core-build"),
+            read(root.path(), "core-build", 30),
             DeployHealth::Running
         ));
         assert_eq!(std::fs::read(&ledger_path)?, evidence);
         std::fs::write(&request_path, r#"{"tip_sha":"new-tip","requested_ms":20}"#)?;
         assert!(matches!(
-            read(root.path(), "core-build"),
+            read(root.path(), "core-build", 30),
             DeployHealth::Pending { .. }
         ));
         Ok(())
@@ -266,11 +332,11 @@ mod tests {
             }))?,
         )?;
         assert!(matches!(
-            read(root.path(), "old-build"),
+            read(root.path(), "old-build", 30),
             DeployHealth::Pending { .. }
         ));
         assert!(matches!(
-            read(root.path(), "new-build"),
+            read(root.path(), "new-build", 30),
             DeployHealth::Running
         ));
         Ok(())
@@ -287,6 +353,60 @@ mod tests {
         assert!(selection.satisfies("docs-tip", "core-build"));
         assert!(!selection.satisfies("new-tip", "core-build"));
         assert!(!selection.satisfies("docs-tip", "old-build"));
+    }
+
+    // what this catches (IntelMac 2026-12-06): a day-old capacity refusal advertised as the node's state
+    // while the volume had room and a measurer held the node on purpose. A live hold is said as a hold,
+    // with the refusal kept as a dated receipt; an expired hold leaves the refusal, its volume named for
+    // a fresh measurement; a filesystem refusal names no volume to sample.
+    #[test]
+    fn a_held_node_says_its_hold_and_a_refusal_stays_a_dated_receipt(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const DAY_MS: u64 = 86_400_000;
+        let root = tempfile::tempdir()?;
+        let state = root.path().join("state");
+        std::fs::create_dir(&state)?;
+        std::fs::write(state.join("deploy-request.json"), r#"{"tip_sha":"tip","requested_ms":10}"#)?;
+        let refusal = DeployRefusal::observe(None, "tip", "build", RefusalKind::ResourceAdmission, "used 491 GB", 10);
+        let deferral = crate::prebuilt_artifact::ResourceDeferral {
+            condition: crate::prebuilt_artifact::ResourceCondition::VolumeCapacity,
+            path: root.path().join("artifacts"),
+            projected_bytes: 7,
+            reason: "used 491 GB".into(),
+        };
+        let ledger = |deferral: &crate::prebuilt_artifact::ResourceDeferral| {
+            serde_json::to_vec(&serde_json::json!({
+                "failures_by_build": {}, "resource_deferrals": {"build": deferral}, "refusal": refusal, "selection": null
+            }))
+        };
+        std::fs::write(state.join("deploy-consume-attempts.json"), ledger(&deferral)?)?;
+        let hold = crate::deploy_tracker::Hold {
+            reason: "a trial measures this node".into(),
+            created_ms: DAY_MS,
+            ttl_ms: Some(DAY_MS / 2),
+            owner: crate::deploy_tracker::HoldOwner::Operator,
+        };
+        std::fs::write(state.join("deploy-hold"), serde_json::to_vec(&hold)?)?;
+
+        let held = read(root.path(), "running", DAY_MS + 1_000);
+        assert!(matches!(&held, DeployHealth::Held { prior: Some(r), .. } if r.reason == "used 491 GB"));
+        assert_eq!(held.capacity_probe(), None, "a held node is not measured as blocked");
+        let line = held.line(DAY_MS + 1_000, None);
+        assert!(line.contains("deploy held 1s: a trial measures this node"), "{line}");
+        assert!(line.contains("ResourceAdmission measured 86400s ago: used 491 GB"), "{line}");
+
+        let blocked = read(root.path(), "running", DAY_MS * 2);
+        assert_eq!(blocked.capacity_probe(), Some((root.path().join("artifacts").as_path(), 7)));
+        let line = blocked.line(DAY_MS * 2, Some(&CapacityNow::Admits));
+        assert!(line.contains("measured 172799s ago: used 491 GB; the volume admits it now"), "{line}");
+
+        let filesystem = crate::prebuilt_artifact::ResourceDeferral {
+            condition: crate::prebuilt_artifact::ResourceCondition::UnmeasuredFilesystem,
+            ..deferral
+        };
+        std::fs::write(state.join("deploy-consume-attempts.json"), ledger(&filesystem)?)?;
+        assert_eq!(read(root.path(), "running", DAY_MS * 2).capacity_probe(), None);
+        Ok(())
     }
 
     // what this catches: retries hiding incident age or another build clearing a refusal.
