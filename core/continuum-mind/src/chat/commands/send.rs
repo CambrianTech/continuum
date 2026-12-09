@@ -207,8 +207,7 @@ async fn publish_as_sender(
     params: &ChatSendParams,
 ) -> Result<(), String> {
     if params.media.is_empty() {
-        return crate::persona::airc_citizen::publish_text_in_room(
-            airc, params.room_id, &params.text,
+        return crate::persona::airc_citizen::publish_line_in_room(airc, params.room_id, continuum_airc_protocol::LineKind::Spoken, &params.text,
         ).await.map(|_| ()).map_err(|e| e.to_string());
     }
     let envelope: crate::routing::airc_realtime::AircRealtimeEnvelope = serde_json::from_value(

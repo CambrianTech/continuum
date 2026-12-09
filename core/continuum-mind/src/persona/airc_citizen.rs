@@ -240,19 +240,28 @@ pub fn publish_target_for(room_id: Uuid) -> airc_lib::PublishTarget {
 /// THE implementation of [`AircCitizen::say_in`] over a raw airc
 /// handle. Same reason as `routing::airc_subscription::subscribe_every_room`: the nil-room
 /// contract and the no-auto-join publish target are decided once.
-pub async fn publish_text_in_room(
+/// `line` is what the publisher says the line IS, required of every caller: a spoken line is a Message, a receipt an
+/// Event carrying its class, so every reader (a mind's wake, airc's hooks and unread counts) routes it without
+/// reading its text.
+pub async fn publish_line_in_room(
     airc: &airc_lib::Airc,
     room_id: Uuid,
+    line: continuum_airc_protocol::LineKind,
     text: &str,
 ) -> Result<EventId, AircError> {
-    airc.publish(
-        publish_target_for(room_id),
-        airc_protocol::FrameKind::Message,
-        airc_core::Body::text(text),
-        airc_core::Headers::default(),
-    )
-    .await
-    .map(|receipt| receipt.event_id)
+    let (kind, headers) = match line {
+        continuum_airc_protocol::LineKind::Spoken => (airc_protocol::FrameKind::Message, airc_core::Headers::new()),
+        continuum_airc_protocol::LineKind::Receipt => (
+            airc_protocol::FrameKind::Event,
+            airc_core::Headers::from([(
+                continuum_airc_protocol::HEADER_CONTINUUM_BODY_HINT.to_string(),
+                continuum_airc_protocol::ACT_RECEIPT_BODY_HINT.to_string(),
+            )]),
+        ),
+    };
+    airc.publish(publish_target_for(room_id), kind, airc_core::Body::text(text), headers)
+        .await
+        .map(|receipt| receipt.event_id)
 }
 
 /// A node's telemetry line into a room: an Event frame (never the conversational Message plane)

@@ -3357,6 +3357,7 @@ dependencies = [
  "airc-core",
  "airc-lib",
  "async-trait",
+ "continuum-airc-protocol",
  "continuum-base",
  "continuum-kernel",
  "futures",

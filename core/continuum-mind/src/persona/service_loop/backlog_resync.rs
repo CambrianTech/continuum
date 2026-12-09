@@ -142,7 +142,6 @@ pub(super) async fn resync_to_now(
             crate::persona::wake_backlog::triggers_a_turn(
                 priority_line(m),
                 sender_is_citizen,
-                crate::persona::wake_backlog::is_receipt(&m.text),
             )
         });
         let perceived_only = before - qualifying.len();

@@ -350,7 +350,7 @@ pub(super) fn perceptual_from_event(event: &TranscriptEvent) -> Result<IncomingM
     // AircRagSource's existing presence folding and filled active turns with
     // other residents' work broadcasts. Media-bearing messages remain input.
     if turn.media.is_empty()
-        && crate::cognition::presence_glyph::is_presence_line(&turn.text)
+        && continuum_airc_protocol::LineKind::of(event.kind, &event.headers) == continuum_airc_protocol::LineKind::Receipt
     {
         return Err("work_presence");
     }
