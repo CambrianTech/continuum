@@ -563,7 +563,11 @@
                 let turn = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: stable }, urgency: continuum_sage::component::Urgency::Want, request: None };
                 backend.submit_for_persona(allocation, Some(who), Some(who), turn, max, sampler, &[], &[]).expect("test: the turn submits")
             };
-            let warm: Vec<_> = ids.iter().zip(&prompts).map(|(who, prompt)| submit(*who, prompt, Some(prompt), 1)).collect();
+            // BENCH_COLD=1: the last mind skips the warm-up, so her measured turn prefills her whole depth while the others
+            // decode: the shape a mixed step serves (a prefilling mind's chunk with each decoding mind's token beside it)
+            let cold = env("BENCH_COLD") == Some(1);
+            let warmed = if cold { minds.saturating_sub(1) } else { minds };
+            let warm: Vec<_> = ids.iter().zip(&prompts).take(warmed).map(|(who, prompt)| submit(*who, prompt, Some(prompt), 1)).collect();
             for answer in warm {
                 let _ = answer.collect().await.expect("test: a warm-up turn answers");
             }

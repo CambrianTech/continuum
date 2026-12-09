@@ -427,10 +427,19 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             }
         }
         let Some(index) = driver.pick(&turns) else { continue };
-        if driver.streams > 1 && matches!(turns[index].phase, Phase::Decoding { .. }) {
-            let members = driver.bound_decoding(&turns);
-            if members.len() > 1 {
-                let outcomes = driver.decode_batch(&mut turns, &members);
+        if driver.streams > 1 {
+            // every bound mind mid-generation decodes in one step; a prefilling active mind's chunk leads it
+            let outcomes = match turns[index].phase {
+                Phase::Decoding { .. } => {
+                    let members = driver.bound_decoding(&turns);
+                    (members.len() > 1).then(|| driver.decode_batch(&mut turns, &members))
+                }
+                Phase::Prefilling { pos } if driver.engine.active() == Some(turns[index].id) && driver.bound_decoding(&turns).iter().any(|&at| at != index) => {
+                    Some(driver.prefill_beside(&mut turns, index, pos))
+                }
+                Phase::Prefilling { .. } | Phase::Waiting => None,
+            };
+            if let Some(outcomes) = outcomes {
                 // a member's end removes her turn: highest index first, so the others' indices hold
                 let mut ended: Vec<(usize, Ending)> = Vec::new();
                 let mut failed = None;

@@ -3,6 +3,8 @@
 use super::*;
 use crate::inference::engine_time::Work;
 use super::history::Keep;
+use std::num::NonZeroU32;
+use std::time::Duration;
 
 impl Driver<'_, '_> {
     /// One frame for `turn`: bind her if another mind is bound, then one step (a prefill chunk, or
@@ -162,13 +164,21 @@ impl Driver<'_, '_> {
             && self.engine.active_mut().is_some_and(|her| her.parts().tokens.rung_due(end, since, turn.spent.rungs.refused()))
     }
 
-    /// One chunk of her prompt from `pos`. The last chunk asks for logits and samples her first
+    /// One chunk of her prompt from `pos`, alone on the Core. The last chunk asks for logits and samples her first
     /// token; only it is sampled, since the sampler accepts what it samples (Codex on #6140).
     pub(super) fn prefill_chunk(&mut self, turn: &mut Turn, pos: usize) -> Result<(), TurnError> {
+        let chunk = self.plan_chunk(turn, pos, 0)?;
+        self.run_chunk(turn, chunk)
+    }
+
+    /// Her next chunk from `pos`, leaving `room` of the engine's batch to other minds' rows in the same step.
+    pub(super) fn plan_chunk(&mut self, turn: &Turn, pos: usize, room: usize) -> Result<Chunk, TurnError> {
         // A chunk never runs past her view's end, so she can be checkpointed exactly there.
         let limit = turn.boundaries.next_end(pos, turn.prompt.len());
-        // As many tokens as the lane allows (`lane::step_tokens`): within every other mind's slack and the act bound.
-        let end = pos.saturating_add(self.lane.step_tokens()).min(limit);
+        // As many tokens as the lane allows (`lane::step_tokens`): within every other mind's slack and the act bound,
+        // and within what the batch leaves beside the rows riding with her
+        let most = self.lane.step_tokens().min(self.batch.get().saturating_sub(room)).max(1);
+        let end = pos.saturating_add(most).min(limit);
         // her own prefill with labels on, into her shadow (MIND-PARTS §8c): her newest rows at her pace. A step whose
         // only row is the one she samples from has nothing to learn.
         // Only what she newly lived learns: an appended tail. A rewind or a restart re-prefills history she already
@@ -186,36 +196,61 @@ impl Driver<'_, '_> {
             Some(learns) => end.min(pos.saturating_add(learns.newest.get() as usize)), // u32 to usize: lossless
             None => end,
         };
-        let chunk = &turn.prompt[pos..end];
         let last = end == turn.prompt.len();
-        let from = Pos::try_from(pos).map_err(|_| TurnError::TooLong)?;
-        let len = chunk.len();
         let labelled = learns.as_ref().map(|learns| learns.newest);
+        let from = Pos::try_from(pos).map_err(|_| TurnError::TooLong)?;
+        Ok(Chunk { pos, end, last, labelled, from, learns })
+    }
+
+    /// Her planned chunk as her whole step, she being the active mind already: planned once, so her learning pace
+    /// is asked once (`in_work_learns` advances it).
+    pub(super) fn step_chunk(&mut self, turn: &mut Turn, chunk: Chunk) -> Result<Advanced, TurnError> {
+        if turn.req.response_tx.is_closed() {
+            return Err(TurnError::CallerReleased);
+        }
+        turn.spent.longest_gap = turn.spent.longest_gap.max(turn.ready_since.elapsed());
+        let stepping = Instant::now();
+        let at = chunk.pos;
+        turn.phase = Phase::Waiting; // as `step` holds it while she steps: a refused chunk leaves her nothing to resume
+        let advanced = self.run_chunk(turn, chunk).map(|()| Advanced::Continues);
+        self.account(turn, &advanced, Kind { moved: Moved::Prefill { from: at }, at, switched: false }, stepping);
+        advanced
+    }
+
+    /// Her planned chunk, alone on the Core.
+    fn run_chunk(&mut self, turn: &mut Turn, chunk: Chunk) -> Result<(), TurnError> {
+        let Chunk { pos, end, last, labelled, from, learns } = chunk;
+        let len = end - pos;
         let stepping = Instant::now();
         self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes), learns })?;
         if !last {
             self.engine.settle()?;
-            let took = stepping.elapsed();
-            self.in_work_stepped(turn.id, u32::try_from(len).map_err(|_| TurnError::TooLong)?, labelled, took);
-            self.record(|her| her.tokens.append(chunk))?;
-            let prefilled = turn.spent.prefill + took;
-            if let Some(kind) = turn.boundaries.at(end) {
-                self.keep_checkpoint(turn, Keep::At(kind), end)?;
-                turn.spent.kept_at = prefilled;
-            } else if self.rung_due(turn, end, prefilled.saturating_sub(turn.spent.kept_at)) {
-                self.keep_checkpoint(turn, Keep::Rung, end)?;
-                turn.spent.kept_at = prefilled;
-            }
-            turn.phase = Phase::Prefilling { pos: end };
-            return Ok(());
+            return self.chunk_landed(turn, pos, end, labelled, stepping.elapsed());
         }
         let at = i32::try_from(len - 1).map_err(|_| TurnError::TooLong)?;
         let token = self.engine.tier().sample(&mut turn.req.sampler, at)?;
         self.in_work_stepped(turn.id, u32::try_from(len).map_err(|_| TurnError::TooLong)?, labelled, stepping.elapsed());
-        self.record(|her| her.tokens.append(chunk))?;
+        self.record(|her| her.tokens.append(&turn.prompt[pos..end]))?;
         self.report_footprint(turn.id, turn.one_off);
         let pos = Pos::try_from(end).map_err(|_| TurnError::TooLong)?;
         turn.phase = Phase::Decoding { token, pos, generated: 0 };
+        Ok(())
+    }
+
+    /// Once a chunk short of her prompt's end landed (alone or riding a batch): her rows are hers, her checkpoint or
+    /// rung is kept where due, and she stands at `end`.
+    pub(super) fn chunk_landed(&mut self, turn: &mut Turn, pos: usize, end: usize, labelled: Option<NonZeroU32>, took: Duration) -> Result<(), TurnError> {
+        self.in_work_stepped(turn.id, u32::try_from(end - pos).map_err(|_| TurnError::TooLong)?, labelled, took);
+        self.record(|her| her.tokens.append(&turn.prompt[pos..end]))?;
+        let prefilled = turn.spent.prefill + took;
+        if let Some(kind) = turn.boundaries.at(end) {
+            self.keep_checkpoint(turn, Keep::At(kind), end)?;
+            turn.spent.kept_at = prefilled;
+        } else if self.rung_due(turn, end, prefilled.saturating_sub(turn.spent.kept_at)) {
+            self.keep_checkpoint(turn, Keep::Rung, end)?;
+            turn.spent.kept_at = prefilled;
+        }
+        turn.phase = Phase::Prefilling { pos: end };
         Ok(())
     }
 
@@ -299,6 +334,16 @@ pub(super) enum Moved {
     Prefill { from: usize },
     /// Nothing (a waiting turn that found nothing to decode).
     Nothing,
+}
+
+/// Her next prefill chunk, planned: `pos..end` of her prompt, the last one sampled from, and what of it learns.
+pub(super) struct Chunk {
+    pub(super) pos: usize,
+    pub(super) end: usize,
+    pub(super) last: bool,
+    pub(super) labelled: Option<NonZeroU32>,
+    pub(super) from: Pos,
+    pub(super) learns: Option<continuum_persona_llama::Learns>,
 }
 
 /// Before a token's decode: her turn ends here, or it goes on with this many generated.
