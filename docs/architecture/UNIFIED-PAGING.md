@@ -276,6 +276,37 @@ fork 62923e28b): Qwen2.5-0.5B at 30k, hand-over 14-16 ms and restore 6.8-9.7 ms,
 the tokens after restore equal to the control's. Recurrent state by pointer took the 35B's switch from 3.16 ms to
 0.01 ms (fork b46a43f93, a08234c04).
 
+**Proposed (Joel, 2026-12-09: "the kv files should be many not one then it cant reject the whole thing outright";
+"worst case its a section of them"; "need a good data structure"): her KV is a chain of blocks, never one file.**
+Today each mind's KV is one file sized to her whole window (1,575,813,120 B each on the M5, `live/<instance>/<mind>.1.kv`),
+and a restore is all or nothing: one length comparison (`kv_home.rs` `handed`) refuses every row she held, and the
+refusal drops its cause (`unified_tier.rs` `restore`, `map_err(|_| …)`). At 17:04:00Z on 2026-12-09 all seven minds
+on the M5 were refused so and started cold; Benchy's 201,625-token re-prefill, shared with six others, was still
+unfinished 2,307 s later when the next stop came (144,147 tokens held). One file is also slow and gigantic for
+everything else that touches it: every flush, rename, copy, backup, eviction or grid transfer is a whole-window
+object, so nothing can move, share or drop part of her. The structure:
+- **A block** is a fixed run of her token positions: their K/V rows in the cache's native layout, and on a hybrid
+  model the recurrent state at its end. It is a `continuum-blocks` block like any other, on any tier.
+- **Its key says exactly what it encodes:** `hash(parent block's key, its token ids, layout fingerprint)` (the model,
+  K/V types, layer geometry), the prefix-hash chain vLLM and SGLang key their blocks by. A block is valid for any mind
+  whose prefix reaches it, so shared prefixes (a system prompt, a tool surface) are one block held once (S5).
+- **A mind's KV is her page table:** the ordered keys of her chain. That list, not a file, is her durable state; her
+  window bounds only how long it may grow, and no storage is sized from it.
+- **Restore walks the chain from the head** and keeps every block whose stamp and checksum verify, stopping at the first
+  that does not; she re-prefills only from that position. The worst case loses a section, never her mind; a changed
+  layout invalidates only blocks stamped under the old one, each refusal typed with its cause.
+- **The same structure carries the rest:** the pager moves blocks, not windows, between tiers (residency by row,
+  below, becomes residency by block); a changed tail invalidates only the blocks after the change (the FIFO law, as
+  data); a generation of her history ("One durable-block lifecycle") is a list of block keys, so the driver's
+  `History` checkpoints and their rungs fold into it.
+- **The fork** saves and restores the rows of one block at a caller-given address
+  (`llama_persona_rows_save/restore(ctx, seq, at, len)`, below), and never owns a whole-window allocation.
+- **What it deletes:** the whole-window `.kv` file and its length check, `llama_persona_storage_bytes` sizing, the
+  `.tok` side file (the chain carries her ids), and the separate checkpoint format.
+- **Validator:** a mind saved at 200k under layout A and restored where the last N blocks are corrupted or stamped
+  under layout B keeps exactly the verified prefix, re-prefills only the rest, and her next tokens equal the
+  uninterrupted control's; on the M5 and the 5090.
+
 **Proposed: one storage object with an adapter per memory, never a branch.** Today `UnifiedTier::kv_memory` maps
 her storage as a file where the device views host memory, and elsewhere reserves her whole stream-sized storage in
 device memory for her life. On the 5090 that is a lifetime VRAM reservation per mind outside every ledger, which the
