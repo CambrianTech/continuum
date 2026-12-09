@@ -149,12 +149,24 @@ enum Strip {
 /// of hers, or an activity joined or left; serving her with nothing new repeated her last input and she yielded it
 /// (Aiko on the M5, 2026-12-01 20:19-20:35Z: 16 turns, every one a yield). Joel: "We wake them when we have
 /// something. They can ignore it."
+/// How her turn ended, as she chose it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnEnd {
+    /// She slept: her turn was her own pass, never a gate's.
+    Slept,
+    /// Anything else: she acted, spoke, or the turn ended without her choosing rest.
+    Went,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Attention {
     /// No turn runs and nothing is new since the last one began.
     Quiet,
     /// No turn runs and something reached her (or she has had no turn in this life).
     News,
+    /// She ended her turn by sleeping (`yield_turn`: "sleep until something new reaches you"): her own time
+    /// waits until something does, or what she said she waits for falls due.
+    Asleep,
     Running,
     /// Something reached her under a running turn: served when it ends.
     RunningWithNews,
@@ -163,15 +175,16 @@ enum Attention {
 impl Attention {
     fn heard(self) -> Self {
         match self {
-            Attention::Quiet | Attention::News => Attention::News,
+            Attention::Quiet | Attention::News | Attention::Asleep => Attention::News,
             Attention::Running | Attention::RunningWithNews => Attention::RunningWithNews,
         }
     }
 
-    fn ended(self) -> Self {
-        match self {
-            Attention::Running | Attention::Quiet => Attention::Quiet,
-            Attention::RunningWithNews | Attention::News => Attention::News,
+    fn ended(self, end: TurnEnd) -> Self {
+        match (self, end) {
+            (Attention::RunningWithNews | Attention::News, _) => Attention::News,
+            (Attention::Running | Attention::Quiet | Attention::Asleep, TurnEnd::Slept) => Attention::Asleep,
+            (Attention::Running | Attention::Quiet | Attention::Asleep, TurnEnd::Went) => Attention::Quiet,
         }
     }
 }
@@ -413,8 +426,10 @@ impl PerceptionRegion {
         // only when something new reached her). Whenever no turn of hers runs, her own time is hers. Whether she
         // keeps going, reads, talks, works or rests is her choice, said through her own act: an expectation she set
         // (`focus/continue`) means she waits for it, until it arrives (Perceive, past her own dial) or falls due.
-        // How much of the Core her turns get is the lane's sharing between minds, never whether she thinks.
-        if !self.is_running() && !self.waits_by_choice(now_ms) {
+        // How much of the Core her turns get is the lane's sharing between minds, never whether she thinks. Her own
+        // pass is her other way to rest (`yield_turn` promises her "sleep until something new reaches you"; Aris on
+        // the M5 14:54-15:00Z, passing every 5-48 s because her own time called her straight back).
+        if !self.is_running() && self.attention != Attention::Asleep && !self.waits_by_choice(now_ms) {
             return Some(Wake::Own);
         }
         None
@@ -435,9 +450,9 @@ impl PerceptionRegion {
         self.attention = Attention::Running;
     }
 
-    /// Her turn ended: she is runnable again at once.
-    pub fn turn_ended(&mut self) {
-        self.attention = self.attention.ended();
+    /// Her turn ended, as she ended it: runnable again at once, unless she slept.
+    pub fn turn_ended(&mut self, end: TurnEnd) {
+        self.attention = self.attention.ended(end);
     }
 
     /// The typed board changes pending in `activity` (above her cursor), handed to
@@ -641,12 +656,12 @@ mod tests {
             expectation: Some(Expectation { text: "review passes".into(), by_ms: Some(1_000), verdict: None }),
             written_at_ms: 1,
         }));
-        r.turn_ended();
+        r.turn_ended(TurnEnd::Went);
         assert_eq!(r.wake_for(500), None, "she said she waits: her own time does not call her");
         assert_eq!(r.wake_for(1_001), Some(Wake::Continuation), "what she waited for fell due");
         r.turned();
         r.set_continuation(Some(Continuation { activity: A, note: "reading the design docs".into(), expectation: None, written_at_ms: 2 }));
-        r.turn_ended();
+        r.turn_ended(TurnEnd::Went);
         assert_eq!(r.wake_for(1_002), Some(Wake::Own), "no wait said: she keeps going");
     }
 
@@ -662,12 +677,31 @@ mod tests {
         assert_eq!(r.wake_for(1), Some(Wake::Own), "no turn yet in this life");
         r.turned();
         assert_eq!(r.wake_for(2), None, "never under her own turn");
-        r.turn_ended();
+        r.turn_ended(TurnEnd::Went);
         assert_eq!(r.wake_for(3), Some(Wake::Own), "a quiet world is still her own time: never a coma");
         r.turned();
-        r.turn_ended();
+        r.turn_ended(TurnEnd::Went);
         r.observe_speech(A, line(&event(A, JOEL, airc_core::MentionTarget::All, 1, "how is it going?")), 4);
         assert!(matches!(r.wake_for(5), Some(Wake::Perceive { activity: A, .. })), "a human calls before her own time");
+    }
+
+    // what this catches: a mind passing in a loop because her own time called her back the moment she passed (Aris
+    // on the M5, 2026-12-09 14:54-15:00Z, a pass every 5-48 s). Her pass is her rest: she sleeps until something new
+    // reaches her; a quiet line wakes her, and a turn that ends any other way is her own time again.
+    #[test]
+    fn her_pass_is_her_rest_until_something_new_reaches_her() {
+        let mut r = region();
+        r.join(A, "general");
+        assert_eq!(r.wake_for(1), Some(Wake::Own));
+        r.turned();
+        r.turn_ended(TurnEnd::Slept);
+        assert_eq!(r.wake_for(2), None, "she slept: her own time does not call her");
+        r.observe_speech(A, line(&event(A, JOEL, airc_core::MentionTarget::All, 1, "anyone around?")), 3);
+        assert!(matches!(r.wake_for(4), Some(Wake::Perceive { activity: A, .. })), "something new wakes her");
+        r.turned();
+        r.perceived(A, &ActivityCursor { chat_lamport: 1, chat_event_id: None, views: Default::default() });
+        r.turn_ended(TurnEnd::Went);
+        assert_eq!(r.wake_for(5), Some(Wake::Own), "she went on: her own time is hers again");
     }
 
     // what this catches: a private continuation sealed before a restart that does not

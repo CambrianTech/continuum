@@ -71,9 +71,12 @@ pub(super) async fn serve_persona_loop_inner(
     let mut mind = MindWakeState::default();
     // Whether a turn of hers began this iteration: her senses hear when it ends.
     let mut in_turn = false;
+    // How her last turn ended: only her own pass is rest.
+    let mut turn_end = crate::persona::perception_region::TurnEnd::Went;
     loop {
         if std::mem::take(&mut in_turn) {
-            her_turn_ended(ctx.identity.peer_id.as_uuid()).await;
+            let end = std::mem::replace(&mut turn_end, crate::persona::perception_region::TurnEnd::Went);
+            her_turn_ended(ctx.identity.peer_id.as_uuid(), end).await;
         }
         // An interrupted turn that began an effect closes after a completed turn read its notice.
         for answered in deferred_input.take_answered() {
@@ -393,7 +396,10 @@ pub(super) async fn serve_persona_loop_inner(
         .await
         {
             CycleVerdict::Spoke(spoken) => spoken,
-            CycleVerdict::Skip => {
+            verdict @ (CycleVerdict::Skip | CycleVerdict::Slept) => {
+                if matches!(verdict, CycleVerdict::Slept) {
+                    turn_end = crate::persona::perception_region::TurnEnd::Slept;
+                }
                 // A refused or deferred input is still owed: PendingInput retains it for a
                 // retry, so its row stays open with it (Codex on #5480). Only a finished
                 // skip closes.

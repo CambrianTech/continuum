@@ -44,8 +44,8 @@ pub enum Sensed {
     Took(Wake),
     /// A turn of hers began, whatever woke her: what her world did until now is in it.
     Turned,
-    /// Her turn ended: she is runnable again at once.
-    TurnEnded,
+    /// Her turn ended, as she ended it: runnable again at once unless she slept.
+    TurnEnded(crate::persona::perception_region::TurnEnd),
     /// Her continuation's time came.
     Due,
 }
@@ -144,7 +144,7 @@ impl Component for Senses {
                 Wake::Perceive { .. } | Wake::Own => {}
             },
             Sensed::Turned => self.region.turned(),
-            Sensed::TurnEnded => self.region.turn_ended(),
+            Sensed::TurnEnded(end) => self.region.turn_ended(end),
             Sensed::Due => {}
         }
         self.schedule_due(now, ctx);

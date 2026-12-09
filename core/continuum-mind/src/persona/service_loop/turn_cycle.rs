@@ -4,8 +4,10 @@ use super::*;
 pub(super) enum CycleVerdict {
     /// She spoke: the reply to publish, with the L2 producer's provenance inputs.
     Spoke(SpokenTurn),
-    /// No reply to publish this turn (deferred, acted, silent, failed, or yielded).
+    /// No reply to publish this turn (deferred, acted, gated, or failed).
     Skip,
+    /// She passed by her own choice: no reply, and she sleeps until something new reaches her.
+    Slept,
 }
 
 /// The L2 producer's two provenance inputs are BORN inside the cycle — credit on her hands
@@ -316,7 +318,8 @@ pub(super) async fn run_turn_cycle(
                 "persona chose silence, or a gate converted her draft into a pass (gated) — pass_reason says which"
             );
             outcome.turns_skipped += 1;
-            return CycleVerdict::Skip;
+            // Her own pass is her rest; a gate that turned her draft into a pass is not her choice.
+            return if gated { CycleVerdict::Skip } else { CycleVerdict::Slept };
         }
         crate::cognition::act_observe::SettleStep::InferenceFailed { error } => {
             // The model call FAILED (timeout, 5xx, the serving lane
