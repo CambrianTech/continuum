@@ -25,6 +25,14 @@ pub(super) struct History {
     rungs: rungs::Rungs,
 }
 
+/// The place each of her kept checkpoints is handed over as, in `kept`'s order.
+const KEPT_SLOTS: [preserve::CheckpointSlot; 4] = [
+    preserve::CheckpointSlot::View,
+    preserve::CheckpointSlot::PreviousView,
+    preserve::CheckpointSlot::Learned,
+    preserve::CheckpointSlot::EarliestLearned,
+];
+
 /// Her checkpoint and what makes it valid: she held exactly `held[..end]` under `basis` when it was
 /// taken, and nothing she holds below `end` has changed since (a cut below it drops it).
 struct KeptCheckpoint {
@@ -166,20 +174,29 @@ impl From<Vec<i32>> for History {
 }
 
 impl History {
-    /// Her view-end checkpoint as a stop hands it over, when it was taken under `under`, the genes her
-    /// blocks were computed under (the only genes her resumed blocks carry).
-    pub(super) fn view_checkpoint(&self, under: &Basis) -> Option<preserve::LeavingCheckpoint<'_>> {
-        let [view, ..] = &self.kept;
-        view.as_ref()
-            .filter(|kept| &kept.basis == under)
-            .map(|kept| preserve::LeavingCheckpoint { blocks: &kept.blocks, end: kept.end })
+    /// Every checkpoint she keeps as a stop hands them over, each with its place, when it was taken under `under`, the
+    /// genes her blocks were computed under (the only genes her resumed blocks carry): her kept boundaries and her ladder.
+    pub(super) fn leaving_checkpoints(&self, under: &Basis) -> Vec<preserve::LeavingCheckpoint<'_>> {
+        self.kept
+            .iter()
+            .zip(KEPT_SLOTS)
+            .filter_map(|(kept, slot)| Some((kept.as_ref()?, slot)))
+            .chain(self.rungs.iter().map(|kept| (kept, preserve::CheckpointSlot::Rung)))
+            .filter(|(kept, _)| &kept.basis == under)
+            .map(|(kept, slot)| preserve::LeavingCheckpoint { blocks: &kept.blocks, end: kept.end, slot })
+            .collect()
     }
 
-    /// Her history back from a restart with her view-end checkpoint, when it came back
-    /// with her blocks, under `basis`, the genes they resume under.
-    pub(super) fn with_view(mut self, view: Option<preserve::RestoredCheckpoint>, basis: &Basis) -> Self {
-        if let Some(view) = view {
-            self.save(Boundary::View, view.blocks, view.end, basis);
+    /// Her history back from a restart with every checkpoint that came back with her blocks, each to its place, under
+    /// `basis`, the genes they resume under. Her ladder is thinned for her end as when each rung was taken.
+    pub(super) fn with_checkpoints(mut self, restored: impl IntoIterator<Item = preserve::RestoredCheckpoint>, basis: &Basis) -> Self {
+        let held = self.held.len();
+        for checkpoint in restored {
+            let kept = KeptCheckpoint { blocks: checkpoint.blocks, end: checkpoint.end, basis: basis.clone() };
+            match KEPT_SLOTS.iter().position(|slot| *slot == checkpoint.slot) {
+                Some(at) => self.kept[at] = Some(kept),
+                None => self.rungs.put(kept, held),
+            }
         }
         self
     }
@@ -421,6 +438,41 @@ mod tests {
             let before = history.rungs.ends().len();
             history.put_back(snapshot);
             assert_eq!(history.rungs.ends().len(), before + 1, "and put back where it was");
+        }
+    }
+    // what this catches (the M5, 2026-12-09 19:35Z): only her view end crossed a stop, so a mind whose prompt changed
+    // 277 tokens from her 175k end re-prefilled all of it while a ready mind waited 526 s. Every checkpoint she keeps
+    // under her blocks' genes is handed over with its place, none under other genes, and the history restored from
+    // them rewinds every change to the same checkpoint the history before the stop did.
+    #[test]
+    fn her_whole_ladder_crosses_a_stop_and_rewinds_as_before_it() {
+        let basis = Basis::default();
+        let act = 2_000;
+        let mut history = History::default();
+        for n in 1..=77 {
+            let end = n * act;
+            history.append(&vec![0; act]);
+            let captured = history.capture_buffer(Boundary::View, end);
+            assert!(captured.is_some(), "a checkpoint buffer for her view end at {end}");
+            if let Some(blocks) = captured {
+                history.save(Boundary::View, blocks, end, &basis);
+            }
+        }
+        let leaving = history.leaving_checkpoints(&basis);
+        let kept = history.checkpoints().count();
+        assert_eq!(leaving.len(), kept, "every checkpoint she keeps leaves with her");
+        assert!(kept > 2, "her ladder, not only her two view ends: {kept}");
+        assert!(history.leaving_checkpoints(&Basis::resumed("other".into(), Vec::new())).is_empty(), "none under other genes");
+        let restored: Vec<preserve::RestoredCheckpoint> = leaving
+            .iter()
+            .filter_map(|kept| Some(preserve::RestoredCheckpoint { blocks: llama::PersonaCheckpoint::new()?, end: kept.end, slot: kept.slot }))
+            .collect();
+        assert_eq!(restored.len(), kept, "a buffer for each restored checkpoint");
+        let back = History::from(history.tokens().to_vec()).with_checkpoints(restored, &basis);
+        let end = history.tokens().len();
+        assert_eq!(back.view_end(), history.view_end(), "her view end goes back to her view end");
+        for changed in (0..end).step_by(277).chain([end - 277]) {
+            assert_eq!(back.deepest_at_or_below(changed), history.deepest_at_or_below(changed), "a change at {changed} rewinds as before the stop");
         }
     }
 }

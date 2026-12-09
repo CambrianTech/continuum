@@ -228,11 +228,11 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
         let id = PersonaId(mind.persona);
         let epoch = Epoch(mind.epoch);
         match preserved.restore(tier, &mind) {
-            Ok(preserve::Restored { blocks, held, checkpoint }) => {
-                continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), basis = %mind.basis, checkpoint = checkpoint.is_some(),
+            Ok(preserve::Restored { blocks, held, checkpoints }) => {
+                continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
                     "a mind came back from her preserved files, under the genes her blocks were computed with");
                 // a mind resumed from disk keeps her genes and their files, never the adapters themselves
-                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let parts = Parts { blocks, tokens: History::from(held).with_view(checkpoint, &genome), genome, learning: in_work::InWork::resumed(mind.shadow), decode: Tenure::Resident };
+                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let parts = Parts { blocks, tokens: History::from(held).with_checkpoints(checkpoints, &genome), genome, learning: in_work::InWork::resumed(mind.shadow), decode: Tenure::Resident };
                 parked.insert(id, Mind::new(id, epoch, parts));
             }
             Err(refused) => {

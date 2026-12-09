@@ -5,9 +5,10 @@
 //! directory, so a refused restore leaves the last generation whole and a crash after the move leaves her
 //! cold and named. A stop writes her history, then hands her blocks over: her record made durable, her
 //! file synced, unmapped and renamed into the preserved directory. Only once every mind's files are
-//! durable is the manifest naming them published (`Preserved::publish`). Her view-end checkpoint travels
-//! the same way, written beside her record while it is still valid against her blocks and read back into
-//! her restored blocks, so her first turn after a restart rewinds to it instead of re-prefilling.
+//! durable is the manifest naming them published (`Preserved::publish`). Her checkpoints (view ends, learned
+//! prefixes, ladder) travel the same way, each written beside her record while it is still valid against her blocks
+//! and read back into her restored blocks, so a turn after a restart rewinds near where her prompt changed instead of
+//! re-prefilling it.
 
 use std::io;
 use std::path::PathBuf;
@@ -17,7 +18,7 @@ use continuum_persona_engine::residency::TierRefusal;
 use continuum_persona_llama::{Blocks, HandOverRefusal, UnifiedTier};
 use llama::{PersonaCheckpoint, PersonaRefusal};
 
-use super::{Generation, Preserved, PreservedCheckpoint, PreservedMind, Tokens};
+use super::{CheckpointSlot, Generation, Preserved, PreservedCheckpoint, PreservedMind, Tokens};
 
 /// Bytes of one token in her history file: a raw `i32`.
 const TOKEN_BYTES: usize = std::mem::size_of::<i32>();
@@ -55,29 +56,31 @@ pub(in crate::inference::backends::persona_scheduler) struct Leaving<'a> {
     pub genes: &'a [crate::inference::backends::persona_scheduler::Gene],
     pub blocks: Blocks,
     pub held: &'a [i32],
-    /// Her view-end checkpoint, when she keeps one under the genes her blocks were computed under.
-    pub checkpoint: Option<LeavingCheckpoint<'a>>,
+    /// Every checkpoint she keeps under the genes her blocks were computed under.
+    pub checkpoints: Vec<LeavingCheckpoint<'a>>,
     /// Her shadow's pair, already durable: written this stop, or the one she kept before.
     pub shadow: Option<super::PreservedShadow>,
 }
 
-/// Her checkpoint as a stop hands it over: its rows and the tokens it holds through (exclusive end).
+/// Her checkpoint as a stop hands it over: its rows, the tokens it holds through (exclusive end), and its place.
 pub(in crate::inference::backends::persona_scheduler) struct LeavingCheckpoint<'a> {
     pub blocks: &'a PersonaCheckpoint,
     pub end: usize,
+    pub slot: CheckpointSlot,
 }
 
-/// What a restore brings back: her blocks, her token history, and her checkpoint when it came back too.
+/// What a restore brings back: her blocks, her token history, and each of her checkpoints that came back too.
 pub(in crate::inference::backends::persona_scheduler) struct Restored {
     pub blocks: Blocks,
     pub held: Vec<i32>,
-    pub checkpoint: Option<RestoredCheckpoint>,
+    pub checkpoints: Vec<RestoredCheckpoint>,
 }
 
-/// Her checkpoint back from a restart, bound to her restored cells.
+/// Her checkpoint back from a restart, bound to her restored cells, with its place.
 pub(in crate::inference::backends::persona_scheduler) struct RestoredCheckpoint {
     pub blocks: PersonaCheckpoint,
     pub end: usize,
+    pub slot: CheckpointSlot,
 }
 
 /// Why her checkpoint did not cross a restart. Her blocks and history do either way; only the rewind past
@@ -130,15 +133,16 @@ impl Preserved {
         let id = MindId { persona: PersonaId(mind.persona), epoch: Epoch(mind.epoch) };
         let kv = mind.kv.as_deref().map(|name| self.path(name));
         let mut blocks = tier.restore(id, &self.path(&mind.record), kv.as_deref(), mind.generation)?;
-        let checkpoint = mind.checkpoint.as_ref().and_then(|kept| {
+        // each checkpoint alone: one that does not come back is a probe, and the rest still do
+        let checkpoints = mind.checkpoints.iter().filter_map(|kept| {
             let end = kept.end as usize;
             let restored = self.restore_checkpoint(&mut blocks, kept, mind.generation, held.len());
             restored
-                .inspect_err(|lost| continuum_base::probe!(class = "persona.engine.checkpoint_not_restored", persona = %mind.persona, end = end as u64, why = %lost, "her checkpoint did not come back; her first turn re-prefills"))
+                .inspect_err(|lost| continuum_base::probe!(class = "persona.engine.checkpoint_not_restored", persona = %mind.persona, end = end as u64, slot = ?kept.slot, why = %lost, "a checkpoint of hers did not come back; a rewind past it re-prefills from the one below"))
                 .ok()
-                .map(|blocks| RestoredCheckpoint { blocks, end })
-        });
-        Ok(Restored { blocks, held, checkpoint })
+                .map(|blocks| RestoredCheckpoint { blocks, end, slot: kept.slot })
+        }).collect();
+        Ok(Restored { blocks, held, checkpoints })
     }
 
     /// Her checkpoint from `kept`, read into her restored blocks and holding exactly its end within her history.
@@ -169,20 +173,24 @@ impl Preserved {
     /// Hand one mind over in `generation`: her history, then her blocks (record durable, KV file synced,
     /// unmapped and renamed), all under her custody. Returns her manifest entry, published with the stop's.
     pub(in crate::inference::backends::persona_scheduler) fn hand_over(&mut self, her: Leaving<'_>, generation: Generation) -> Result<PreservedMind, HandOverError> {
-        let Leaving { persona, epoch, basis, genes, blocks, held, checkpoint, shadow } = her;
+        let Leaving { persona, epoch, basis, genes, blocks, held, checkpoints, shadow } = her;
         self.take_custody(persona).map_err(HandOverError::Custody)?;
         let tokens = generation.tokens(persona);
         // her history's own bytes, written as they lie in memory: no per-token encode, no staging copy
         continuum_host::durable::write_replace(&self.path(&tokens), bytemuck::cast_slice(held)).map_err(HandOverError::Tokens)?;
-        // her checkpoint before her blocks go: the fork checks it against them as they are
-        let checkpoint = checkpoint.and_then(|kept| {
-            let file = generation.checkpoint(persona);
+        // her checkpoints before her blocks go: the fork checks each against them as they are; one that is not written
+        // is a probe, and the rest still go
+        let began = std::time::Instant::now();
+        let bytes: u64 = checkpoints.iter().map(|kept| kept.blocks.bytes() as u64).sum();
+        let checkpoints: Vec<PreservedCheckpoint> = checkpoints.into_iter().filter_map(|kept| {
+            let file = generation.checkpoint(persona, kept.end);
             let written = holds_exactly(kept.blocks, kept.end, held.len()).and_then(|()| blocks.hand_over_checkpoint(kept.blocks, &self.path(&file), generation.number()).map_err(CheckpointLoss::from));
             written
-                .inspect_err(|lost| continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = kept.end as u64, why = %lost, "her checkpoint was not handed over; her first turn after the restart re-prefills"))
+                .inspect_err(|lost| continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = kept.end as u64, slot = ?kept.slot, why = %lost, "a checkpoint of hers was not handed over; a rewind past it after the restart re-prefills from the one below"))
                 .ok()
-                .map(|()| PreservedCheckpoint { file, end: kept.end as u64 })
-        });
+                .map(|()| PreservedCheckpoint { file, end: kept.end as u64, slot: kept.slot })
+        }).collect();
+        continuum_base::probe!(class = "persona.engine.checkpoints_preserved", persona = %persona, count = checkpoints.len() as u64, bytes, took_ms = began.elapsed().as_millis() as u64, "her checkpoints handed over with her blocks");
         let (record, kv) = (generation.record(persona), generation.kv(persona));
         let in_kv = blocks.hand_over(&self.path(&record), &self.path(&kv), generation.number())?;
         Ok(PreservedMind {
@@ -194,7 +202,7 @@ impl Preserved {
             record,
             kv: in_kv.then_some(kv),
             tokens: Tokens::File { name: tokens, count: held.len() as u64 },
-            checkpoint,
+            checkpoints,
             shadow,
         })
     }

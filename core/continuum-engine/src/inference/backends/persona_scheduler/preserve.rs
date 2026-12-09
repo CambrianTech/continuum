@@ -54,9 +54,11 @@ pub(super) struct PreservedMind {
     /// Her KV file: her attention rows, exactly her storage, handed over by a rename.
     pub kv: Option<String>,
     pub tokens: Tokens,
-    /// Her view-end checkpoint, handed over in the same generation as her blocks: the first turn after a
-    /// restart rewinds to it instead of re-prefilling her whole prompt. `None` when she had none to keep.
-    pub checkpoint: Option<PreservedCheckpoint>,
+    /// Her checkpoints, handed over in the same generation as her blocks: her view ends, her learned prefixes and her
+    /// ladder, so a turn after a restart rewinds near where her prompt changed instead of re-prefilling it whole (the M5,
+    /// 2026-12-09 19:35Z: one checkpoint crossed a stop, and a mind whose prompt changed 277 tokens from her 175k end
+    /// re-prefilled all of it while a ready mind waited 526 s). Empty when she kept none.
+    pub checkpoints: Vec<PreservedCheckpoint>,
     /// Her shadow's last kept pair (driver/in_work/kept.rs): her weights and her optimizer's block of one generation,
     /// the one her next growth resumes. `None` when no shadow of hers has learned.
     pub shadow: Option<PreservedShadow>,
@@ -80,15 +82,55 @@ struct PreservedMindV4 {
     record: String,
     kv: Option<String>,
     tokens: Tokens,
-    checkpoint: Option<PreservedCheckpoint>,
+    checkpoint: Option<PreservedCheckpointV5>,
 }
 
-/// Her checkpoint as the manifest names it: its file and the tokens it holds through (exclusive end),
-/// a prefix of her token history under the genes her blocks were computed under.
+/// A format-5 entry, by position as format 5 wrote it: one checkpoint, her view end.
+#[derive(serde::Deserialize)]
+struct PreservedMindV5 {
+    persona: uuid::Uuid,
+    epoch: u64,
+    basis: String,
+    genes: Vec<super::Gene>,
+    generation: u64,
+    record: String,
+    kv: Option<String>,
+    tokens: Tokens,
+    checkpoint: Option<PreservedCheckpointV5>,
+    shadow: Option<PreservedShadow>,
+}
+
+/// A format-4 or format-5 checkpoint, by position: her view end's file and end.
+#[derive(serde::Deserialize)]
+struct PreservedCheckpointV5 {
+    file: String,
+    end: u64,
+}
+
+impl PreservedCheckpointV5 {
+    /// The one checkpoint formats 4 and 5 kept: her view end.
+    fn upgraded(self) -> PreservedCheckpoint {
+        PreservedCheckpoint { file: self.file, end: self.end, slot: CheckpointSlot::View }
+    }
+}
+
+/// Her checkpoint as the manifest names it: its file, the tokens it holds through (exclusive end), a prefix of her
+/// token history under the genes her blocks were computed under, and the place in her history it goes back to.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PreservedCheckpoint {
     pub file: String,
     pub end: u64,
+    pub slot: CheckpointSlot,
+}
+
+/// Where a checkpoint lives in her history (driver/history.rs): one of her kept boundaries, or a rung of her ladder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum CheckpointSlot {
+    View,
+    PreviousView,
+    Learned,
+    EarliestLearned,
+    Rung,
 }
 
 /// Her token history, as the manifest names it.
@@ -140,7 +182,7 @@ pub(super) struct PreservedMinds;
 
 impl SavedState for PreservedMinds {
     const KIND: &'static str = "preserved-minds";
-    const FORMAT: u32 = 5;
+    const FORMAT: u32 = 6;
     const RETENTION: Retention = Retention::PerKey { bound: "one per node: the last complete generation, replaced only once a stop's every write landed" };
     type Key = Singleton;
     type Contract = ServedModel;
@@ -156,7 +198,7 @@ impl SavedState for PreservedMinds {
             let serde_json::Value::Array(mut minds) = old else { return None };
             for mind in &mut minds {
                 let mind = mind.as_object_mut()?;
-                mind.insert("checkpoint".into(), serde_json::Value::Null);
+                mind.insert("checkpoints".into(), serde_json::Value::Array(Vec::new()));
                 mind.insert("shadow".into(), serde_json::Value::Null);
             }
             return serde_json::from_value(serde_json::Value::Array(minds)).ok(); // disk boundary: the saved-state envelope's format-3 body
@@ -171,18 +213,23 @@ impl SavedState for PreservedMinds {
             generation: 0, // a format-1 record carries none, and the fork reads it under any
             kv: None,
             tokens: Tokens::Migrating(m.held),
-            checkpoint: None, // a format-1 or format-2 manifest kept no checkpoint
+            checkpoints: Vec::new(), // a format-1 or format-2 manifest kept no checkpoint
             shadow: None,
         }).collect()))
     }
 
-    /// Format 4 kept no shadow: each of its minds is read as she was, with none, so every preserved mind resumes warm
-    /// across the format that added it.
+    /// Format 4 kept no shadow, and formats 4 and 5 kept one checkpoint, her view end: each of their minds is read as
+    /// she was, her one checkpoint as her view end, so every preserved mind resumes as warm across the formats that
+    /// added her shadow and her ladder.
     fn upgrade_body(found: u32, body: &[u8]) -> Option<Self::Value> {
-        if found != 4 {
-            return None;
-        }
-        let minds: Vec<PreservedMindV4> = continuum_saved_state::positional::decode(body).ok()?; // disk boundary: a format-4 body, by its own field order
+        let minds: Vec<PreservedMindV5> = match found {
+            4 => {
+                let four: Vec<PreservedMindV4> = continuum_saved_state::positional::decode(body).ok()?; // disk boundary: a format-4 body, by its own field order
+                four.into_iter().map(|m| PreservedMindV5 { persona: m.persona, epoch: m.epoch, basis: m.basis, genes: m.genes, generation: m.generation, record: m.record, kv: m.kv, tokens: m.tokens, checkpoint: m.checkpoint, shadow: None }).collect()
+            }
+            5 => continuum_saved_state::positional::decode(body).ok()?, // disk boundary: a format-5 body, by its own field order
+            _ => return None,
+        };
         Some(Positional(minds.into_iter().map(|m| PreservedMind {
             persona: m.persona,
             epoch: m.epoch,
@@ -192,8 +239,8 @@ impl SavedState for PreservedMinds {
             record: m.record,
             kv: m.kv,
             tokens: m.tokens,
-            checkpoint: m.checkpoint,
-            shadow: None,
+            checkpoints: m.checkpoint.map(PreservedCheckpointV5::upgraded).into_iter().collect(),
+            shadow: m.shadow,
         }).collect()))
     }
 }
@@ -227,9 +274,9 @@ impl Generation {
         format!("{persona}.{:016x}.tok", self.0)
     }
 
-    /// Her checkpoint's name in this generation.
-    pub(super) fn checkpoint(self, persona: uuid::Uuid) -> String {
-        format!("{persona}.{:016x}.ckp", self.0)
+    /// Her checkpoint ending at `end`'s name in this generation: one file per checkpoint, each named by its end.
+    pub(super) fn checkpoint(self, persona: uuid::Uuid, end: usize) -> String {
+        format!("{persona}.{:016x}.{end}.ckp", self.0)
     }
 
     /// Her shadow's weights' name in this generation.
@@ -277,9 +324,9 @@ impl PreservedMind {
             Tokens::File { name, .. } => Some(name.as_str()),
             Tokens::Migrating(_) => None,
         };
-        let checkpoint = self.checkpoint.as_ref().map(|checkpoint| checkpoint.file.as_str());
+        let checkpoints = self.checkpoints.iter().map(|checkpoint| checkpoint.file.as_str());
         let shadow = self.shadow.iter().flat_map(|pair| [pair.adapter.as_str(), pair.optimizer.as_str()]);
-        std::iter::once(self.record.as_str()).chain(self.kv.as_deref()).chain(tokens).chain(checkpoint).chain(shadow)
+        std::iter::once(self.record.as_str()).chain(self.kv.as_deref()).chain(tokens).chain(checkpoints).chain(shadow)
     }
 }
 
@@ -371,7 +418,7 @@ mod tests {
     use continuum_saved_state::Loaded;
 
     fn mind(n: u128, blocks: &str) -> PreservedMind {
-        PreservedMind { persona: uuid::Uuid::from_u128(n), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens::Migrating(vec![n as i32]), checkpoint: None, shadow: None }
+        PreservedMind { persona: uuid::Uuid::from_u128(n), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens::Migrating(vec![n as i32]), checkpoints: Vec::new(), shadow: None }
     }
 
     // what this catches (Codex on #6159): a stop interrupted between a block write and the manifest
@@ -423,7 +470,7 @@ mod tests {
         std::fs::write(saved_at.path(&file), b"her rows at the large window").expect("test: write"); // expect: the test's own precondition
         // her genes and their files travel with her (a resumed resident learns before her next turn, 2026-11-26)
         let genes = vec![crate::inference::backends::persona_scheduler::Gene { id: "served".into(), path: "/genes/served/adapter.gguf".into(), scale: 1.0 }];
-        let original = vec![PreservedMind { persona: her, epoch: 1, basis: "served:1".into(), genes, generation: 1, record: file.clone(), kv: None, tokens: Tokens::File { name: format!("{her}.tok"), count: 3 }, checkpoint: None, shadow: None }];
+        let original = vec![PreservedMind { persona: her, epoch: 1, basis: "served:1".into(), genes, generation: 1, record: file.clone(), kv: None, tokens: Tokens::File { name: format!("{her}.tok"), count: 3 }, checkpoints: Vec::new(), shadow: None }];
         saved_at.publish(&served, &original).expect("test: publish"); // expect: the test's own precondition
 
         // the smaller boot: her manifest loads, her read is refused, so she never enters the warm
@@ -472,7 +519,7 @@ mod tests {
         for file in files {
             std::fs::write(preserved.path(file), b"rows").expect("test: write"); // expect: the test's own precondition
         }
-        let a = PreservedMind { kv: Some("a.g2.kv".into()), tokens: Tokens::File { name: "a.g2.tok".into(), count: 1 }, checkpoint: Some(PreservedCheckpoint { file: "a.g2.ckp".into(), end: 1 }), ..mind(1, "a.g2.cpb") };
+        let a = PreservedMind { kv: Some("a.g2.kv".into()), tokens: Tokens::File { name: "a.g2.tok".into(), count: 1 }, checkpoints: vec![PreservedCheckpoint { file: "a.g2.ckp".into(), end: 1, slot: CheckpointSlot::View }], ..mind(1, "a.g2.cpb") };
         let kept = preserved.publish(&ServedModel { model: "m".into() }, &[a, mind(2, "b.g1.cpb")]).expect("test: publish"); // expect: the test's own precondition
         assert!(kept.is_empty(), "{kept:?}");
         let mut left: Vec<String> = std::fs::read_dir(dir.path()).expect("test: list").filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| files.contains(&n.as_str())).collect(); // expect: the test's own precondition
@@ -487,14 +534,14 @@ mod tests {
     #[test]
     fn an_older_manifest_upgrades_and_her_mind_resumes_warm() {
         let id = uuid::Uuid::from_u128(7);
-        let migrated = |record: String| vec![PreservedMind { persona: id, epoch: 3, basis: String::new(), genes: Vec::new(), generation: 0, record, kv: None, tokens: Tokens::Migrating(vec![1, 2]), checkpoint: None, shadow: None }];
+        let migrated = |record: String| vec![PreservedMind { persona: id, epoch: 3, basis: String::new(), genes: Vec::new(), generation: 0, record, kv: None, tokens: Tokens::Migrating(vec![1, 2]), checkpoints: Vec::new(), shadow: None }];
         let one = serde_json::json!([{ "persona": id, "epoch": 3, "basis": "", "held": [1, 2] }]);
         assert_eq!(PreservedMinds::upgrade(1, one), Some(Positional(migrated(format!("{id}.cpb")))));
         let two = serde_json::json!([{ "persona": id, "epoch": 3, "basis": "", "held": [1, 2], "blocks": format!("{id}.abc.cpb") }]);
         assert_eq!(PreservedMinds::upgrade(2, two), Some(Positional(migrated(format!("{id}.abc.cpb")))));
         // format 3 kept no checkpoint: each mind as she was, with none
         let mut three = serde_json::to_value(migrated(format!("{id}.abc.cpb"))).expect("test: a format-3 body"); // expect: the test's own precondition
-        three[0].as_object_mut().expect("test: one mind").remove("checkpoint"); // expect: the test's own precondition
+        three[0].as_object_mut().expect("test: one mind").remove("checkpoints"); // expect: the test's own precondition
         assert_eq!(PreservedMinds::upgrade(3, three), Some(Positional(migrated(format!("{id}.abc.cpb")))));
         // format 4 (the binary envelope, by position, before her shadow): decoded in its own field order, each mind
         // with no shadow, so the format that added it starts no resident cold (the M5, 2026-12-07)
@@ -502,7 +549,15 @@ mod tests {
         let mut body = Vec::new();
         continuum_saved_state::positional::encode(&vec![four], &mut body).expect("test: a format-4 body"); // expect: the test's own precondition
         assert_eq!(PreservedMinds::upgrade_body(4, &body), Some(Positional(migrated(format!("{id}.abc.cpb")))));
-        assert_eq!(PreservedMinds::upgrade_body(3, &body), None, "only format 4 is read by position");
+        assert_eq!(PreservedMinds::upgrade_body(3, &body), None, "only formats 4 and 5 are read by position");
+        // format 5 (one checkpoint, her view end): her one checkpoint comes back as her view end, her shadow as it was
+        let shadow = PreservedShadow { adapter: format!("{id}.abc.iwa"), optimizer: format!("{id}.abc.iwo") };
+        let five = PreservedMindV5Body { persona: id, epoch: 3, basis: String::new(), genes: Vec::new(), generation: 0, record: format!("{id}.abc.cpb"), kv: None, tokens: Tokens::Migrating(vec![1, 2]), checkpoint: Some(CheckpointV5Body { file: format!("{id}.abc.ckp"), end: 2 }), shadow: Some(shadow.clone()) };
+        let mut body = Vec::new();
+        continuum_saved_state::positional::encode(&vec![five], &mut body).expect("test: a format-5 body"); // expect: the test's own precondition
+        let view = PreservedCheckpoint { file: format!("{id}.abc.ckp"), end: 2, slot: CheckpointSlot::View };
+        let warm = vec![PreservedMind { checkpoints: vec![view], shadow: Some(shadow), ..migrated(format!("{id}.abc.cpb")).remove(0) }];
+        assert_eq!(PreservedMinds::upgrade_body(5, &body), Some(Positional(warm)));
     }
 
     // the format-4 entry as format 4 wrote it, field for field
@@ -516,7 +571,29 @@ mod tests {
         record: String,
         kv: Option<String>,
         tokens: Tokens,
-        checkpoint: Option<PreservedCheckpoint>,
+        checkpoint: Option<CheckpointV5Body>,
+    }
+
+    // the format-5 entry as format 5 wrote it, field for field
+    #[derive(serde::Serialize)]
+    struct PreservedMindV5Body {
+        persona: uuid::Uuid,
+        epoch: u64,
+        basis: String,
+        genes: Vec<super::super::Gene>,
+        generation: u64,
+        record: String,
+        kv: Option<String>,
+        tokens: Tokens,
+        checkpoint: Option<CheckpointV5Body>,
+        shadow: Option<PreservedShadow>,
+    }
+
+    // a format-4 or format-5 checkpoint, field for field
+    #[derive(serde::Serialize)]
+    struct CheckpointV5Body {
+        file: String,
+        end: u64,
     }
 
     // what this catches: a published entry naming her shadow's pair while the sweep removes it, or a replaced pair
