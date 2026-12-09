@@ -302,8 +302,19 @@ of those same blocks:
 - **Everything else is inherited.** Sharing across minds is the `Library` (a common prefix's rows are one form held
   once); tiers and movement are the block's home region under the pager and `Paged` worth; the durable copy is that
   region mapped on flash under the durable-block lifecycle below; a changed tail retires only the blocks after it.
-- **The fork** writes and reads one block's rows at the address its form's region gives
-  (`llama_persona_rows_save/restore(ctx, seq, at, len)`, below) and never allocates a window.
+- **The fork reads a block's rows through a handle, never an address it was handed once** (Joel, 2026-12-09: "you
+  can provide handles to the leaf so it gets the best of both worlds"). Where her rows lie is the block layer's
+  choice and changes over her life, so the `Kv` form is a handle with one interface and an adapter per layout, the
+  same "handles both ways" table below (`grow`, `release`, plus `rows(layer, from, to)` answering the span or the row
+  index for that range):
+  - *Extent*: her rows as a range of her own mapped region, contiguous per layer, as `llama_persona_storage_attach`
+    reads them today; a block is its row range in every layer, its digest over those ranges (Cormac's review).
+  - *Shared*: a block held once in the `Library` for every mind whose prefix reaches it, read through a row index
+    (attention over a page table), so cross-mind sharing moves no byte; it needs the variable-extent streams in the
+    fork (`llama-kv-streams`, owning the `get_k`/`get_v` views).
+  A block moves between the two (a mind's private tail becomes shared when a second mind reaches it) by the block
+  layer alone; the fork, the driver and the mind never branch on which it is. Phase 1 builds the handle with the
+  *Extent* adapter; *Shared* is the second adapter, proving the interface (the outlier-B rule).
 - **What it deletes:** the whole-window `.kv` file and its length check, `llama_persona_storage_bytes` sizing, the
   `.tok` side file (her tokens are already the blocks' `Tokens` form), and the driver `History` checkpoint format,
   whose kept points become blocks whose `Kv` form is kept.
