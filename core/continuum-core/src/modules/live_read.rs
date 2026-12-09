@@ -21,12 +21,24 @@ pub enum LiveReadDomains {
 }
 
 /// Parse a `--since` value: either a boot timestamp (u64 ms since epoch) or a duration string.
-fn parse_since(raw: &str) -> Result<Option<u64>, String> {
+/// Parse a `--since` value: either a boot timestamp (u64 ms since epoch) or a duration string.
+fn parse_since(raw: &str) -> Result<Option<SinceMode>, String> {
     if let Ok(ts) = raw.parse::<u64>() {
-        return Ok(Some(ts));
+        return Ok(Some(SinceMode::BootTimestamp(ts)));
     }
-    parse_duration(raw)
+    match parse_duration(raw)? {
+        Some(ms) => Ok(Some(SinceMode::DurationMs(ms))),
+        None => Ok(None),
+    }
 }
+
+/// Boot timestamp (absolute ms since epoch) or duration in milliseconds.
+#[derive(Clone, Copy)]
+enum SinceMode {
+    BootTimestamp(u64),
+    DurationMs(u64),
+}
+
 
 /// Parse duration strings like "5m", "1h30m", "2d" into milliseconds.
 fn parse_duration(s: &str) -> Result<Option<u64>, String> {
@@ -139,15 +151,20 @@ impl LiveReadCommand {
         use std::sync::atomic::Ordering;
 
         let now_ms = continuum_base::time::EpochMs::now().millis();
-        // unwrap_or(0): if no since filter, show the whole window (since_ms=0).
-        let since_ms = match &params.since {
+
+        // Compute window_start from the since value.
+        let window_start_ms: u64 = match &params.since {
             None => 0u64,
-            Some(s) => parse_since(s)?.unwrap_or(0),
+            Some(s) => match parse_since(s) {
+                Ok(Some(SinceMode::BootTimestamp(ts))) => ts,     // use timestamp directly
+                Ok(Some(SinceMode::DurationMs(ms))) => now_ms.saturating_sub(ms),
+                _ => 0u64, // fallback to all time on parse failure / None
+            },
         };
 
-        let domains = params.domains.unwrap_or_default();
+        let domains: LiveReadDomains = params.domains.clone().unwrap_or_default();
         let mut result = LiveReadResult::default();
-        result.since_ms = if since_ms > 0 { now_ms.saturating_sub(since_ms) } else { 0u64 };
+        result.since_ms = window_start_ms;
 
         // ── Per-mind data (from health_ledger MINDS + LEDGER) ──
         if matches!(domains, LiveReadDomains::All | LiveReadDomains::Minds) {
