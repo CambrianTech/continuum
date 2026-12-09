@@ -256,47 +256,22 @@ fn on_core(active: Option<PersonaId>, turns: impl Iterator<Item = (PersonaId, bo
 }
 
 impl Driver<'_, '_> {
-    /// With a stream per bound mind, generations need not be whole: the bound minds mid-generation step together (a
-    /// batch step, driver/batch_step.rs), and a mind waiting to begin is prefilled between their steps when she is
-    /// bound or a stream is free, one chunk at a time, never two in a row while they wait. The chunk is sized within
-    /// their slack by the lane, as a generation's own is. `None`: the single-stream rule below decides.
-    fn interleave(&mut self, turns: &[Turn], most: std::num::NonZeroU64) -> Option<usize> {
-        if self.streams < 2 {
-            return None;
-        }
-        let decoding = self.bound_decoding(turns);
-        if self.prefilled_last {
-            if let Some(&first) = decoding.first() {
-                return Some(first);
-            }
-        }
-        let room = self.bound() < self.streams;
-        let starting = turns.iter().enumerate().position(|(index, turn)| {
-            !turns[..index].iter().any(|earlier| earlier.id == turn.id)
-                && !matches!(turn.phase, Phase::Decoding { .. })
-                && (self.is_bound(turn.id) || room)
-        });
-        match starting {
-            Some(index) => {
-                self.lane.tokens = self.lane.core.held_tokens(mind(&turns[index]), most) as usize; // lossless: at most `most`, the batch, a usize
-                Some(index)
-            }
-            None => decoding.first().copied(),
-        }
-    }
-
     /// The turn whose generation is running on the Core, if one is: offered to the lane as running at every step.
     pub(super) fn generating(&self, turns: &[Turn]) -> Option<usize> {
         on_core(self.engine.active(), turns.iter().map(|turn| (turn.id, !matches!(turn.phase, Phase::Waiting))))
     }
 
     /// The turn the next step advances, or `None` with no turns. A mind is one serial queue, so only
-    /// her oldest turn is offered.
+    /// her oldest turn is offered. The lane decides every step, whatever the streams: every ready mind is offered
+    /// under her wait bound and a prefill chunk is sized within the others' slack. When it picks a bound mind
+    /// mid-generation, every bound mind mid-generation steps with her (driver.rs, `decode_batch`).
+    ///
+    /// A second rule beside it (`interleave`, 1614f5009a) chose between bound minds alone with two streams: it sized
+    /// each prefill chunk as if no one waited (the whole batch, ~10 s at 200k) and never offered an unbound mind, so
+    /// two long prefills traded the Core while every other ready mind waited (the M5, 2026-12-09 17:48Z: 285 s
+    /// against a 1 s bound).
     pub(super) fn pick(&mut self, turns: &[Turn]) -> Option<usize> {
         let most = std::num::NonZeroU64::MIN.saturating_add(self.batch.get() as u64 - 1); // the batch is non-zero, so a step moves at least one token
-        if let Some(next) = self.interleave(turns, most) {
-            return Some(next);
-        }
         // The mind on the Core mid-generation is offered as running: continuing her is a choice the lane makes and records.
         let running = self.generating(turns);
         let learning_waiting = self.learning.waiting_jobs();

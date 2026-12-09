@@ -165,9 +165,6 @@ struct Driver<'c, 'm> {
     batch: NonZeroUsize,
     /// How many minds bind at once, each in her own stream (the context's `n_seq_max`, the launch's measured choice).
     streams: usize,
-    /// The last step was a prefill chunk: the bound minds mid-generation step next, so a prefill never runs twice
-    /// while they wait (driver/batch_step.rs).
-    prefilled_last: bool,
     /// The most the Core's one sequence holds (the applied `n_ctx_seq`): a prompt it cannot fit is refused at the door.
     capacity: admission::Capacity,
     engine: PersonaEngine<Mind, UnifiedTier<'c, 'm>>,
@@ -337,7 +334,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         model,
         batch,
         streams: config.streams.get() as usize, // u32 to usize: lossless on every target this runs on
-        prefilled_last: false,
         capacity,
         engine: PersonaEngine::new(tier),
         parked,
@@ -434,7 +430,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         if driver.streams > 1 && matches!(turns[index].phase, Phase::Decoding { .. }) {
             let members = driver.bound_decoding(&turns);
             if members.len() > 1 {
-                driver.prefilled_last = false;
                 let outcomes = driver.decode_batch(&mut turns, &members);
                 // a member's end removes her turn: highest index first, so the others' indices hold
                 let mut ended: Vec<(usize, Ending)> = Vec::new();
@@ -468,7 +463,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 continue;
             }
         }
-        driver.prefilled_last = !matches!(turns[index].phase, Phase::Decoding { .. });
         let ending = match driver.step(&mut turns[index]) {
             Ok(Advanced::Continues) => {
                 if let Some(r) = &turns[index].req.request {
