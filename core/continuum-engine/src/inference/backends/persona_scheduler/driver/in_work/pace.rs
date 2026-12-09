@@ -7,8 +7,9 @@
 //! A learning step's time is a fixed part plus a part per row: its backward reads her whole window whatever its rows.
 //! The M5 12-08 22:26-23:01Z at a ~135k window: 1 row 2.0-3.1 s, 4 rows 3.5 s, 16-32 rows 4.8 s, 64 rows 6.9 s, 128
 //! rows 12.8 s, so ~2,700 ms a row at one row and ~100 ms a row at 128. The pace fits that line from her own steps and
-//! asks of each step the most rows priced, learned once the serving since the last step has paid for them: a step
-//! learns many rows at once, its fixed part paid once. The doubling it replaces started at one row and
+//! sizes each step as the most rows whose priced time fits what the lane allows this step (see `this_step`), learned
+//! once the serving since the last step has paid for them: many rows at once when nobody waits, fewer or none when
+//! minds wait. The doubling it replaces started at one row and
 //! grew only when a step came in under budget, which a step of fixed cost never does, so 27 of her 45 commits in that
 //! window learned one row each at the full fixed cost.
 //!
@@ -39,6 +40,19 @@ struct Price {
 }
 
 impl Price {
+    /// The most rows a step of at most `ms` milliseconds learns: none when its fixed part and one row do not fit,
+    /// unbounded when rows cost nothing measurable.
+    fn within(self, ms: f64) -> u64 {
+        let left = ms - self.fixed_ms;
+        if left < self.per_row_ms.max(0.0) {
+            return 0;
+        }
+        if self.per_row_ms <= 0.0 {
+            return u64::MAX;
+        }
+        (left / self.per_row_ms) as u64 // as u64: a non-negative finite row count, saturating
+    }
+
     /// What a step of `rows` costs, in milliseconds.
     fn at(self, rows: u32) -> f64 {
         (self.fixed_ms + self.per_row_ms * f64::from(rows)).max(self.fixed_ms)
@@ -51,20 +65,29 @@ impl LearnPace {
         Self { ceiling, served: (0, 0.0), priced: VecDeque::with_capacity(PRICED) }
     }
 
-    /// Whether this prefill step learns, and how many of her newest rows: `None` while the serving since her last
-    /// learning step has not paid for a step.
-    pub(in super::super) fn this_step(&mut self) -> Option<NonZeroU32> {
+    /// Whether this prefill step learns, and how many of her newest rows, when the lane lets this step move
+    /// `allowed` rows: `None` while the serving since her last learning step has not paid for the step, or while the
+    /// step's own time does not fit what the lane allows it.
+    ///
+    /// Elastic both ways (Joel 12-09, "elastic or Goldilocks"): a step's rows a second rise with its rows, its fixed
+    /// part paid once, but a step holds the Core while it runs, so its size is the most rows whose priced time fits
+    /// the lane's allowance, read at her serving rate. Minds waiting shrink the allowance and the step with it (or it
+    /// waits, serving on, when even its fixed part does not fit); nobody waiting grows it back.
+    pub(in super::super) fn this_step(&mut self, allowed: usize) -> Option<NonZeroU32> {
         // a step that learns is priced against what serving costs, so nothing learns before a step served alone (the
         // M5 07:33Z: every step learned from the first, the cost never measured: 1,024 rows with one labelled took 19-23 s)
         if self.served.0 == 0 {
             return None;
         }
         let Some(price) = self.price() else { return Some(NonZeroU32::MIN) }; // the first step prices one row
-        // a step's rows a second rise with its rows (its fixed part is paid once), so each step asks for the most rows
-        // priced: twice the most measured, up to one ubatch, learned once the serving spent has paid for them
+        let per_served_row_ms = self.served.1 / self.served.0 as f64; // as f64: a row count, exact to 2^53
+        let allowed_ms = allowed as f64 * per_served_row_ms; // as f64: a token count, exact to 2^53
+        // never priced past twice the most measured: the line is trusted only one doubling beyond what tested it
         let widest = self.priced.iter().map(|&(rows, _)| rows).max().map_or(1, |rows| rows.max(1));
-        let rows = widest.saturating_mul(2).min(self.ceiling.get());
-        (self.served.1 >= price.at(rows)).then(|| NonZeroU32::new(rows)).flatten()
+        let rows = price.within(allowed_ms).min(u64::from(widest) * 2).min(u64::from(self.ceiling.get()));
+        let rows = NonZeroU32::new(u32::try_from(rows).map_or(u32::MAX, |rows| rows))?;
+        // learned once the serving spent has paid for it: learning adds at most the serving time it follows
+        (self.served.1 >= price.at(rows.get())).then_some(rows)
     }
 
     /// A prefill step that learned nothing: `rows` served in `took`, counted into the cycle.
@@ -115,8 +138,13 @@ mod tests {
 
     /// Serve `rows`-row chunks of `ms` each until a step learns, then learn it at `cost(labelled)` ms: the rows learned.
     fn cycle(pace: &mut LearnPace, rows: u32, ms: u64, cost: impl Fn(u32) -> u64) -> u32 {
+        cycle_allowed(pace, rows, ms, usize::MAX >> 16, cost)
+    }
+
+    /// As `cycle`, with the lane allowing each step `allowed` rows.
+    fn cycle_allowed(pace: &mut LearnPace, rows: u32, ms: u64, allowed: usize, cost: impl Fn(u32) -> u64) -> u32 {
         loop {
-            match pace.this_step() {
+            match pace.this_step(allowed) {
                 Some(newest) => {
                     pace.learned(newest.get(), newest.get(), Duration::from_millis(cost(newest.get())));
                     return newest.get();
@@ -135,9 +163,9 @@ mod tests {
     #[test]
     fn nothing_learns_before_a_step_served_alone() {
         let mut pace = LearnPace::within(NonZeroU32::MAX);
-        assert_eq!(pace.this_step(), None, "the first step serves");
+        assert_eq!(pace.this_step(usize::MAX >> 16), None, "the first step serves");
         pace.served(1024, Duration::from_millis(5_000));
-        assert_eq!(pace.this_step(), NonZeroU32::new(1), "then one row learns, to price a step");
+        assert_eq!(pace.this_step(usize::MAX >> 16), NonZeroU32::new(1), "then one row learns, to price a step");
     }
 
     // what this catches (the M5 12-08 22:26-23:01Z, 27 of 45 commits one row at ~2.7 s each): a step of fixed cost
@@ -155,7 +183,7 @@ mod tests {
         for _ in 0..10 {
             let mut spent = 0;
             loop {
-                match pace.this_step() {
+                match pace.this_step(usize::MAX >> 16) {
                     Some(newest) => {
                         // what learning added: the step less its rows' own serving at the chunks' rate (1,000 ms a 512 rows)
                         let added = m5(newest.get()) - u64::from(newest.get()) * 1_000 / 512;
@@ -179,7 +207,7 @@ mod tests {
         let mut pace = LearnPace::within(NonZeroU32::MAX);
         cycle(&mut pace, 4, 20, |_| 60_000);
         let mut served = 0;
-        while pace.this_step().is_none() {
+        while pace.this_step(usize::MAX >> 16).is_none() {
             pace.served(4, Duration::from_millis(20));
             served += 20;
         }
@@ -193,5 +221,23 @@ mod tests {
         let learned: Vec<u32> = (0..10).map(|_| cycle(&mut pace, 512, 60_000, |_| 1)).collect();
         assert!(learned.windows(2).all(|pair| pair[1] <= pair[0] * 2), "at most a doubling a step: {learned:?}");
         assert_eq!(learned.last(), Some(&64), "up to one ubatch and no further: {learned:?}");
+    }
+
+    // what this catches (Joel 12-09, "elastic or Goldilocks"): a step size that only ratchets up. Minds waiting shrink
+    // what the lane allows a step, and the learning step shrinks with it; nobody waiting grows it back.
+    #[test]
+    fn a_step_shrinks_while_minds_wait_and_grows_back() {
+        let mut pace = LearnPace::within(NonZeroU32::new(512).expect("test: nonzero"));
+        let idle: Vec<u32> = (0..10).map(|_| cycle(&mut pace, 512, 1_000, m5)).collect();
+        let roomy = *idle.last().expect("test: steps");
+        // a waiting mind lets a step move 2,048 rows: ~4 s of serving at ~1.95 ms a row, room for ~16 rows at 2.7 s + 80 ms
+        let waited = cycle_allowed(&mut pace, 512, 1_000, 2_048, m5);
+        assert!(waited < roomy && (1..=20).contains(&waited), "{waited} rows while a mind waits, {roomy} idle");
+        // a lane that allows less than the fixed part: she serves, and learns nothing that step
+        for _ in 0..100 {
+            assert_eq!(pace.this_step(512), None, "a step whose fixed part does not fit waits");
+            pace.served(512, Duration::from_millis(1_000));
+        }
+        assert_eq!(cycle(&mut pace, 512, 1_000, m5), roomy, "nobody waiting: the step grows back");
     }
 }
