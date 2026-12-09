@@ -6,11 +6,11 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use super::super::measured::{Chunk, ChunkFit, Ewma, Fraction, Measured, Window};
+use super::super::measured::{Basis, Chunk, ChunkCost, ChunkFit, Ewma, Fraction, Known, Measured, Seconds, Window};
 use super::super::chunk_curve::{ChunkAsk, ChunkCurve};
 use super::super::policy::Refused;
 use super::super::ridge::{Forgetting, Ridge};
-use super::lane::{Mind, Phase};
+use super::lane::{Mind, Phase, Seen};
 
 /// What the executor saw happen to one mind.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -324,86 +324,132 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         }
     }
 
-    /// Fill `mind`'s measured features from her track: her per-token step time in her current phase,
-    /// her switch cost, prefix hits, depth, and her predicted remainder in that phase (a prefilling
-    /// mind's prefill; a decoding mind's typical turn, the `typical` quantile of her finished turns,
-    /// less what she has decoded in this one). Unseen stays `Unmeasured`.
-    pub fn fill(&self, mind: &mut Mind<K>, typical: Fraction) {
-        let seconds = |measured: Measured<f64>| measured.value().and_then(|s| Duration::try_from_secs_f64(s).ok()).map_or(Measured::Unmeasured, Measured::Value);
-        // her rate in her phase and her typical turn, or this Core's until hers are measured
-        let phase = usize::from(matches!(mind.phase, Phase::Decode));
-        let core = self.core[phase].mean();
-        // her tenure: her time on the Core since she came in, none while another holds it, unknown before any switch-in
-        mind.on_core = match self.holder {
-            // in whole milliseconds, the resolution a switch's cost is said in (`SWITCH_UNIT`): a decision record keeps it exactly
-            Some((holder, held)) if holder == mind.mind => Measured::Value(held.saturating_sub(Duration::from_nanos(u64::from(held.subsec_nanos() % 1_000_000)))),
-            Some(_) => Measured::Value(Duration::ZERO),
+    /// One mind as the lane sees her: her facts (`seen`) and every cost answered here, each hers once measured, else
+    /// this Core's (saved, so resumed across a restart), else the initial of a Core that has measured nothing
+    /// ([`Known`]). Every mind is answered, tracked or not: a mind not seen since a restart is priced as this Core prices
+    /// a mind, never as free.
+    pub fn mind(&self, seen: Seen<K>, typical: Fraction) -> Mind<K> {
+        let track = self.tracks.iter().find(|track| track.mind == seen.mind);
+        let (step, overhead, depth) = self.step_cost(track, seen.phase);
+        let (kv_bytes, cold_bytes, prefix_hit) = match track {
+            Some(track) => (track.kv_bytes, track.cold_bytes, track.prefix_hit.mean()),
+            None => (Measured::Unmeasured, Measured::Unmeasured, Measured::Unmeasured),
+        };
+        Mind {
+            mind: seen.mind,
+            urgency: seen.urgency,
+            waited: seen.waited,
+            deadline: seen.deadline,
+            phase: seen.phase,
+            kv_bytes,
+            cold_bytes,
+            remaining: self.remaining(track, seen.phase, typical),
+            step,
+            switch_in: self.switch_in(track),
+            on_core: self.tenure(seen.mind),
+            overhead,
+            depth,
+            prefix_hit,
+        }
+    }
+
+    /// Her time a token in her phase, and a prefill chunk's fixed and depth parts: her own once measured (her chunks
+    /// once they vary), else this Core's. Her step is her part a token where her chunk starts, so every reader of it
+    /// sees the deep cost, never the fixed part mixed in. A decode step has no fixed part apart from its token.
+    fn step_cost(&self, track: Option<&Track<K>>, phase: Phase) -> (Known<Duration>, Known<Duration>, Known<f64>) {
+        let none = (Known::new(Duration::ZERO, Basis::Initial), Known::new(0.0, Basis::Initial));
+        let chunk = |at: u64, cost: ChunkCost, basis: Basis| match (cost.fixed.seconds(), cost.per_token_at(at).seconds()) {
+            (Some(fixed), Some(per_token)) => Some((Known::new(per_token, basis), Known::new(fixed, basis), Known::new(cost.depth, basis))),
+            (None, _) | (_, None) => None,
+        };
+        if let Phase::Prefill { at, .. } = phase {
+            let hers = track.map(|track| track.chunks.fit());
+            let fitted = match (hers, self.chunks.fit()) {
+                (Some(Measured::Value(cost)), _) => chunk(at, cost, Basis::Hers),
+                (_, Measured::Value(cost)) => chunk(at, cost, Basis::Core),
+                (_, Measured::Unmeasured) => None,
+            };
+            if let Some(answer) = fitted {
+                return answer;
+            }
+        }
+        let phase = usize::from(matches!(phase, Phase::Decode));
+        let own = match track {
+            Some(track) if phase == 0 => track.prefill.mean(),
+            Some(track) => track.decode.mean(),
             None => Measured::Unmeasured,
         };
-        let track = self.tracks.iter().find(|track| track.mind == mind.mind);
-        let own = track.map_or(Measured::Unmeasured, |track| if phase == 0 { track.prefill.mean() } else { track.decode.mean() }); // map_or: no track is nothing measured of her
-        let rate = match own {
-            Measured::Value(_) => own,
-            Measured::Unmeasured => core,
+        let rate = match (own.seconds(), self.core[phase].mean().seconds()) {
+            (Measured::Value(hers), _) => Known::new(hers, Basis::Hers),
+            (Measured::Unmeasured, Measured::Value(core)) => Known::new(core, Basis::Core),
+            (Measured::Unmeasured, Measured::Unmeasured) => Known::new(Duration::ZERO, Basis::Initial),
         };
-        // A decoding mind's remainder, from the turns that ran past what she has decoded in this one (hers once she
-        // has any, else this Core's): the typical of those, less what she decoded. Past every turn on record, as long
-        // again as she has gone (Gott's 50% estimate), never zero: a ready mind predicted to have no work left drops
-        // out of her class's backlog (the M5, 2026-12-02 11:48-12:53Z: three dreams past their median read `0 left`,
-        // the background class was never owed, and they waited 65 min behind one act).
-        let turns = match track.map(|track| &track.turn_tokens) {
-            Some(own) if !own.is_empty() => own,
-            _ => &self.turns,
-        };
+        (rate, none.0, none.1)
+    }
+
+    /// Tokens left in her phase. A prefill's are a fact. A decoding mind's are predicted from the turns that ran past
+    /// what she has decoded in this one (hers once she has any, else this Core's): the typical of those, less what she
+    /// decoded. Past every turn on record, as long again as she has gone (Gott's 50% estimate), never zero: a ready mind
+    /// predicted to have no work left drops out of her class's backlog (the M5, 2026-12-02 11:48-12:53Z: three dreams
+    /// past their median read `0 left`, the background class was never owed, and they waited 65 min behind one act).
+    /// With no turn on record at all, the same estimate is the initial.
+    fn remaining(&self, track: Option<&Track<K>>, phase: Phase, typical: Fraction) -> Known<u64> {
         let decoded = match track {
             Some(track) => track.decoded,
             None => 0, // no track yet: no step of hers has run, so she has decoded nothing in this turn
         };
-        let remaining = match turns.beyond(decoded as f64, typical) {
-            Measured::Value(turn) => Measured::Value((turn as u64).saturating_sub(decoded).max(1)),
-            Measured::Unmeasured if turns.is_empty() => Measured::Unmeasured,
-            Measured::Unmeasured => Measured::Value(decoded.max(1)),
+        let (turns, basis) = match track.map(|track| &track.turn_tokens) {
+            Some(own) if !own.is_empty() => (own, Basis::Hers),
+            Some(_) | None => (&self.turns, Basis::Core),
         };
-        (mind.step, mind.remaining) = match mind.phase {
-            Phase::Prefill { remaining, .. } => (seconds(rate), Measured::Value(remaining)),
-            Phase::Decode => (seconds(rate), remaining),
-        };
-        // A prefilling mind's chunk: its fixed part, its part a token and what depth adds to that part, from her
-        // own chunks once they vary, else this Core's. Her step is her part a token where her chunk starts (so
-        // every reader of it sees the deep cost), never the fixed part mixed in.
-        if let Phase::Prefill { at, .. } = mind.phase {
-            let cost = match track.map(|track| track.chunks.fit()) {
-                Some(Measured::Value(cost)) => Measured::Value(cost),
-                _ => self.chunks.fit(),
-            };
-            if let Measured::Value(cost) = cost {
-                (mind.overhead, mind.step) = (seconds(Measured::Value(cost.fixed)), seconds(Measured::Value(cost.per_token_at(at))));
-                mind.depth = Measured::Value(cost.depth);
-            }
-        }
-        let Some(track) = track else { return };
-        // her bind and the rebuild her next step pays after it, read from this Core's fit (saved, so resumed across a
-        // restart) at the bytes her coming in and the running mind's leaving copy now. Until her own bytes are measured
-        // she comes in as a typical mind does here: the bytes a move out copies on this Core. Never priced as free
-        // while anything was measured; only a Core with nothing measured yet has no price (the bound decides).
-        let rebuild = match (track.holds, self.leaving.mean(), self.switch_fit.scale(0)) {
-            (Measured::Value((kv, rs)), Measured::Value(leaving), Measured::Value(_)) => {
-                let bytes = (kv + rs) as f64 + leaving;
-                Measured::Value(self.switch_fit.predict(&[1.0, bytes / GIB]).mean[0].max(0.0))
-            }
-            (Measured::Unmeasured, Measured::Value(leaving), Measured::Value(_)) => match track.rebuild.mean() {
-                Measured::Value(hers) => Measured::Value(hers),
-                Measured::Unmeasured => Measured::Value(self.switch_fit.predict(&[1.0, 2.0 * leaving / GIB]).mean[0].max(0.0)),
+        match phase {
+            Phase::Prefill { remaining, .. } => Known::new(remaining, Basis::Hers),
+            Phase::Decode => match turns.beyond(decoded as f64, typical) {
+                Measured::Value(turn) => Known::new((turn as u64).saturating_sub(decoded).max(1), basis),
+                Measured::Unmeasured if turns.is_empty() => Known::new(decoded.max(1), Basis::Initial),
+                Measured::Unmeasured => Known::new(decoded.max(1), basis),
             },
-            (_, _, _) => track.rebuild.mean(),
+        }
+    }
+
+    /// Her tenure: her time on the Core since she came in, in whole milliseconds (the resolution a switch's cost is said
+    /// in, `SWITCH_UNIT`, so a decision record keeps it exactly); none while another holds it; the initial before this
+    /// Core has seen any switch-in.
+    fn tenure(&self, mind: K) -> Known<Duration> {
+        match self.holder {
+            Some((holder, held)) if holder == mind => Known::new(held.saturating_sub(Duration::from_nanos(u64::from(held.subsec_nanos() % 1_000_000))), Basis::Hers),
+            Some(_) => Known::new(Duration::ZERO, Basis::Hers),
+            None => Known::new(Duration::ZERO, Basis::Initial),
+        }
+    }
+
+    /// Bringing her in: her bind and the rebuild her next step pays after it, read from this Core's switch fit at the
+    /// bytes her coming in and the running mind's leaving copy now. Until her bytes are measured she comes in as a
+    /// typical mind does here, at the bytes a move out copies on this Core (twice: hers in, the other's out). Hers
+    /// when any part is hers, this Core's when only its fit prices her, the initial only on a Core that has measured
+    /// no switch.
+    fn switch_in(&self, track: Option<&Track<K>>) -> Known<Duration> {
+        let fit = |bytes: f64| self.switch_fit.predict(&[1.0, bytes / GIB]).mean[0].max(0.0);
+        let (holds, own_rebuild, bind) = match track {
+            Some(track) => (track.holds, track.rebuild.mean(), track.switch_in.mean()),
+            None => (Measured::Unmeasured, Measured::Unmeasured, Measured::Unmeasured),
         };
-        mind.switch_in = match (track.switch_in.mean(), rebuild) {
-            (Measured::Value(bind), Measured::Value(rebuild)) => seconds(Measured::Value(bind + rebuild)),
-            (bind, Measured::Unmeasured) => seconds(bind),
-            (Measured::Unmeasured, rebuild) => seconds(rebuild),
+        let fitted = matches!(self.switch_fit.scale(0), Measured::Value(_));
+        let rebuild = match (holds, self.leaving.mean(), own_rebuild) {
+            (Measured::Value((kv, rs)), Measured::Value(leaving), _) if fitted => Some((fit((kv + rs) as f64 + leaving), Basis::Hers)),
+            (_, _, Measured::Value(hers)) => Some((hers, Basis::Hers)),
+            (_, Measured::Value(leaving), Measured::Unmeasured) if fitted => Some((fit(2.0 * leaving), Basis::Core)),
+            (_, _, Measured::Unmeasured) => None,
         };
-        mind.prefix_hit = track.prefix_hit.mean();
-        mind.kv_bytes = track.kv_bytes;
-        mind.cold_bytes = track.cold_bytes;
+        let seconds = match (bind.value(), rebuild) {
+            (Some(bind), Some((rebuild, _))) => Some((bind + rebuild, Basis::Hers)),
+            (Some(bind), None) => Some((bind, Basis::Hers)),
+            (None, Some(rebuild)) => Some(rebuild),
+            (None, None) => None,
+        };
+        match seconds.and_then(|(secs, basis)| secs.seconds().map(|took| (took, basis))) {
+            Some((took, basis)) => Known::new(took, basis),
+            None => Known::new(Duration::ZERO, Basis::Initial),
+        }
     }
 }

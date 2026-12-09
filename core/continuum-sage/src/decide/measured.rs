@@ -3,14 +3,81 @@
 
 use std::collections::VecDeque;
 
-/// A measurement or its explicit absence. Never a default standing in for a number nobody measured:
-/// a policy that reads `Unmeasured` treats it as a cost it has not seen (CLAUDE.md: no constant where
-/// a measurement exists, and no measurement invented where none does).
-#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+/// A measurement or its explicit absence, as one series knows it. Never a default standing in for a number nobody
+/// measured (CLAUDE.md: no constant where a measurement exists, and no measurement invented where none does). A
+/// decision reads a cost as [`Known`], resolved by its owner; `Measured` is what the owner resolves from.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Measured<T> {
-    #[default]
     Unmeasured,
     Value(T),
+}
+
+/// Seconds as a measured series holds them, as a time: `None` for what is not a time (negative, NaN, past `Duration`).
+pub trait Seconds {
+    type Time;
+    fn seconds(self) -> Self::Time;
+}
+
+impl Seconds for f64 {
+    type Time = Option<std::time::Duration>;
+    fn seconds(self) -> Self::Time {
+        std::time::Duration::try_from_secs_f64(self).ok()
+    }
+}
+
+impl Seconds for Measured<f64> {
+    type Time = Measured<std::time::Duration>;
+    fn seconds(self) -> Self::Time {
+        match self.value().and_then(Seconds::seconds) {
+            Some(time) => Measured::Value(time),
+            None => Measured::Unmeasured,
+        }
+    }
+}
+
+/// A cost as its owner answered it: always a value, and what that value rests on. The owner resolves her own
+/// measurement, else this Core's (saved, so resumed across a restart), else the stated initial of a Core that has
+/// measured nothing. No reader fills a gap, so no reader can guess (Joel, 2026-12-09: "never guesses except for
+/// occasionally initial or resumes from state of something measured before"). Built only inside this crate, by the
+/// owner and the record reader.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Known<T> {
+    value: T,
+    basis: Basis,
+}
+
+/// What a [`Known`] value rests on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Basis {
+    /// Her own measurement.
+    Hers,
+    /// This Core's measurement (every mind's on it), hers not yet seen.
+    Core,
+    /// The stated initial of a Core that has measured nothing yet.
+    Initial,
+}
+
+impl<T: Copy> Known<T> {
+    pub(crate) fn new(value: T, basis: Basis) -> Self {
+        Self { value, basis }
+    }
+
+    pub fn value(self) -> T {
+        self.value
+    }
+
+    pub fn basis(self) -> Basis {
+        self.basis
+    }
+
+    /// The value when anything was measured for it (hers or this Core's): for a decision that must not act on the
+    /// initial of a Core that has measured nothing.
+    pub fn measured(self) -> Option<T> {
+        match self.basis {
+            Basis::Hers | Basis::Core => Some(self.value),
+            Basis::Initial => None,
+        }
+    }
 }
 
 impl<T: Copy> Measured<T> {

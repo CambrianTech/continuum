@@ -112,14 +112,14 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
             (None, None, _) => Action::Idle,
             (Some(_), None, None) => Action::Continue,
             (Some(running), None, Some((slot, room))) => {
-                let next_step = running.step.value();
+                let next_step = running.step.measured();
                 if self.learned.is_none() {
                     self.learned = next_step.and_then(|step| Learned::seeded(room, step));
                     self.revision += u64::from(self.learned.is_some());
                 }
                 let fits = self.learned.is_some_and(|learned| {
                     let budget = room.mul_f64(learned.margin);
-                    let remainder = running.remaining.value().zip(next_step).map(|(left, step)| step.mul_f64(left as f64));
+                    let remainder = running.remaining.measured().zip(next_step).map(|(left, step)| step.mul_f64(left as f64));
                     remainder.is_some_and(|rest| rest <= budget) || next_step.is_some_and(|step| step <= budget)
                 });
                 if fits { Action::Continue } else { Action::Switch(slot as Slot) }

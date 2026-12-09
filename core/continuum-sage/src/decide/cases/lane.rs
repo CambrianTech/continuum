@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::component::Urgency;
 
-use super::super::measured::Measured;
+use super::super::measured::{Basis, Known, Measured};
 pub use crate::readiness::Slack;
 use super::super::policy::{Choice, Policy, PolicyId};
 use super::super::use_case::{Gate, UseCase, Violation};
@@ -34,8 +34,21 @@ pub enum Phase {
     Decode,
 }
 
-/// One mind as a lane policy sees her: what the algorithm might need, each from its owner, each
-/// explicit when not yet measured. A learned policy may read more; these are the start.
+/// What the executor knows of one mind's turn now: her own facts. The lane's history answers the rest
+/// (`LaneHistory::mind`), so no caller builds a cost.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seen<K> {
+    pub mind: K,
+    pub urgency: Urgency,
+    /// Ready and waiting for the Core this long.
+    pub waited: Duration,
+    /// Her wait bound at this urgency (`Urgency::wait_bound`); `None` for background work.
+    pub deadline: Option<Duration>,
+    pub phase: Phase,
+}
+
+/// One mind as a lane policy sees her: her facts and the costs her history answered, each a value with its basis
+/// ([`Known`]). A learned policy may read more; these are the start.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Mind<K> {
     pub mind: K,
@@ -47,34 +60,33 @@ pub struct Mind<K> {
     /// staying in check (`Situation::background_owed`).
     pub deadline: Option<Duration>,
     pub phase: Phase,
-    /// Her KV's depth in bytes, and how much of it is not resident (the block layer knows exactly).
+    /// Her KV's depth in bytes, and how much of it is not resident: the block layer's facts, unseen until it reports her.
     pub kv_bytes: Measured<u64>,
     pub cold_bytes: Measured<u64>,
-    /// Tokens left in her turn, predicted from her own history in this activity.
-    pub remaining: Measured<u64>,
+    /// Tokens left in her turn: a prefill's are a fact, a decode's predicted from her turns, else this Core's.
+    pub remaining: Known<u64>,
     /// Her step time, and the cost of bringing her in from where she is now.
-    pub step: Measured<Duration>,
-    pub switch_in: Measured<Duration>,
-    /// Her engine time on the Core since she was last brought in (zero while another mind holds it); `Unmeasured` until
-    /// the lane has seen who holds the Core. A switch away from her is weighed against it ([`tenure`]).
-    pub on_core: Measured<Duration>,
+    pub step: Known<Duration>,
+    pub switch_in: Known<Duration>,
+    /// Her engine time on the Core since she was last brought in (zero while another mind holds it). A switch away from
+    /// her is weighed against it ([`tenure`]).
+    pub on_core: Known<Duration>,
     /// The fixed time a step of hers costs whatever its tokens (a prefill chunk's submit and its pass
-    /// over her context), apart from `step`, her time a token; `Unmeasured` until her steps vary in size.
-    pub overhead: Measured<Duration>,
+    /// over her context), apart from `step`, her time a token.
+    pub overhead: Known<Duration>,
     /// What each position of depth adds to a prefill token's time, in seconds (`ChunkCost::depth`): her chunk's
     /// tokens cost more the deeper they land. `step` is already her part a token at the chunk's start.
-    pub depth: Measured<f64>,
+    pub depth: Known<f64>,
     /// Her prefix cache's hit rate: how much of her work reuses what is warm.
     pub prefix_hit: Measured<f64>,
 }
 
 impl<K> Mind<K> {
     /// What is left of her bound once her wait and her switch cost are spent; unbounded when she has no per-item
-    /// bound (background work). Her switch cost is measured, or resumed from this Core's measured switches
-    /// (`LaneHistory`); unmeasured only on a Core that has measured none, where it is the initial nothing.
+    /// bound (background work).
     pub fn slack(&self) -> Slack {
         match self.deadline {
-            Some(bound) => Slack::Within(bound.saturating_sub(self.waited).saturating_sub(initial_zero(self.switch_in))),
+            Some(bound) => Slack::Within(bound.saturating_sub(self.waited).saturating_sub(self.switch_in.value())),
             None => Slack::Unbounded,
         }
     }
@@ -116,25 +128,15 @@ pub enum Action {
 /// bound (her KV copied in over PCIe), forcing the switch at every step only moved KV: the 5090 on
 /// 78c8cdc26a, 2026-12-08 00:17-00:32Z, 1000 of 1000 decisions a forced `Switch` of one token each,
 /// switch-ins of 241 and 820 ms against a 1 s bound, 845 s of 900 switching, no turn finished.
-/// Zero when either is not measured: nothing to weigh, the bound decides.
+/// Zero when either rests on the initial: nothing to weigh, the bound decides.
 /// Only a mind with a bound of her own holds a tenure: a dream yields to an act at once, whatever it cost.
 pub fn tenure<K>(running: &Mind<K>, waiter: &Mind<K>) -> Duration {
     if running.deadline.is_none() {
         return Duration::ZERO;
     }
-    match (running.on_core, waiter.switch_in) {
-        (Measured::Value(held), Measured::Value(price)) => price.saturating_sub(held),
-        _ => Duration::ZERO,
-    }
-}
-
-/// A cost read for a decision: measured, or resumed from what this Core measured before (`LaneHistory`: her rates
-/// from the Core's, her switch from its switch fit, both saved across a restart). Unmeasured only on a Core that has
-/// measured nothing yet, where it is the initial nothing and her bound alone decides; never a guess past that.
-fn initial_zero(cost: Measured<Duration>) -> Duration {
-    match cost {
-        Measured::Value(cost) => cost,
-        Measured::Unmeasured => Duration::ZERO,
+    match (running.on_core.measured(), waiter.switch_in.measured()) {
+        (Some(held), Some(price)) => price.saturating_sub(held),
+        (None, _) | (_, None) => Duration::ZERO,
     }
 }
 
@@ -163,7 +165,7 @@ pub struct Outcome {
 /// violations at p50 1.02 of the bound).
 pub fn room<K: PartialEq>(situation: &Situation<K>, stepping: Option<&K>) -> Option<Duration> {
     let waiting = || situation.running.iter().chain(situation.ready.iter().take(SLOTS)).filter(move |mind| stepping != Some(&mind.mind)).filter_map(|mind| mind.slack().bounded().map(|left| (mind, left)));
-    let turn = waiting().map(|(mind, _)| initial_zero(mind.step) + initial_zero(mind.switch_in)).max()?;
+    let turn = waiting().map(|(mind, _)| mind.step.value() + mind.switch_in.value()).max()?;
     waiting()
         .enumerate()
         .map(|(at, (_, left))| {
@@ -198,13 +200,11 @@ fn batch_with<K>(situation: &Situation<K>, slot: usize) -> Option<Mask> {
 
 /// The least a step of hers is worth taking: a decode step, or a prefill chunk long enough that its
 /// tokens take at least as long as its fixed part (twice that part), so the envelope serves the queue
-/// before her room shrinks to chunks that pay a full step for a token. A step or part not yet measured
-/// is a cost not yet seen.
+/// before her room shrinks to chunks that pay a full step for a token. Before her fixed part is measured, her step.
 fn worthwhile_step<K>(mind: &Mind<K>) -> Duration {
-    match (mind.overhead.value(), mind.step.value()) {
-        (Some(fixed), _) => fixed * 2,
-        (None, Some(step)) => step,
-        (None, None) => Duration::ZERO,
+    match mind.overhead.measured() {
+        Some(fixed) => fixed * 2,
+        None => mind.step.value(),
     }
 }
 
@@ -240,18 +240,17 @@ fn pressed<K>(situation: &Situation<K>) -> Option<&Mind<K>> {
 
 /// A step with no one else waiting: the whole batch once the Core is measured, else one token, which measures it.
 pub fn alone<K>(stepped: &Mind<K>, most: std::num::NonZeroU64) -> u64 {
-    match stepped.step.value() {
-        Some(_) => most.get(),
-        None => 1,
+    match stepped.step.basis() {
+        Basis::Hers | Basis::Core => most.get(),
+        Basis::Initial => 1,
     }
 }
 
 /// The most tokens of `stepped`'s prefill whose cost at `margin` stays inside `room` (at least one, at most `most`).
 pub fn within<K>(stepped: &Mind<K>, room: Duration, most: std::num::NonZeroU64, margin: super::super::calibration::Margin) -> u64 {
     use super::super::calibration::{Fits, Rising};
-    let Some(per_unit) = stepped.step.value() else { return 1 };
-    let fixed = stepped.overhead.value().unwrap_or(Duration::ZERO); // unwrap_or: an unmeasured fixed part is a cost not yet seen
-    let depth = stepped.depth.value().unwrap_or(0.0); // unwrap_or: an unmeasured depth part is a cost not yet seen
+    let Some(per_unit) = stepped.step.measured() else { return 1 };
+    let (fixed, depth) = (stepped.overhead.value(), stepped.depth.value());
     match (Rising { fixed, per_unit, depth }).within(room, margin.factor(), most) {
         Fits::Whole(tokens) | Fits::Part(tokens) => tokens.get(),
         Fits::None => 1,
@@ -262,17 +261,16 @@ pub fn within<K>(stepped: &Mind<K>, room: Duration, most: std::num::NonZeroU64, 
 /// lane's chunk calibration is taught against once the step's engine time is measured, the same curve `step_tokens`
 /// sizes by. `None` outside prefill, or when her time a token or her fixed part is not measured.
 pub fn chunk_cost<K>(stepped: &Mind<K>) -> Option<super::super::calibration::Rising<Duration>> {
-    let (Phase::Prefill { .. }, Measured::Value(per_unit), Measured::Value(fixed)) = (stepped.phase, stepped.step, stepped.overhead) else { return None };
-    let depth = stepped.depth.value().unwrap_or(0.0); // unwrap_or: an unmeasured depth part is a cost not yet seen
-    Some(super::super::calibration::Rising { fixed, per_unit, depth })
+    let (Phase::Prefill { .. }, Some(per_unit), Some(fixed)) = (stepped.phase, stepped.step.measured(), stepped.overhead.measured()) else { return None };
+    Some(super::super::calibration::Rising { fixed, per_unit, depth: stepped.depth.value() })
 }
 
 /// The share of her remaining phase a decision finished: `moved` of the `left` tokens she had when
 /// it was made (at most all of it; a remainder predicted short is finished, not exceeded).
-pub fn served(moved: u64, left: Measured<u64>) -> Measured<f64> {
-    match left {
-        Measured::Value(left) if left > 0 => Measured::Value(moved.min(left) as f64 / left as f64),
-        _ => Measured::Unmeasured,
+pub fn served(moved: u64, left: Known<u64>) -> Measured<f64> {
+    match left.measured() {
+        Some(left) if left > 0 => Measured::Value(moved.min(left) as f64 / left as f64),
+        Some(_) | None => Measured::Unmeasured,
     }
 }
 
@@ -363,8 +361,8 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
             return Gate::Choose;
         };
         // Finish first: her measured remainder costs less than bringing anyone in.
-        let cheapest_switch = ready.iter().filter_map(|mind| mind.switch_in.value()).min();
-        let finishing = matches!((running.remaining.value(), running.step.value(), cheapest_switch), (Some(left), Some(step), Some(switch)) if step.mul_f64(left as f64) < switch);
+        let cheapest_switch = ready.iter().filter_map(|mind| mind.switch_in.measured()).min();
+        let finishing = matches!((running.remaining.measured(), running.step.measured(), cheapest_switch), (Some(left), Some(step), Some(switch)) if step.mul_f64(left as f64) < switch);
         let outranked = !in_class(running);
         if (finishing && !outranked) || ready.is_empty() || !ready.iter().any(in_class) {
             return Gate::Forced(Action::Continue);

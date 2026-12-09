@@ -9,16 +9,17 @@
 use std::time::Duration;
 
 use super::chunk;
-use super::lane::{self, Action, Lane, Mind, Phase, Situation, SLOTS};
+use super::lane::{self, Action, Lane, Phase, Seen, Situation, SLOTS};
 use super::lane_history::{LaneHistory, Observation, Views};
-use crate::decide::{Calibration, ChunkAsk, DecisionId, Decided, Decider, Ewma, Fraction, Margin, Measured, Rising};
+use crate::decide::{Calibration, ChunkAsk, DecisionId, Decided, Decider, Ewma, Fraction, Known, Margin, Measured, Rising};
 
 /// The decision awaiting its outcome: its id, when it was made, the tokens the mind it stepped had left in her phase
 /// then, and whether that mind was background work.
 struct Open {
     id: DecisionId,
     at: Duration,
-    left: Measured<u64>,
+    /// What the mind it stepped had left; `None` when a batch or idle stepped no one mind.
+    left: Option<Known<u64>>,
     background: bool,
     /// The cost model of the prefill chunk it stepped, when her costs were measured: what the chunk calibration is
     /// taught against once the step's engine time is known.
@@ -165,10 +166,10 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         self.situation.running = None;
     }
 
-    /// Offer `mind` (her own facts; her history fills the rest): the running one, or the next ready slot. `false`
+    /// Offer a mind by her facts (her history answers her costs): the running one, or the next ready slot. `false`
     /// when every slot is taken and she is not offered.
-    pub fn offer(&mut self, mut mind: Mind<K>, running: bool) -> bool {
-        self.history.fill(&mut mind, Fraction::HALF);
+    pub fn offer(&mut self, seen: Seen<K>, running: bool) -> bool {
+        let mind = self.history.mind(seen, Fraction::HALF);
         if running {
             self.situation.running = Some(mind);
             return true;
@@ -182,10 +183,9 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
 
     /// How many tokens the mind already on the Core may move in her next step: she holds the Core to her
     /// generation's end, so no one else's room bounds it ([`lane::alone`]): the whole batch once the Core is measured
-    /// (her history fills her costs), else one token, which measures it.
-    pub fn held_tokens(&self, mut mind: Mind<K>, most: std::num::NonZeroU64) -> u64 {
-        self.history.fill(&mut mind, Fraction::HALF);
-        lane::alone(&mind, most)
+    /// (her history answers her costs), else one token, which measures it.
+    pub fn held_tokens(&self, seen: Seen<K>, most: std::num::NonZeroU64) -> u64 {
+        lane::alone(&self.history.mind(seen, Fraction::HALF), most)
     }
 
     /// Close the last decision with what it measured, keep the background account, decide the next step, and size a
@@ -209,7 +209,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
                     continuum_base::probe!(class = "persona.lane.chunk_unclosed", decision = sizing.0, "a chunk-sizing decision closed nothing");
                 }
             }
-            let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, worst_wait, worst_deadline, switching, served: lane::served(moved, left) };
+            let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, worst_wait, worst_deadline, switching, served: match left { Some(left) => lane::served(moved, left), None => Measured::Unmeasured } };
             if self.decider.outcome(id, outcome).is_none() {
                 continuum_base::probe!(class = "persona.lane.outcome_unclosed", decision = id.0, "a lane decision closed nothing");
             }
@@ -219,7 +219,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         let job = self.learning_job.mean().value().and_then(|secs| Duration::try_from_secs_f64(secs).ok());
         let learning_backlog = job.map_or(Duration::ZERO, |job| job.mul_f64(learning_waiting as f64)); // map_or: a job not yet measured is a cost not yet seen
         let situation = &mut self.situation;
-        let dreams: Duration = situation.running.iter().chain(situation.ready.iter()).filter(|mind| mind.deadline.is_none()).filter_map(|mind| mind.remaining.value().zip(mind.step.value()).map(|(left, step)| step.mul_f64(left as f64))).sum();
+        let dreams: Duration = situation.running.iter().chain(situation.ready.iter()).filter(|mind| mind.deadline.is_none()).filter_map(|mind| mind.remaining.measured().zip(mind.step.measured()).map(|(left, step)| step.mul_f64(left as f64))).sum();
         served_background += std::mem::take(&mut self.learning_served);
         situation.background_owed = self.history.background(dreams + learning_backlog, served_background);
         // learning first in its class, when the queue's room holds one job so no act is carried past her bound by it
@@ -276,7 +276,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
                 (None, _) | (_, None) => lane::step_tokens(&self.situation, mind, most, Margin::None),
             };
         }
-        self.open = Some(Open { id, at: now, left: stepped.map_or(Measured::Unmeasured, |mind| mind.remaining), background: stepped.is_some_and(|mind| mind.deadline.is_none()), cost: stepped.and_then(lane::chunk_cost), sized }); // map_or: a batch or idle steps no one mind
+        self.open = Some(Open { id, at: now, left: stepped.map(|mind| mind.remaining), background: stepped.is_some_and(|mind| mind.deadline.is_none()), cost: stepped.and_then(lane::chunk_cost), sized });
         Closed::Decided(Step { action, tokens, batch_offered })
     }
 }

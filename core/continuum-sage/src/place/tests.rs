@@ -646,7 +646,7 @@ mod residents {
 
     /// A holding that resizes from `floor` up to what it holds now.
     fn resizing(held: u64, floor: u64, qos: continuum_flow::Qos) -> Box<dyn Resident<Tier, Bytes> + Send> {
-        Box::new(Resizing { facts: facts(held, qos), floor: Bytes(floor), want: Bytes(held), cost: Cost::default(), leaf: Allocation })
+        Box::new(Resizing { facts: facts(held, qos), floor: Bytes(floor), want: Bytes(held), cost: Cost::UNDONE, leaf: Allocation })
     }
     /// The law's priority in these tests: the class alone (the system's point of view).
     fn by_class(row: &Row<Tier, Bytes>) -> u8 {
@@ -694,7 +694,7 @@ mod residents {
 
     impl Resident<Tier, Bytes> for Call {
         fn report(&self, into: &mut Report<Tier, Bytes>) {
-            let ways = Ways { resize: None, cache_out: None, collapse: Some(Cost::default()) };
+            let ways = Ways { resize: None, cache_out: None, collapse: Some(Cost::UNDONE) };
             let row = into.row(Row { place: Tier::Vram, held: Bytes(self.held), want: Bytes(self.held), varies: Varies::Elastic { floor: Bytes(64 * MB), ways }, qos: continuum_flow::Qos::Interactive, waited: Duration::ZERO });
             into.requires(row, Tier::Vram, Bytes(self.encoder), "the encoder its level streams through");
         }
@@ -738,7 +738,7 @@ mod residents {
 
     impl Resident<Tier, Bytes> for Paging {
         fn report(&self, into: &mut Report<Tier, Bytes>) {
-            let ways = Ways { resize: None, cache_out: Some((Tier::Pinned, Cost::default())), collapse: None };
+            let ways = Ways { resize: None, cache_out: Some((Tier::Pinned, Cost::UNDONE)), collapse: None };
             into.row(Row { place: Tier::Vram, held: Bytes(self.held), want: Bytes(self.want), varies: Varies::Elastic { floor: Bytes(0), ways }, qos: continuum_flow::Qos::Utility, waited: Duration::ZERO });
         }
         fn shrink(&mut self, ask: ShrinkAsk<Tier, Bytes>) -> Given<Bytes> {
@@ -811,14 +811,14 @@ mod residents {
     // the floor, a grant past the want stops at the want, and the leaf sees only from and to.
     #[test]
     fn the_resizing_level_keeps_floor_and_want_and_its_leaf_writes_one_method() {
-        let mut workspace = Resizing { facts: facts(3 * GB, continuum_flow::Qos::Background), floor: Bytes(GB), want: Bytes(4 * GB), cost: Cost::default(), leaf: Allocation };
+        let mut workspace = Resizing { facts: facts(3 * GB, continuum_flow::Qos::Background), floor: Bytes(GB), want: Bytes(4 * GB), cost: Cost::UNDONE, leaf: Allocation };
         let given = workspace.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(0), for_qos: continuum_flow::Qos::Interactive });
         assert_eq!(given, Given::Done { way: Way::Resize, amount: Bytes(2 * GB), took: Duration::ZERO }, "down to its floor, never below");
         assert_eq!(workspace.facts.held, Bytes(GB));
         let given = workspace.grow(GrowGrant { place: Tier::Vram, to: Bytes(10 * GB) });
         assert_eq!(given, Given::Done { way: Way::Resize, amount: Bytes(3 * GB), took: Duration::ZERO }, "up to its want, never past");
         assert!(matches!(workspace.shrink(ShrinkAsk { place: Tier::Pinned, to: Bytes(0), for_qos: continuum_flow::Qos::Interactive }), Given::Refused { .. }), "not its place");
-        let mut busy = Resizing { facts: facts(3 * GB, continuum_flow::Qos::Background), floor: Bytes(GB), want: Bytes(3 * GB), cost: Cost::default(), leaf: Busy };
+        let mut busy = Resizing { facts: facts(3 * GB, continuum_flow::Qos::Background), floor: Bytes(GB), want: Bytes(3 * GB), cost: Cost::UNDONE, leaf: Busy };
         assert_eq!(busy.shrink(ShrinkAsk { place: Tier::Vram, to: Bytes(GB), for_qos: continuum_flow::Qos::Interactive }), Given::Refused { why: "a graph is in flight" });
         assert_eq!(busy.facts.held, Bytes(3 * GB), "a refused resize holds what it held");
     }

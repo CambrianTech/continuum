@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::cases::chunk;
-use continuum_sage::decide::cases::lane::{self, Mind, SLOTS};
+use continuum_sage::decide::cases::lane::{self, Seen, SLOTS};
 use continuum_sage::decide::cases::lane_core::{Closed, LaneCore};
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::{Decider, Measured, Unknown};
@@ -221,30 +221,15 @@ impl Lanes {
     }
 }
 
-/// What the lane sees of one turn's mind now: her turn's own facts (the lane's history fills her measurements).
-fn mind(turn: &Turn) -> Mind<PersonaId> {
+/// What the lane is told of one turn's mind now: her turn's own facts. The lane's history answers her costs.
+fn seen(turn: &Turn) -> Seen<PersonaId> {
     let phase = match turn.phase {
         Phase::Prefilling { pos } => lane::Phase::Prefill { remaining: turn.prompt.len().saturating_sub(pos) as u64, at: pos as u64 },
         // before she resumes, her reuse is unknown: her chunk is sized as if it started at the deepest she can be
         Phase::Waiting => lane::Phase::Prefill { remaining: turn.prompt.len() as u64, at: turn.prompt.len() as u64 },
         Phase::Decoding { .. } => lane::Phase::Decode,
     };
-    Mind {
-        mind: turn.id,
-        urgency: turn.req.urgency,
-        waited: turn.ready_since.elapsed(),
-        deadline: turn.req.urgency.wait_bound(),
-        phase,
-        kv_bytes: Measured::Unmeasured,
-        cold_bytes: Measured::Unmeasured,
-        remaining: Measured::Unmeasured,
-        step: Measured::Unmeasured,
-        switch_in: Measured::Unmeasured,
-        on_core: Measured::Unmeasured,
-        overhead: Measured::Unmeasured,
-        depth: Measured::Unmeasured,
-        prefix_hit: Measured::Unmeasured,
-    }
+    Seen { mind: turn.id, urgency: turn.req.urgency, waited: turn.ready_since.elapsed(), deadline: turn.req.urgency.wait_bound(), phase }
 }
 
 /// The turn that holds the Core: the oldest turn of the mind on it, once that turn has begun (prefilling
@@ -285,10 +270,10 @@ impl Driver<'_, '_> {
                 continue;
             }
             if running == Some(index) {
-                let _seated = lanes.core.offer(mind(turn), true); // the running seat is always taken
+                let _seated = lanes.core.offer(seen(turn), true); // the running seat is always taken
                 continue;
             }
-            if lanes.core.offer(mind(turn), false) {
+            if lanes.core.offer(seen(turn), false) {
                 lanes.slots.push(index);
             }
         }

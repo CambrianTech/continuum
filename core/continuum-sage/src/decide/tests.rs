@@ -127,6 +127,21 @@ fn replay_hands_a_learning_policy_the_live_order_of_choices_and_outcomes() {
     assert_eq!((a_other.recorded, a_other.chosen, a_other.outcome), (Some(1), Some(0), None), "a different action has no observed outcome");
 }
 
+/// A cost measured of her.
+fn hers<T: Copy>(value: T) -> Known<T> {
+    Known::new(value, Basis::Hers)
+}
+
+/// A cost on a Core that has measured nothing.
+fn initial<T: Copy>(value: T) -> Known<T> {
+    Known::new(value, Basis::Initial)
+}
+
+/// What the executor knows of mind `id`: a decoding mind with a bound, not waiting.
+fn seen(id: u8) -> lane::Seen<u8> {
+    lane::Seen { mind: id, urgency: Urgency::Want, waited: Duration::ZERO, deadline: Some(Duration::from_secs(1)), phase: Phase::Decode }
+}
+
 /// A decoding mind that has waited `waited_ms`, 60 MB deep and warm.
 fn mind(id: u8, waited_ms: u64) -> Mind<u8> {
     Mind {
@@ -137,12 +152,12 @@ fn mind(id: u8, waited_ms: u64) -> Mind<u8> {
         phase: Phase::Decode,
         kv_bytes: Measured::Value(60 << 20),
         cold_bytes: Measured::Value(0),
-        remaining: Measured::Unmeasured,
-        step: Measured::Value(Duration::from_millis(26)),
-        switch_in: Measured::Value(Duration::from_micros(10)),
-        on_core: Measured::Unmeasured,
-        overhead: Measured::Unmeasured,
-        depth: Measured::Unmeasured,
+        remaining: initial(1),
+        step: hers(Duration::from_millis(26)),
+        switch_in: hers(Duration::from_micros(10)),
+        on_core: initial(Duration::ZERO),
+        overhead: initial(Duration::ZERO),
+        depth: initial(0.0),
         prefix_hit: Measured::Unmeasured,
     }
 }
@@ -314,9 +329,9 @@ fn a_switch_is_priced_at_the_bytes_it_would_copy() {
     let median = Fraction::of(0.5).expect("test: a quantile"); // expect: the test's own precondition
     let priced = |history: &mut LaneHistory<u8>, id: u8, holds: u64| {
         history.observe(Observation::Moved { mind: id, out: false, kv: holds, rs: 0 });
-        let mut her = super::cases::lane::Mind { switch_in: Measured::Unmeasured, ..mind(id, 0) };
-        history.fill(&mut her, median);
-        her.switch_in.value().expect("test: her switch is priced") // expect: the test's own assertion
+        let her = history.mind(seen(id), median).switch_in;
+        assert_eq!(her.basis(), Basis::Hers, "priced at her own bytes");
+        her.value()
     };
     let big = priced(&mut history, 1, 1024 * MIB);
     let small = priced(&mut history, 2, 256 * MIB);
@@ -325,12 +340,14 @@ fn a_switch_is_priced_at_the_bytes_it_would_copy() {
     assert!(big.abs_diff(want) < Duration::from_millis(1), "within its jitter of the Core's line: {big:?} vs {want:?}");
     // what this catches (Joel 12-09: "never guesses except ... resumes from state of something measured before"): a
     // mind whose bytes this Core has not measured priced as a free switch while the Core had measured a thousand. She
-    // comes in as a typical mind does here, at the bytes a move out copies, read from the Core's own line.
+    // comes in as a typical mind does here, at the bytes a move out copies, read from the Core's own line; so does a
+    // mind with no track at all (every mind after a restart: tracks are not saved).
+    let untracked = history.mind(seen(9), median).switch_in;
     history.observe(Observation::Stepped { mind: 3, took: Duration::from_millis(10), tokens: 1, at: 0, prefill: false, switched: false });
-    let mut unseen = super::cases::lane::Mind { switch_in: Measured::Unmeasured, ..mind(3, 0) };
-    history.fill(&mut unseen, median);
-    let typical = unseen.switch_in.value().expect("test: an unseen mind is priced from the Core's measured switches"); // expect: the test's own assertion
-    assert!(typical.abs_diff(line(2 * leaving)) < Duration::from_millis(1), "at the Core's line for a typical move: {typical:?}");
+    for unseen in [untracked, history.mind(seen(3), median).switch_in] {
+        assert_eq!(unseen.basis(), Basis::Core, "priced from this Core's switches");
+        assert!(unseen.value().abs_diff(line(2 * leaving)) < Duration::from_millis(1), "at the Core's line for a typical move: {unseen:?}");
+    }
     // what this catches: a node that relearns its switch cost at every restart (Joel, 2026-12-03: "it has to work and
     // learn dynamically on every machine"). Saved and loaded, a fresh history prices her switch exactly as before.
     let mut saved = Vec::new();
@@ -356,45 +373,34 @@ fn the_lane_history_fills_what_the_executor_observed_and_nothing_else() {
     history.observe(Observation::Reused { mind: 1, reused: 900, prompt: 1_000 });
     history.observe(Observation::Resident { mind: 1, kv_bytes: 64 << 20, cold_bytes: Measured::Value(0) });
     let median = Fraction::of(0.5).expect("test: a quantile"); // expect: the test's own precondition
-    let mut her = mind(1, 0);
-    her.step = Measured::Unmeasured;
-    history.fill(&mut her, median);
-    assert_eq!(her.step, Measured::Value(Duration::from_micros(31_600)), "per token, over every step she took (a weight of one: the latest), the switched one too");
-    assert_eq!(her.switch_in, Measured::Value(Duration::from_micros(5_610)), "her bind and the 5.6 ms her switched step took beyond her plain one");
+    let her = history.mind(seen(1), median);
+    assert_eq!(her.step, hers(Duration::from_micros(31_600)), "per token, over every step she took (a weight of one: the latest), the switched one too");
+    assert_eq!(her.switch_in, hers(Duration::from_micros(5_610)), "her bind and the 5.6 ms her switched step took beyond her plain one");
     assert_eq!((her.prefix_hit, her.kv_bytes), (Measured::Value(0.9), Measured::Value(64 << 20)));
-    assert_eq!(her.remaining, Measured::Value(189), "the median turn (200) less the 11 she decoded");
-    let mut stranger = lane::Mind { step: Measured::Unmeasured, ..mind(7, 0) };
-    history.fill(&mut stranger, median);
-    assert_eq!((stranger.step, stranger.remaining), (Measured::Value(Duration::from_micros(31_600)), Measured::Value(200)), "an unseen mind (a one-off) steps at this Core's rate and is predicted at its typical turn, so her remainder is counted");
+    assert_eq!(her.remaining, hers(189), "the median turn (200) less the 11 she decoded");
+    let stranger = history.mind(seen(7), median);
+    assert_eq!((stranger.step, stranger.remaining), (Known::new(Duration::from_micros(31_600), Basis::Core), Known::new(200, Basis::Core)), "an unseen mind (a one-off) steps at this Core's rate and is predicted at its typical turn, so her remainder is counted");
     history.observe(Observation::Left { mind: 1 });
-    let mut gone = lane::Mind { switch_in: Measured::Unmeasured, ..mind(1, 0) };
-    history.fill(&mut gone, median);
-    assert_eq!(gone.switch_in, Measured::Unmeasured, "a mind that left keeps no track");
+    let gone = history.mind(seen(1), median);
+    assert_eq!((gone.switch_in.basis(), gone.kv_bytes), (Basis::Initial, Measured::Unmeasured), "a mind that left keeps no track, and this Core has fitted no switch to price her by");
     // past her median turn she is predicted from her longer turns, and past every turn as long again as she has gone:
     // never `0 left`, which dropped three ready dreams out of the background backlog (the M5, 2026-12-02 11:48Z)
     for decoded in [100, 300, 200] {
         history.observe(Observation::TurnEnded { mind: 2u8, decoded });
     }
     history.observe(Observation::Stepped { mind: 2, took: Duration::from_millis(250), tokens: 250, at: 0, prefill: false, switched: false });
-    let mut long = mind(2, 0);
-    history.fill(&mut long, median);
-    assert_eq!(long.remaining, Measured::Value(50), "her one longer turn (300) less the 250 she decoded");
+    assert_eq!(history.mind(seen(2), median).remaining, hers(50), "her one longer turn (300) less the 250 she decoded");
     history.observe(Observation::Stepped { mind: 2, took: Duration::from_millis(100), tokens: 100, at: 250, prefill: false, switched: false });
-    history.fill(&mut long, median);
-    assert_eq!(long.remaining, Measured::Value(350), "past every turn she has had: as long again as the 350 she decoded");
-    // her tenure: her steps' time since her switch-in, none while another holds the Core, gone when she leaves
-    let tenure = |history: &LaneHistory<u8>, id| {
-        let mut her = mind(id, 0);
-        history.fill(&mut her, median);
-        her.on_core
-    };
+    assert_eq!(history.mind(seen(2), median).remaining, hers(350), "past every turn she has had: as long again as the 350 she decoded");
+    // her tenure: her steps' time since her switch-in, none while another holds the Core, the initial once she leaves
+    let tenure = |history: &LaneHistory<u8>, id| history.mind(seen(id), median).on_core;
     history.observe(Observation::SwitchedIn { mind: 3, took: Duration::from_millis(800) });
     history.observe(Observation::Stepped { mind: 3, took: Duration::from_millis(30), tokens: 1, at: 0, prefill: false, switched: true });
     history.observe(Observation::Stepped { mind: 4, took: Duration::from_millis(30), tokens: 1, at: 0, prefill: false, switched: false });
     history.observe(Observation::Stepped { mind: 3, took: Duration::from_millis(30), tokens: 1, at: 1, prefill: false, switched: false });
-    assert_eq!((tenure(&history, 3), tenure(&history, 4)), (Measured::Value(Duration::from_millis(60)), Measured::Value(Duration::ZERO)), "her two steps, never the bind or a batched mind's step");
+    assert_eq!((tenure(&history, 3), tenure(&history, 4)), (hers(Duration::from_millis(60)), hers(Duration::ZERO)), "her two steps, never the bind or a batched mind's step");
     history.observe(Observation::Left { mind: 3 });
-    assert_eq!(tenure(&history, 3), Measured::Unmeasured, "she left: no one is known to hold the Core");
+    assert_eq!(tenure(&history, 3), initial(Duration::ZERO), "she left: no one is known to hold the Core");
 }
 
 // what this catches: a cost model that switches on a fixed count instead of costs: a running mind whose
@@ -418,7 +424,7 @@ fn the_cost_model_continues_while_steps_fit_and_brings_in_the_tightest_waiter() 
     assert_eq!(decide(&fresh), lane::Action::Continue, "900 ms of slack: her next 26 ms step fits");
     let near = lane::Situation { running: Some(running), ready: vec![mind(2, 100), mind(3, 960)], batch_width: 1, background_owed: false };
     assert_eq!(decide(&near), lane::Action::Switch(1), "40 ms of slack, half kept: the tightest is brought in");
-    let cold = lane::Mind { switch_in: Measured::Value(Duration::from_millis(880)), ..mind(4, 100) };
+    let cold = lane::Mind { switch_in: hers(Duration::from_millis(880)), ..mind(4, 100) };
     let costly = lane::Situation { running: Some(running), ready: vec![mind(2, 100), cold], batch_width: 1, background_owed: false };
     assert_eq!(decide(&costly), lane::Action::Switch(1), "her 880 ms switch leaves 20 ms of slack: she is brought in now (the envelope, before the policy is asked)");
 }
@@ -429,18 +435,18 @@ fn the_cost_model_continues_while_steps_fit_and_brings_in_the_tightest_waiter() 
 // (rent or buy), a cheap switch (unified memory) still comes at once, and a dream never holds a tenure against an act.
 #[test]
 fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
-    let on_core = |ms| Measured::Value(Duration::from_millis(ms));
-    let kimi = |held| lane::Mind { switch_in: Measured::Value(Duration::from_millis(241)), on_core: on_core(held), ..mind(1, 0) };
-    let sahar = lane::Mind { switch_in: Measured::Value(Duration::from_millis(820)), on_core: on_core(0), ..mind(2, 280) };
+    let on_core = |ms| hers(Duration::from_millis(ms));
+    let kimi = |held| lane::Mind { switch_in: hers(Duration::from_millis(241)), on_core: on_core(held), ..mind(1, 0) };
+    let sahar = lane::Mind { switch_in: hers(Duration::from_millis(820)), on_core: on_core(0), ..mind(2, 280) };
     let at = |running| lane::Situation { running: Some(running), ready: vec![sahar], batch_width: 1, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&at(kimi(100))).0, Gate::Forced(lane::Action::Continue), "100 ms served against an 820 ms switch: the switch would buy only transitions");
     assert_eq!(envelope::<Lane<u8>>(&at(kimi(830))).0, Gate::Forced(lane::Action::Switch(0)), "served longer than the switch costs: she is brought in");
-    let cheap = lane::Mind { switch_in: Measured::Value(Duration::from_micros(10)), ..sahar };
+    let cheap = lane::Mind { switch_in: hers(Duration::from_micros(10)), ..sahar };
     let unified = lane::Situation { running: Some(kimi(26)), ready: vec![lane::Mind { waited: Duration::from_millis(990), ..cheap }], batch_width: 1, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&unified).0, Gate::Forced(lane::Action::Switch(0)), "a pointer switch is paid for by one step: the bound decides as before");
     let dream = lane::Mind { urgency: Urgency::Content, deadline: Urgency::Content.wait_bound(), ..kimi(100) };
     assert!(matches!(envelope::<Lane<u8>>(&at(dream)).0, Gate::Forced(lane::Action::Switch(0) | lane::Action::Batch(_))), "a dream yields to an act whatever she cost");
-    let unseen = lane::Mind { on_core: Measured::Unmeasured, ..kimi(0) };
+    let unseen = lane::Mind { on_core: initial(Duration::ZERO), ..kimi(0) };
     assert_eq!(envelope::<Lane<u8>>(&at(unseen)).0, Gate::Forced(lane::Action::Switch(0)), "no switch-in seen yet: nothing to weigh, the bound decides");
     // what this catches (the 5090, 2026-12-08 02:28-02:43Z: linear-UCB chose 2,032 one-token switches): a policy is
     // never offered a switch the running mind's service has not yet paid for, only a forced one was held to it
@@ -503,7 +509,7 @@ fn the_cost_models_margin_is_a_control_loop_both_ways_and_survives_a_restart() {
 fn the_cost_models_margin_is_seeded_from_the_first_measurements_it_needs() {
     let registry = lane::algorithms::<u8>().expect("test: distinct names register"); // expect: the test's own precondition
     let mut cost = registry.create("cost-model").expect("test: registered"); // expect: the test's own precondition
-    let unmeasured = lane::Situation { running: Some(lane::Mind { step: Measured::Unmeasured, ..mind(1, 0) }), ready: vec![mind(2, 100)], batch_width: 1, background_owed: false };
+    let unmeasured = lane::Situation { running: Some(lane::Mind { step: initial(Duration::ZERO), ..mind(1, 0) }), ready: vec![mind(2, 100)], batch_width: 1, background_owed: false };
     let (_, admissible) = envelope::<Lane<u8>>(&unmeasured);
     assert_eq!(admissible[cost.choose(&unmeasured, &admissible).index], lane::Action::Switch(0), "no measured step: nothing to seed from, the waiter comes in");
     assert_eq!(cost.param("margin"), None);
@@ -553,12 +559,12 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
             phase: if prompt > 0 { Phase::Prefill { remaining: prompt, at: 0 } } else { Phase::Decode },
             kv_bytes: Measured::Unmeasured,
             cold_bytes: Measured::Unmeasured,
-            remaining: Measured::Value(if prompt > 0 { prompt } else { left }),
-            step: Measured::Value(if prompt > 0 { prefill_token } else { decode }),
-            switch_in: Measured::Value(switch),
-            on_core: Measured::Unmeasured,
-            overhead: if prompt > 0 { Measured::Value(chunk_fixed) } else { Measured::Unmeasured },
-            depth: Measured::Unmeasured,
+            remaining: hers(if prompt > 0 { prompt } else { left }),
+            step: hers(if prompt > 0 { prefill_token } else { decode }),
+            switch_in: hers(switch),
+            on_core: initial(Duration::ZERO),
+            overhead: if prompt > 0 { hers(chunk_fixed) } else { initial(Duration::ZERO) },
+            depth: initial(0.0),
             prefix_hit: Measured::Unmeasured,
         }),
         State::Thinking(_) => None,
@@ -621,7 +627,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
         let waits = minds.iter().enumerate().filter(|(other, _)| Some(*other) != running).filter_map(|(_, state)| if let State::Ready { since, .. } = state { Some(now - *since) } else { None });
         let longest = waits.max().unwrap_or(Duration::ZERO); // unwrap_or: nobody waiting
         worst = worst.max(longest.as_secs_f64() / bound.as_secs_f64());
-        decider.outcome(id, lane::Outcome { tokens: Measured::Value(moved), engine, worst_wait: longest, worst_deadline: bound, switching, served: lane::served(moved, Measured::Value(left_before)) });
+        decider.outcome(id, lane::Outcome { tokens: Measured::Value(moved), engine, worst_wait: longest, worst_deadline: bound, switching, served: lane::served(moved, hers(left_before)) });
     }
     latencies.sort();
     let median = latencies.get(latencies.len() / 2).map(Duration::as_millis); // none when no turn finished
@@ -671,7 +677,7 @@ fn the_stock_linear_learner_learns_the_lane_and_keeps_the_bound() {
 // mind's slack; and (IntelMac, 2026-12-05) an unmeasured Core given the whole batch for its first step.
 #[test]
 fn a_step_is_no_longer_than_the_tightest_other_minds_slack() {
-    let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000, at: 0 }, step: Measured::Value(Duration::from_micros(200)), ..mind(1, 0) };
+    let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000, at: 0 }, step: hers(Duration::from_micros(200)), ..mind(1, 0) };
     let waiter = mind(2, 900); // 100 ms of bound left, less her 10 us switch
     let contended = lane::Situation { running: Some(prefilling), ready: vec![waiter], batch_width: 1, background_owed: false };
     assert_eq!(lane::step_tokens(&contended, &prefilling, BATCH, super::Margin::None), 499, "her slack at 0.2 ms a token");
@@ -679,7 +685,7 @@ fn a_step_is_no_longer_than_the_tightest_other_minds_slack() {
     assert_eq!(lane::step_tokens(&alone, &prefilling, BATCH, super::Margin::None), 4_096, "no one else waits: the whole batch, inside the act bound");
     let overdue = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 1_500)], batch_width: 1, background_owed: false };
     assert_eq!(lane::step_tokens(&overdue, &prefilling, BATCH, super::Margin::None), 1, "no slack left: one token, so she still advances");
-    let unmeasured = Mind { step: Measured::Unmeasured, ..prefilling };
+    let unmeasured = Mind { step: initial(Duration::ZERO), ..prefilling };
     assert_eq!(lane::step_tokens(&contended, &unmeasured, BATCH, super::Margin::None), 1, "the Core's first step moves one token, which measures it");
 }
 
@@ -757,7 +763,7 @@ fn a_prefill_chunk_pays_its_fixed_part_and_is_never_too_small_to_be_worth_it() {
     }
     let Measured::Value(cost) = fit.fit() else { panic!("test: five chunks of different sizes fit") };
     assert!((cost.fixed - 0.012).abs() < 1e-9 && (cost.per_token - 0.0002).abs() < 1e-12 && cost.depth.abs() < 1e-12, "{cost:?}");
-    let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000, at: 0 }, step: Measured::Value(Duration::from_micros(200)), overhead: Measured::Value(Duration::from_millis(12)), ..mind(1, 0) };
+    let prefilling = Mind { phase: Phase::Prefill { remaining: 30_000, at: 0 }, step: hers(Duration::from_micros(200)), overhead: hers(Duration::from_millis(12)), ..mind(1, 0) };
     let roomy = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 900)], batch_width: 1, background_owed: false };
     assert_eq!(lane::step_tokens(&roomy, &prefilling, BATCH, super::Margin::None), 439, "(100 ms of room less 12 ms fixed) at 0.2 ms a token");
     let tight = lane::Situation { running: Some(prefilling), ready: vec![mind(2, 980)], batch_width: 1, background_owed: false };
@@ -827,9 +833,9 @@ fn a_deep_prefill_chunk_is_sized_by_what_its_depth_costs() {
     let at = 158_000;
     let deep = Mind {
         phase: Phase::Prefill { remaining: 6_000, at },
-        step: Measured::Value(Duration::from_secs_f64(cost.per_token_at(at))),
-        overhead: Measured::Value(Duration::from_secs_f64(cost.fixed)),
-        depth: Measured::Value(cost.depth),
+        step: hers(Duration::from_secs_f64(cost.per_token_at(at))),
+        overhead: hers(Duration::from_secs_f64(cost.fixed)),
+        depth: hers(cost.depth),
         ..mind(1, 0)
     };
     let situation = lane::Situation { running: Some(deep), ready: vec![mind(2, 500)], batch_width: 1, background_owed: false };

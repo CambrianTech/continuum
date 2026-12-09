@@ -37,7 +37,7 @@ mod use_case;
 pub use calibration::{Amount, Calibration, CalibrationParams, Fits, Linear, Margin, Rising, Unusable};
 pub use capacity::{Capacity, Lease, Price, Rate};
 pub use chunk_curve::{ChunkAsk, ChunkCurve};
-pub use measured::{Chunk, ChunkCost, ChunkFit, Ewma, Fraction, Measured, Window};
+pub use measured::{Basis, Chunk, ChunkCost, ChunkFit, Ewma, Fraction, Known, Measured, Window};
 pub use algorithms::{Algorithms, Factory, Unknown};
 pub use linear_ucb::{Estimate, Exploration, Featured, LinearUcb, EXPLORING as LINEAR_UCB_EXPLORING, NAME as LINEAR_UCB};
 pub use selection::{Alias, Selected, Selection, NAME as SELECTION};

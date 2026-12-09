@@ -1,60 +1,43 @@
 //! The lane's decisions as a fixed binary layout (decide::packed; Joel, 2026-11-29: no costly encoding on the thread the
 //! GPU waits on). The lane decides at every Core step, so its log is the largest a node writes: in MessagePack about
-//! 1,350 bytes a decision, walked field by field. Here a mind is 120 fixed bytes, a situation an 8-byte head and its
-//! minds (bounded by `SLOTS`), an outcome 56 bytes; four minds come to 488.
+//! 1,350 bytes a decision, walked field by field. Here a mind is 128 fixed bytes, a situation an 8-byte head and its
+//! minds (bounded by `SLOTS`), an outcome 56 bytes; four minds come to 520.
 //!
-//! A mind: its key (16 bytes), urgency, phase, two flag bytes saying which of the ten values that may be absent or not
-//! yet measured are present, her tenure on the Core in whole milliseconds (4 bytes, once padding: a record written
-//! before it has the flag clear and reads her tenure as not measured), then twelve 8-byte fields. A deadline of `Duration::MAX` in an outcome (no
-//! bounded mind waiting) is its own flag: the value it means, kept exactly.
+//! A mind: its key (16 bytes), urgency, phase, a flag byte saying which of her four facts that may be absent are present,
+//! a pad byte, a basis word (two bits for each of the six costs her history answered: hers, this Core's, or the
+//! initial), two pad bytes, then thirteen 8-byte fields. A deadline of `Duration::MAX` in an outcome (no bounded mind
+//! waiting) is its own flag: the value it means, kept exactly.
 
 use std::fmt::Debug;
 use std::time::Duration;
 
 use crate::component::Urgency;
 
-use super::super::measured::Measured;
+use super::super::measured::{Basis, Known, Measured};
 use super::super::packed::{put_duration, put_f64, put_u64, Bytes, Packed, Unpackable};
 use super::lane::{Action, Lane, Mind, Outcome, Phase, Situation, SLOTS};
 
 /// The bytes one mind takes.
-const MIND: usize = 24 + 12 * 8;
+const MIND: usize = 24 + 13 * 8;
 
-/// A mind's flag bits: which of its optional values are present.
+/// A mind's flag bits: which of her facts that may be absent are present.
 const DEADLINE: u8 = 1;
 const KV: u8 = 1 << 1;
 const COLD: u8 = 1 << 2;
-const REMAINING: u8 = 1 << 3;
-const STEP: u8 = 1 << 4;
-const SWITCH_IN: u8 = 1 << 5;
-const OVERHEAD: u8 = 1 << 6;
-const PREFIX_HIT: u8 = 1 << 7;
-/// The second flag byte's bits.
-const CHUNK_CURVE: u8 = 1;
-const ON_CORE: u8 = 1 << 1;
+const PREFIX_HIT: u8 = 1 << 3;
 
 fn flag<T>(measured: &Measured<T>, bit: u8) -> u8 {
-    if matches!(measured, Measured::Value(_)) {
-        bit
-    } else {
-        0
+    match measured {
+        Measured::Value(_) => bit,
+        Measured::Unmeasured => 0,
     }
 }
 
-fn measured_u64(m: Measured<u64>) -> u64 {
-    m.value().unwrap_or(0) // unwrap_or: the flag byte says whether it was measured
-}
-
-fn measured_duration(out: &mut Vec<u8>, m: Measured<Duration>) -> Result<(), Unpackable> {
-    put_duration(out, m.value().unwrap_or(Duration::ZERO)) // unwrap_or: the flag byte says whether it was measured
-}
-
-/// Her tenure in whole milliseconds (the lane's history says it in them, `LaneHistory::fill`), refused past what four
-/// bytes hold (49 days on one Core without a switch); zero when not measured, which the flag byte says.
-fn tenure_ms(on_core: Measured<Duration>) -> Result<u32, Unpackable> {
-    match on_core {
-        Measured::Value(held) => u32::try_from(held.as_millis()).map_err(|_| Unpackable::Malformed),
-        Measured::Unmeasured => Ok(0),
+/// An absent fact's bytes: zero, which its flag bit marks as absent.
+fn fact<T: Copy>(measured: Measured<T>, absent: T) -> T {
+    match measured {
+        Measured::Value(value) => value,
+        Measured::Unmeasured => absent,
     }
 }
 
@@ -63,6 +46,23 @@ fn read_measured<T>(present: bool, value: T) -> Measured<T> {
         Measured::Value(value)
     } else {
         Measured::Unmeasured
+    }
+}
+
+fn basis_tag(basis: Basis) -> u16 {
+    match basis {
+        Basis::Hers => 0,
+        Basis::Core => 1,
+        Basis::Initial => 2,
+    }
+}
+
+fn basis_of(word: u16, at: u32) -> Result<Basis, Unpackable> {
+    match (word >> (2 * at)) & 0b11 {
+        0 => Ok(Basis::Hers),
+        1 => Ok(Basis::Core),
+        2 => Ok(Basis::Initial),
+        _ => Err(Unpackable::Malformed),
     }
 }
 
@@ -90,28 +90,30 @@ fn pack_mind<K: Copy + Into<[u8; 16]>>(mind: &Mind<K>, out: &mut Vec<u8>) -> Res
         Phase::Prefill { remaining, at } => (0u8, remaining, at),
         Phase::Decode => (1, 0, 0),
     };
-    let flags = u8::from(mind.deadline.is_some()) * DEADLINE
-        | flag(&mind.kv_bytes, KV)
-        | flag(&mind.cold_bytes, COLD)
-        | flag(&mind.remaining, REMAINING)
-        | flag(&mind.step, STEP)
-        | flag(&mind.switch_in, SWITCH_IN)
-        | flag(&mind.overhead, OVERHEAD)
-        | flag(&mind.prefix_hit, PREFIX_HIT);
-    out.extend_from_slice(&[urgency_tag(mind.urgency), phase, flags, flag(&mind.depth, CHUNK_CURVE) | flag(&mind.on_core, ON_CORE)]);
-    out.extend_from_slice(&tenure_ms(mind.on_core)?.to_le_bytes());
+    let flags = (u8::from(mind.deadline.is_some()) * DEADLINE) | flag(&mind.kv_bytes, KV) | flag(&mind.cold_bytes, COLD) | flag(&mind.prefix_hit, PREFIX_HIT);
+    let bases = [mind.remaining.basis(), mind.step.basis(), mind.switch_in.basis(), mind.overhead.basis(), mind.on_core.basis(), mind.depth.basis()]
+        .into_iter()
+        .enumerate()
+        .fold(0u16, |word, (at, basis)| word | basis_tag(basis) << (2 * at));
+    out.extend_from_slice(&[urgency_tag(mind.urgency), phase, flags, 0]);
+    out.extend_from_slice(&bases.to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
     put_duration(out, mind.waited)?;
-    put_duration(out, mind.deadline.unwrap_or(Duration::ZERO))?; // unwrap_or: the flag byte says whether she has one
+    put_duration(out, match mind.deadline {
+        Some(bound) => bound,
+        None => Duration::ZERO, // the flag byte says she has none
+    })?;
     put_u64(out, prefill_left);
     put_u64(out, prefill_at);
-    put_u64(out, measured_u64(mind.kv_bytes));
-    put_u64(out, measured_u64(mind.cold_bytes));
-    put_u64(out, measured_u64(mind.remaining));
-    measured_duration(out, mind.step)?;
-    measured_duration(out, mind.switch_in)?;
-    measured_duration(out, mind.overhead)?;
-    put_f64(out, mind.prefix_hit.value().unwrap_or(0.0)); // unwrap_or: the flag byte says whether it was measured
-    put_f64(out, mind.depth.value().unwrap_or(0.0)); // unwrap_or: the second flag byte says whether it was measured
+    put_u64(out, fact(mind.kv_bytes, 0));
+    put_u64(out, fact(mind.cold_bytes, 0));
+    put_u64(out, mind.remaining.value());
+    put_duration(out, mind.step.value())?;
+    put_duration(out, mind.switch_in.value())?;
+    put_duration(out, mind.overhead.value())?;
+    put_duration(out, mind.on_core.value())?;
+    put_f64(out, fact(mind.prefix_hit, 0.0));
+    put_f64(out, mind.depth.value());
     Ok(())
 }
 
@@ -120,14 +122,15 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
     for byte in &mut key {
         *byte = b.u8()?;
     }
-    let (urgency, phase, flags, more) = (urgency_of(b.u8()?)?, b.u8()?, b.u8()?, b.u8()?);
-    let tenure = u32::from_le_bytes([b.u8()?, b.u8()?, b.u8()?, b.u8()?]);
+    let (urgency, phase, flags, _pad) = (urgency_of(b.u8()?)?, b.u8()?, b.u8()?, b.u8()?);
+    let bases = u16::from_le_bytes([b.u8()?, b.u8()?]);
+    let _pad = (b.u8()?, b.u8()?);
     let has = |bit: u8| flags & bit != 0;
     let waited = b.duration()?;
     let deadline = b.duration()?;
     let (prefill_left, prefill_at) = (b.u64()?, b.u64()?);
     let (kv, cold, remaining) = (b.u64()?, b.u64()?, b.u64()?);
-    let (step, switch_in, overhead) = (b.duration()?, b.duration()?, b.duration()?);
+    let (step, switch_in, overhead, on_core) = (b.duration()?, b.duration()?, b.duration()?, b.duration()?);
     let (prefix_hit, depth) = (b.f64()?, b.f64()?);
     Ok(Mind {
         mind: K::from(key),
@@ -141,12 +144,12 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
         },
         kv_bytes: read_measured(has(KV), kv),
         cold_bytes: read_measured(has(COLD), cold),
-        remaining: read_measured(has(REMAINING), remaining),
-        step: read_measured(has(STEP), step),
-        switch_in: read_measured(has(SWITCH_IN), switch_in),
-        on_core: read_measured(more & ON_CORE != 0, Duration::from_millis(u64::from(tenure))),
-        overhead: read_measured(has(OVERHEAD), overhead),
-        depth: read_measured(more & CHUNK_CURVE != 0, depth),
+        remaining: Known::new(remaining, basis_of(bases, 0)?),
+        step: Known::new(step, basis_of(bases, 1)?),
+        switch_in: Known::new(switch_in, basis_of(bases, 2)?),
+        overhead: Known::new(overhead, basis_of(bases, 3)?),
+        on_core: Known::new(on_core, basis_of(bases, 4)?),
+        depth: Known::new(depth, basis_of(bases, 5)?),
         prefix_hit: read_measured(has(PREFIX_HIT), prefix_hit),
     })
 }
@@ -156,7 +159,7 @@ impl<K> Packed for Lane<K>
 where
     K: Copy + Debug + PartialEq + Send + 'static + Into<[u8; 16]> + From<[u8; 16]>,
 {
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     /// A head (running present, ready count, background owed, padding, batch width) and at most SLOTS + 1 minds.
     const SITUATION: usize = 8 + (SLOTS + 1) * MIND;
     /// A flag word, tokens, engine, worst wait, worst deadline, switching, served.
@@ -187,12 +190,12 @@ where
         let unbounded = o.worst_deadline == Duration::MAX;
         let flags = u64::from(matches!(o.tokens, Measured::Value(_))) | u64::from(matches!(o.served, Measured::Value(_))) << 1 | u64::from(unbounded) << 2;
         put_u64(out, flags);
-        put_u64(out, o.tokens.value().unwrap_or(0)); // unwrap_or: the flag word says whether it was measured
+        put_u64(out, fact(o.tokens, 0));
         put_duration(out, o.engine)?;
         put_duration(out, o.worst_wait)?;
         put_duration(out, if unbounded { Duration::ZERO } else { o.worst_deadline })?;
         put_duration(out, o.switching)?;
-        put_f64(out, o.served.value().unwrap_or(0.0)); // unwrap_or: the flag word says whether it was measured
+        put_f64(out, fact(o.served, 0.0));
         Ok(())
     }
 
@@ -254,6 +257,8 @@ mod tests {
 
     fn mind(n: u8, phase: Phase, measured: bool) -> Mind<Key> {
         let value = |v| if measured { Measured::Value(v) } else { Measured::Unmeasured };
+        let basis = if measured { Basis::Hers } else { Basis::Initial };
+        let known = |v| Known::new(v, basis);
         Mind {
             mind: Key([n; 16]),
             urgency: Urgency::Want,
@@ -262,18 +267,18 @@ mod tests {
             phase,
             kv_bytes: value(400_000_000),
             cold_bytes: value(0),
-            remaining: value(300),
-            step: if measured { Measured::Value(Duration::from_micros(437)) } else { Measured::Unmeasured },
-            switch_in: if measured { Measured::Value(Duration::from_millis(3)) } else { Measured::Unmeasured },
-            on_core: if measured { Measured::Value(Duration::from_millis(41)) } else { Measured::Unmeasured },
-            overhead: if measured { Measured::Value(Duration::from_millis(127)) } else { Measured::Unmeasured },
-            depth: if measured { Measured::Value(2.4e-8) } else { Measured::Unmeasured },
+            remaining: Known::new(300, if measured { Basis::Core } else { Basis::Initial }),
+            step: known(Duration::from_micros(437)),
+            switch_in: known(Duration::from_millis(3)),
+            on_core: known(Duration::from_millis(41)),
+            overhead: known(Duration::from_millis(127)),
+            depth: Known::new(2.4e-8, basis),
             prefix_hit: if measured { Measured::Value(0.9) } else { Measured::Unmeasured },
         }
     }
 
     // what this catches (Joel, 2026-11-29: no costly encoding): a lane layout that does not read back what the lane saw
-    // (a measured value read as unmeasured or the reverse, a phase or a slot lost), that grows past the size it declares,
+    // (a cost's basis read as another, a value lost, a phase or a slot lost), that grows past the size it declares,
     // or that loses the meaning of an unbounded deadline. A situation with a running mind and three ready ones, measured
     // and not, packed from a real lane decision; its outcome with no bounded mind waiting.
     #[test]
