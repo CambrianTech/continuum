@@ -83,6 +83,8 @@ impl UnifiedTier<'_, '_> {
             way = ?way,
             carried = ?carried,
             bytes = bytes,
+            kept_rows = traffic.kept_rows,
+            rebind = ?matches!(direction, Direction::In).then_some(self.last_rebind).flatten(),
             took = ?took,
             reads = reads,
             into_moves = total.into.moves,

@@ -331,7 +331,17 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         if self.streams.iter().flatten().any(|held| held.persona == mind.persona) {
             return Err(refused(mind, "already bound"));
         }
-        let slot = self.streams.iter().position(Option::is_none).ok_or_else(|| refused(mind, "the occupant has not moved out"))?;
+        // her own stream when it is free: the fork keeps the rows she left there (persona_kept), so binding her back
+        // copies only what changed since; any other stream copies her whole (the M5, 2026-12-09: 80,630 moves, 23.7 TB,
+        // 859 s of 146 min, every bind into the first free stream)
+        let home = match blocks.saved {
+            Saved::From(left) => usize::try_from(left.seq()).ok().filter(|&at| self.streams.get(at).is_some_and(Option::is_none)),
+            Saved::Never | Saved::Restored => None,
+        };
+        let slot = match home {
+            Some(at) => at,
+            None => self.streams.iter().position(Option::is_none).ok_or_else(|| refused(mind, "the occupant has not moved out"))?,
+        };
         let stream = stream_at(slot);
         // A mind with nothing to bind starts on this stream as it is, so it must hold nothing (the
         // context may have been in use before this tier wrapped it). The engine's own memory is the
