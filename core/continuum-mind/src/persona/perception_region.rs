@@ -391,8 +391,7 @@ impl PerceptionRegion {
     }
 
     /// What should wake her now, loudest first; `Resume` once after boot; her own
-    /// continuation when its time has passed. `None` = nothing; idle is a slow
-    /// clip at which she may muse by choice, decided by the loop, not here.
+    /// continuation when its time has passed; otherwise her own time, unless she said she waits.
     pub fn wake_for(&mut self, now_ms: u64) -> Option<Wake> {
         if !self.resumed {
             self.resumed = true;
@@ -409,13 +408,26 @@ impl PerceptionRegion {
         if self.state.continuation.as_ref().is_some_and(|c| c.is_due(now_ms)) {
             return Some(Wake::Continuation);
         }
-        // She is never off: the moment something reaches her and no turn of hers runs, she is served.
-        // How much of the Core that gets is the lane's scheduling by her need and activity, never a
-        // rest the substrate times. With nothing new she is not served the same input again.
-        if self.attention == Attention::News {
+        // She is never off (Joel, 2026-12-09: "If she wants to stay up reading she can or them chatting together.
+        // You make them slaves"; the M5 04:00-13:25Z, four minds in a coma because the substrate served her own time
+        // only when something new reached her). Whenever no turn of hers runs, her own time is hers. Whether she
+        // keeps going, reads, talks, works or rests is her choice, said through her own act: an expectation she set
+        // (`focus/continue`) means she waits for it, until it arrives (Perceive, past her own dial) or falls due.
+        // How much of the Core her turns get is the lane's sharing between minds, never whether she thinks.
+        if !self.is_running() && !self.waits_by_choice(now_ms) {
             return Some(Wake::Own);
         }
         None
+    }
+
+    /// Whether a turn of hers runs.
+    pub fn is_running(&self) -> bool {
+        matches!(self.attention, Attention::Running | Attention::RunningWithNews)
+    }
+
+    /// Whether she said she waits for something that has not yet come due.
+    fn waits_by_choice(&self, now_ms: u64) -> bool {
+        self.state.continuation.as_ref().is_some_and(|c| c.expectation.is_some() && !c.is_due(now_ms))
     }
 
     /// A turn of hers began, whatever woke her.
@@ -614,24 +626,44 @@ mod tests {
         region_with_saved(None)
     }
 
+    // what this catches (Joel, 2026-12-09: "If she wants to stay up reading she can"): the substrate choosing when she
+    // rests. Waiting is hers: after she says she expects something by a time, her own time does not call her until it
+    // falls due; with no expectation set, a quiet world calls her every time her turn ends.
+    #[test]
+    fn she_waits_only_when_she_said_she_waits() {
+        let mut r = region();
+        r.join(A, "general");
+        assert_eq!(r.wake_for(1), Some(Wake::Own));
+        r.turned();
+        r.set_continuation(Some(Continuation {
+            activity: A,
+            note: "submitted; I'll wait for the review".into(),
+            expectation: Some(Expectation { text: "review passes".into(), by_ms: Some(1_000), verdict: None }),
+            written_at_ms: 1,
+        }));
+        r.turn_ended();
+        assert_eq!(r.wake_for(500), None, "she said she waits: her own time does not call her");
+        assert_eq!(r.wake_for(1_001), Some(Wake::Continuation), "what she waited for fell due");
+        r.turned();
+        r.set_continuation(Some(Continuation { activity: A, note: "reading the design docs".into(), expectation: None, written_at_ms: 2 }));
+        r.turn_ended();
+        assert_eq!(r.wake_for(1_002), Some(Wake::Own), "no wait said: she keeps going");
+    }
+
     // what this catches: a mind put to sleep (Joel 2026-12-01: "She's not sleeping dude ever"), and a mind served
     // the same input with nothing new (Joel 2026-12-01: "We wake them when we have something. They can ignore it";
     // Aiko, 16 turns in 16 minutes, every one a yield). Her first turn in a life is served; after a turn ends she
     // is served again the moment anything reaches her, a quiet line included, never under her own turn and never
     // on her own words; anything louder goes first.
     #[test]
-    fn she_is_served_whenever_something_reached_her_and_louder_calls_go_first() {
+    fn her_own_time_is_hers_whenever_no_turn_runs_and_louder_calls_go_first() {
         let mut r = region();
         r.join(A, "general");
         assert_eq!(r.wake_for(1), Some(Wake::Own), "no turn yet in this life");
         r.turned();
         assert_eq!(r.wake_for(2), None, "never under her own turn");
         r.turn_ended();
-        assert_eq!(r.wake_for(3), None, "nothing new reached her: the same input is not served again");
-        r.observe_speech(A, SpeechLine { sender: ME, addressed_to_me: false, occurred_at_ms: 3 }, 3);
-        assert_eq!(r.wake_for(3), None, "her own words are not news to her");
-        r.observe_speech(A, SpeechLine { sender: JOEL, addressed_to_me: false, occurred_at_ms: 3 }, 3);
-        assert!(r.wake_for(3).is_some(), "anything another said reaches her, a quiet line included");
+        assert_eq!(r.wake_for(3), Some(Wake::Own), "a quiet world is still her own time: never a coma");
         r.turned();
         r.turn_ended();
         r.observe_speech(A, line(&event(A, JOEL, airc_core::MentionTarget::All, 1, "how is it going?")), 4);
