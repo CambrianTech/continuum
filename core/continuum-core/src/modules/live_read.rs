@@ -270,10 +270,10 @@ impl continuum_kernel::sdk_codegen::ActionCommand for LiveReadCommand {
 
     async fn run(
         &self,
-        _ctx: continuum_kernel::sdk_codegen::Ctx,
+        ctx: &continuum_kernel::sdk_codegen::Ctx,
         params: Self::Params,
     ) -> Result<Self::Output, continuum_kernel::sdk_codegen::CommandError> {
-        self.read(&params).await.map_err(|e| continuum_kernel::sdk_codegen::CommandError::InvalidInput(e))
+                self.read(&params).await.map_err(|e| continuum_kernel::sdk_codegen::CommandError::Invalid(e))
     }
 }
 
@@ -292,22 +292,22 @@ mod tests {
 
     #[test]
     fn parse_since_numeric_returns_timestamp() {
-        assert_eq!(parse_since("1700000000").unwrap(), Some(1_700_000_000));
+        assert_eq!(parse_since("1700000000").unwrap(), Some(SinceMode::BootTimestamp(1_700_000_000)));
     }
 
     #[test]
     fn parse_since_duration_minutes() {
-        assert_eq!(parse_since("5m").unwrap(), Some(300_000));
+        assert_eq!(parse_since("5m").unwrap(), Some(SinceMode::DurationMs(300_000)));
     }
 
     #[test]
     fn parse_since_duration_hours_and_minutes() {
-        assert_eq!(parse_since("1h30m").unwrap(), Some(5_400_000));
+        assert_eq!(parse_since("1h30m").unwrap(), Some(SinceMode::DurationMs(5_400_000)));
     }
 
     #[test]
     fn parse_since_duration_days() {
-        assert_eq!(parse_since("2d").unwrap(), Some(172_800_000));
+        assert_eq!(parse_since("2d").unwrap(), Some(SinceMode::DurationMs(172_800_000)));
     }
 
     #[test]
@@ -329,6 +329,6 @@ mod tests {
     fn parse_since_large_number_is_timestamp_not_duration() {
         let result = parse_since("1700000000000");
         assert!(result.is_ok());
-        assert_eq!(result.unwrap(), Some(1_700_000_000_000));
+        assert_eq!(result.unwrap(), Some(SinceMode::BootTimestamp(1_700_000_000_000)));
     }
 }
