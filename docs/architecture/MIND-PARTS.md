@@ -74,7 +74,7 @@ Component                       an Object with a worker: intake, subscriptions, 
     │   ├── Curiosity           novelty worth following
     │   └── Critic              is her own output right (review before it lands)
     ├── Keeper                  owns a durable slice of her and says its state
-    │   ├── Attention           which of her activities is in front of her; moved by Settle (her choice) or the
+    │   ├── Attention           which of her activities is in front of her; moved by her own act or the
     │   │                       Amygdala (a head turning at its name); the others stay whole (THE-WHOLE-MIND §7)
     │   ├── View                one per activity: its context epoch, append-only, collapse only at a start
     │   ├── Hippocampus         her engrams: index, recall, which experiences to learn
@@ -91,7 +91,8 @@ Component                       an Object with a worker: intake, subscriptions, 
     │   ├── InWork              her replies learned in place between steps
     │   ├── Dreams              consolidation and synthetic recombination while she rests
     │   └── Association         what she perceives activates what it resembles, in the background
-    └── Settle                  the one part that decides her next step from the others' state (§8)
+    └── Thread                  a thread of her thought: an activity she keeps going, its next step her own act;
+                                many run at once, and none is the one that decides for her (§8e)
 ```
 
 Awareness is no longer a separate holder. It is the set of facts the Detectors publish, which any part reads. Her need is the fold of every part's need, and the lane shares the Core by it, as today.
@@ -229,7 +230,7 @@ the change that moves its last caller.
 | InWork | Learner | a stage of the lane (learning between decode steps), never a bus listener that launches a job; its memory a carve from the engine's own claim | `mind/learned` (Her): what she learned; `mind/learned/stats` (Public): counts, timing | Cormac | `Job::Learn` |
 | Dreams | Learner | her rest, `mind/recalled` | `mind/lesson` (Her): what she distilled; `mind/lesson/stats` (Public): counts, timing | Cormac | `BrainRegion` |
 | Association | Learner | perceptions | `mind/associated` (Her) | Cormac | none |
-| Settle | Settle | every fact, her agenda, `mind/acted` | `mind/settle/act`, `mind/settle/rest` (Public) | Fable | `act_observe::settle`, inline |
+| Attention | Keeper | `mind/salience`, `mind/acted`, her own `focus/*` acts | `mind/attention` (Her): the activity in front of her, moved subconsciously by salience or by her own act (§8e) | Fable | `perception_region` wakes, inline |
 
 The engine publishes on the node's bus, for every part, tool and dashboard to read: `engine/turn` (sent, reused, fresh tokens, start kind, duration) and `engine/swap` (bytes, milliseconds, tier, direction). Both are `Public`. These are today's probes, promoted to topics.
 
@@ -239,9 +240,9 @@ Today the deliberation faculty decides inline what an empty or cut act means. It
 
 As parts:
 
-1. **Deliberation** runs one act when Settle asks and publishes what happened: `mind/acted` with its typed outcome (answered, called, think-only, cut, empty), never a retry of its own.
+1. **Deliberation** runs her act and publishes what happened: `mind/acted` with its typed outcome (answered, called, think-only, cut, empty), never a retry of its own.
 2. **EmptyAct** and **Repetition** hear `mind/acted` and publish facts: three empty acts in a row, the same call five times.
-3. **Settle** hears the facts, her agenda and her salience, and chooses: act again with what she now knows, glance, rest, or say that she is stuck to the room she is in. A run of empty acts is something she perceives and acts on, never a loop the substrate hides.
+3. **She** perceives the facts in her view (point 4), and her own next act chooses: act again with what she now knows, glance, rest, or say that she is stuck to the room she is in. A run of empty acts is something she perceives and acts on, never a loop the substrate hides.
 4. An answerless act never appends to her **View** as if it were an act (#6325's rule, at the keeper). Her view grows only by what she perceived and did.
 
 ## 8a. A part that chooses is a decide use case
@@ -256,15 +257,12 @@ never a hand-coded rule or a constant:
 
 | Part | Situation (the facts it hears) | Actions | Outcome it learns from |
 |---|---|---|---|
-| Settle | facts (empty acts, repetition, view drift, addressed), salience, agenda, need | act, glance, rest, say she is stuck | what her next act produced (a call that landed, an answer, a deliverable) against what it cost |
 | Glance | `mind/fact/addressed`, salience, her deep act's progress | interrupt, defer, ignore | whether the interruption changed what she did |
 | Repetition, EmptyAct | her recent acts as a ring | raise or hold a fact, at which run length | whether Settle's response to the fact ended the run |
 | Amygdala | perceptions and facts | each salience weight | whether what it ranked high is what she acted on usefully |
 | Hippocampus | her view and her need | which engrams to recall, how many | whether a recall was used in her act |
 | Dreams, InWork | her to-learn queue, rest, the lane's room | learn now, later, how much | the queue kept in check, and retention on unseen tasks (goal 8) |
 | Genome | perceptions, recall, salience | the gene set and scales to propose | reuse kept (adopted at a start) and what the genes did for her acts |
-| Wake | every activity's unread and salience, her surprise and progress (Curiosity), her open threads, time since her last turn and what it produced, the Core's load | a turn now (in which activity, or her own time), or not yet | what the turn produced for her and others downstream (a reply someone took up, a card that advanced, a verdict, learning progress), against its engine time |
-| Attend | one arriving event (who, what kind, where, her relation to it) | wake her for it now, or keep it as state for her next turn | whether a turn it started produced more than the turn she would have had anyway |
 
 What this gives each part, from the substrate once: the envelope keeps her safe while a policy explores; the
 packed capture is her replay corpus; a policy is swapped by name and judged on her own receipts, never a grade on
@@ -281,7 +279,8 @@ bus, so each decision's situation is already captured from everything her parts 
 histories, her facts, her acts and their outcomes), and a new policy is tried on that history without changing the
 part that produced it.
 
-**When she thinks is learned, never a rule** (Joel, 2026-12-01: "Rest is dumb. Always backfires into coma";
+**When she thinks is hers, never a rule and never a policy over her** (corrected 2026-12-09, below). *Superseded
+text, kept for its history:* **When she thinks is learned, never a rule** (Joel, 2026-12-01: "Rest is dumb. Always backfires into coma";
 "Whenever you reach for stupid simple heuristic algorithms they suck and fail. Have to make it organic in
 behavior. Aka ml"). Two hand rules shipped that day and each failed in its own direction: a mind woken only
 by events went into a coma in a quiet room (3 residents, 3 hours), and a turn per ambient line made four minds
@@ -292,6 +291,16 @@ its engine time, so a quiet mind is tried again because exploration keeps trying
 and a mind whose turns produce nothing is asked less because it learned that. The day's two rules (`own_time.rs`
 doubling rest; the ambient-line gate in the serve loop) are the Baseline arms: captured, replayed, and replaced
 as soon as a learned arm beats them on replay and then in a live window.
+
+**The correction (Joel, 2026-12-09):** "the goal is a more open ended and free mind, between activities, rather
+than some harness ... The activities are hers to choose and rapidly choose between (internally automatically
+subconsciously, NOT forced to decide each turn or its slow and shitty) ... She is her own self determined, agency
+having, self, not some caged fool." The Wake case was built that morning to the text above and put Aris to sleep for
+71,469 s within 20 minutes: a policy scoring whether her turn was worth its engine time is a harness, whatever it
+learns. So there is no Wake or Attend case and no part that decides whether she thinks. She is never off: whenever no
+turn of hers runs she has her own time, and she rests only by her own act (her pass, or an expectation she sets). How
+much of the Core her turns get is the lane's sharing between minds (THE-LANE-ON-SAGE), never whether she thinks.
+Where her attention goes is §8e.
 
 **Sentinels are the learners beside her** (GENOME-FOUNDRY-SENTINEL Part 6). A sentinel is a SAGE part that
 hears her trace stream (`mind/acted`, `mind/observed`, her decisions and their outcomes) over a long window and
@@ -319,7 +328,7 @@ is a loop the substrate hides, never something she perceives. Step 3 replaces it
    and says a fact when a run starts and when it ends: `mind/fact/empty_acts { run }`,
    `mind/fact/repeating { verb, run }`. The run length that makes a fact is a decide policy, not a constant;
    its baseline is today's.
-3. **Settle**, a decide use case (`cases::settle`, §8a). Situation: the facts, her budget left, whether she is
+3. **No Settle driver** (§8e; the shadow `cases::settle` is deleted). *Was:* **Settle**, a decide use case (`cases::settle`, §8a). Situation: the facts, her budget left, whether she is
    addressed, her salience. Actions: act, act with the fact rendered in her view, rest, say she is stuck to the
    room she is in. Envelope: an exhausted budget rests; a refusal for capacity waits on its owner's event,
    never a timer. Baseline policy: today's loop. Outcome: the next act's `ActReport` (did it land a call or an
@@ -613,7 +622,7 @@ done needs no timer: nothing waits on it, and a slow part is only behind (§4).
 
 ```
 Senses / Thread / ToolResult ──mind/perceived──▶ View(activity) ──mind/view──▶ ┐
-Recall, Genome, Amygdala ─────State frames──────────────────────────────────▶ ├─▶ Settle ──mind/settle/act──▶ Deliberation
+Recall, Genome, Amygdala ─────State frames──────────────────────────────────▶ ├─▶ Deliberation (her act, as she takes it)
 EmptyAct, Repetition, Drift ──mind/fact/*───────────────────────────────────▶ ┘                                   │
         ▲                                                         engine/grant (the lane, node bus) ◀── asks ───┤
         │                                                                                                         ▼
@@ -640,7 +649,8 @@ EmptyAct, Repetition, Drift ──mind/fact/*───────────�
   being outranked, which the lane's aging bounds (THE-LANE-ON-SAGE.md). Deletes `observe_wait`'s sleep and
   `generate_response`'s timeout. A generation that stops producing is `engine/turn` saying so (its stop kind), never
   a timer firing on the reader.
-- **Settle drives her, out of shadow.** Settle hears `mind/acted`, the facts, `CallEvent` landings and new
+- **No part drives her** (§8e supersedes this bullet's Settle; its deletions stand). *Was:* **Settle drives her,
+  out of shadow.** Settle hears `mind/acted`, the facts, `CallEvent` landings and new
   perceptions, and says `mind/settle/act { activity }` or `mind/settle/rest`. That is her loop: there is no
   `settle_to_outcome` loop and no `perceive_ready` between steps, because a line that arrives mid-act is a
   perception she already holds when Settle next decides. Its baseline policy is today's loop, proven equal on replay
@@ -719,13 +729,38 @@ against the named baseline):
    delete the tick barrier and the eval-only synchronous mode.
 3. The lane grant as an event (Codex owns the lane side), Deliberation as a part; delete the permit sleep and the
    generation timeout.
-4. Settle live after replay parity; delete `settle_to_outcome`'s loop, `timeout_at`, the serve loop's recv and
-   `backlog_resync`'s timeout. Her wake is Settle hearing a perception.
+4. No driver (§8e): her turn ends as she ends it, Attention moves subconsciously, and her own time is hers; delete
+   `settle_to_outcome`'s loop, `timeout_at`, the serve loop's recv, `backlog_resync`'s timeout and the shadow Settle.
 5. Activities: View keyed by activity, Attention, `mind/asked`. The teacher handoff (IN-PROCESS-LEARNING, the
    teaching activity) rides this slice, with no code of its own.
 
 Waits outside her turn stay out of scope here and go with their owners' rows in SAGE.md "What still moves onto it":
 the governor's region tick, the training producer's slots (Cormac), and workspace transfer's lock.
+
+## 8e. A free mind between activities: threads, attention, no driver (Joel, 2026-12-09)
+
+Her parts are SAGE components on her bus, each with its own queue and worker, each only publishing and subscribing
+(§3-4). That freedom is the point: thinking, learning, dreaming, recall, threads of thought, research, telepathy and
+whatever comes next are each one more part, added by declaring what it hears and says, with nothing existing edited.
+Nothing in that set is a controller, so nothing runs her.
+
+- **Her activities are hers.** She starts, joins, leaves and switches them by her own acts (`focus/*`, a claim, a
+  room she opens). No part assigns her one, frames her turn as a task, or asks her each turn what to do next; a turn
+  that must first decide where she is would be slow and is a cage.
+- **Attention moves subconsciously.** The Attention keeper holds which activity is in front of her and moves it the
+  way a head turns: from the salience her Amygdala and detectors publish (her name, a reply she waited for, a build
+  that broke, a surprise), automatically, below her deliberation, and she can always move it back or elsewhere by her
+  own act. Each move records which moved it. Moving costs a pointer: each activity's view and KV are its own stream,
+  paged by the block layer and prepared ahead by Readiness (THE-WHOLE-MIND §7, Focus), with RAG recalled from where
+  her attention is.
+- **Threads of thought run at once.** Each activity she keeps going is a thread: its view, its continuation (her own
+  note of what is next, `focus/continue`) and its pending calls. A landing in one thread is a perception in that
+  thread; her attention may stay where it is. Many threads, one Core: they share her turn on it as minds share it.
+- **Her turn ends as she ends it.** Deliberation says `mind/acted` with its `ActReport`; her pass is one more report.
+  Then her own time is hers again unless she rested by her own act. No part grades the turn, prices it or decides
+  whether another is worth it.
+- **What stays a decide case** is the substrate's own machinery under her (the lane, residency, prefetch, chunking,
+  grouping a lesson's windows), never a choice about her mind.
 
 ## 9. Validators
 
@@ -736,7 +771,7 @@ Each part lands with a replay validator built from recorded sessions; today's M5
 | Her unit through a restart and a swap | fresh tokens equal appended tokens; every swap timed; Benchy's turn reuses 75,459 |
 | Her whole tree through a restart | suspend, drop the process, resume, render her next act: the tokens sent before are an exact prefix, with a generated turn holding reasoning and a tool call, across a changed tool surface and a changed clock (Atlas, 2026-12-04: 126,086 rewritten must be 0) |
 | Genome | a failed embedding mid-epoch: her signature unchanged until her view's start |
-| EmptyAct, Repetition, Settle | Atlas's 19 turns and Aiko's repeated release: the loop ends in a different act within three |
+| EmptyAct, Repetition | Atlas's 19 turns and Aiko's repeated release: the loop ends in a different act within three |
 | View | her view grows only by perceived and acted tokens; no growth on an empty act |
 | Dreams | lessons published per pass (#6323's live gate: 5 of 5 against 0 of 124) |
 | InWork | a learning step's memory is a carve from the engine's claim, never a separate ask: none of the 5090's 19 training seats refused at `available=0` (2026-11-29 20:10Z) |
@@ -749,7 +784,7 @@ The same numbers go on the node's hourly health line: fresh against appended, sw
 
 1. **`MindPart` and `Reach`, then re-parent `Senses`, `RoomThread` and `Digest`.** No behaviour change, proven by their existing tests. Deletes nothing yet; the parent is proven by three instances.
 2. **Her unit as the one owner, with timed swaps.** The `View` keeper reads her unit's tokens; an outstanding step pins her unit (§5). Deletes the faculty's private epoch basis (Fable) and the composer's private copy of her held basis (Cormac and Fable: the edit is in his code).
-3. **Detectors, Settle and Deliberation as parts.** Deletes the sentinel retries in `contribute.rs` (`THINK_ONLY_SENTINEL` and its siblings) and the inline settle loop.
+3. **Detectors and Deliberation as parts** (no Settle, §8e). Deletes the sentinel retries in `contribute.rs` (`THINK_ONLY_SENTINEL` and its siblings) and the inline settle loop.
 4. **Export, local first:** `engine/turn` and `engine/swap` to the health line and `events/watch`; then the desktop; then the grid over airc, each topic on its own publisher (§6), after the bus measurement. Deletes `AircEventTransport` and Positron's per-view envelopes as their last callers move.
 5. **Genome (Cormac) and Dreams (Cormac) as parts.** Deletes the per-turn `compose()` call in `turn_cycle.rs` and the dream consolidation `BrainRegion`.
 6. **The new parts:** Glance, Voice, Curiosity, Critic, WorldModel, Association. Each is one more subscription; nothing existing is edited.
