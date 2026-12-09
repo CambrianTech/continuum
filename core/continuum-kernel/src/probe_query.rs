@@ -294,13 +294,15 @@ impl ActionCommand for ProbeQuery {
     }
 }
 
-/// Raw scan output, before the summary sentence is composed.
 #[derive(Debug)]
 pub struct Scan {
     pub events: Vec<ProbeRow>,
     pub matched: u32,
     pub scanned: u32,
     pub sources: Vec<String>,
+    /// The time window this scan covered — useful for detecting NOT_COVERED.
+    pub window_start_ms: Option<u64>,
+    pub window_end_ms: Option<u64>,
 }
 
 /// Walk every ledger generation oldest-first, keeping the newest `limit` matches.
