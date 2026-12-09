@@ -85,10 +85,6 @@ struct RegionWithPath {
 const _: () = assert!(std::mem::size_of::<RegionInfo>() == 96);
 const _: () = assert!(std::mem::size_of::<RegionWithPath>() == 1272);
 
-extern "C" {
-    fn proc_pidinfo(pid: libc::c_int, flavor: libc::c_int, arg: u64, buffer: *mut libc::c_void, size: libc::c_int) -> libc::c_int;
-}
-
 /// `PROC_PIDREGIONPATHINFO`: the region at or after `arg`, with the file it maps and its resident pages.
 const PROC_PIDREGIONPATHINFO: libc::c_int = 8;
 /// `PROC_PIDREGIONPATHINFO2` (XNU's private `proc_info_private.h`): the next region at or after `arg` that
@@ -104,7 +100,7 @@ fn region(pid: u32, flavor: libc::c_int, address: u64) -> Option<RegionWithPath>
     let mut info = std::mem::MaybeUninit::<RegionWithPath>::zeroed();
     // SAFETY: the buffer is a zeroed, correctly sized, writable proc_regionwithpathinfo; libproc writes at
     // most `size` bytes into it.
-    let wrote = unsafe { proc_pidinfo(pid as libc::c_int, flavor, address, info.as_mut_ptr().cast(), size) };
+    let wrote = unsafe { libc::proc_pidinfo(pid as libc::c_int, flavor, address, info.as_mut_ptr().cast(), size) };
     // SAFETY: libproc wrote the whole struct, and every bit pattern is valid for its plain fields.
     (wrote == size).then(|| unsafe { info.assume_init() })
 }
