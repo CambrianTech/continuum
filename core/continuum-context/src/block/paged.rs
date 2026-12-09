@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use continuum_blocks::life::Form;
 use continuum_blocks::pager::{Ranked, Subtree};
 
 use super::{FormKind, MemoryBlock};
@@ -14,7 +15,7 @@ impl MemoryBlock {
     /// (born under it) and its own if it is a root. Never its whole subtree: a grandchild's forms are in its
     /// parent's region, and counting them here would always rank an ancestor first.
     fn home_worth(&self, now: u64) -> f64 {
-        let forms = [FormKind::Bytes, FormKind::Tokens, FormKind::Embedding];
+        let forms = FormKind::ALL;
         let worth = |block: &MemoryBlock| forms.iter().map(|form| block.worth(*form, now).0).sum::<f64>();
         let own = if self.under.upgrade().is_none() { worth(self) } else { 0.0 };
         own + self.children().iter().filter(|child| child.under.ptr_eq(&self.me)).map(|child| worth(child)).sum::<f64>()

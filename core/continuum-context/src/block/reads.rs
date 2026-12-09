@@ -6,15 +6,18 @@ pub enum FormKind {
     Bytes,
     Tokens,
     Embedding,
+    /// A mind's K/V rows for this block's prefix; revision = layout fingerprint + prefix hash.
+    Kv,
 }
 
 impl continuum_blocks::life::Form for FormKind {
-    const ALL: &'static [Self] = &[FormKind::Bytes, FormKind::Tokens, FormKind::Embedding];
+    const ALL: &'static [Self] = &[FormKind::Bytes, FormKind::Tokens, FormKind::Embedding, FormKind::Kv];
     fn slot(self) -> usize {
         match self {
             FormKind::Bytes => 0,
             FormKind::Tokens => 1,
             FormKind::Embedding => 2,
+            FormKind::Kv => 3,
         }
     }
 }

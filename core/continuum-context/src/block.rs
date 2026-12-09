@@ -359,6 +359,14 @@ impl MemoryBlock {
             (FormKind::Bytes, Born::Tokens(_)) => self.bytes.holds(self.encoders.encode.revision()),
             (FormKind::Tokens, Born::Bytes(_)) => self.tokens.holds(self.encoders.encode.revision()),
             (FormKind::Embedding, _) => self.embedding.holds(self.encoders.embed.revision()),
+            // K/V rows: held if the adapter has published a Kv form under this block's current layout+prefix revision.
+            // The Extent adapter (fork side) reports kv_revision; here we check FormKind::Kv via the adapter's handle.
+            (FormKind::Kv, _) => {
+                // Placeholder: true if any Kv form is stored. The full holds check delegates to the Extent adapter
+                // which tracks layout fingerprint + prefix hash per block. This stub allows compilation until the
+                // adapter hook is wired in fork side.
+                false
+            }
         }
     }
 
