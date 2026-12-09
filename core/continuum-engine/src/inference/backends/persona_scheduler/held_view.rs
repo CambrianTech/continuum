@@ -32,18 +32,14 @@ use crate::inference::backends::llamacpp::TurnBlocks;
 use crate::inference::llama_server::GenerationKey;
 
 /// What her stream held after her last act, kept to encode only what follows it.
-#[derive(Debug, Default)]
-struct Held {
-    /// The rendered view her last whole prompt began with (empty after a continuation: its tokens were never
-    /// a rendering, so no whole render is matched against them).
-    text: String,
-    /// Her last act's prompt tokens.
-    tokens: Vec<i32>,
-    /// Where the view `text` ends in `tokens`.
-    view_len: usize,
-    /// The rendered pieces her last spliced prompt was built from, tokenized once and held here so her next splice
-    /// finds them alive on the library and never tokenizes the same head again.
-    pieces: Vec<Arc<MemoryBlock>>,
+#[derive(Debug)]
+enum Held {
+    /// Her last whole prompt was rendered: the view it began with, its tokens, and where that view ends in them.
+    Rendered { text: String, tokens: Vec<i32>, view_len: usize },
+    /// Her last prompt was spliced: the rendered pieces it was built from, tokenized once and held here so her next
+    /// splice finds them alive on the library and never tokenizes the same head again. Its tokens were never one
+    /// rendering, so no whole render is matched against them.
+    Spliced { pieces: Vec<Arc<MemoryBlock>> },
 }
 
 /// Why an act asked to follow a generation of hers cannot: it is refused, never prefilled whole in its place;
@@ -89,19 +85,23 @@ impl HeldViews {
         let held_view = view.filter(|view| view.as_ptr() == prompt.as_ptr() && view.len() <= prompt.len());
         let (Some(stream), Some(view)) = (stream, held_view) else { return super::prepare(model, prompt, view) };
         let started = Instant::now();
-        let kept = self.take(stream).filter(|kept| !kept.text.is_empty() && view.as_bytes().starts_with(kept.text.as_bytes()));
-        let (mut tokens, from) = match kept {
-            Some(mut kept) => {
-                kept.tokens.truncate(kept.view_len);
-                (kept.tokens, kept.text.len())
+        let (mut tokens, from) = match self.take(stream) {
+            Some(Held::Rendered { text, mut tokens, view_len }) if view.as_bytes().starts_with(text.as_bytes()) => {
+                tokens.truncate(view_len);
+                (tokens, text.len())
             }
-            None => (Vec::new(), 0),
+            Some(Held::Rendered { .. } | Held::Spliced { .. }) | None => (Vec::new(), 0),
         };
         let reused = tokens.len();
-        tokens.extend(model.tokenize(view.get(from..).unwrap_or(""), from == 0, true)?); // unwrap_or: a view no longer than what was kept adds nothing
+        // `from` ends a whole str that `view` begins with, and `view` is a slice of `prompt` at its start: both splits
+        // land on char boundaries, so a refusal here is a defect in this function, said as one
+        let (Some(past_kept), Some(past_view)) = (view.get(from..), prompt.get(view.len()..)) else {
+            return Err(format!("her view does not split her prompt at {from} and {} bytes", view.len()));
+        };
+        tokens.extend(model.tokenize(past_kept, from == 0, true)?);
         let view_len = tokens.len();
-        tokens.extend(model.tokenize(prompt.get(view.len()..).unwrap_or(""), false, true)?); // unwrap_or: a view as long as the prompt leaves nothing after it
-        self.put(stream, Held { text: view.to_owned(), tokens: tokens.clone(), view_len, pieces: Vec::new() });
+        tokens.extend(model.tokenize(past_view, false, true)?);
+        self.put(stream, Held::Rendered { text: view.to_owned(), tokens: tokens.clone(), view_len });
         say_tokenized(tokens.len(), reused, started);
         let view_end = (view_len > 0 && view_len < tokens.len()).then_some(view_len);
         Ok((tokens, view_end))
@@ -145,7 +145,7 @@ impl HeldViews {
         }
         if let Some(stream) = stream {
             drop(self.take(stream));
-            self.put(stream, Held { text: String::new(), tokens: tokens.clone(), view_len: seam.unwrap_or(0), pieces });
+            self.put(stream, Held::Spliced { pieces });
         }
         say_tokenized(tokens.len(), spanned, started);
         let view_end = seam.filter(|&at| at < tokens.len());

@@ -77,14 +77,17 @@ impl Driver<'_, '_> {
     /// A resident's answered `turn`: her blocks end with its generation now, so an act that follows it appends after it
     /// (`History::follows`), across a swap and a restart alike.
     fn mark_answered(&mut self, turn: &Turn) {
-        let Some(request) = turn.req.request.as_ref().filter(|_| !turn.one_off) else { return };
-        match self.engine.active_mut().filter(|her| her.id() == turn.id) {
+        if turn.one_off {
+            return; // a one-off's blocks are released with its turn: nothing follows it
+        }
+        let Some(request) = turn.req.request.as_ref() else {
+            continuum_base::probe!(class = "persona.engine.answered_unmarked", persona = %turn.id.0, why = "her turn carried no request id", "a resident's answered turn has no id to follow: her next act is sent whole");
+            return;
+        };
+        let active = self.engine.active_mut().filter(|her| her.id() == turn.id);
+        match active.or_else(|| self.parked.get_mut(&turn.id)) {
             Some(her) => her.parts_mut().tokens.answered(request.as_str()),
-            None => {
-                if let Some(her) = self.parked.get_mut(&turn.id) {
-                    her.parts_mut().tokens.answered(request.as_str());
-                }
-            }
+            None => continuum_base::probe!(class = "persona.engine.answered_unmarked", persona = %turn.id.0, request = %request.as_str(), why = "her mind is neither on the Core nor parked", "a resident's answered turn found no mind to mark: her next act is sent whole"),
         }
     }
 

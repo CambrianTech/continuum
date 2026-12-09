@@ -25,16 +25,17 @@ pub(super) struct History {
     /// Her checkpoints below those, thinned to a ladder (`rungs`): a view end that ages out of `kept` joins it, as
     /// does a rung taken during a long prefill.
     rungs: rungs::Rungs,
-    /// Her last answered generation, while her blocks still end exactly where it ended: the one mark an act that
-    /// follows it appends after, here beside her tokens and preserved with them, so a restart follows like a swap.
+    /// Her last answered generation, while nothing below its end has changed: the one mark an act that follows it
+    /// appends at, here beside her tokens and preserved with them, so a restart follows like a swap.
     answered: Option<Answered>,
 }
 
-/// The generation she was last answered with (its request id), and her revision when it ended: any change to what she
-/// holds since advances her revision, and the mark no longer stands.
+/// The generation she was last answered with (its request id) and where it ended in her tokens. Her tokens only
+/// append and cut, so the mark stands until a cut below its end; an unanswered turn's prompt appended past it and cut
+/// back leaves it standing.
 struct Answered {
     request: String,
-    revision: Revision,
+    end: usize,
 }
 
 /// The place each of her kept checkpoints is handed over as, in `kept`'s order.
@@ -108,6 +109,9 @@ impl History {
             self.revision.0 += 1;
         }
         self.held.truncate(len);
+        if self.answered.as_ref().is_some_and(|mark| mark.end > len) {
+            self.answered = None;
+        }
         for slot in &mut self.kept {
             if slot.as_ref().is_some_and(|kept| kept.end > len) {
                 *slot = None;
@@ -118,25 +122,33 @@ impl History {
 
     /// Her turn for `request` was answered: her blocks end with it now.
     pub(super) fn answered(&mut self, request: &str) {
-        self.answered = Some(Answered { request: request.to_owned(), revision: self.revision });
+        self.answered = Some(Answered { request: request.to_owned(), end: self.held.len() });
     }
 
-    /// The generation her blocks end with, while they still do.
-    pub(super) fn ends_with(&self) -> Option<&str> {
-        self.answered.as_ref().filter(|mark| mark.revision == self.revision).map(|mark| mark.request.as_str())
+    /// Her last answered generation and where it ends, while it stands.
+    pub(super) fn mark(&self) -> Option<(&str, usize)> {
+        self.answered.as_ref().map(|mark| (mark.request.as_str(), mark.end))
     }
 
-    /// Her history back from a restart ending with the generation `request` her stop handed over with it.
-    pub(super) fn ending_with(mut self, request: Option<String>) -> Self {
-        self.answered = request.map(|request| Answered { request, revision: self.revision });
-        self
+    /// Her history back from a restart with the mark her stop handed over. A mark past the tokens she came back with
+    /// names tokens she does not hold: refused, so her next act is sent whole.
+    pub(super) fn ending_with(&mut self, mark: Option<(String, u64)>) -> Result<(), MarkPastHeld> {
+        self.answered = match mark {
+            None => None,
+            // bounded by what she holds, her end is a position in her tokens
+            Some((request, end)) => match self.held.get(..end as usize).filter(|_| end <= self.held.len() as u64) {
+                Some(through) => Some(Answered { request, end: through.len() }),
+                None => return Err(MarkPastHeld { end, held: self.held.len() }),
+            },
+        };
+        Ok(())
     }
 
-    /// Where an act following `generation` appends: her end, while her blocks end with it.
+    /// Where an act following `generation` appends: her mark's end, while it stands.
     pub(super) fn follows(&self, generation: GenerationKey) -> Result<usize, ContinuationLost> {
-        match self.ends_with().map(GenerationKey::of) {
-            Some(held) if held == generation => Ok(self.held.len()),
-            Some(held) => Err(ContinuationLost::OtherGeneration { held: Some(held), asked: generation }),
+        match self.answered.as_ref().map(|mark| (GenerationKey::of(&mark.request), mark.end)) {
+            Some((held, end)) if held == generation => Ok(end),
+            Some((held, _)) => Err(ContinuationLost::OtherGeneration { held: Some(held), asked: generation }),
             None => Err(ContinuationLost::NothingHeld),
         }
     }
@@ -359,6 +371,14 @@ impl Snapshot {
     }
 }
 
+/// A preserved mark ending past the tokens she was preserved with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("her preserved mark ends at {end} but she came back holding {held} tokens")]
+pub(super) struct MarkPastHeld {
+    pub end: u64,
+    pub held: usize,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,28 +408,34 @@ mod tests {
     }
 
     // what this catches (the M5, 2026-12-09 21:47Z and 22:21Z restarts: every mind's first act `follow_lost`, "no act of
-    // hers is held on this stream"): the generation her blocks end with kept beside them in another owner, lost at a
-    // restart, so her next act was sent whole. Kept here and handed over by her stop, it is followed after a restart as
-    // after a swap; and an act appending after it is refused once anything changed what she holds, never handed tokens
-    // she does not hold.
+    // hers is held on this stream"; then 22:45Z, Aris and Atlas again, and Benchy mid-run): the mark kept in another
+    // owner and lost at a restart, then a mark tied to her revision, lost whenever an unanswered turn's prompt was
+    // appended past it and cut back. It stands until a cut below its end, crosses a stop with its end, and a follow
+    // appends at that end.
     #[test]
-    fn the_generation_her_blocks_end_with_is_followed_across_a_stop_and_only_while_they_do() {
+    fn her_answered_generation_is_followed_until_a_cut_below_its_end() {
         let (first, second) = (GenerationKey::of("act-1"), GenerationKey::of("act-2"));
         let mut history = History::from(vec![1, 2, 3]);
         assert_eq!(history.follows(first), Err(ContinuationLost::NothingHeld), "nothing answered: nothing to follow");
         history.answered("act-1");
-        assert_eq!(history.follows(first), Ok(3), "her act after it appends at her end");
+        assert_eq!(history.follows(first), Ok(3), "her act after it appends at its end");
         assert_eq!(history.follows(second), Err(ContinuationLost::OtherGeneration { held: Some(first), asked: second }));
 
-        let handed = history.ends_with().map(str::to_owned);
-        let restored = History::from(history.tokens().to_vec()).ending_with(handed);
-        assert_eq!(restored.follows(first), Ok(3), "after a restart, followed as before it");
-
-        history.append(&[4]);
-        assert_eq!(history.ends_with(), None, "her blocks no longer end with it");
-        assert_eq!(history.follows(first), Err(ContinuationLost::NothingHeld));
+        history.append(&[4, 5]);
+        assert_eq!(history.follows(first), Ok(3), "an unanswered turn's prompt past it leaves it standing");
         history.cut(3);
-        assert_eq!(history.follows(first), Err(ContinuationLost::NothingHeld), "the same length again is another history");
+        assert_eq!(history.follows(first), Ok(3), "and cut back to it, it still stands");
+
+        let handed = history.mark().map(|(request, end)| (request.to_owned(), end as u64));
+        let mut restored = History::from(vec![1, 2, 3, 4]);
+        assert_eq!(restored.ending_with(handed.clone()), Ok(()));
+        assert_eq!(restored.follows(first), Ok(3), "after a restart, followed at its end as before it");
+        let mut short = History::from(vec![1, 2]);
+        assert_eq!(short.ending_with(handed), Err(MarkPastHeld { end: 3, held: 2 }), "a mark past what she came back with is refused");
+        assert_eq!(short.follows(first), Err(ContinuationLost::NothingHeld));
+
+        history.cut(2);
+        assert_eq!(history.follows(first), Err(ContinuationLost::NothingHeld), "a cut below its end ends it");
     }
 
     // what this catches (the M5, 2026-11-30 03:15:35Z): a rewrite just before her newest view end rewinding her past

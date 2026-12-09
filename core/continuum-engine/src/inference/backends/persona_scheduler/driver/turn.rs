@@ -6,7 +6,7 @@ use super::*;
 /// advances it a step at a time; between steps another mind may be bound, and her blocks hold
 /// exactly what her turn has computed so far.
 pub(super) struct Turn {
-    pub(super) req: GenerationRequest,
+    pub(super) req: TurnRequest,
     pub(super) id: PersonaId,
     pub(super) one_off: bool,
     pub(super) prompt: std::sync::Arc<[i32]>,

@@ -27,7 +27,7 @@ impl Driver<'_, '_> {
     pub(super) fn take(&mut self, submission: Submission, turns: &mut Vec<Turn>) -> Option<Stop> {
         match submission {
             Submission::Turn(req) if self.stopping => {
-                tell(&req.response_tx, TokenEvent::Error("the engine is stopping: her minds are preserved, and her turn starts after it restarts".into()));
+                tell(&req.turn.response_tx, TokenEvent::Error("the engine is stopping: her minds are preserved, and her turn starts after it restarts".into()));
                 None
             }
             Submission::Turn(req) => {
@@ -130,18 +130,19 @@ impl Driver<'_, '_> {
         // her shadow's pair is durable before her entry names it, and her entry is committed with every other mind's in the
         // stop's one publish, which removes the pair it replaced (Codex, 2026-12-07)
         let shadow = self.keep_in_work(id, parts.learning, store.dir(), generation);
-        let leaving = preserve::Leaving { checkpoints: parts.tokens.leaving_checkpoints(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens(), shadow, answered: parts.tokens.ends_with() };
+        let leaving = preserve::Leaving { checkpoints: parts.tokens.leaving_checkpoints(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens(), shadow, answered: parts.tokens.mark() };
         Ok(store.hand_over(leaving, generation)?)
     }
 
     /// Her prompt for an act following `generation`, and the seam between them: her blocks' tokens through that
     /// generation, then `tail`. Refused when her blocks no longer end with it, or when the seam would hold her turn's end
     /// twice or never (the tail opens with it; her decoded generation never holds it).
-    fn strand(&self, id: PersonaId, generation: crate::inference::llama_server::GenerationKey, tail: Vec<i32>) -> Result<(Vec<i32>, Option<usize>), super::super::ContinuationLost> {
+    fn strand(&self, id: PersonaId, generation: crate::inference::llama_server::GenerationKey, tail: Vec<i32>) -> Result<(Vec<i32>, usize), super::super::ContinuationLost> {
         let history = self.engine.units().chain(self.parked.values()).find(|her| her.id() == id).map(|her| &her.parts().tokens);
         let history = history.ok_or(super::super::ContinuationLost::NothingHeld)?;
         let seam = history.follows(generation)?;
-        let held = history.tokens();
+        // her blocks through her answered generation; anything past it (an unanswered turn's prompt) is rewritten
+        let held = history.tokens().get(..seam).ok_or(super::super::ContinuationLost::NothingHeld)?;
         let opens = tail.first().is_some_and(|&first| self.model.is_eog_token(first));
         let closed = held.last().is_some_and(|&last| self.model.is_eog_token(last));
         if !opens || closed {
@@ -150,12 +151,12 @@ impl Driver<'_, '_> {
         let mut prompt = Vec::with_capacity(seam + tail.len());
         prompt.extend_from_slice(held);
         prompt.extend(tail);
-        Ok((prompt, Some(seam)))
+        Ok((prompt, seam))
     }
 
     /// Take a submission into the frame loop: its token ids and its sampler, both built on her own
     /// thread. A turn the stream cannot hold is refused at once, before it waits for a frame.
-    pub(super) fn admit(&mut self, mut req: GenerationRequest, turns: &mut Vec<Turn>) {
+    pub(super) fn admit(&mut self, GenerationRequest { prompt, turn: mut req }: GenerationRequest, turns: &mut Vec<Turn>) {
         // The mind this turn continues is her stream: her persona's own, or her mind room's for
         // private thinking, each kept whole and switched by pointer. Learning finds her by this id
         // too, so only her own stream learns; a private stream is never trained on (PRIVACY §5).
@@ -165,12 +166,12 @@ impl Driver<'_, '_> {
         };
         // A turn this Core's stream cannot hold, prompt and asked-for reply, is refused at the door
         // with the numbers, before any prefill is spent on it; her caller refits to the stream.
-        // an act following a generation of hers is its tail: her prompt is her blocks through that generation and the tail
-        let tail = std::mem::take(&mut req.prompt);
-        let (prompt, seam) = match req.continues {
-            None => (tail, None),
-            Some(generation) => match self.strand(id, generation, tail) {
-                Ok(followed) => followed,
+        // her prompt, and where her view ends in it: a follow's view ends where it appends, its seam, which she must still
+        // hold when she is bound (resume.rs); her checkpoint there is what her next act resumes from
+        let (prompt, boundary, seam) = match prompt {
+            Prompt::Whole { tokens, view_end } => (tokens, view_end, None),
+            Prompt::After { generation, tail } => match self.strand(id, generation, tail) {
+                Ok((followed, seam)) => (followed, Some(seam), Some(seam)),
                 Err(lost) => {
                     continuum_base::probe!(class = "persona.engine.follow_refused", persona = %id.0, request = ?req.request, why = %lost, "an act following a generation of hers was refused at the door: her caller sends her whole prompt");
                     tell(&req.response_tx, TokenEvent::ContinuationLost(lost));
@@ -185,8 +186,6 @@ impl Driver<'_, '_> {
             return;
         }
         let (basis, genes) = Basis::of(&req.active_loras);
-        // a follow's view ends where it appends: her checkpoint there is what her next act resumes from
-        let boundary = seam.or(req.view_end);
         self.answers += 1;
         let answer = emit::AnswerSeq(self.answers);
         let halt = Arc::new(emit::Halt::default());

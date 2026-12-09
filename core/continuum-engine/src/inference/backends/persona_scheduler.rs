@@ -218,19 +218,36 @@ pub fn prepare(model: &Model, prompt: &str, view: Option<&str>) -> Result<(Vec<i
     Ok((tokens, view_end))
 }
 
-/// What a caller submits to the scheduler.
+/// What a caller submits to the scheduler: her prompt, and the turn it starts.
 pub struct GenerationRequest {
-    /// Her prompt as token ids, tokenized by the submitter on its own thread ([`prepare`]): the
-    /// engine thread never tokenizes.
-    pub prompt: Vec<i32>,
-    /// Where her view ends in `prompt` (what her next act will hold unchanged), or `None` for a
-    /// turn with no view. The engine checkpoints her there, so her next act prefills only what
-    /// follows.
-    pub view_end: Option<usize>,
-    /// The generation of hers this act follows: `prompt` is then only the tail after it, and the engine appends it to
-    /// her blocks while they end with that generation (`History::follows`), or refuses her turn
-    /// (`TokenEvent::ContinuationLost`), never prefilling it whole. `None` for a whole prompt.
-    pub continues: Option<crate::inference::llama_server::GenerationKey>,
+    pub prompt: Prompt,
+    pub turn: TurnRequest,
+}
+
+/// Her prompt as token ids, tokenized by the submitter on its own thread ([`prepare`]): the engine thread never
+/// tokenizes.
+pub enum Prompt {
+    /// Her whole prompt, and where her view ends in it (what her next act will hold unchanged; `None` for a turn with
+    /// no view). The engine checkpoints her there, so her next act prefills only what follows.
+    Whole { tokens: Vec<i32>, view_end: Option<usize> },
+    /// Only the tail after a generation of hers: the engine appends it to her blocks while they end with that
+    /// generation (`History::follows`), or refuses her turn (`TokenEvent::ContinuationLost`), never prefilling it whole.
+    After { generation: crate::inference::llama_server::GenerationKey, tail: Vec<i32> },
+}
+
+impl Prompt {
+    /// The tokens this submission carries: her whole prompt, or only the tail.
+    #[must_use]
+    pub fn sent(&self) -> usize {
+        match self {
+            Self::Whole { tokens, .. } => tokens.len(),
+            Self::After { tail, .. } => tail.len(),
+        }
+    }
+}
+
+/// The turn a prompt starts: everything the engine carries for it once her prompt is admitted.
+pub struct TurnRequest {
     pub max_tokens: usize,
     /// Her turn's sampler, built on her own thread by the render that produced her prompt
     /// (`LlamaCppBackend::turn_sampler`): the engine thread only samples with it.

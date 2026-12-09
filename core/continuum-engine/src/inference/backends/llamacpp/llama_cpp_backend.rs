@@ -589,27 +589,30 @@ impl LlamaCppBackend {
         };
 
         // Tokenized here, on this act's own thread, so the engine thread never tokenizes.
-        let ((prompt, view_end), continues) = match turn.text {
-            PromptText::Whole { text, stable_prefix } => (self.held_views.prepare(&self.model, stream, text, stable_prefix)?, None),
+        let prompt = match turn.text {
+            PromptText::Whole { text, stable_prefix } => {
+                let (tokens, view_end) = self.held_views.prepare(&self.model, stream, text, stable_prefix)?;
+                Prompt::Whole { tokens, view_end }
+            }
             // only the tail is tokenized: the engine appends it to her blocks while they end with `generation`
             // (`History::follows`), so her own tokens are never copied out of the engine and sent back
             PromptText::After { generation, tail } => {
                 stream.ok_or_else(|| InferenceError::Protocol("a continuation names no stream to continue".into()))?;
-                ((self.model.tokenize(tail, false, true)?, None), Some(generation))
+                Prompt::After { generation, tail: self.model.tokenize(tail, false, true)? }
             }
             PromptText::Spliced { parts } => {
                 let frame = self.scheduler(allocation)?.snapshot().borrow().frame;
                 let blocks = self.turn_blocks().map_err(|refused| InferenceError::Transient(refused.to_string()))?;
-                (self.held_views.spliced(&self.model, &blocks, stream, parts, frame)?, None)
+                let (tokens, view_end) = self.held_views.spliced(&self.model, &blocks, stream, parts, frame)?;
+                Prompt::Whole { tokens, view_end }
             }
         };
-        let prompt_tokens = prompt.len();
         // her generated span is held once her act is answered, for the turn her view keeps
         let strand = stream.zip(turn.request).map(|(_, request)| Keeping { request: request.to_owned(), blocks: self.turn_blocks() });
+        let prompt_tokens = prompt.sent();
         let req = GenerationRequest {
             prompt,
-            view_end,
-            continues,
+            turn: TurnRequest {
             max_tokens,
             sampler,
             stop_sequences: stop_sequences.iter().map(|s| s.to_string()).collect(),
@@ -620,6 +623,7 @@ impl LlamaCppBackend {
             urgency: turn.urgency,
             request: turn.request.map(super::super::persona_scheduler::RequestId::new),
             submitted: Instant::now(),
+            },
         };
 
         let scheduler = self.scheduler(allocation)?;
@@ -672,7 +676,12 @@ impl Keeping {
     /// is never decoded, a token cut at her cap is emitted and never decoded) held as one block in token form, or her ids
     /// saved when the board has no room for it.
     fn answered(&self, ids: &[i32], held: usize, prompt_tokens: usize, frame: u64) -> Option<crate::ai::generated_span::GeneratedSpan> {
-        let decoded = &ids[..held.saturating_sub(prompt_tokens).min(ids.len())];
+        // the engine holds her prompt and what it decoded: fewer held than her prompt, or more decoded than she was
+        // sent, is the engine's defect, said, never clamped into a span she did not write
+        let Some(decoded) = held.checked_sub(prompt_tokens).and_then(|n| ids.get(..n)) else {
+            continuum_base::probe!(class = "blocks.generated.inconsistent", request = %self.request, held = held as u64, prompt_tokens = prompt_tokens as u64, emitted = ids.len() as u64, "the engine's count of her held tokens does not cover her prompt and her emitted ids: no span is kept");
+            return None;
+        };
         let blocks = match self.blocks.as_ref() {
             Ok(blocks) => blocks,
             Err(refused) => {

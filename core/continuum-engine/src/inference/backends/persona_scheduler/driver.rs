@@ -21,7 +21,7 @@ use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::Measured;
 use continuum_flow::{Outbox, StageInput};
 
-use super::{admission, emit, preserve, record, reuse, transition, EngineGeometry, EngineState, GenerationRequest, Incarnation, SchedulerConfig, Submission, Suspended, TokenEvent};
+use super::{admission, emit, preserve, record, reuse, transition, EngineGeometry, EngineState, GenerationRequest, Incarnation, Prompt, TurnRequest, SchedulerConfig, Submission, Suspended, TokenEvent};
 use crate::inference::footprint_registry::{self, FootprintKey, ResourceType};
 use crate::inference::kv_quant::Residency;
 use crate::runtime;
@@ -232,7 +232,11 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                 continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
                     "a mind came back from her preserved files, under the genes her blocks were computed with");
                 // a mind resumed from disk keeps her genes and their files, never the adapters themselves
-                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let parts = Parts { blocks, tokens: History::from(held).with_checkpoints(checkpoints, &genome).ending_with(mind.answered.clone()), genome, learning: in_work::InWork::resumed(mind.shadow), decode: Tenure::Resident };
+                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let mut tokens = History::from(held).with_checkpoints(checkpoints, &genome);
+                if let Err(past) = tokens.ending_with(mind.answered.clone().map(|answer| (answer.request, answer.end))) {
+                    continuum_base::probe!(class = "persona.engine.mark_refused", persona = %mind.persona, why = %past, "her preserved mark names tokens she did not come back with: her next act is sent whole");
+                }
+                let parts = Parts { blocks, tokens, genome, learning: in_work::InWork::resumed(mind.shadow), decode: Tenure::Resident };
                 parked.insert(id, Mind::new(id, epoch, parts));
             }
             Err(refused) => {
@@ -274,7 +278,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         while let Some(submission) = requests.blocking_recv() {
             match submission {
                 Submission::Turn(req) => {
-                    tell(&req.response_tx, TokenEvent::Error(why.clone()));
+                    tell(&req.turn.response_tx, TokenEvent::Error(why.clone()));
                 }
                 Submission::Learning(job) => job.refuse(&why),
                 Submission::NeedsChanged => {} // no engine to host them: the next incarnation registers and reads the latest
