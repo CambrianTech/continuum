@@ -323,6 +323,14 @@ fn a_switch_is_priced_at_the_bytes_it_would_copy() {
     let want = Duration::from_micros(10) + line(1024 * MIB + leaving);
     assert!(big > small, "a mind holding more is priced higher: {big:?} vs {small:?}");
     assert!(big.abs_diff(want) < Duration::from_millis(1), "within its jitter of the Core's line: {big:?} vs {want:?}");
+    // what this catches (Joel 12-09: "never guesses except ... resumes from state of something measured before"): a
+    // mind whose bytes this Core has not measured priced as a free switch while the Core had measured a thousand. She
+    // comes in as a typical mind does here, at the bytes a move out copies, read from the Core's own line.
+    history.observe(Observation::Stepped { mind: 3, took: Duration::from_millis(10), tokens: 1, at: 0, prefill: false, switched: false });
+    let mut unseen = super::cases::lane::Mind { switch_in: Measured::Unmeasured, ..mind(3, 0) };
+    history.fill(&mut unseen, median);
+    let typical = unseen.switch_in.value().expect("test: an unseen mind is priced from the Core's measured switches"); // expect: the test's own assertion
+    assert!(typical.abs_diff(line(2 * leaving)) < Duration::from_millis(1), "at the Core's line for a typical move: {typical:?}");
     // what this catches: a node that relearns its switch cost at every restart (Joel, 2026-12-03: "it has to work and
     // learn dynamically on every machine"). Saved and loaded, a fresh history prices her switch exactly as before.
     let mut saved = Vec::new();
@@ -503,7 +511,7 @@ fn the_cost_models_margin_is_seeded_from_the_first_measurements_it_needs() {
     let (_, admissible) = envelope::<Lane<u8>>(&measured);
     assert_eq!(admissible[cost.choose(&measured, &admissible).index], lane::Action::Continue, "seeded: her 26 ms step fits");
     let waiter = mind(2, 100);
-    let slack = waiter.slack().expect("test: the helper's mind has a bound"); // expect: the test's own precondition
+    let slack = waiter.slack().bounded().expect("test: the helper's mind has a bound"); // expect: the test's own precondition
     let expected = (slack - Duration::from_millis(26)).as_secs_f64() / slack.as_secs_f64();
     assert_eq!(cost.param("margin"), Some(Param::Real(expected)), "one measured step of headroom in the waiter's slack");
 }

@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::component::Urgency;
 
 use super::super::measured::Measured;
+pub use crate::readiness::Slack;
 use super::super::policy::{Choice, Policy, PolicyId};
 use super::super::use_case::{Gate, UseCase, Violation};
 
@@ -68,10 +69,14 @@ pub struct Mind<K> {
 }
 
 impl<K> Mind<K> {
-    /// What is left of her bound once her wait and her measured switch cost are spent (an unmeasured
-    /// switch is a cost not yet seen); `None` when she has no per-item bound (background work).
-    pub fn slack(&self) -> Option<Duration> {
-        self.deadline.map(|bound| bound.saturating_sub(self.waited).saturating_sub(self.switch_in.value().unwrap_or(Duration::ZERO))) // unwrap_or: an unmeasured switch is a cost not yet seen
+    /// What is left of her bound once her wait and her switch cost are spent; unbounded when she has no per-item
+    /// bound (background work). Her switch cost is measured, or resumed from this Core's measured switches
+    /// (`LaneHistory`); unmeasured only on a Core that has measured none, where it is the initial nothing.
+    pub fn slack(&self) -> Slack {
+        match self.deadline {
+            Some(bound) => Slack::Within(bound.saturating_sub(self.waited).saturating_sub(initial_zero(self.switch_in))),
+            None => Slack::Unbounded,
+        }
     }
 
     /// The time her features are measured against: her bound, or for background work the bound acts
@@ -123,6 +128,16 @@ pub fn tenure<K>(running: &Mind<K>, waiter: &Mind<K>) -> Duration {
     }
 }
 
+/// A cost read for a decision: measured, or resumed from what this Core measured before (`LaneHistory`: her rates
+/// from the Core's, her switch from its switch fit, both saved across a restart). Unmeasured only on a Core that has
+/// measured nothing yet, where it is the initial nothing and her bound alone decides; never a guess past that.
+fn initial_zero(cost: Measured<Duration>) -> Duration {
+    match cost {
+        Measured::Value(cost) => cost,
+        Measured::Unmeasured => Duration::ZERO,
+    }
+}
+
 /// What a decision window measured.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Outcome {
@@ -147,8 +162,8 @@ pub struct Outcome {
 /// for a step, let a crowd overrun by a step apiece (the M5, 2026-11-25 21:45 to 21:55Z: 1,005 act
 /// violations at p50 1.02 of the bound).
 pub fn room<K: PartialEq>(situation: &Situation<K>, stepping: Option<&K>) -> Option<Duration> {
-    let waiting = || situation.running.iter().chain(situation.ready.iter().take(SLOTS)).filter(move |mind| stepping != Some(&mind.mind)).filter_map(|mind| mind.slack().map(|left| (mind, left)));
-    let turn = waiting().map(|(mind, _)| mind.step.value().unwrap_or(Duration::ZERO) + mind.switch_in.value().unwrap_or(Duration::ZERO)).max()?; // unwrap_or: an unmeasured step or switch is a cost not yet seen
+    let waiting = || situation.running.iter().chain(situation.ready.iter().take(SLOTS)).filter(move |mind| stepping != Some(&mind.mind)).filter_map(|mind| mind.slack().bounded().map(|left| (mind, left)));
+    let turn = waiting().map(|(mind, _)| initial_zero(mind.step) + initial_zero(mind.switch_in)).max()?;
     waiting()
         .enumerate()
         .map(|(at, (_, left))| {
@@ -171,8 +186,8 @@ fn batch_with<K>(situation: &Situation<K>, slot: usize) -> Option<Mask> {
     }
     let mut mask: Mask = 1 << slot;
     for _ in 1..width {
-        let slack = |mind: &Mind<K>| mind.slack().unwrap_or(Duration::MAX); // unwrap_or: background work has no bound, so it is the least pressed
-        let next = ready.iter().enumerate().filter(|&(at, mind)| mask & (1 << at) == 0 && decoding(mind)).min_by_key(|&(_, mind)| slack(mind));
+        // the most pressed first: every bounded mind before background work (`Slack`'s order)
+        let next = ready.iter().enumerate().filter(|&(at, mind)| mask & (1 << at) == 0 && decoding(mind)).min_by_key(|&(_, mind)| mind.slack());
         match next {
             Some((at, _)) => mask |= 1 << at,
             None => break,
@@ -220,7 +235,7 @@ pub fn step_tokens<K: PartialEq>(situation: &Situation<K>, stepped: &Mind<K>, mo
 
 /// The bounded waiter with the least slack: the one a crowded Core brings in next.
 fn pressed<K>(situation: &Situation<K>) -> Option<&Mind<K>> {
-    situation.ready.iter().take(SLOTS).filter_map(|mind| mind.slack().map(|left| (mind, left))).min_by_key(|&(_, left)| left).map(|(mind, _)| mind)
+    situation.ready.iter().take(SLOTS).filter_map(|mind| mind.slack().bounded().map(|left| (mind, left))).min_by_key(|&(_, left)| left).map(|(mind, _)| mind)
 }
 
 /// A step with no one else waiting: the whole batch once the Core is measured, else one token, which measures it.
@@ -287,7 +302,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         let next = situation.running.as_ref().map_or(Duration::ZERO, worthwhile_step); // map_or: no one running takes no step
         // Only minds with a per-item bound crowd it (`room`); background work has none.
         let crowded = room(situation, situation.running.as_ref().map(|running| &running.mind)).is_some_and(|room| room <= next);
-        let overdue = ready.iter().enumerate().filter(|_| crowded).filter_map(|(slot, mind)| mind.slack().map(|left| (slot, left))).min_by_key(|&(_, left)| left);
+        let overdue = ready.iter().enumerate().filter(|_| crowded).filter_map(|(slot, mind)| mind.slack().bounded().map(|left| (slot, left))).min_by_key(|&(_, left)| left);
         if let Some((slot, _)) = overdue {
             // a waiter at her bound who decodes is served by a batch with the running mind: one step, both advance
             if let Some(mask) = batch_with(situation, slot) {

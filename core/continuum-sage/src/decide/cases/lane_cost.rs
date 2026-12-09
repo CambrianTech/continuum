@@ -104,7 +104,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
     fn choose(&mut self, situation: &Situation<K>, admissible: &[Action]) -> Choice {
         let ready = &situation.ready[..situation.ready.len().min(SLOTS)];
         // the tightest bounded waiter (background work has no bound to fit)
-        let tightest = ready.iter().enumerate().filter_map(|(slot, mind)| mind.slack().map(|room| (slot, room))).min_by_key(|&(_, room)| room);
+        let tightest = ready.iter().enumerate().filter_map(|(slot, mind)| mind.slack().bounded().map(|room| (slot, room))).min_by_key(|&(_, room)| room);
         // a more urgent waiter than the running mind (with none running, the most urgent of all)
         let urgent = ready.iter().enumerate().filter(|(_, mind)| situation.running.is_none_or(|running| mind.urgency > running.urgency)).max_by_key(|(_, mind)| mind.urgency);
         let wanted = match (&situation.running, urgent, tightest) {

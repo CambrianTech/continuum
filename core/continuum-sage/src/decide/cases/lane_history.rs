@@ -382,14 +382,20 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             }
         }
         let Some(track) = track else { return };
-        // her bind and the rebuild her next step pays after it, the rebuild read from this Core's fit at the bytes her
-        // coming in and the running mind's leaving would copy now, once both are measured; a part not yet seen adds nothing
+        // her bind and the rebuild her next step pays after it, read from this Core's fit (saved, so resumed across a
+        // restart) at the bytes her coming in and the running mind's leaving copy now. Until her own bytes are measured
+        // she comes in as a typical mind does here: the bytes a move out copies on this Core. Never priced as free
+        // while anything was measured; only a Core with nothing measured yet has no price (the bound decides).
         let rebuild = match (track.holds, self.leaving.mean(), self.switch_fit.scale(0)) {
             (Measured::Value((kv, rs)), Measured::Value(leaving), Measured::Value(_)) => {
                 let bytes = (kv + rs) as f64 + leaving;
                 Measured::Value(self.switch_fit.predict(&[1.0, bytes / GIB]).mean[0].max(0.0))
             }
-            _ => track.rebuild.mean(),
+            (Measured::Unmeasured, Measured::Value(leaving), Measured::Value(_)) => match track.rebuild.mean() {
+                Measured::Value(hers) => Measured::Value(hers),
+                Measured::Unmeasured => Measured::Value(self.switch_fit.predict(&[1.0, 2.0 * leaving / GIB]).mean[0].max(0.0)),
+            },
+            (_, _, _) => track.rebuild.mean(),
         };
         mind.switch_in = match (track.switch_in.mean(), rebuild) {
             (Measured::Value(bind), Measured::Value(rebuild)) => seconds(Measured::Value(bind + rebuild)),

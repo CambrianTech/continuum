@@ -48,6 +48,17 @@ pub enum Slack {
     Unbounded,
 }
 
+impl Slack {
+    /// Her slack when her need has a bound.
+    #[must_use]
+    pub fn bounded(self) -> Option<Duration> {
+        match self {
+            Self::Within(left) => Some(left),
+            Self::Unbounded => None,
+        }
+    }
+}
+
 /// What a mind needs from a part now.
 #[derive(Debug)]
 pub enum Needs<W> {
