@@ -48,7 +48,7 @@ fn relief_lets_the_least_worth_go_first_and_brings_the_most_worth_back_first() {
     let opened = AtomicU64::new(0);
     let slab = |worth: f64| {
         let n = opened.fetch_add(1, Ordering::Relaxed);
-        let Ok(region) = continuum_blocks::Region::mapped(TierKind::Ram, &dir.path().join(n.to_string()), PAGE) else { panic!("test: a region") };
+        let Ok(region) = continuum_blocks::Region::mapped(TierKind::Ram, &dir.path().join(n.to_string()), PAGE, &continuum_blocks::fixtures::holder()) else { panic!("test: a region") };
         (Slab::new(n as u32, region), worth)
     };
     let mind = Mind { regions: vec![slab(9.0), slab(1.0), slab(5.0), slab(0.0)] };

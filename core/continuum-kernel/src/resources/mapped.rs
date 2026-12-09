@@ -41,9 +41,10 @@ pub struct MappedFrame {
     pub observed: Observed,
 }
 
-/// The latest walk as the ledger reads it: its bytes and its own instant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The latest walk as the ledger reads it: each file's resident bytes, their sum, and its own instant.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MappedReading {
+    pub files: std::sync::Arc<[MappedFile]>,
     pub resident: u64,
     pub observed: Observed,
 }
@@ -52,7 +53,7 @@ static LATEST: parking_lot::Mutex<Option<MappedReading>> = parking_lot::const_mu
 
 /// The latest walk, or `None` before the first (or on an OS with no reading).
 pub fn latest() -> Option<MappedReading> {
-    *LATEST.lock()
+    LATEST.lock().clone()
 }
 
 /// Whether a walk is due at `now`, given when the last one began and what it took.
@@ -116,7 +117,7 @@ impl Component for MappedResidency {
                 // a walk with no reading still costs its time: the next is spaced by it all the same
                 self.last = Some((began, frame.as_ref().map_or(began.elapsed(), |frame| frame.took)));
                 if let Some(frame) = frame {
-                    *LATEST.lock() = Some(MappedReading { resident: frame.resident, observed: frame.observed });
+                    *LATEST.lock() = Some(MappedReading { files: frame.files.as_slice().into(), resident: frame.resident, observed: frame.observed });
                     continuum_base::probe!(
                         class = "resources.mapped",
                         resident = frame.resident,

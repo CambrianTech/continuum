@@ -207,7 +207,7 @@ mod tests {
     fn a_mapped_block_pages_to_flash_and_back_byte_identical_at_the_same_address() {
         let dir = tempfile::tempdir().expect("test: a temp dir");
         let bytes = 64 * 1024 * 1024;
-        let mut region = Region::mapped(TierKind::Unified, &dir.path().join("mind.kv"), bytes).expect("test: a mapped region");
+        let mut region = Region::mapped(TierKind::Unified, &dir.path().join("mind.kv"), bytes, &crate::fixtures::holder()).expect("test: a mapped region");
         for (i, b) in region.as_mut_slice().iter_mut().enumerate() {
             *b = pattern(i);
         }
@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn a_block_moved_in_and_out_unread_records_a_thrash() {
         let dir = tempfile::tempdir().expect("test: a temp dir");
-        let region = Region::mapped(TierKind::Unified, &dir.path().join("m.kv"), 64 * 1024).expect("test: a region");
+        let region = Region::mapped(TierKind::Unified, &dir.path().join("m.kv"), 64 * 1024, &crate::fixtures::holder()).expect("test: a region");
         let mut block = Block::new(1u32, region);
         let resident = Placement::Resident(TierKind::Unified);
         let go = |block: &mut Block<u32>, to| {
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn a_pinned_block_never_moves() {
         let dir = tempfile::tempdir().expect("test: a temp dir");
-        let region = Region::mapped(TierKind::Unified, &dir.path().join("m.kv"), 4096).expect("test: a region");
+        let region = Region::mapped(TierKind::Unified, &dir.path().join("m.kv"), 4096, &crate::fixtures::holder()).expect("test: a region");
         let block = Block::new(1u32, region);
         let pin = block.pin();
         // the pin is a shared borrow, so a mutable move cannot even be written while it lives; the

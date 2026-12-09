@@ -364,7 +364,7 @@ struct Mapped {
 impl Regions for Mapped {
     fn region(&self, bytes: usize) -> Result<continuum_blocks::Region, continuum_blocks::RegionRefusal> {
         let n = self.opened.fetch_add(1, Ordering::Relaxed);
-        continuum_blocks::Region::mapped(continuum_blocks::TierKind::Ram, &self.dir.path().join(n.to_string()), bytes.next_multiple_of(16 * 1024))
+        continuum_blocks::Region::mapped(continuum_blocks::TierKind::Ram, &self.dir.path().join(n.to_string()), bytes.next_multiple_of(16 * 1024), &continuum_blocks::fixtures::holder())
     }
 }
 

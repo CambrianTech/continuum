@@ -15,6 +15,7 @@ sha2 = { workspace = true }
 parking_lot = { workspace = true } # a block's form slots: no poisoning to recover from
 
 [dev-dependencies]
+continuum-blocks = { workspace = true, features = ["test-fixtures"] } # fixtures::NoOwner: a test region mapped with no grant owner
 serde_json = { workspace = true }
 tempfile = { workspace = true } # a subtree's mapped region paged to flash and back
 # The replay validator fingerprints captured calls through the one canonical encoding the core

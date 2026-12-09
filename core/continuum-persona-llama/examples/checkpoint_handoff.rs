@@ -98,7 +98,7 @@ fn run() -> Result<(), String> {
     let control = {
         let mut ctx = model.new_context(params())?;
         let (home, _) = continuum_blocks::Instance::join(&root.path().join("control"), "control").map_err(|e| e.to_string())?;
-        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home });
+        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home, claims: std::sync::Arc::new(continuum_blocks::fixtures::NoOwner) });
         let mind = MindId { persona: PersonaId(uuid::Uuid::new_v4()), epoch: Epoch(1) };
         let mut blocks = tier.blocks_for(mind).map_err(|e| e.to_string())?;
         tier.begin(mind, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
@@ -113,7 +113,7 @@ fn run() -> Result<(), String> {
     let (in_kv, view_end) = {
         let mut ctx = model.new_context(params())?;
         let (home, _) = continuum_blocks::Instance::join(&live, "old").map_err(|e| e.to_string())?;
-        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home });
+        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home, claims: std::sync::Arc::new(continuum_blocks::fixtures::NoOwner) });
         let mut blocks: Blocks = tier.blocks_for(her).map_err(|e| e.to_string())?;
         let mut checkpoint = PersonaCheckpoint::new().ok_or("no memory for a checkpoint")?;
         tier.begin(her, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
@@ -134,7 +134,7 @@ fn run() -> Result<(), String> {
     // the new core: her blocks back, then her checkpoint of this generation only
     let mut ctx = model.new_context(params())?;
     let (home, _) = continuum_blocks::Instance::join(&live, "new").map_err(|e| e.to_string())?;
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home });
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home, claims: std::sync::Arc::new(continuum_blocks::fixtures::NoOwner) });
     let mut blocks = tier.restore(her, &record, kv.as_deref(), generation).map_err(|e| e.to_string())?;
     let mut checkpoint = PersonaCheckpoint::new().ok_or("no memory for a checkpoint")?;
     if blocks.restore_checkpoint(&mut checkpoint, &checkpoint_file, generation + 1).is_ok() || checkpoint.pos().is_some() {

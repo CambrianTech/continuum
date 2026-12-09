@@ -7,15 +7,22 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
-use continuum_blocks::{Backing, Block, Region, TierKind};
-use continuum_persona_engine::persona::MindId;
+use std::sync::Arc;
+
+use continuum_blocks::{Backing, Block, Claims, Holder, Region, TierKind};
+use continuum_persona_engine::persona::{MindId, PersonaId};
 
 /// Whole pages of every platform the block is mapped on: 16 KiB on Apple silicon, 64 KiB the Windows
 /// allocation granularity.
 const MAPPING_GRANULE: usize = 64 * 1024;
 
+/// A mind as the holder of her mapped files on `claims`, the node's grant owner: her KV file and her gene blocks are
+/// hers, charged what the OS measures resident of them (ONE-FRAME-ONE-MEMORY step 1a-ii). The one owner of the name.
+pub fn holder(persona: PersonaId, claims: &Arc<dyn Claims>) -> Holder {
+    Holder::new(&format!("mind/{}", persona.0), Arc::clone(claims))
+}
+
 /// Where the tier keeps each mind's KV storage, chosen by the node.
-#[derive(Debug)]
 pub enum KvHome {
     /// Each mind's KV is a block over her own file in this instance's directory, under its lease (other copies
     /// of us on the node never map there), on every device. Where the device cannot view host memory (a discrete
@@ -24,9 +31,19 @@ pub enum KvHome {
     /// 5090, 2026-11-27: every resumed mind's stream-sized reservation beside the stream's own oversubscribed the
     /// card), nor a private host buffer beside her file (the 5090, 2026-12-07: the fork's doubling parked rows,
     /// on no ledger, behind five host guards).
-    Mapped { instance: continuum_blocks::Instance },
+    /// Each file is claimed for her on `claims`, the node's grant owner.
+    Mapped { instance: continuum_blocks::Instance, claims: Arc<dyn Claims> },
     /// The fork's own memory, moved by copy (a context that is not the Core's shape; examples).
     Native,
+}
+
+impl std::fmt::Debug for KvHome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Mapped { instance, .. } => f.debug_struct("Mapped").field("instance", instance).finish_non_exhaustive(),
+            Self::Native => f.write_str("Native"),
+        }
+    }
 }
 
 /// A mind's KV memory, held beside her fork blocks and dropped after them.
@@ -49,10 +66,11 @@ impl KvMemory {
         bytes.div_ceil(MAPPING_GRANULE) * MAPPING_GRANULE
     }
 
-    /// A block over a new file at `path`, `bytes` rounded to whole pages, for `mind`; this core's.
-    pub(super) fn mapped(mind: MindId, path: PathBuf, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
+    /// A block over a new file at `path`, `bytes` rounded to whole pages, for `mind`, claimed for her on `claims`;
+    /// this core's.
+    pub(super) fn mapped(mind: MindId, path: PathBuf, bytes: usize, claims: &Arc<dyn Claims>) -> io::Result<(Self, NonNull<u8>, usize)> {
         let len = Self::mapped_len(bytes);
-        let region = Region::mapped(TierKind::Unified, &path, len).map_err(|refused| io::Error::other(refused.to_string()))?;
+        let region = Region::mapped(TierKind::Unified, &path, len, &holder(mind.persona, claims)).map_err(|refused| io::Error::other(refused.to_string()))?;
         let at = region.as_ptr();
         Ok((Self::Mapped { block: Some(Block::new(mind, region)), path, owned: true }, at, len))
     }
@@ -60,13 +78,13 @@ impl KvMemory {
     /// A block over the file a stop handed over at `path`, mapped where it is and not yet this core's: its
     /// length must be exactly what `bytes` of storage maps (a file of another layout or a torn one is refused
     /// before it is mapped). No byte is read until a page is touched.
-    pub(super) fn handed(mind: MindId, path: PathBuf, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
+    pub(super) fn handed(mind: MindId, path: PathBuf, bytes: usize, claims: &Arc<dyn Claims>) -> io::Result<(Self, NonNull<u8>, usize)> {
         let len = Self::mapped_len(bytes);
         let found = std::fs::metadata(&path)?.len();
         if found != len as u64 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} holds {found} bytes, her storage maps {len}", path.display())));
         }
-        let region = Region::mapped(TierKind::Unified, &path, len).map_err(|refused| io::Error::other(refused.to_string()))?;
+        let region = Region::mapped(TierKind::Unified, &path, len, &holder(mind.persona, claims)).map_err(|refused| io::Error::other(refused.to_string()))?;
         let at = region.as_ptr();
         Ok((Self::Mapped { block: Some(Block::new(mind, region)), path, owned: false }, at, len))
     }

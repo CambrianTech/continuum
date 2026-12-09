@@ -378,6 +378,16 @@ impl ResourceDaemon {
         self.governor.lock().available_for(consumer_id, kind)
     }
 
+    /// `holder` maps `file` in one more region (`continuum_blocks::Claims`, through the topology): a short lock.
+    pub fn claim_mapping(&self, file: continuum_host::file_identity::FileIdentity, holder: &str) {
+        self.governor.lock().claim_mapping(file, holder);
+    }
+
+    /// A region mapping `file` dropped: a short lock.
+    pub fn release_mapping(&self, file: continuum_host::file_identity::FileIdentity) {
+        self.governor.lock().release_mapping(file);
+    }
+
     /// Bytes of a kind physically resident across everyone, as last scanned. What an engine
     /// training run's footprint is measured against (peak during the run minus before it).
     pub fn physical_used(&self, kind: ResourceKind) -> u64 {
@@ -635,6 +645,11 @@ impl ResourceDaemon {
                 last.insert(account.place, shape);
                 let drifting = account.holders.iter().filter(|holder| holder.drift.is_some_and(|drift| drift != 0)).count();
                 let unread = account.holders.iter().filter(|holder| holder.measured.is_none()).count();
+                let unclaimed_bytes = account.unclaimed.iter().map(|file| file.resident).fold(0u64, u64::saturating_add);
+                // each unclaimed file by identity, largest first: what is left of `unowned` in mapped files, named
+                let mut unclaimed = account.unclaimed.clone();
+                unclaimed.sort_by_key(|file| std::cmp::Reverse(file.resident));
+                let unclaimed_files: Vec<String> = unclaimed.iter().map(|file| format!("{}:{}={}", file.file.volume, file.file.index, file.resident)).collect();
                 continuum_base::probe!(
                     class = "resources.account",
                     place = account.place.label(),
@@ -647,6 +662,8 @@ impl ResourceDaemon {
                     holders = account.holders.len() as u64,
                     drifting = drifting as u64,
                     unread = unread as u64,
+                    unclaimed_bytes,
+                    unclaimed = ?unclaimed_files,
                     "a place's account changed: what this process holds beyond what the core places"
                 );
             }

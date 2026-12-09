@@ -37,6 +37,7 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+continuum-blocks = { workspace = true, features = ["test-fixtures"] } # fixtures::NoOwner: tests, examples and benches map with no grant owner
 tempfile = { workspace = true } # the persona_switch bench maps each mind's KV file in a temp directory
 
 [lints.clippy]

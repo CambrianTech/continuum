@@ -6,6 +6,7 @@ use std::alloc::Layout;
 use std::path::Path;
 use std::ptr::NonNull;
 
+use continuum_host::file_identity::FileIdentity;
 use continuum_host::mapped_region::MappedRegion;
 
 use crate::TierKind;
@@ -44,6 +45,27 @@ pub trait Claim: Send + Sync {
     fn unreserved(&mut self, to: crate::Placement);
 }
 
+/// The node's grant owner as a mapping sees it: each file a region maps is a claim there, keyed by the file's
+/// identity and named for its holder, so what the OS measures resident of the file is charged to that holder and
+/// placed for it (ONE-FRAME-ONE-MEMORY step 1). A sparse file is charged what is resident, never its length.
+pub trait Claims: Send + Sync {
+    /// The claim of `holder` on `file`, held by the region that maps it and released when it drops.
+    fn mapping(&self, file: FileIdentity, holder: &str) -> Box<dyn Claim>;
+}
+
+/// Who holds the files a region maps, and the grant owner they are claimed on: they travel together.
+#[derive(Clone)]
+pub struct Holder {
+    name: String,
+    claims: std::sync::Arc<dyn Claims>,
+}
+
+impl Holder {
+    pub fn new(name: &str, claims: std::sync::Arc<dyn Claims>) -> Self {
+        Self { name: name.to_owned(), claims }
+    }
+}
+
 /// The grant owner has no room for the region at `to` now; it stays where it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClaimRefused {
@@ -54,7 +76,8 @@ pub struct ClaimRefused {
 pub struct Region {
     tier: TierKind,
     backing: Backing,
-    /// Declared after `backing`, so it drops after the memory is returned (`Drop` frees a host region first).
+    /// Declared after `backing`, so it drops after the memory is returned (`Drop` frees a host region first). Every
+    /// mapped region holds one; a host region holds none yet (its callers are not on the grant owner).
     claim: Option<parking_lot::Mutex<Box<dyn Claim>>>,
 }
 
@@ -82,21 +105,23 @@ impl Region {
     }
 
     /// `bytes` of the file at `path` mapped shared and writable, resident in `tier` until demoted to
-    /// `Flash`. An untouched page costs neither memory nor drive.
-    pub fn mapped(tier: TierKind, path: &Path, bytes: usize) -> Result<Self, RegionRefusal> {
+    /// `Flash`, and claimed for `holder`. An untouched page costs neither memory nor drive.
+    pub fn mapped(tier: TierKind, path: &Path, bytes: usize, holder: &Holder) -> Result<Self, RegionRefusal> {
         if bytes == 0 {
             return Err(RegionRefusal::Empty);
         }
-        Ok(Self { tier, backing: Backing::Mapped(MappedRegion::create(path, bytes)?), claim: None })
+        let map = MappedRegion::create(path, bytes)?;
+        let claim = holder.claims.mapping(map.identity()?, &holder.name);
+        Ok(Self { tier, backing: Backing::Mapped(map), claim: Some(parking_lot::Mutex::new(claim)) })
     }
 
-    /// `bytes` of a nameless file in `dir`, mapped and resident in `tier` until demoted to `Flash`: gone with the
-    /// region or the process, so nothing is left to sweep.
-    pub fn scratch(tier: TierKind, dir: &Path, bytes: usize) -> Result<Self, RegionRefusal> {
+    /// `bytes` of a nameless file in `dir`, mapped and resident in `tier` until demoted to `Flash`, holding `claim`:
+    /// gone with the region or the process, so nothing is left to sweep.
+    pub fn scratch(tier: TierKind, dir: &Path, bytes: usize, claim: Box<dyn Claim>) -> Result<Self, RegionRefusal> {
         if bytes == 0 {
             return Err(RegionRefusal::Empty);
         }
-        Ok(Self { tier, backing: Backing::Mapped(MappedRegion::scratch(dir, bytes)?), claim: None })
+        Ok(Self { tier, backing: Backing::Mapped(MappedRegion::scratch(dir, bytes)?), claim: Some(parking_lot::Mutex::new(claim)) })
     }
 
     /// Reserve `to` on its claim before its bytes move there (a region with no claim has nothing to reserve).
@@ -119,12 +144,6 @@ impl Region {
         if let Some(claim) = self.claim.as_ref() {
             claim.lock().unreserved(to);
         }
-    }
-
-    /// This region, holding `claim` until it drops.
-    pub fn claimed(mut self, claim: Box<dyn Claim>) -> Self {
-        self.claim = Some(parking_lot::Mutex::new(claim));
-        self
     }
 
     pub fn tier(&self) -> TierKind {
@@ -199,6 +218,36 @@ impl Drop for Region {
         if let Backing::Host { base, layout } = &self.backing {
             // SAFETY: allocated by `alloc_zeroed` with this layout, freed once.
             unsafe { std::alloc::dealloc(base.as_ptr(), *layout) };
+        }
+    }
+}
+
+/// A node with no grant owner, for tests and examples: every claim holds nothing and refuses nothing.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod fixtures {
+    use super::{Claim, ClaimRefused, Claims, FileIdentity, Holder};
+    use crate::Placement;
+
+    pub struct NoOwner;
+
+    /// A holder named "test" on no grant owner.
+    pub fn holder() -> Holder {
+        Holder::new("test", std::sync::Arc::new(NoOwner))
+    }
+
+    struct Nothing;
+
+    impl Claim for Nothing {
+        fn reserve(&mut self, _to: Placement) -> Result<(), ClaimRefused> {
+            Ok(())
+        }
+        fn moved(&mut self, _to: Placement) {}
+        fn unreserved(&mut self, _to: Placement) {}
+    }
+
+    impl Claims for NoOwner {
+        fn mapping(&self, _file: FileIdentity, _holder: &str) -> Box<dyn Claim> {
+            Box::new(Nothing)
         }
     }
 }

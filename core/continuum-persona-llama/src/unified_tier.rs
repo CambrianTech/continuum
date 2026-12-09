@@ -31,7 +31,7 @@ mod gene_block;
 mod paging;
 pub use paging::Held;
 pub use gene_block::GeneBlock;
-pub use kv_home::KvHome;
+pub use kv_home::{holder, KvHome};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
@@ -225,7 +225,8 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     /// host and her rows are copied between it and the stream, so the context's one backing is still the only
     /// device memory any mind uses (UNIFIED-PAGING.md, "One kind of block").
     fn kv_memory(&mut self, mind: MindId, native: &mut PersonaBlocks) -> Result<KvMemory, TierRefusal> {
-        let KvHome::Mapped { instance } = &mut self.home else { return Ok(KvMemory::Native) };
+        let KvHome::Mapped { instance, claims } = &mut self.home else { return Ok(KvMemory::Native) };
+        let claims = Arc::clone(claims);
         let dir = instance.dir().to_path_buf();
         let bytes = PersonaBlocks::storage_bytes(self.ctx);
         if bytes == 0 {
@@ -234,7 +235,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             return Ok(KvMemory::Native);
         }
         let path = dir.join(live_name(mind));
-        let (memory, at, len) = KvMemory::mapped(mind, path, bytes).map_err(|_| refused(mind, "her KV file could not be mapped"))?;
+        let (memory, at, len) = KvMemory::mapped(mind, path, bytes, &claims).map_err(|_| refused(mind, "her KV file could not be mapped"))?;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the
         // fork blocks that view it; nothing but the fork writes it.
         unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV storage", refusal))?;
@@ -310,14 +311,15 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             blocks.saved = Saved::Restored;
             return Ok(blocks);
         };
-        let KvHome::Mapped { instance, .. } = &self.home else { return Err(refused(mind, "her KV file needs a mapped home on this node")) };
+        let KvHome::Mapped { instance, claims } = &self.home else { return Err(refused(mind, "her KV file needs a mapped home on this node")) };
+        let claims = Arc::clone(claims);
         let live = live_file(instance, mind);
         let bytes = PersonaBlocks::storage_bytes(self.ctx);
         if bytes == 0 {
             return Err(refused(mind, "this context has no storage for her KV file"));
         }
         // her mapping first, so on any refusal below the fork's blocks over it drop before it does
-        let (mut memory, at, len) = KvMemory::handed(mind, kv.to_path_buf(), bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
+        let (mut memory, at, len) = KvMemory::handed(mind, kv.to_path_buf(), bytes, &claims).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the fork
         // blocks that view it; nothing but the fork writes it.

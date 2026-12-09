@@ -161,14 +161,15 @@ impl Driver<'_, '_> {
             return Ok(None);
         }
         let path = gene_block_path(&self.live, mind, seat);
+        let holder = continuum_persona_llama::holder(mind, &self.claims);
         let gene = match source {
-            ShadowSource::Fresh(_) => continuum_persona_llama::GeneBlock::fresh(&path),
+            ShadowSource::Fresh(_) => continuum_persona_llama::GeneBlock::fresh(&path, holder),
             ShadowSource::Generation(dir) => {
                 let saved = dir.join("optimizer.block");
                 match std::fs::copy(&saved, &path) {
-                    Ok(_) => continuum_persona_llama::GeneBlock::restore(&path),
+                    Ok(_) => continuum_persona_llama::GeneBlock::restore(&path, holder),
                     // a generation saved before blocks carries its weights only: its optimizer starts fresh
-                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => continuum_persona_llama::GeneBlock::fresh(&path),
+                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => continuum_persona_llama::GeneBlock::fresh(&path, holder),
                     Err(failed) => return Err(GeneBlockUnplaced { saved, failed }),
                 }
             }

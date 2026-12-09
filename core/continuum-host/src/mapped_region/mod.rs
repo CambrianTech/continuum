@@ -56,6 +56,12 @@ impl MappedRegion {
         Ok(Self { base, len, map, file })
     }
 
+    /// The file this region maps, by identity: the key this process's mapped-file walk reports its resident
+    /// bytes under (`process_usage::mapped`), so a claim on the file is charged what the OS measures of it.
+    pub fn identity(&self) -> io::Result<crate::file_identity::FileIdentity> {
+        crate::file_identity::of(&self.file)
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }

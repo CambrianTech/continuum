@@ -8,7 +8,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use continuum_blocks::{Claim, ClaimRefused, Placement, Region, RegionRefusal, Regions, TierKind};
+use continuum_blocks::{Claim, ClaimRefused, Claims, Placement, Region, RegionRefusal, Regions, TierKind};
+use continuum_host::file_identity::FileIdentity;
 
 use super::daemon::{LeaseGuard, ResourceDaemon};
 use super::lease::{LeaseRequest, ReclaimPolicy, ResourceKind};
@@ -59,6 +60,28 @@ impl Claim for Leased {
         if let Placement::Resident(_) = to {
             self.memory = None; // the OS did not bring it back: the memory reserved for it returns
         }
+    }
+}
+
+/// A holder's claim on a file a region maps, on the ledger by the file's identity for the region's life: what the walk
+/// measures resident of the file is the holder's (`ledger/mappings.rs`). It reserves nothing on a move: what it holds
+/// follows what is resident, wherever the pages are.
+struct Mapping {
+    daemon: Arc<ResourceDaemon>,
+    file: FileIdentity,
+}
+
+impl Claim for Mapping {
+    fn reserve(&mut self, _to: Placement) -> Result<(), ClaimRefused> {
+        Ok(())
+    }
+    fn moved(&mut self, _to: Placement) {}
+    fn unreserved(&mut self, _to: Placement) {}
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        self.daemon.release_mapping(self.file);
     }
 }
 
@@ -121,7 +144,25 @@ impl Regions for Topology {
         };
         let tier = if memory.is_some() { self.memory } else { TierKind::Flash };
         continuum_base::probe!(class = "blocks.region.leased", tier = ?tier, bytes = wanted, "a home's region leased on the board: its backing, and memory if it has room");
-        Ok(Region::scratch(tier, &self.flash, bytes)?.claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: backing, memory, bytes: wanted })))
+        Region::scratch(tier, &self.flash, bytes, Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: backing, memory, bytes: wanted }))
+    }
+}
+
+/// The node's board as the files a holder maps are claimed on it (`continuum_blocks::Claims`).
+pub struct MappedClaims {
+    daemon: Arc<ResourceDaemon>,
+}
+
+impl MappedClaims {
+    pub fn new(daemon: Arc<ResourceDaemon>) -> Self {
+        Self { daemon }
+    }
+}
+
+impl Claims for MappedClaims {
+    fn mapping(&self, file: FileIdentity, holder: &str) -> Box<dyn Claim> {
+        self.daemon.claim_mapping(file, holder);
+        Box::new(Mapping { daemon: Arc::clone(&self.daemon), file })
     }
 }
 

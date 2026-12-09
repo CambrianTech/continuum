@@ -6,4 +6,4 @@
 
 mod unified_tier;
 
-pub use unified_tier::{base_genes, Blocks, Decoded, Genes, HandOverRefusal, KvHome, GeneBlock, Held, LearnReply, Moved, Learns, Rebind, Step, Stream, Tokens, UnifiedTier};
+pub use unified_tier::{base_genes, holder, Blocks, Decoded, Genes, HandOverRefusal, KvHome, GeneBlock, Held, LearnReply, Moved, Learns, Rebind, Step, Stream, Tokens, UnifiedTier};

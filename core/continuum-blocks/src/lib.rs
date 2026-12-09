@@ -20,5 +20,7 @@ pub mod slab; // many small forms in one region, moved together (UNIFIED-PAGING 
 
 pub use block::{Block, Carried, Flow, Move, Moving, Paged, Paging, Pin, Placement, Way};
 pub use instances::{Instance, Reclaimed};
-pub use region::{Backing, Claim, ClaimRefused, Region, RegionRefusal, Regions};
+pub use region::{Backing, Claim, ClaimRefused, Claims, Holder, Region, RegionRefusal, Regions};
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use region::fixtures;
 pub use tier::TierKind;

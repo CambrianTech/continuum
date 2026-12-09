@@ -75,6 +75,7 @@ metal = { workspace = true }
 objc = { workspace = true }
 
 [dev-dependencies]
+continuum-blocks = { workspace = true, features = ["test-fixtures"] } # fixtures::NoOwner: a region mapped in a test with no grant owner
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 filetime = { workspace = true }

@@ -24,7 +24,8 @@ pub struct PlaceAccount {
     /// What this process holds of the files it maps, from its own walk (`resources/mapped`, its own instant).
     /// Host memory's only: `None` on a place no file is mapped into (a discrete device, a disk).
     pub mapped: Option<Reading>,
-    /// What the core places on it, across every kind it backs.
+    /// What the core places on it, across every kind it backs, and on host memory what the walk measures resident of
+    /// the files a holder claims (`mappings.rs`).
     pub placed: u64,
     /// What other processes hold: `physical - held`, or the contradiction named when this process reads
     /// more than the whole place in one tick (Fable on the design: never a subtraction that hides it).
@@ -34,6 +35,9 @@ pub struct PlaceAccount {
     pub unowned: Option<i64>,
     /// Per holder, what it declares against what the core places for it.
     pub holders: Vec<HolderAccount>,
+    /// The mapped files no holder claims, by identity, with what is resident of each: what `unowned` still holds of
+    /// the files this process maps. Host memory's only; empty elsewhere.
+    pub unclaimed: Vec<continuum_host::process_usage::MappedFile>,
 }
 
 /// What other processes hold of a place, from one probe tick.
@@ -84,8 +88,21 @@ impl ResourceLeaseLedger {
         let ours = self.ours(place);
         // files are mapped into host memory: its account carries them, measured or not yet
         let mapped = (place == ResourceKind::Ram).then(|| self.mapped().map_or(Reading::Unavailable, |walk| Reading::Measured(walk.resident)));
+        let walk = match place {
+            ResourceKind::Ram => self.mapped(),
+            _ => None,
+        };
+        let claimed = match walk {
+            Some(walk) => Claimed { bytes: self.mappings.resident(&walk.files), observed: Some(walk.observed) },
+            None => Claimed { bytes: std::collections::BTreeMap::new(), observed: None },
+        };
+        let unclaimed = match walk {
+            Some(walk) => self.mappings.unclaimed(&walk.files),
+            None => Vec::new(),
+        };
         let held = held(ours, mapped);
-        let placed = kinds.iter().map(|kind| self.granted(*kind)).fold(0u64, u64::saturating_add);
+        let leased = kinds.iter().map(|kind| self.granted(*kind)).fold(0u64, u64::saturating_add);
+        let placed = claimed.bytes.values().fold(leased, |placed, bytes| placed.saturating_add(*bytes));
         let external = match (physical, held) {
             (Reading::Measured(physical), Reading::Measured(held)) if held > physical => External::OursExceedsPhysical { by: held - physical },
             (Reading::Measured(physical), Reading::Measured(held)) => External::Measured(physical - held),
@@ -95,7 +112,7 @@ impl ResourceLeaseLedger {
             Reading::Measured(held) => Some(signed(held) - signed(placed)),
             Reading::Unavailable => None,
         };
-        PlaceAccount { place, observed, physical, ours, mapped, placed, external, unowned, holders: self.holders_on(&kinds) }
+        PlaceAccount { place, observed, physical, ours, mapped, placed, external, unowned, holders: self.holders_on(&kinds, &claimed), unclaimed }
     }
 
     /// The physical place `kind` draws on: its backing, or itself.
@@ -103,8 +120,10 @@ impl ResourceLeaseLedger {
         self.backing.get(&kind).copied().unwrap_or(kind) // unwrap_or: a kind with no backing is its own place
     }
 
-    /// Every holder that the core places for or that declared bytes on any of `kinds`, by id.
-    fn holders_on(&self, kinds: &[ResourceKind]) -> Vec<HolderAccount> {
+    /// Every holder that the core places for, that declared bytes on any of `kinds`, or that claims mapped files
+    /// (`claimed`), by id. A claimed file's resident bytes are both placed for its holder and measured of it: the OS
+    /// read them, so they never drift.
+    fn holders_on(&self, kinds: &[ResourceKind], claimed: &Claimed<'_>) -> Vec<HolderAccount> {
         let mut ids: std::collections::BTreeSet<&str> = self
             .leases
             .values()
@@ -112,18 +131,33 @@ impl ResourceLeaseLedger {
             .map(|held| held.meta.consumer_id.as_str())
             .collect();
         ids.extend(self.measured.iter().filter(|(_, read)| read.footprints.iter().any(|f| kinds.contains(&f.kind))).map(|(id, _)| id.as_str()));
+        ids.extend(claimed.bytes.keys().copied());
         ids.into_iter()
             .map(|id| {
-                let placed = kinds.iter().map(|kind| self.granted_to(id, *kind)).fold(0u64, u64::saturating_add);
-                let measured = self.measured_at(id).map(|read_at| HolderReading {
+                let mapped = claimed.bytes.get(id).copied();
+                let leased = kinds.iter().map(|kind| self.granted_to(id, *kind)).fold(0u64, u64::saturating_add);
+                let placed = leased.saturating_add(mapped.unwrap_or(0)); // unwrap_or: a holder that claims no mapped file holds none
+                let declared = self.measured_at(id).map(|read_at| HolderReading {
                     bytes: kinds.iter().map(|kind| self.measured_by(id, *kind)).fold(0u64, u64::saturating_add),
                     read_at,
                 });
+                let walked = mapped.zip(claimed.observed).map(|(bytes, read_at)| HolderReading { bytes, read_at });
+                // both read: their sum, as of the older of the two readings, so its age is never understated
+                let measured = match (declared, walked) {
+                    (Some(declared), Some(walked)) => Some(HolderReading { bytes: declared.bytes.saturating_add(walked.bytes), read_at: declared.read_at.min(walked.read_at) }),
+                    (declared, walked) => declared.or(walked),
+                };
                 let drift = measured.map(|reading| signed(reading.bytes) - signed(placed));
                 HolderAccount { consumer_id: id.to_owned(), placed, measured, drift }
             })
             .collect()
     }
+}
+
+/// What the walk measured resident of each holder's claimed files, and when it began; empty off host memory.
+struct Claimed<'a> {
+    bytes: std::collections::BTreeMap<&'a str, u64>,
+    observed: Option<Observed>,
 }
 
 /// What makes a change in an account an event for its probe: who holds, what was measured, whether the

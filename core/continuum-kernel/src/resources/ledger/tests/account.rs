@@ -151,12 +151,29 @@ fn host_memory_holds_the_files_this_process_maps() {
     assert_eq!(vram(&l).mapped, None, "a discrete device has no mapped term");
     assert_eq!(vram(&l).unowned, Some(1_000), "and its account is unchanged");
 
-    l.set_mapped(crate::resources::mapped::MappedReading { resident: 30_000, observed: obs(2) });
+    let file = |index: u64, resident: u64| continuum_host::process_usage::MappedFile { file: continuum_host::file_identity::FileIdentity { volume: 1, index }, resident };
+    let (weights, hers) = (file(1, 20_000), file(2, 10_000));
+    l.set_mapped(crate::resources::mapped::MappedReading { files: vec![weights, hers].into(), resident: 30_000, observed: obs(2) });
     let after = ram(&l);
     assert_eq!(after.mapped, Some(Reading::Measured(30_000)));
     assert_eq!(after.external, External::Measured(55_000 - 9_000 - 30_000), "external = physical - (ours + mapped)");
     assert_eq!(after.unowned, Some(39_000), "unowned = ours + mapped - placed");
+    assert_eq!(after.unclaimed, vec![weights, hers], "no file is claimed: each is named with its bytes");
 
-    l.set_mapped(crate::resources::mapped::MappedReading { resident: 1, observed: obs(1) });
+    l.set_mapped(crate::resources::mapped::MappedReading { files: vec![file(1, 1)].into(), resident: 1, observed: obs(1) });
     assert_eq!(ram(&l).mapped, Some(Reading::Measured(30_000)), "an older walk never replaces a newer one");
+
+    // what this catches (step 1a-ii; MacBookPro 2026-12-09 21:55:13Z: placed 0 beside 2.91 GB mapped): a mapped file
+    // charged to nobody, or to its holder by its length. A claim places what the walk measures resident of its file
+    // and measures the same (no drift); unowned falls by exactly that; the unclaimed file stays named; a release
+    // puts it back.
+    l.claim_mapping(hers.file, "mind/her");
+    let claimed = ram(&l);
+    assert_eq!(claimed.unowned, Some(39_000 - 10_000), "unowned falls by her file's resident bytes");
+    assert_eq!(claimed.unclaimed, vec![weights], "the weights, unclaimed, still named");
+    let her = claimed.holders.iter().find(|holder| holder.consumer_id == "mind/her");
+    assert_eq!(her.map(|her| (her.placed, her.measured.map(|m| m.bytes), her.drift)), Some((10_000, Some(10_000), Some(0))));
+    assert_eq!(claimed.external, after.external, "reporting only: what admission reads is unchanged");
+    l.release_mapping(hers.file);
+    assert_eq!(ram(&l).unowned, Some(39_000), "released with her region");
 }

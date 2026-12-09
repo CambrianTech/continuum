@@ -95,6 +95,8 @@ enum StartError {
     Home(#[from] preserve::StoreError),
     #[error("the lane has no algorithm named {name}", name = .0.name)]
     Lane(continuum_sage::decide::Unknown),
+    #[error("no resource board to claim minds' mapped files on")]
+    NoBoard,
 }
 
 /// One mind this scheduler serves: the unit that travels (CONTINUUM-ENGINE 4.17). Her blocks are her
@@ -188,6 +190,8 @@ struct Driver<'c, 'm> {
     /// panic) leaves nothing the next core does not reclaim with the instance (Cormac on #6334, 6fd550ebdc: a
     /// `<persona>.<seat>.opt` in the preserved home was named by no reclaim owner).
     live: std::path::PathBuf,
+    /// The node's board, where each mind's mapped files (her KV file, her gene blocks) are claimed for her.
+    claims: Arc<dyn continuum_blocks::Claims>,
     /// The model this engine serves: preserved minds resume only on it.
     model_id: String,
     /// Which mind's generation runs next, once the Core is free: the SAGE lane (driver/lane.rs).
@@ -322,10 +326,17 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             return;
         }
     };
+    // every mind's mapped file is claimed for her on the node's board (ONE-FRAME-ONE-MEMORY step 1a-ii)
+    let Some(daemon) = continuum_kernel::resources::ResourceDaemon::global() else {
+        refuse(&StartError::NoBoard);
+        refuse_all(StartError::NoBoard.to_string());
+        return;
+    };
+    let claims: Arc<dyn continuum_blocks::Claims> = Arc::new(continuum_kernel::resources::topology::MappedClaims::new(daemon));
     let mut lane = lane;
     lane.resume(store.dir(), &config.model);
     let live = instance.dir().to_path_buf();
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance });
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance, claims: Arc::clone(&claims) });
     let parked = resume(&mut tier, &mut store, &config.model, &log);
     crate::inference::applied_basis::begin(&parked.keys().map(|id| id.0).collect::<Vec<_>>()); // the minds not resumed hold no blocks now
     log.info(&format!("persona scheduler ready: {geometry:?} (one mind decodes at a time; {} minds resumed)", parked.len()));
@@ -344,6 +355,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         answers: 0,
         store: Some(store),
         live,
+        claims,
         model_id: config.model.clone(),
         stopping: false,
         learning: learning::Learning::default(),

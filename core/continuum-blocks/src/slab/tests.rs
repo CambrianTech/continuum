@@ -51,7 +51,7 @@ fn a_full_slab_refuses_and_a_freed_run_is_reused() {
 #[test]
 fn a_slab_paged_to_flash_reads_back_unchanged() {
     let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
-    let region = match Region::mapped(TierKind::Ram, &dir.path().join("slab"), PAGE) {
+    let region = match Region::mapped(TierKind::Ram, &dir.path().join("slab"), PAGE, &crate::fixtures::holder()) {
         Ok(region) => region,
         Err(refusal) => panic!("test: a mapped region: {refusal:?}"),
     };

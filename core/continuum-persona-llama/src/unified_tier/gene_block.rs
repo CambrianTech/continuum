@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
-use continuum_blocks::{Region, TierKind};
+use continuum_blocks::{Holder, Region, TierKind};
 use llama::{Demoted, OptimizerBlock, OptimizerStorage};
 
 /// One page on every host this runs on; a multiple of every buffer type's alignment.
@@ -53,17 +53,20 @@ pub struct GeneBlock {
     path: PathBuf,
     intent: Intent,
     region: Option<Region>,
+    /// Whose memory it is, and where that is claimed: her file is charged to her (`kv_home::holder`).
+    holder: Holder,
 }
 
 impl GeneBlock {
-    /// A new block at `path`: any file there is replaced.
-    pub fn fresh(path: &Path) -> Self {
-        Self { path: path.to_path_buf(), intent: Intent::Fresh, region: None }
+    /// A new block at `path` for `holder`, claimed once mapped: any file there is replaced.
+    pub fn fresh(path: &Path, holder: Holder) -> Self {
+        Self { path: path.to_path_buf(), intent: Intent::Fresh, region: None, holder }
     }
 
-    /// The block saved at `path`, given only if it is whole and written for the layout asked.
-    pub fn restore(path: &Path) -> Self {
-        Self { path: path.to_path_buf(), intent: Intent::Restore, region: None }
+    /// The block saved at `path` for `holder`, claimed once mapped, given only if it is whole and written for the layout
+    /// asked.
+    pub fn restore(path: &Path, holder: Holder) -> Self {
+        Self { path: path.to_path_buf(), intent: Intent::Restore, region: None, holder }
     }
 
     /// Where it lives: a generation's optimizer state is this file (flushed, then cloned).
@@ -87,7 +90,7 @@ impl GeneBlock {
                 Err(failed) => return Err(GeneBlockRefusal::Unreadable(failed.to_string())),
             },
         }
-        let region = Region::mapped(TierKind::Unified, &self.path, total).map_err(|refused| GeneBlockRefusal::Mapping(refused.to_string()))?;
+        let region = Region::mapped(TierKind::Unified, &self.path, total, &self.holder).map_err(|refused| GeneBlockRefusal::Mapping(refused.to_string()))?;
         let base = region.as_ptr();
         let words = base.as_ptr().cast::<u64>();
         // SAFETY: the region is HEADER + bytes long and page-aligned, so its first WORDS words are aligned and inside it;
@@ -200,7 +203,7 @@ mod tests {
     fn a_demoted_block_gives_up_its_pages_and_reads_back_whole() {
         let (bytes, layout) = (1usize << 20, 0xd0d0_u64);
         let path = scratch("demote");
-        let mut block = GeneBlock::fresh(&path);
+        let mut block = GeneBlock::fresh(&path, continuum_blocks::fixtures::holder());
         let given = block.map(bytes, layout, 64).expect("test: a fresh block maps");
         // SAFETY: `given` is the block's own mapped payload, `bytes` long, while `block` lives
         let payload = unsafe { std::slice::from_raw_parts_mut(given.data.as_ptr(), bytes) };
@@ -228,27 +231,27 @@ mod tests {
         let (bytes, layout) = (4096usize, 0xfeed_u64);
         let path = scratch("restore");
         {
-            let mut fresh = GeneBlock::fresh(&path);
+            let mut fresh = GeneBlock::fresh(&path, continuum_blocks::fixtures::holder());
             let block = fresh.map(bytes, layout, 64).expect("test: a fresh block maps");
             assert!(!block.restored);
             // SAFETY: the slot is the block's own, mapped while `fresh` lives
             unsafe { block.steps.as_ptr().write(5) };
         }
         {
-            let mut restored = GeneBlock::restore(&path);
+            let mut restored = GeneBlock::restore(&path, continuum_blocks::fixtures::holder());
             let block = restored.map(bytes, layout, 64).expect("test: a whole block restores");
             assert!(block.restored);
             assert_eq!(steps_of(&block), 5, "the committed steps travel with the block");
         }
-        assert!(matches!(GeneBlock::restore(&path).map(bytes, 0xbeef, 64), Err(GeneBlockRefusal::OtherLayout { .. })), "another layout of equal size");
+        assert!(matches!(GeneBlock::restore(&path, continuum_blocks::fixtures::holder()).map(bytes, 0xbeef, 64), Err(GeneBlockRefusal::OtherLayout { .. })), "another layout of equal size");
 
         let whole = std::fs::read(&path).expect("test: the saved block reads");
         let truncated = &whole[..whole.len() - 1];
         std::fs::write(&path, truncated).expect("test: the truncated copy writes");
-        assert!(matches!(GeneBlock::restore(&path).map(bytes, layout, 64), Err(GeneBlockRefusal::Length { .. })));
+        assert!(matches!(GeneBlock::restore(&path, continuum_blocks::fixtures::holder()).map(bytes, layout, 64), Err(GeneBlockRefusal::Length { .. })));
         assert_eq!(std::fs::read(&path).expect("test: it reads back"), truncated, "a refused restore leaves the file as it was");
 
-        let mut fresh = GeneBlock::fresh(&path);
+        let mut fresh = GeneBlock::fresh(&path, continuum_blocks::fixtures::holder());
         let block = fresh.map(bytes, layout, 64).expect("test: a fresh block replaces what was there");
         assert!(!block.restored);
         assert_eq!(steps_of(&block), 0);

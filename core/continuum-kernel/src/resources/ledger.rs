@@ -174,6 +174,8 @@ pub struct ResourceLeaseLedger {
     /// What this process holds of the files it maps, from its own walk (`resources/mapped`) with its own
     /// instant; host memory's, so it is netted on [`ResourceKind::Ram`]'s account. `None` before the first.
     mapped: Option<super::mapped::MappedReading>,
+    /// Each mapped file's holder, claimed by the region that maps it (`mappings.rs`, step 1a-ii).
+    mappings: mappings::Mappings,
     /// Kinds that draw on another kind's physical bytes ([`CapacitySource::backed_by`]): on unified
     /// memory, VRAM on RAM. Absent: the kind has its own physical backing (a discrete device).
     ///
@@ -296,7 +298,7 @@ impl ResourceLeaseLedger {
 
     /// Take the latest walk of this process's mapped files if it began after the one held.
     pub fn set_mapped(&mut self, reading: super::mapped::MappedReading) {
-        if self.mapped.is_some_and(|held| held.observed >= reading.observed) {
+        if self.mapped.as_ref().is_some_and(|held| held.observed >= reading.observed) {
             return;
         }
         self.mapped = Some(reading);
@@ -304,8 +306,18 @@ impl ResourceLeaseLedger {
     }
 
     /// The latest walk of this process's mapped files, or `None` before the first.
-    pub fn mapped(&self) -> Option<super::mapped::MappedReading> {
-        self.mapped
+    pub fn mapped(&self) -> Option<&super::mapped::MappedReading> {
+        self.mapped.as_ref()
+    }
+
+    /// `holder` maps `file` in one more region (`continuum_blocks::Claims`): the walk's resident bytes of it are its.
+    pub fn claim_mapping(&mut self, file: continuum_host::file_identity::FileIdentity, holder: &str) {
+        self.mappings.claim(file, holder);
+    }
+
+    /// A region mapping `file` dropped.
+    pub fn release_mapping(&mut self, file: continuum_host::file_identity::FileIdentity) {
+        self.mappings.release(file);
     }
 
     /// What this process held of `kind` in the accepted reading's own probe tick; Unavailable when no
@@ -930,6 +942,7 @@ mod account;
 pub use account::{AccountShape, External, HolderAccount, HolderReading, PlaceAccount};
 mod asks;
 mod held;
+mod mappings;
 use held::Held;
 mod shrinks;
 mod told;

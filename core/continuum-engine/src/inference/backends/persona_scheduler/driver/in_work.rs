@@ -156,7 +156,7 @@ impl Driver<'_, '_> {
                 let adapter = self.model.load_shadow(&weights).map_err(Ungrowable::Load)?;
                 continuum_base::probe!(class = "learning.in_work.restored", persona = %persona.0, adapter = %weights.display(),
                     "her shadow resumes from the pair her last stop kept: her weights and her moments of one generation");
-                (adapter, continuum_persona_llama::GeneBlock::restore(&block))
+                (adapter, continuum_persona_llama::GeneBlock::restore(&block, continuum_persona_llama::holder(persona, &self.claims)))
             }
             None => {
                 let geometry = FreshGeometry { rank: policy.rank, alpha: policy.alpha, targets: &policy.targets, seed: persona.0.as_u128() as u32, top_layers: policy.top_layers }; // as u32: 32 bits of her id seed her shadow
@@ -167,7 +167,7 @@ impl Driver<'_, '_> {
                 if let Err(kept) = std::fs::remove_file(&path) {
                     continuum_base::probe!(class = "learning.shadow_file.kept", path = %path.display(), error = %kept, "her fresh shadow's scratch file stays in the live directory");
                 }
-                (loaded.map_err(Ungrowable::Load)?, continuum_persona_llama::GeneBlock::fresh(&block))
+                (loaded.map_err(Ungrowable::Load)?, continuum_persona_llama::GeneBlock::fresh(&block, continuum_persona_llama::holder(persona, &self.claims)))
             }
         };
         let gene: Box<dyn llama::OptimizerStorage> = Box::new(gene);

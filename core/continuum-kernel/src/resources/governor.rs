@@ -131,6 +131,16 @@ impl ResourceGovernor {
         self.ledger.set_mapped(reading);
     }
 
+    /// `holder` maps `file` in one more region; its resident bytes are the holder's (`ledger/mappings.rs`).
+    pub fn claim_mapping(&mut self, file: continuum_host::file_identity::FileIdentity, holder: &str) {
+        self.ledger.claim_mapping(file, holder);
+    }
+
+    /// A region mapping `file` dropped.
+    pub fn release_mapping(&mut self, file: continuum_host::file_identity::FileIdentity) {
+        self.ledger.release_mapping(file);
+    }
+
     /// The holder of `lease_id` declares its bytes resident.
     pub fn landed(&mut self, lease_id: &str, from: super::observed::Observed) -> Result<(), LeaseError> {
         self.ledger.landed(lease_id, from)
