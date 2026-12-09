@@ -48,6 +48,8 @@ pub enum Sensed {
     TurnEnded,
     /// Her continuation's time came.
     Due,
+    /// The wait her own time chose came due: she is asked again.
+    Ask,
 }
 
 impl From<Event<Threaded>> for Sensed {
@@ -83,7 +85,14 @@ pub(super) struct Senses {
     pub(super) speakers: std::collections::HashMap<Uuid, (bool, u64)>,
     /// How many of her threads' events she keeps unheard while busy, grown by each overrun it measures.
     pub(super) slack: continuum_sage::component::Slack,
+    /// Her own time: a turn now or a wait, the Wake case's decision.
+    pub(super) own: super::own_time::OwnTime,
+    /// Whether the news standing now was already asked about: news is asked once, when it arrives.
+    pub(super) news_asked: bool,
 }
+
+/// The timer key her own time's wait is armed under (her continuation's is `Key::ONE`).
+const OWN_TIME: Key = Key(1);
 
 impl Component for Senses {
     type Input = Sensed;
@@ -96,6 +105,7 @@ impl Component for Senses {
 
     async fn handle(&mut self, input: Sensed, ctx: &mut Ctx<Self>) {
         let now = EpochMs::now().millis();
+        let mut ask = false;
         match input {
             Sensed::Heard(event) => {
                 if let Some(overrun) = self.slack.heard(event.revision.through) {
@@ -143,10 +153,19 @@ impl Component for Senses {
                 // the turn begins (`Turned`).
                 Wake::Perceive { .. } | Wake::Own => {}
             },
-            Sensed::Turned => self.region.turned(),
-            Sensed::TurnEnded => self.region.turn_ended(),
+            Sensed::Turned => {
+                self.region.turned();
+                self.own.turned(std::time::Instant::now());
+            }
+            Sensed::TurnEnded => {
+                self.region.turn_ended();
+                self.own.turn_ended(std::time::Instant::now());
+                ask = true;
+            }
             Sensed::Due => {}
+            Sensed::Ask => ask = true,
         }
+        self.ask_own_time(ask, ctx);
         self.schedule_due(now, ctx);
         // Her strip first: a part woken by what calls her reads a strip at least as new.
         self.publish_strip(now, ctx);
@@ -210,6 +229,9 @@ impl Senses {
                 // Her own act's echo is hers, not news (the same rule as her words).
                 if change.actor() != Some(self.peer.as_uuid()) {
                     self.region.observe_board(room, vec![change.clone()], now);
+                } else {
+                    // her work landed in the world: what her own time's decisions are priced by
+                    self.own.landed();
                 }
             }
             Fed::OtherWork(_) | Fed::NotPerception(_) => {}
@@ -223,6 +245,23 @@ impl Senses {
             if admission.send(Arc::clone(event)).is_err() {
                 self.admission = None;
             }
+        }
+    }
+
+    /// Ask her own time when her turn ended, when its wait came due, or when news first reached her quiet mind;
+    /// arm the wait it chose, or drop a standing one when she turns now.
+    fn ask_own_time(&mut self, asked: bool, ctx: &mut Ctx<Self>) {
+        let news = self.region.has_news();
+        let fresh_news = news && !self.news_asked;
+        self.news_asked = news;
+        if !(asked || fresh_news) {
+            return;
+        }
+        let open_work = self.region.open_work();
+        match self.own.ask(self.persona, news, self.region.is_running(), open_work, std::time::Instant::now()) {
+            super::own_time::Asked::Now => ctx.cancel(OWN_TIME),
+            super::own_time::Asked::After(wait) => ctx.after(OWN_TIME, wait, Sensed::Ask),
+            super::own_time::Asked::Standing => {}
         }
     }
 
@@ -248,9 +287,15 @@ impl Senses {
             return Some(Wake::Resume);
         }
         match self.region.wake_for(now) {
-            Some(Wake::Continuation) if self.served_due.is_some() && self.served_due == self.region.continuation_due_ms() => None,
+            Some(Wake::Continuation) if self.served_due.is_some() && self.served_due == self.region.continuation_due_ms() => self.own_time(),
+            None => self.own_time(),
             other => other,
         }
+    }
+
+    /// Her own time, when the Wake case decided a turn now.
+    fn own_time(&self) -> Option<Wake> {
+        self.own.calls().then_some(Wake::Own)
     }
 
     /// Every activity loud enough to have woken her that she has not perceived yet.

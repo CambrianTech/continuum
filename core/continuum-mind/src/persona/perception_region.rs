@@ -391,8 +391,8 @@ impl PerceptionRegion {
     }
 
     /// What should wake her now, loudest first; `Resume` once after boot; her own
-    /// continuation when its time has passed. `None` = nothing; idle is a slow
-    /// clip at which she may muse by choice, decided by the loop, not here.
+    /// continuation when its time has passed. `None` = nothing calls her: her own time is the
+    /// Wake case's to decide (`senses::own_time`).
     pub fn wake_for(&mut self, now_ms: u64) -> Option<Wake> {
         if !self.resumed {
             self.resumed = true;
@@ -409,13 +409,25 @@ impl PerceptionRegion {
         if self.state.continuation.as_ref().is_some_and(|c| c.is_due(now_ms)) {
             return Some(Wake::Continuation);
         }
-        // She is never off: the moment something reaches her and no turn of hers runs, she is served.
-        // How much of the Core that gets is the lane's scheduling by her need and activity, never a
-        // rest the substrate times. With nothing new she is not served the same input again.
-        if self.attention == Attention::News {
-            return Some(Wake::Own);
-        }
+        // Her own time is not the region's to answer: whether she takes a turn now or waits, on news or in a quiet
+        // world, is the Wake case her senses decide (`senses::own_time`), from the facts below.
         None
+    }
+
+    /// Whether something reached her since her last turn began, and no turn of hers runs.
+    pub fn has_news(&self) -> bool {
+        self.attention == Attention::News
+    }
+
+    /// Whether a turn of hers runs.
+    pub fn is_running(&self) -> bool {
+        matches!(self.attention, Attention::Running | Attention::RunningWithNews)
+    }
+
+    /// Her open work: the cards she holds and the reviews of them she has heard of.
+    pub fn open_work(&self) -> u32 {
+        let reviews = self.reviews.values().filter(|of| self.held_cards.contains(of)).count();
+        u32::try_from(self.held_cards.len() + reviews).map_or(u32::MAX, |open| open)
     }
 
     /// A turn of hers began, whatever woke her.
@@ -620,18 +632,18 @@ mod tests {
     // is served again the moment anything reaches her, a quiet line included, never under her own turn and never
     // on her own words; anything louder goes first.
     #[test]
-    fn she_is_served_whenever_something_reached_her_and_louder_calls_go_first() {
+    fn news_is_what_others_did_never_her_own_and_louder_calls_go_first() {
         let mut r = region();
         r.join(A, "general");
-        assert_eq!(r.wake_for(1), Some(Wake::Own), "no turn yet in this life");
+        assert!(r.has_news(), "no turn yet in this life: news to her");
         r.turned();
-        assert_eq!(r.wake_for(2), None, "never under her own turn");
+        assert!(r.is_running() && !r.has_news(), "never news under her own turn");
         r.turn_ended();
-        assert_eq!(r.wake_for(3), None, "nothing new reached her: the same input is not served again");
+        assert!(!r.has_news() && !r.is_running(), "nothing new reached her");
         r.observe_speech(A, SpeechLine { sender: ME, addressed_to_me: false, occurred_at_ms: 3 }, 3);
-        assert_eq!(r.wake_for(3), None, "her own words are not news to her");
+        assert!(!r.has_news(), "her own words are not news to her");
         r.observe_speech(A, SpeechLine { sender: JOEL, addressed_to_me: false, occurred_at_ms: 3 }, 3);
-        assert!(r.wake_for(3).is_some(), "anything another said reaches her, a quiet line included");
+        assert!(r.has_news(), "anything another said reaches her, a quiet line included");
         r.turned();
         r.turn_ended();
         r.observe_speech(A, line(&event(A, JOEL, airc_core::MentionTarget::All, 1, "how is it going?")), 4);
