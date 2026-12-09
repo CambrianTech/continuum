@@ -4,9 +4,6 @@
 //! key=value text with jq/awk. That is random strings: brittle, machine-local, and only an
 //! operator can do it. This module replaces that with a typed Rust command any citizen can
 //! call on any node: `live/read --since <boot|duration>` returns one typed value per domain.
-//!
-//! The hourly `[health]` line renders from the same values; this is just the structured
-//! counterpart so machines can read what humans grep for.
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -44,9 +41,8 @@ fn parse_duration(s: &str) -> Result<Option<u64>, String> {
     }
     let mut total_ms: u64 = 0;
     let mut current_num: String = String::new();
-    let mut chars = s.chars().peekable();
 
-    while let Some(c) = chars.next() {
+    for c in s.chars() {
         if c.is_ascii_digit() {
             current_num.push(c);
         } else if !current_num.is_empty() {
@@ -153,7 +149,7 @@ impl LiveReadCommand {
         }
 
         if matches!(domains, LiveReadDomains::All | LiveReadDomains::Engine) {
-            let resident_minds = 0u64; // TODO: query seated persona registry
+            let resident_minds = 0u64;
             let lanes_now = continuum_engine::inference::resource_admission::served_lane_count() as u64;
 
             result.engine = Some(LiveReadEngine {
@@ -235,34 +231,15 @@ fn decode_knee_of(_model: Option<&str>) -> Option<u64> {
 #[async_trait]
 impl continuum_kernel::sdk_codegen::ActionCommand for LiveReadCommand {
     const NAME: &'static str = "live/read";
-    const ACCESS: continuum_kernel::sdk_codegen::AccessLevel = continuum_kernel::sdk_codegen::AccessLevel::AiSafe;
-    const DESCRIPTION: &'static str = "\
-        A typed command that reads from probes' structured fields (not log text grepping).\n\
-        Returns per-mind metrics (acts, verdicts, lane grants), engine state (lanes, throughput,\n\
-        prefix reuse, decode knee), memory pressure data, and refusals by typed cause.\n\
-        The hourly [health] line renders from these same values.";
+    type Params = LiveReadParams;
+    type Output = LiveReadResult;
 
-    fn params_schema() -> schemars::schema::RootSchema {
-        schemars::gen::SchemaGenerator::default().into_root_schema_for::<LiveReadParams>()
-    }
-
-    fn output_schema() -> schemars::schema::RootSchema {
-        schemars::gen::SchemaGenerator::default().into_root_schema_for::<LiveReadResult>()
-    }
-
-    async fn handle(
-        &self,
-        _ctx: continuum_kernel::sdk_codegen::Ctx,
-        params: LiveReadParams,
-    ) -> Result<serde_json::Value, String> {
-        let result = self.read(&params).await?;
-        Ok(serde_json::to_value(result).map_err(|e| format!("live/read serialization error: {}", e))?)
+    async fn run(&self, _ctx: &continuum_kernel::sdk_codegen::Ctx, params: Self::Params) -> Result<Self::Output, continuum_kernel::sdk_codegen::CommandError> {
+        self.read(&params).await.map_err(|e| continuum_kernel::sdk_codegen::CommandError::InvalidInput(e))
     }
 }
 
-pub fn register_live_read() {
-    continuum_kernel::sdk_codegen::register_stateless_command!(LiveReadCommand);
-}
+crate::register_stateless_command!(LiveReadCommand);
 
 #[cfg(test)]
 mod tests {
